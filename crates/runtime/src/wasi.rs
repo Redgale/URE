@@ -31,6 +31,7 @@ imports! {
     40 p1 "random_get" 41 p1 "sched_yield" 42 p1 "sock_accept" 43 p1 "sock_recv" 44 p1 "sock_send" 45 p1 "sock_shutdown"
     50 wasi "thread-spawn" 60 ure "call" 61 ure "reply"
     62 ure "window_open" 63 ure "window_title" 64 ure "window_present" 65 ure "window_event"
+    66 ure "spawn" 67 ure "wait" 68 ure "kill" 69 ure "getpid" 70 ure "pipe" 71 ure "dup"
 }
 
 #[wasm_bindgen]
@@ -49,6 +50,7 @@ pub fn dispatch(c: Rc<Core>, id: u32, a: Vec<i64>) -> Pin<Box<dyn Future<Output 
             60 => { let Ok(req) = c.memory.get(u(&a, 0), u(&a, 1)) else { return -1 }; let r = c.raw(&req).await; let n = r.len() as i32; *c.reply.borrow_mut() = r; return n; }
             61 => { let r = std::mem::take(&mut *c.reply.borrow_mut()); return c.memory.put(u(&a, 0), &r).map_or(-1, |_| 0); }
             62..=65 => return window(&c, id, &a).await.unwrap_or_else(|e| -(e.code as i32)),
+            66..=71 => return process(&c, id, &a).await.unwrap_or_else(|e| -(e.code as i32)),
             _ => {}
         }
         wasi(&c, id, &a).await.map_or_else(|e| e.code as i32, |_| 0)
@@ -71,6 +73,34 @@ async fn window(c: &Core, id: u32, a: &[i64]) -> Result<i32> {
             if timeout != 0 { c.sys(Req::Poll { subs: vec![(fd, Want::Read)], timeout_ms: (timeout > 0).then_some(timeout as f64) }).await?; }
             match c.sys(Req::WindowEvent { fd }).await?.window_event()? { Some(e) => c.memory.put(u(a, 1), &e.to_c()).map(|_| 1), None => Ok(0) }
         }
+    }
+}
+/// The calls of sdk/libc/process.c. Their result is a number, or a negative error code.
+async fn process(c: &Core, id: u32, a: &[i64]) -> Result<i32> {
+    match id {
+        66 => {
+            // Argument lists come as text with a zero byte after each entry.
+            let list = |i: usize| -> Result<Vec<String>> { let b = c.memory.get(u(a, i), u(a, i + 1))?; Ok(b.split_inclusive(|b| *b == 0).map(|s| String::from_utf8_lossy(s.strip_suffix(&[0]).unwrap_or(s)).into_owned()).collect()) };
+            let env = list(2)?.into_iter().filter_map(|e| e.split_once('=').map(|(k, v)| (k.to_string(), v.to_string()))).collect();
+            let stdio = [c.memory.u32(u(a, 6))?, c.memory.u32(u(a, 6) + 4)?, c.memory.u32(u(a, 6) + 8)?];
+            let args = usi::SpawnArgs { argv: list(0)?, env: Some(env), cwd: Some(c.memory.text(u(a, 4), u(a, 5))?), stdio: Some(stdio), ..usi::SpawnArgs::default() };
+            Ok(c.sys(Req::Spawn(args)).await?.num()? as i32)
+        }
+        67 => {
+            let pids = (0..u(a, 1).min(4096)).map(|i| c.memory.u32(u(a, 0) + i * 4)).collect::<Result<Vec<_>>>()?;
+            let Some((pid, s)) = c.sys(Req::WaitAny { pids, block: u(a, 2) != 0 }).await?.child()? else { return Ok(0) };
+            // As Unix encodes it.
+            c.memory.put_u32(u(a, 3), s.signal.map_or(((s.code & 255) << 8) as u32, |s| s.number() as u32))?;
+            Ok(pid as i32)
+        }
+        68 => {
+            let pid = u(a, 0);
+            let signal = match u(a, 1) { 0 => { let all = c.sys(Req::Ps).await?.procs()?; return if all.iter().any(|p| p.pid == pid && p.status.is_none()) { Ok(0) } else { Err(Code::ESRCH.into()) }; } 1 => usi::Signal::Hup, 2 => usi::Signal::Int, 9 => usi::Signal::Kill, 13 => usi::Signal::Pipe, 15 => usi::Signal::Term, _ => return Err(Code::ENOTSUP.into()) };
+            c.sys(Req::Kill { pid, signal }).await.map(|_| 0)
+        }
+        69 => Ok(c.init.pid as i32),
+        70 => { let Val::Fds(r, w) = c.sys(Req::Pipe).await? else { return Err(Code::EIO.into()) }; c.memory.put_u32(u(a, 0), r)?; c.memory.put_u32(u(a, 0) + 4, w)?; Ok(0) }
+        _ => { let to = Some(u(a, 1)).filter(|t| *t != u32::MAX); if let Some(t) = to.filter(|t| *t != u(a, 0)) { c.forget(t); } Ok(c.sys(Req::Dup { fd: u(a, 0), to }).await?.num()? as i32) }
     }
 }
 fn u(a: &[i64], i: usize) -> u32 { a.get(i).copied().unwrap_or_default() as u32 }

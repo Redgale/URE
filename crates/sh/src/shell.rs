@@ -89,7 +89,8 @@ impl Shell {
         let vars = env.map(|(k, value)| (k, Var { value, exported: true, readonly: false })).collect();
         Shell { vars, functions: BTreeMap::new(), args, status: 0, jobs: vec![], history: vec![], flow: None, tty, cwd, options: BTreeSet::new(), on_exit: None, last_background: None, io: [0, 1, 2], locals: vec![], loops: 0, returns: 0, tested: 0, foreground: vec![], interrupts: 0, id: pid, pid, files: 0, substituted: None, option_at: (0, 0) }
     }
-    pub fn error(&self, what: impl std::fmt::Display) { write_all(self.io[2], format!("sh: {what}\n").as_bytes()).ok(); }
+    pub fn error(&self, what: impl std::fmt::Display) { self.error_to(self.io[2], what); }
+    fn error_to(&self, fd: Fd, what: impl std::fmt::Display) { write_all(fd, format!("sh: {what}\n").as_bytes()).ok(); }
     /// An error that ends a script, but not an interactive shell.
     fn fail(&mut self, what: impl std::fmt::Display, code: i32) { self.error(what); self.status = code; if !self.tty { self.flow = Some(Flow::Exit); } }
 
@@ -375,8 +376,8 @@ impl Shell {
         let name = &r.argv[0];
         match sys(Req::Spawn(SpawnArgs { argv: r.argv.clone(), env: Some(env), stdio: Some(io), grants, ..SpawnArgs::default() })) {
             Ok(v) => Stage::Running(v.num().unwrap_or_default() as Pid),
-            Err(e) if e.code == Code::ENOENT => { self.error(if e.detail.contains("command not found") || e.detail.contains(" needs ") { e.detail } else { format!("{name}: {}", e.code.text()) }); Stage::Done(127) }
-            Err(e) => { self.error(if e.detail.is_empty() { format!("{name}: {e}") } else { e.to_string() }); Stage::Done(126) }
+            Err(e) if e.code == Code::ENOENT => { self.error_to(io[2], if e.detail.contains("command not found") || e.detail.contains(" needs ") { e.detail } else { format!("{name}: {}", e.code.text()) }); Stage::Done(127) }
+            Err(e) => { self.error_to(io[2], if e.detail.is_empty() { format!("{name}: {e}") } else { e.to_string() }); Stage::Done(126) }
         }
     }
     /// Tells the terminal whom Ctrl-C should reach, and notices when it was pressed.

@@ -25,6 +25,26 @@ fn fetch(s: &Source) -> Res<PathBuf> {
     Ok(out)
 }
 
+/// Rust brings the linker for WebAssembly that Clang looks for.
+fn linker() -> Res<PathBuf> {
+    let out = Command::new(std::env::var("RUSTC").unwrap_or("rustc".into())).args(["--print", "sysroot"]).output()?;
+    let lib = Path::new(String::from_utf8(out.stdout)?.trim()).join("lib/rustlib");
+    for e in fs::read_dir(&lib)? { let p = e?.path().join("bin/gcc-ld"); if p.join("wasm-ld").exists() { return Ok(p); } }
+    Err(format!("no wasm-ld in {}", lib.display()).into())
+}
+/// What building C for URE on this machine takes, in the layout the package gives it as well.
+struct Sdk { headers: [PathBuf; 2], libraries: PathBuf, builtins: PathBuf, ours: PathBuf }
+fn sdk() -> Res<Sdk> {
+    let (sysroot, builtins) = (only_entry(&fetch(&SYSROOT)?)?, only_entry(&fetch(&BUILTINS)?)?);
+    let (headers, dir) = ([root().join("sdk/libc/include"), sysroot.join("include/wasm32-wasip1")], root().join("target/system"));
+    let (object, ours) = (dir.join("process.o"), dir.join("libure.a"));
+    crate::image::start_object()?;
+    run(Command::new("clang").args(["--target=wasm32-wasip1", "-O2", "-Wall", "-Werror", "-D_WASI_EMULATED_SIGNAL", "-nostdlibinc", "-isystem"]).arg(&headers[0]).arg("-isystem").arg(&headers[1]).arg("-c").arg(root().join("sdk/libc/process.c")).arg("-o").arg(&object))?;
+    fs::remove_file(&ours).ok();
+    run(Command::new("llvm-ar").arg("rcs").arg(&ours).arg(&object))?;
+    Ok(Sdk { headers, libraries: sysroot.join("lib/wasm32-wasip1"), builtins: builtins.join("wasm32-unknown-wasip1/libclang_rt.builtins.a"), ours })
+}
+
 type Files = Vec<(String, Vec<u8>)>;
 /// Adds a directory's files under `to`, as far as `want` accepts their relative paths.
 fn add(files: &mut Files, from: &Path, to: &str, want: &dyn Fn(&str) -> bool) -> Res {
@@ -77,6 +97,9 @@ fn clang() -> Res<(Manifest, Files)> {
     f.push(("/usr/lib/wasm32-wasip1/ure-start.o".into(), fs::read(crate::image::start_object()?)?));
     f.push(("/usr/include/wasm32-wasip1/ure.h".into(), fs::read(root().join("sdk/c/ure.h"))?));
     f.push(("/usr/share/ure/examples/paint.c".into(), fs::read(root().join("sdk/c/paint.c"))?));
+    let sdk = sdk()?;
+    f.push(("/usr/lib/wasm32-wasip1/libure.a".into(), fs::read(&sdk.ours)?));
+    add(&mut f, &sdk.headers[0], "/usr/include/ure", &|_| true)?;
     for n in ["LLVM.txt", "wasi-libc.txt"] { f.push((format!("/usr/share/licenses/clang/{n}"), fs::read(root().join("crates/xtask/licenses").join(n))?)); }
 
     Ok((Manifest {

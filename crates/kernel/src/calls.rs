@@ -149,6 +149,22 @@ impl Kernel {
             Req::WindowTitle { fd, title } => { window(p, fd)?.set_title(title); Ok(Val::Unit) }
             Req::WindowPresent { fd, width, height } => { let w = window(p, fd)?; let pixels = attached.ok_or(Code::EINVAL)?; self.interruptible(p, w.present((width, height), pixels)).await?.map(|_| Val::Unit) }
             Req::WindowEvent { fd } => Ok(Val::WindowEvent(window(p, fd)?.next())),
+            Req::Dup { fd, to } => {
+                let d = p.fd(fd)?;
+                let Some(to) = to else { return Ok(Val::Num(p.add_fd(d)? as u64)) };
+                if to as usize >= MAX_FDS { return Err(Code::EBADF.into()); }
+                let old = p.fds.borrow_mut().insert(to, d);
+                drop(old);
+                Ok(Val::Num(to as u64))
+            }
+            Req::WaitAny { pids, block } => {
+                if pids.is_empty() { return Err(Code::ECHILD.into()); }
+                let children = pids.iter().map(|q| self.proc(*q).filter(|c| c.ppid == p.pid).ok_or(Code::ECHILD)).collect::<Result<Vec<_>, _>>()?;
+                let ended = || children.iter().find_map(|c| c.status.borrow().clone().map(|s| (c.pid, s)));
+                if !block { return Ok(Val::Child(ended())); }
+                let wait = poll_fn(|cx| match ended() { Some(e) => Poll::Ready(e), None => { for c in &children { c.changed.add(cx.waker()); } Poll::Pending } });
+                self.interruptible(p, wait).await.map(|e| Val::Child(Some(e)))
+            }
             Req::Getpid => Ok(Val::Num(p.pid as u64)),
             Req::ReadLine { fd, len } => {
                 let (d, len) = (p.fd(fd)?, (len as usize).min(usi::MAX_IO));

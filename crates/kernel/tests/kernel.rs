@@ -170,3 +170,16 @@ t!(scripts_find_their_interpreter_where_ure_keeps_it, |t| {
     t.file("/tmp/b", b"#!/usr/bin/env tool\n").await; t.spawn(&["/tmp/b", "y"], |s| s.env = Some(vec![("PATH".into(), "/opt".into())])).await.unwrap(); assert_eq!(argv(&t), ["tool", "/tmp/b", "y"]);
     t.file("/tmp/c", b"#!/bin/perl\n").await; let e = t.spawn(&["/tmp/c"], |_| {}).await.unwrap_err(); assert_eq!(e.code, Code::ENOENT); assert!(e.detail.contains("/bin/perl"), "{e}");
 });
+
+// ---- What libc needs to start programs ----
+
+t!(descriptors_can_be_duplicated, |t| {
+    t.file("/tmp/d", b"abcdef").await; let a = t.fd(t.d, "/tmp/d", R).await.unwrap(); let b = t.c(Req::Dup { fd: a, to: None }).await.unwrap().num().unwrap() as Fd; assert_ne!(a, b); assert_eq!(t.read(a, 2, None).await.unwrap(), b"ab"); assert_eq!(t.read(b, 2, None).await.unwrap(), b"cd");
+    assert_eq!(t.c(Req::Dup { fd: a, to: Some(40) }).await.unwrap(), Val::Num(40)); t.c(Req::Close { fd: a }).await.unwrap(); assert_eq!(t.read(40, 9, None).await.unwrap(), b"ef"); let (r, w) = t.pipe().await; t.c(Req::Dup { fd: b, to: Some(w) }).await.unwrap(); assert_eq!(t.read(r, 9, None).await.unwrap(), b"", "the pipe's only writer was replaced");
+    assert_eq!(t.c(Req::Dup { fd: b, to: Some(b) }).await.unwrap(), Val::Num(b as u64)); err!(t.c(Req::Dup { fd: 999, to: None }), EBADF); err!(t.c(Req::Dup { fd: b, to: Some(5000) }), EBADF);
+});
+t!(waiting_for_whichever_child_ends_first, |t| {
+    let (a, b) = (t.spawn(&["/bin/cat"], |_| {}).await.unwrap(), t.spawn(&["/bin/cat"], |_| {}).await.unwrap()); let wait = |pids: Vec<Pid>, block| t.c(Req::WaitAny { pids, block });
+    assert_eq!(wait(vec![a, b], false).await.unwrap(), Val::Child(None)); let mut w = Box::pin(wait(vec![a, b], true)); assert!(blocked(&mut w).await); t.k.call(b, Req::Exit { code: 4, error: None }).await.unwrap();
+    let Val::Child(Some((pid, s))) = w.await.unwrap() else { panic!() }; assert_eq!((pid, s.code), (b, 4)); err!(wait(vec![], true), ECHILD); err!(wait(vec![a, 12345], false), ECHILD); err!(t.k.call(a, Req::WaitAny { pids: vec![b], block: false }), ECHILD);
+});

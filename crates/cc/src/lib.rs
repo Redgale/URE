@@ -2,6 +2,8 @@
 //! `clang -###` and starts them itself, adding the options that make ordinary Unix sources work in URE.
 
 const RESOURCES: &str = "/usr/lib/clang/22";
+/// Headers that add what libure.a has (sdk/libc). They include the C library's own.
+const HEADERS: &str = "/usr/include/ure";
 const LIBRARIES: &str = "/usr/lib/wasm32-wasip1";
 /// As on Linux. LLVM's default for WASM is 64 KB, and overflowing it silently corrupts memory.
 const STACK: &str = "stack-size=8388608";
@@ -45,13 +47,14 @@ pub fn defaults(args: &[String], columns: Option<u16>) -> Vec<String> {
     // setjmp is built on exceptions too, so plain C gets them as well.
     d.push(if has("-fno-exceptions") { "-mexception-handling" } else { "-fwasm-exceptions" }.into());
     d.extend(EMULATED.map(|(define, _)| define.into()));
+    if !has("-nostdinc") { d.extend(["-isystem".into(), HEADERS.into()]); }
     if let Some(c) = columns { d.extend(["-fcolor-diagnostics".into(), format!("-fmessage-length={c}")]); }
     d
 }
 /// Completes a linker command that links the C library.
 pub fn link_line(mut l: Vec<String>) -> Vec<String> {
     if l[0] != "wasm-ld" { return l; }
-    if let Some(c) = l.iter().position(|a| a == "-lc") { l.splice(c..c, ["-lunwind", "-lsetjmp"].into_iter().chain(EMULATED.map(|(_, lib)| lib)).map(String::from)); }
+    if let Some(c) = l.iter().position(|a| a == "-lc") { l.splice(c..c, ["-lunwind", "-lsetjmp", "-lure"].into_iter().chain(EMULATED.map(|(_, lib)| lib)).map(String::from)); }
     if let Some(c) = l.iter().position(|a| a.ends_with("crt1-command.o")) { l.insert(c + 1, format!("{LIBRARIES}/ure-start.o")); l.splice(1..1, ["-z", STACK, "--stack-first"].map(String::from)); }
     l
 }

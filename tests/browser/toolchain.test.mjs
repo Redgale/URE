@@ -1,5 +1,6 @@
 // C and C++ inside URE: the package is installed through Files, then used from the terminal. Needs `cargo xtask build` and `cargo xtask packages`.
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { after, afterEach, before, describe, test } from 'node:test';
@@ -104,6 +105,10 @@ for (const build of ['st', 'mt']) describe(`C and C++, ${build}`, { timeout: 400
     put({ 'slow.cc': `#include <regex>\n${Array.from({ length: 40 }, (_, i) => `template<int N> struct F${i} { static const int v = F${i}<N-1>::v + 1; }; template<> struct F${i}<0> { static const int v = 0; }; int x${i} = F${i}<900>::v;`).join('\n')}\nint main(){}\n` }, '');
     await page.keyboard.type('clear\nclang++ slow.cc -o slow\n'); await page.waitForTimeout(2500); await page.keyboard.press('Control+c'); await until(async () => /\$\s*$/.test((await screen(page)).trimEnd()), 'the prompt');
     const left = (await sh(page, 'ps')).split('\n').filter(l => /cc1|slow\.cc/.test(l) && !/ended|exit|INT/i.test(l)); assert.deepEqual(left, [], 'the compiler behind the driver stopped too');
+  });
+  test('programs start, connect, wait for and stop other programs, as on Linux', async () => {
+    const { page } = b, source = path.join(ROOT, 'tests/fixtures/processes.c'), dir = tempFolder(); execFileSync('cc', ['-o', path.join(dir, 'p'), source]); const want = execFileSync('./p', { cwd: dir, encoding: 'utf8' }); fs.rmSync(dir, { recursive: true });
+    put({ 'p.c': fs.readFileSync(source, 'utf8') }, 'p'); assert.equal(await sh(page, 'cd p; clang -Wall -Werror p.c -o p; echo "built $?"', 60000), 'built 0'); assert.equal(await sh(page, './p > log 2>&1; cd ..; echo; sync', 60000), ''); assert.equal(fs.readFileSync(disk('home/user/p/log'), 'utf8'), want);
   });
   test('the Paint example builds, draws what the mouse does, and closes', async () => {
     const { page } = b; assert.equal(await sh(page, 'clang -Wall -Wextra -Werror -O2 /usr/share/ure/examples/paint.c -o paint; echo "built $?"', 60000), 'built 0');

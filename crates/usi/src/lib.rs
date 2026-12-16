@@ -147,6 +147,10 @@ pub enum Req {
     Getpid,
     /// Like `Read`, but stops after a line end.
     ReadLine { fd: Fd, len: u32 },
+    /// Another descriptor for the same thing: the lowest free one, or `to`, which is closed first.
+    Dup { fd: Fd, to: Option<Fd> },
+    /// The first of these children that has ended. Without `block`, None when there is none yet.
+    WaitAny { pids: Vec<Pid>, block: bool },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -187,6 +191,7 @@ pub enum Val {
     Procs(Vec<ProcInfo>),
     Size { cols: u16, rows: u16 },
     WindowEvent(Option<WindowEvent>),
+    Child(Option<(Pid, ExitStatus)>),
 }
 pub type Reply = Result<Val>;
 
@@ -206,4 +211,4 @@ pub fn encode<T: Serialize>(v: &T) -> Vec<u8> { postcard::to_stdvec(v).expect("U
 pub fn decode<T: DeserializeOwned>(b: &[u8]) -> Result<T> { postcard::from_bytes(b).map_err(|_| Error::new(Code::EINVAL, "malformed message")) }
 
 macro_rules! accessors { ($($name:ident: $variant:ident($v:ident) -> $t:ty;)*) => { impl Val { $(pub fn $name(self) -> Result<$t> { match self { Val::$variant($v) => Ok($v), _ => Err(Error::new(Code::EIO, "unexpected reply")) } })* } } }
-accessors! { num: Num(v) -> u64; data: Data(v) -> Vec<u8>; text: Text(v) -> String; fd_info: FdInfo(v) -> FdInfo; stat: Stat(v) -> Stat; entries: Entries(v) -> Vec<DirEntry>; ready: Ready(v) -> Vec<u32>; status: Status(v) -> ExitStatus; procs: Procs(v) -> Vec<ProcInfo>; window_event: WindowEvent(v) -> Option<WindowEvent>; }
+accessors! { num: Num(v) -> u64; data: Data(v) -> Vec<u8>; text: Text(v) -> String; fd_info: FdInfo(v) -> FdInfo; stat: Stat(v) -> Stat; entries: Entries(v) -> Vec<DirEntry>; ready: Ready(v) -> Vec<u32>; status: Status(v) -> ExitStatus; procs: Procs(v) -> Vec<ProcInfo>; window_event: WindowEvent(v) -> Option<WindowEvent>; child: Child(v) -> Option<(Pid, ExitStatus)>; }

@@ -31,3 +31,5 @@ while read a b; do echo "$b-$a"; done <<END
 END
 i=0; while :; do i=$((i+1)); if [ $i -gt 4 ]; then break; fi; done; echo $i
 for i in 1 2; do echo $i; done > out.txt; cat out.txt
+# The shell's own messages about a command go where the command's would.
+no_such_program_ 2> message; echo "code $?"; test -s message && echo "message caught"; rm message
