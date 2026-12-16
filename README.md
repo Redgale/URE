@@ -12,6 +12,8 @@ Open **`dist/ure.html`** in Chrome or Edge (double-click works) and choose an em
 
 In Firefox, which cannot open folders, URE keeps files in the browser's storage (from a server) or in memory (from disk). Settings has ZIP export and import.
 
+The button next to **URE** on the taskbar turns on full screen. In Chrome and Edge it also locks the keyboard, so keys such as Ctrl+W, Ctrl+T and Alt+Tab go to URE; hold Esc to leave.
+
 Try in the terminal: `help`, `ls /system/bin`, `seq 1 1000 | sort -rn | head`, or copy a `wasm32-wasip1` program into the folder and run it.
 
 ## What to expect

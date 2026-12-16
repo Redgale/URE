@@ -2,6 +2,7 @@
 mod boot;
 mod editor;
 mod files;
+mod fullscreen;
 mod monitor;
 mod settings;
 mod term;
@@ -48,13 +49,15 @@ impl Desktop {
         let launcher = button("launcher", "").attr("aria-haspopup", "menu").attr("aria-expanded", "false").with(&[&icon("menu"), &el("span", "").text("URE")]);
         let menu = el("div", "menu").attr("role", "menu").attr("aria-label", "Programs").attr("hidden", "");
         let (saving, clock) = (el("span", "saving").attr("role", "status"), el("span", "clock"));
+        let bar = el("nav", "taskbar").attr("aria-label", "Taskbar").with(&[&launcher, &tasks, &saving, &clock]);
         let body = dom::body();
         dom::empty(&body);
-        body.with(&[&banner, &area, &menu, &toasts, &el("nav", "taskbar").attr("aria-label", "Taskbar").with(&[&launcher, &tasks, &saving, &clock])]);
+        body.with(&[&banner, &area, &menu, &toasts, &bar]);
         let wm = Wm::new(area.clone(), tasks);
         *wm.positions.borrow_mut() = config.windows.clone();
         let d = Rc::new(Desktop { client, wm, root, config: RefCell::new(config), toasts, banner, scope: Scope::default() });
         d.set_theme(d.config.borrow().theme, false);
+        launcher.insert_adjacent_element("afterend", &fullscreen::button(&d)).ok();
         { let w = Rc::downgrade(&d); *d.wm.on_moved.borrow_mut() = Some(Box::new(move || if let Some(d) = w.upgrade() { d.config.borrow_mut().windows = d.wm.positions.borrow().clone(); d.save_config(); })); }
 
         type App = (&'static str, &'static str, fn(&Rc<Desktop>));

@@ -13,7 +13,7 @@ pub fn button(class: &str, label: &str) -> HtmlElement { el("button", class).att
 pub fn icon(name: &str) -> HtmlElement {
     let path = match name {
         "terminal" => "M4 6l5 5-5 5M11 17h8", "files" => "M3 6h6l2 2h10v11H3z", "editor" => "M6 3h9l4 4v14H6zM9 11h7M9 15h7", "monitor" => "M3 13h4l3-8 4 14 3-6h4", "settings" => "M4 7h9M17 7h3M4 17h3M11 17h9M13 4.5v5M7 14.5v5",
-        "menu" => "M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h6v6h-6z", "close" => "M6 6l12 12M18 6L6 18", "min" => "M6 18h12", "max" => "M6 6h12v12H6z", "restore" => "M8 8V5h11v11h-3M5 8h11v11H5z", "folder" => "M3 6h6l2 2h10v11H3z", "file" => "M6 3h9l4 4v14H6z", "up" => "M12 19V5M6 11l6-6 6 6", "back" => "M19 12H5M11 6l-6 6 6 6", "refresh" => "M20 12a8 8 0 1 1-2.3-5.7M20 4v4h-4", _ => "",
+        "menu" => "M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h6v6h-6z", "close" => "M6 6l12 12M18 6L6 18", "min" => "M6 18h12", "max" => "M6 6h12v12H6z", "restore" => "M8 8V5h11v11h-3M5 8h11v11H5z", "folder" => "M3 6h6l2 2h10v11H3z", "file" => "M6 3h9l4 4v14H6z", "expand" => "M4 9V4h5M15 4h5v5M20 15v5h-5M9 20H4v-5", "shrink" => "M9 4v5H4M20 9h-5V4M15 20v-5h5M4 15h5v5", "up" => "M12 19V5M6 11l6-6 6 6", "back" => "M19 12H5M11 6l-6 6 6 6", "refresh" => "M20 12a8 8 0 1 1-2.3-5.7M20 4v4h-4", _ => "",
     };
     let e = el("span", "icon").attr("aria-hidden", "true");
     e.set_inner_html(&format!("<svg viewBox=\"0 0 24 24\"><path d=\"{path}\"/></svg>"));

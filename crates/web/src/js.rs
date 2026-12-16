@@ -44,6 +44,16 @@ extern "C" {
     #[wasm_bindgen(catch, js_name = showDirectoryPicker)]
     pub async fn show_directory_picker(options: &JsValue) -> Result<JsValue, JsValue>;
 
+    #[wasm_bindgen(js_name = Element)]
+    pub type PageElement;
+    #[wasm_bindgen(method, catch, js_name = requestFullscreen)]
+    pub async fn request_fullscreen(this: &PageElement, options: &JsValue) -> Result<JsValue, JsValue>;
+    type Keyboard;
+    #[wasm_bindgen(method)]
+    fn lock(this: &Keyboard) -> js_sys::Promise;
+    #[wasm_bindgen(method)]
+    fn unlock(this: &Keyboard);
+
     #[wasm_bindgen(js_namespace = performance, js_name = now)]
     pub fn performance_now() -> f64;
     #[wasm_bindgen(js_name = setTimeout)]
@@ -64,6 +74,11 @@ pub fn readwrite() -> JsValue { object(&[("mode", "readwrite".into()), ("id", "u
 pub fn random_id() -> String { let b = Uint8Array::new_with_length(16); random(&b); b.to_vec().iter().map(|b| format!("{b:02x}")).collect() }
 pub fn describe(e: &JsValue) -> String { let (n, m) = (get(e, "name").as_string().unwrap_or_default(), get(e, "message").as_string().unwrap_or_else(|| format!("{e:?}"))); if n.is_empty() || n == "Error" { m } else { format!("{n}: {m}") } }
 pub fn io_error(e: JsValue) -> Error { Error::new(Code::EIO, describe(&e)) }
+/// The Keyboard Lock API, which only Chromium browsers have.
+fn keyboard() -> Option<Keyboard> { let k = get(&global("navigator"), "keyboard"); (!get(&k, "lock").is_undefined()).then(|| k.unchecked_into()) }
+/// Asks for keys that the browser or the system would keep. Takes effect in full screen.
+pub fn lock_keyboard() -> Option<js_sys::Promise> { keyboard().map(|k| k.lock()) }
+pub fn unlock_keyboard() { if let Some(k) = keyboard() { k.unlock(); } }
 pub fn jspi() -> bool { !get(&global("WebAssembly"), "Suspending").is_undefined() }
 pub fn isolated() -> bool { global("crossOriginIsolated").is_truthy() && !global("SharedArrayBuffer").is_undefined() }
 

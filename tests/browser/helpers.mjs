@@ -28,7 +28,7 @@ export async function serve(dir, port = 0) {
  * Opens a build in Chrome. The single-threaded build is opened from disk and the multithreaded one from a server,
  * as a user would. `folder` is granted in advance in the browser profile, since tests cannot use the native picker.
  */
-export async function launch({ build, dir = path.join(ROOT, 'dist'), folder, profile, port, init, http: overHttp = false, viewport = { width: 1280, height: 800 } }) {
+export async function launch({ build, dir = path.join(ROOT, 'dist'), folder, profile, port, init, http: overHttp = false, viewport = { width: 1280, height: 800 }, headless = true, env }) {
   const server = build === 'mt' || overHttp ? await serve(dir, port) : null;
   const url = server ? `${server.origin}/${BUILDS[build]}` : pathToFileURL(path.join(dir, BUILDS.st)).href;
   const user = profile ?? fs.mkdtempSync(path.join(os.tmpdir(), 'ure-profile-'));
@@ -41,7 +41,7 @@ export async function launch({ build, dir = path.join(ROOT, 'dist'), folder, pro
     fs.mkdirSync(path.dirname(prefs), { recursive: true });
     fs.writeFileSync(prefs, JSON.stringify(p));
   }
-  const context = await chromium.launchPersistentContext(user, { executablePath: chrome(), headless: true, viewport });
+  const context = await chromium.launchPersistentContext(user, { executablePath: chrome(), headless, env, viewport: headless ? viewport : null });
   const page = context.pages()[0] ?? await context.newPage();
   const errors = [];
   page.on('console', m => { if (m.type() === 'error') errors.push(m.text()); });

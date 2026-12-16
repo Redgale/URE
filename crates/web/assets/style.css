@@ -35,7 +35,7 @@ input, select { padding: 5px 8px; border: 1px solid var(--line); border-radius: 
 .shortcut:hover:not(:disabled) { background: color-mix(in srgb, var(--panel) 55%, transparent) } .shortcut svg { width: 30px; height: 30px; stroke-width: 1.4 }
 .taskbar { display: flex; align-items: center; gap: 6px; height: 42px; padding: 0 8px; background: var(--bar); border-top: 1px solid var(--line) }
 .taskbar button { display: inline-flex; align-items: center; gap: 6px; height: 30px; background: none; border-color: transparent }
-.taskbar button:hover { background: var(--panel) } .launcher { font-weight: 650 } .launcher[aria-expanded=true] { background: var(--tint) }
+.taskbar button:hover { background: var(--panel) } .launcher { font-weight: 650 } .fullscreen { padding: 0 7px } .launcher[aria-expanded=true], .fullscreen[aria-pressed=true] { background: var(--tint) }
 .tasks { flex: 1; display: flex; gap: 4px; min-width: 0; overflow: hidden } .task { flex: 0 1 180px; min-width: 40px } .task span:last-child { overflow: hidden; text-overflow: ellipsis }
 .task[aria-pressed=true] { background: var(--panel); border-color: var(--line); box-shadow: inset 0 -2px var(--accent) }
 .saving, .clock { color: var(--soft); white-space: nowrap; font-variant-numeric: tabular-nums; padding: 0 6px } .warn { color: var(--bad) }

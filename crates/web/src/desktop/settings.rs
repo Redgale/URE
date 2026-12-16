@@ -31,12 +31,12 @@ pub fn open(d: &Rc<Desktop>) {
     for (t, name) in [(Theme::System, "Same as the system"), (Theme::Light, "Light"), (Theme::Dark, "Dark")] { let o = el("option", "").attr("value", name).text(name); if d.theme() == t { o.set_attribute("selected", "").ok(); } theme.append_child(&o).ok(); }
     let licences = button("", "Show licences");
     let build = if cfg!(feature = "threads") { "multithreaded" } else { "single-threaded" };
-    let keys = el("ul", "").with(&[("Alt+Shift+← / →", "fill the left or right half"), ("Alt+Shift+↑", "maximize or restore"), ("Alt+Shift+↓", "minimize"), ("Alt+Shift+N / P", "next or previous window"), ("Alt+Shift+W", "close")].map(|(k, t)| el("li", "").with(&[&el("kbd", "").text(k), &el("span", "").text(&format!(" {t}"))])).each_ref().map(|e| e as &HtmlElement));
+    let keys = el("ul", "").with(&[("Alt+Shift+← / →", "fill the left or right half"), ("Alt+Shift+↑", "maximize or restore"), ("Alt+Shift+↓", "minimize"), ("Alt+Shift+N / P", "next or previous window"), ("Alt+Shift+W", "close"), ("Hold Esc", "leave full screen, where every other key belongs to URE")].map(|(k, t)| el("li", "").with(&[&el("kbd", "").text(k), &el("span", "").text(&format!(" {t}"))])).each_ref().map(|e| e as &HtmlElement));
     win.body.class_list().add_1("settings").ok();
     win.body.clone().with(&[
         &section("Files", &[&el("p", "").text(&place), &el("div", "toolbar").with(&[&sync, &export, &import])]),
         &section("Appearance", &[&el("label", "field").with(&[&el("span", "").text("Theme"), &theme])]),
-        &section("Window shortcuts", &[&keys]),
+        &section("Shortcuts", &[&keys]),
         &section("This browser", &[&capability_list()]),
         &section("About", &[&el("p", "").text(&format!("URE {} ({build} build). Everything runs on this computer; URE never contacts a server. URE itself is open source, under the MIT or Apache 2.0 licence.", env!("CARGO_PKG_VERSION"))), &licences]),
     ]);
