@@ -1,0 +1,39 @@
+// The shell language: the scripts in tests/shell must print the same in URE as in `bash --posix` on this machine.
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import fs from 'node:fs';
+import path from 'node:path';
+import { after, afterEach, before, describe, test } from 'node:test';
+import { ROOT, boot, screen, sh, tempFolder, terminal, until } from './helpers.mjs';
+
+const SCRIPTS = path.join(ROOT, 'tests/shell'), names = fs.readdirSync(SCRIPTS).filter(n => n.endsWith('.sh'));
+/// What the reference shell prints, with `sh` in scripts meaning the same shell.
+function reference(name) {
+  const dir = tempFolder(), bin = path.join(dir, 'bin'), work = path.join(dir, 'work'); fs.mkdirSync(bin); fs.mkdirSync(work); fs.writeFileSync(path.join(bin, 'sh'), '#!/bin/bash\nexec /bin/bash --posix "$@"\n', { mode: 0o755 }); fs.copyFileSync(path.join(SCRIPTS, name), path.join(work, name));
+  try { const r = spawnSync('/bin/bash', ['--posix', name, 'A', 'B C'], { cwd: work, env: { PATH: `${bin}:/usr/bin`, HOME: '/home/user', LC_ALL: 'C.UTF-8' }, encoding: 'utf8' }); return `${r.stdout}code ${r.status}\n`; } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+}
+for (const build of ['st', 'mt']) describe(`shell language, ${build}`, { timeout: 180000 }, () => {
+  let b, folder; const user = (...p) => path.join(folder, 'home/user', ...p);
+  before(async () => { folder = tempFolder(); b = await boot({ build, folder, viewport: { width: 1200, height: 800 } }); fs.writeFileSync(user('t'), 'cd "$1"\nsh "$1.sh" A "B C" > ../$1.out 2> ../$1.err\necho "code $?" >> ../$1.out\nsync\necho finished\n'); await terminal(b.page); });
+  after(async () => { await b?.close(); fs.rmSync(folder, { recursive: true, force: true }); });
+  afterEach(() => assert.deepEqual(b.errors.splice(0), [], 'the page reported no errors'));
+
+  for (const name of names) test(`${name} does the same as the reference shell`, async () => {
+    const dir = name.replace('.sh', ''); fs.mkdirSync(user(dir)); fs.copyFileSync(path.join(SCRIPTS, name), user(dir, name)); const want = reference(name), t = Date.now();
+    assert.equal(await sh(b.page, `sh t ${dir}`, 60000), 'finished'); console.log(`${build}: ${name}: ${Date.now() - t} ms`);
+    assert.equal(fs.readFileSync(user(`${dir}.out`), 'utf8'), want, fs.readFileSync(user(`${dir}.err`), 'utf8')); assert.deepEqual(fs.readdirSync(path.join(folder, 'tmp')), [], 'nothing is left in /tmp');
+  });
+  test('commands over several lines can be typed, and abandoned', async () => {
+    const { page } = b; await page.keyboard.type('clear\nfor i in 1 2\ndo echo "n$i"\ndone\n'); await until(async () => /> done\nn1\nn2\n~ \$$/.test((await screen(page)).trimEnd()), () => screen(page));
+    await page.keyboard.type('clear\nif true\n'); await until(async () => /> *$/.test((await screen(page)).trimEnd()), () => screen(page)); await page.keyboard.press('Control+c'); assert.equal(await sh(page, 'f() { echo "from f $1"; }; f x'), 'from f x'); assert.equal(await sh(page, 'fi'), 'sh: syntax error: unexpected fi');
+  });
+  test('Ctrl-C ends loops, with or without a program running', async () => {
+    const { page } = b, again = async () => { await page.waitForTimeout(500); await page.keyboard.press('Control+c'); await until(async () => /\$$/.test((await screen(page)).trimEnd()), () => screen(page)); };
+    for (const loop of ['while :; do :; done', /* Often presses Ctrl-C just as a program ends. */ ...Array(8).fill('while true; do sleep 0.01; done'), 'f() { f2; }; f2() { while :; do x=$((x+1)); done; }; f', 'yes | while read x; do :; done', 'read x']) { await page.keyboard.type(`clear\n${loop}\n`); await again(); await page.keyboard.type('echo "code $?"\n'); await until(async () => /^code 130$/m.test(await screen(page)), () => screen(page)); }
+  });
+  test('executable scripts, deep recursion and large output', async () => {
+    const { page } = b; fs.writeFileSync(user('hi'), '#!/bin/sh\necho "hi $1 from $0"\n'); fs.writeFileSync(user('env'), '#!/usr/bin/env sh\necho env $#\n'); assert.equal(await sh(page, './hi you; ./env a b'), 'hi you from ./hi\nenv 2');
+    assert.equal(await sh(page, 'd() { [ $1 = 0 ] && echo bottom || d $(($1 - 1)); }; d 150', 60000), 'bottom'); assert.match(await sh(page, 'r() { r; }; r', 60000), /functions call each other too deeply/); assert.equal(await sh(page, 'x=$(seq 1 100000); echo ${#x}; unset x', 60000), '588894');
+    assert.equal(await sh(page, 'help | true; jobs | cat; history | tail -n 1 | cut -c 8-', 60000), 'help | true; jobs | cat; history | tail -n 1 | cut -c 8-'); assert.equal(await sh(page, '(sleep 0.2; echo late) & wait; echo all', 60000).then(s => s.replace(/^\[1\] \d+\n/, '')), 'late\nall');
+  });
+});

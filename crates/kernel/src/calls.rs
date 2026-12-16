@@ -124,7 +124,7 @@ impl Kernel {
                 let t = self.tty(p, fd)?;
                 if pids.iter().any(|q| self.proc(*q).is_some_and(|q| q.session != p.session)) { return Err(Code::EPERM.into()); }
                 t.set_foreground(pids);
-                Ok(Val::Unit)
+                Ok(Val::Num(t.interrupts()))
             }
             Req::ThreadSpawn { arg } => {
                 self.room_for_worker()?;
@@ -149,6 +149,25 @@ impl Kernel {
             Req::WindowTitle { fd, title } => { window(p, fd)?.set_title(title); Ok(Val::Unit) }
             Req::WindowPresent { fd, width, height } => { let w = window(p, fd)?; let pixels = attached.ok_or(Code::EINVAL)?; self.interruptible(p, w.present((width, height), pixels)).await?.map(|_| Val::Unit) }
             Req::WindowEvent { fd } => Ok(Val::WindowEvent(window(p, fd)?.next())),
+            Req::Getpid => Ok(Val::Num(p.pid as u64)),
+            Req::ReadLine { fd, len } => {
+                let (d, len) = (p.fd(fd)?, (len as usize).min(usi::MAX_IO));
+                match &d.file {
+                    File::PipeRead(pipe) => self.interruptible(p, pipe.read_line(len)).await.map(Val::Data),
+                    File::Node(_) => {
+                        // Reads ahead, and then puts the position back behind the line.
+                        let (start, mut out) = (d.pos.get(), vec![]);
+                        while out.len() < len {
+                            let b = self.read(p, fd, (len - out.len()).min(4096), None).await?;
+                            if b.is_empty() { break; }
+                            match b.iter().position(|c| *c == b'\n') { Some(i) => { out.extend(&b[..=i]); break; } None => out.extend(b) }
+                        }
+                        d.pos.set(start + out.len() as u64);
+                        Ok(Val::Data(out))
+                    }
+                    _ => self.read(p, fd, len, None).await.map(Val::Data),
+                }
+            }
             Req::ThreadDone => { p.threads.set(p.threads.get().saturating_sub(1)); Ok(Val::Unit) }
         }
     }
@@ -266,7 +285,7 @@ impl Kernel {
         Err(Error::new(Code::ENOENT, format!("{name}: command not found")))
     }
     /// Follows `#!` lines to a WASM file. Returns its path and the final arguments.
-    async fn resolve_program(&self, p: &Proc, mut path: String, mut argv: Vec<String>) -> Result<(String, Vec<String>)> {
+    async fn resolve_program(&self, p: &Proc, mut path: String, mut argv: Vec<String>, env: &[(String, String)]) -> Result<(String, Vec<String>)> {
         for _ in 0..5 {
             p.check(&path, false)?;
             let node = match self.vfs.open(&path, OpenFlags { read: true, ..OpenFlags::default() }).await { Err(e) if e.code == Code::EISDIR => return Err(Error::new(Code::EACCES, format!("{path}: is a directory"))), r => r? };
@@ -275,7 +294,20 @@ impl Kernel {
             match exec::identify(&path, &head?)? {
                 Program::Wasm => return Ok((path, argv)),
                 Program::Applet(target) => { argv[0] = path::basename(&path).into(); path = path::resolve("/", &target)?; }
-                Program::Script(interpreter, arg) => { let rest = argv.split_off(1); argv = [interpreter.clone()].into_iter().chain(arg).chain([path]).chain(rest).collect(); path = path::resolve("/", &interpreter)?; }
+                Program::Script(interpreter, arg) => {
+                    let rest = argv.split_off(1);
+                    // The script sees the name it was started by, unless it was found through PATH.
+                    let script = argv.pop().filter(|n| n.contains('/')).unwrap_or(path.clone());
+                    let found = async |path: &str| self.vfs.stat(path).await.is_ok();
+                    let (name, arg, at) = match (path::resolve("/", &interpreter)?, arg) {
+                        (at, arg) if found(&at).await => (interpreter, arg, at),
+                        // Scripts expect these in fixed places, which a URE folder does not have.
+                        (at, Some(arg)) if at == "/usr/bin/env" && !arg.contains(' ') => { let at = self.find_program(p, &arg, "/", env).await?; (arg, None, at) }
+                        (at, arg) => { let ours = format!("/system/bin/{}", path::basename(&at)); if at.contains("/bin/") && found(&ours).await { (interpreter, arg, ours) } else { return Err(Error::new(Code::ENOENT, format!("{path} needs {interpreter}"))); } }
+                    };
+                    argv = [name].into_iter().chain(arg).chain([script]).chain(rest).collect();
+                    path = at;
+                }
             }
         }
         Err(Error::new(Code::ELOOP, path))
@@ -307,7 +339,7 @@ impl Kernel {
         };
         let mut env = args.env.unwrap_or_else(|| parent.env.clone());
         let path = self.find_program(parent, &name, &cwd, &env).await?;
-        let (path, argv) = self.resolve_program(parent, path, args.argv).await?;
+        let (path, argv) = self.resolve_program(parent, path, args.argv, &env).await?;
         let (module, info) = self.module(&path).await?;
         if info.shared_memory.is_some() && !self.host.threads() { return Err(Error::new(Code::ENOEXEC, format!("{path}: this program uses threads, which need the multithreaded build of URE"))); }
         // Programs that enter $PWD need it; others get exactly the environment they were given.

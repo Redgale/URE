@@ -12,12 +12,12 @@ pub struct Tty {
     line: RefCell<String>, /** Start of a character whose remaining bytes have not arrived. */ partial: RefCell<Vec<u8>>,
     /// Input ready for readers. An empty entry is end of file.
     ready: RefCell<VecDeque<Vec<u8>>>,
-    unconfirmed: Cell<usize>, pub changed: Waiters,
+    unconfirmed: Cell<usize>, interrupts: Cell<u64>, pub changed: Waiters,
     on_output: Box<dyn Fn(&[u8])>, on_interrupt: Box<dyn Fn(&[Pid])>,
 }
 impl Tty {
     pub fn new(size: (u16, u16), on_output: Box<dyn Fn(&[u8])>, on_interrupt: Box<dyn Fn(&[Pid])>) -> Rc<Tty> {
-        Rc::new(Tty { raw: Cell::default(), silent: Cell::default(), hung_up: Cell::default(), size: Cell::new(size), foreground: RefCell::default(), line: RefCell::default(), partial: RefCell::default(), ready: RefCell::default(), unconfirmed: Cell::default(), changed: Waiters::default(), on_output, on_interrupt })
+        Rc::new(Tty { raw: Cell::default(), silent: Cell::default(), hung_up: Cell::default(), size: Cell::new(size), foreground: RefCell::default(), line: RefCell::default(), partial: RefCell::default(), ready: RefCell::default(), unconfirmed: Cell::default(), interrupts: Cell::default(), changed: Waiters::default(), on_output, on_interrupt })
     }
     pub fn size(&self) -> (u16, u16) { self.size.get() }
     pub fn resize(&self, cols: u16, rows: u16) { self.size.set((cols, rows)); }
@@ -35,6 +35,8 @@ impl Tty {
         }
     }
     pub fn set_foreground(&self, pids: Vec<Pid>) { *self.foreground.borrow_mut() = pids; }
+    /// How often Ctrl-C was pressed. A shell that is busy itself finds out this way.
+    pub fn interrupts(&self) -> u64 { self.interrupts.get() }
     pub fn readable(&self) -> bool { self.hung_up.get() || !self.ready.borrow().is_empty() }
     pub fn writable(&self) -> bool { self.hung_up.get() || self.unconfirmed.get() < OUTPUT_WINDOW }
     pub fn hangup(&self) { self.hung_up.set(true); self.changed.wake(); }
@@ -58,7 +60,7 @@ impl Tty {
             '\x15' => self.erase(std::mem::take),
             '\x17' => self.erase(|l| { let keep = l.trim_end().rfind(' ').map_or(0, |i| i + 1); l.split_off(keep) }),
             '\x04' => self.push(self.take_line()),
-            '\x03' => { self.echo(b"^C\r\n"); self.take_line(); self.ready.borrow_mut().clear(); let f = self.foreground.borrow().clone(); (self.on_interrupt)(&f); }
+            '\x03' => { self.echo(b"^C\r\n"); self.take_line(); self.ready.borrow_mut().clear(); self.interrupts.set(self.interrupts.get() + 1); let f = self.foreground.borrow().clone(); if f.is_empty() { self.push(vec![]); } (self.on_interrupt)(&f); }
             c => { self.line.borrow_mut().push(c); if c.is_control() && c != '\t' { self.echo(&[b'^', (c as u8) ^ 0x40]); } else { self.echo(c.encode_utf8(&mut [0; 4]).as_bytes()); } }
         }
     }

@@ -132,7 +132,7 @@ pub enum Req {
     Exit { code: i32, error: Option<String> },
     TtySize { fd: Fd },
     TtyRaw { fd: Fd, raw: bool },
-    /// Processes that Ctrl-C on this terminal interrupts.
+    /// Processes that Ctrl-C on this terminal interrupts. Returns how often it has been pressed.
     TtyForeground { fd: Fd, pids: Vec<Pid> },
     /// Multithreaded build only: runs `wasi_thread_start(tid, arg)` in a new worker of this process.
     ThreadSpawn { arg: i32 },
@@ -144,6 +144,9 @@ pub enum Req {
     WindowPresent { fd: Fd, width: u32, height: u32 },
     /// The next event, if one is waiting. `Poll` waits for events.
     WindowEvent { fd: Fd },
+    Getpid,
+    /// Like `Read`, but stops after a line end.
+    ReadLine { fd: Fd, len: u32 },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

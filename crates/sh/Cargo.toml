@@ -7,6 +7,7 @@ publish.workspace = true
 description = "The URE shell"
 
 [dependencies]
+serde.workspace = true
 ure-sys.workspace = true
 unicode-width = "0.2"
 

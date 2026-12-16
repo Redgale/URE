@@ -13,9 +13,20 @@ impl Pipe {
     pub fn len(&self) -> usize { self.buf.borrow().len() }
     pub fn is_empty(&self) -> bool { self.len() == 0 }
     /// Waits for data. Empty means end of stream.
-    pub async fn read(&self, len: usize) -> Vec<u8> {
+    pub async fn read(&self, len: usize) -> Vec<u8> { self.take(|b| len.min(b.len())).await }
+    /// Waits for a whole line, the end, or `len` bytes.
+    pub async fn read_line(&self, len: usize) -> Vec<u8> {
+        let mut out = vec![];
+        while out.len() < len && out.last() != Some(&b'\n') {
+            let b = self.take(|b| b.iter().position(|c| *c == b'\n').map_or(b.len(), |i| i + 1).min(len - out.len())).await;
+            if b.is_empty() { break; }
+            out.extend(b);
+        }
+        out
+    }
+    async fn take(&self, count: impl Fn(&VecDeque<u8>) -> usize) -> Vec<u8> {
         self.changed.until(|| self.readable().then_some(())).await;
-        let out: Vec<u8> = { let mut b = self.buf.borrow_mut(); let n = len.min(b.len()); b.drain(..n).collect() };
+        let out: Vec<u8> = { let mut b = self.buf.borrow_mut(); let n = count(&b); b.drain(..n).collect() };
         self.changed.wake();
         out
     }

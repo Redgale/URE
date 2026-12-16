@@ -152,3 +152,21 @@ t!(frames_wait_until_the_screen_has_shown_the_previous_one, |t| {
     t.k.window_shown(id); second.await.unwrap(); assert_eq!(t.seen(), [(id, "frame 2x2 two".into())]);
     err!(show(0, "none"), EINVAL); err!(show(20000, "huge"), EINVAL); err!(t.k.call(a, Req::WindowPresent { fd, width: 2, height: 2 }), EINVAL);
 });
+
+// ---- What a shell needs ----
+
+t!(a_line_at_a_time_from_files_and_pipes, |t| {
+    t.file("/tmp/l", b"one\ntwo\nrest").await; let fd = t.fd(t.d, "/tmp/l", R).await.unwrap(); let (r, w) = t.pipe().await; t.c(Req::Write { fd: w, data: b"one\ntwo\nrest".to_vec(), at: None }).await.unwrap(); t.c(Req::Close { fd: w }).await.unwrap();
+    for fd in [fd, r] { for want in ["one\n", "two\n", "re", "st", ""] { let len = if want == "re" { 2 } else { 100 }; assert_eq!(t.c(Req::ReadLine { fd, len }).await.unwrap().data().unwrap(), want.as_bytes()); } }
+    let long = [&vec![b'x'; 10000][..], b"\ny"].concat(); t.file("/tmp/long", &long).await; let fd = t.fd(t.d, "/tmp/long", R).await.unwrap(); assert_eq!(t.c(Req::ReadLine { fd, len: 1 << 20 }).await.unwrap().data().unwrap().len(), 10001);
+    let a = t.spawn(&["/bin/cat"], |_| {}).await.unwrap(); assert_eq!(t.k.call(a, Req::Getpid).await.unwrap(), Val::Num(a as u64));
+});
+#[tokio::test] async fn ctrl_c_is_counted_and_ends_a_read_when_nothing_is_in_the_foreground() { local(async { let (t, _, intr) = tty(); assert_eq!(t.interrupts(), 0);
+    let mut r = Box::pin(t.read(9)); assert!(blocked(&mut r).await); t.input(b"ab\x03"); assert_eq!(r.await, b""); assert_eq!(t.interrupts(), 1); assert_eq!(*intr.borrow(), [[0; 0]]);
+    t.set_foreground(vec![3]); t.input(b"\x03"); assert_eq!(t.interrupts(), 2); let mut r = Box::pin(t.read(9)); assert!(blocked(&mut r).await); }).await }
+t!(scripts_find_their_interpreter_where_ure_keeps_it, |t| {
+    for p in ["/system", "/system/bin", "/usr", "/usr/bin", "/opt"] { t.c(Req::Mkdir { at: p.into() }).await.unwrap(); } t.file("/system/bin/sh", WASM).await; t.file("/opt/tool", WASM).await; let argv = |t: &T| t.h.started.borrow().last().unwrap().argv.clone();
+    t.file("/tmp/a", b"#!/bin/sh -e\n").await; t.spawn(&["/tmp/a", "x"], |_| {}).await.unwrap(); assert_eq!(argv(&t), ["/bin/sh", "-e", "/tmp/a", "x"]); t.spawn(&["./a"], |s| s.cwd = Some("/tmp".into())).await.unwrap(); assert_eq!(argv(&t), ["/bin/sh", "-e", "./a"]);
+    t.file("/tmp/b", b"#!/usr/bin/env tool\n").await; t.spawn(&["/tmp/b", "y"], |s| s.env = Some(vec![("PATH".into(), "/opt".into())])).await.unwrap(); assert_eq!(argv(&t), ["tool", "/tmp/b", "y"]);
+    t.file("/tmp/c", b"#!/bin/perl\n").await; let e = t.spawn(&["/tmp/c"], |_| {}).await.unwrap_err(); assert_eq!(e.code, Code::ENOENT); assert!(e.detail.contains("/bin/perl"), "{e}");
+});
