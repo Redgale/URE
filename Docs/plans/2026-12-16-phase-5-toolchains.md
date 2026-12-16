@@ -1,5 +1,7 @@
 # Phase 5: first language toolchains
 
+Status: all seven steps done, 2026-12-16. Step 7 went further than planned: Rust compiles and links in URE, as a package that is made on request ([ADR 0012](../architecture/decisions/0012-rust-compiler.md)).
+
 Goal: write, build and run real C, C++ and JavaScript/TypeScript projects inside URE, with a window of their own, and nothing sent to a server. Spec: master guide, sections 25-29, 41, 43-45 and "Phase 5".
 
 | Step | Result | Proof |

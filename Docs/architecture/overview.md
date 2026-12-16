@@ -20,10 +20,12 @@ Everything is Rust compiled to WASM, packed into one HTML file. A content securi
 | `kernel` | System calls, processes, pipes, terminals, permissions, folder setup and upgrade |
 | `runtime` | What runs inside each process worker: both transports and the WASI adapter |
 | `web` | Browser side: `host`, `storage`, `idb` in the kernel worker; `desktop` in the page |
+| `pkg` | Package format, installing, checking and removing |
 | `ure-sys`, `sh` | SDK for programs that use USI directly, and the shell built on it |
-| `xtask` | Builds the system image and the two HTML files; development server |
+| `cc`, `rust`, `js` | Commands in the optional packages: drivers for Clang and rustc, and the JavaScript runtime |
+| `xtask` | Builds the system image, the two HTML files and the packages; development server |
 
-`usi`, `vfs`, `kernel` and `sh` contain no browser code and are tested natively. JavaScript is limited to `crates/web/assets/loader.js` and `crates/runtime/src/prelude.js`.
+`usi`, `vfs`, `kernel` and `sh` contain no browser code and are tested natively. JavaScript is limited to `crates/web/assets/loader.js`, `crates/runtime/src/prelude.js`, and Node's API inside `js` (`crates/js/src/node`). `sdk/` has the C header, the additions to the C library, and make's configuration.
 
 Decisions and their evidence are in [decisions/](decisions/). What works, and how well, is in the [compatibility matrix](../compatibility/matrix.md).
 

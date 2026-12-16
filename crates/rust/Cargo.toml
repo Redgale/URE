@@ -1,0 +1,13 @@
+[package]
+name = "rust"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "The rustc command of URE: runs the compiler, then the linker, which the compiler cannot start itself"
+
+[dependencies]
+ure-sys.workspace = true
+
+[lints]
+workspace = true

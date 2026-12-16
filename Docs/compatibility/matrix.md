@@ -1,6 +1,6 @@
 # Compatibility matrix
 
-Version 0.1.0, 2026-12-15. Levels are those of the master guide, 7.8: 0 unsupported, 1 experimental, 2 adapted, 3 source compatible, 4 artifact compatible, 5 high-fidelity parity. Both builds were tested and behave the same unless noted.
+Version 0.2.0, 2026-12-16. Levels are those of the master guide, 7.8: 0 unsupported, 1 experimental, 2 adapted, 3 source compatible, 4 artifact compatible, 5 high-fidelity parity. Both builds were tested and behave the same unless noted.
 
 ## Programs
 | What | Level | Tested with | Limits |
@@ -8,10 +8,15 @@ Version 0.1.0, 2026-12-15. Levels are those of the master guide, 7.8: 0 unsuppor
 | WASI Preview 1 command modules | 4 | WebAssembly/wasi-testsuite `de056c6`: **62 of 72 pass** in each build | See below |
 | WASI threads | 1 in `ure-mt.html`, 0 in `ure.html` | One hand-written test program | No conformance suite run |
 | uutils coreutils 0.9.0 (74 commands) | 3 | About ten commands in the browser tests; upstream's own test suite was not run | No modes, owners or links, so `chmod`, `chown` and `ln -s` are absent or fail. `date` and `ls` use today's UTC offset for all dates |
-| URE shell | 1 | `crates/sh/tests` | Pipes, redirection, globs, variables, jobs, `source`. No `$(...)`, control flow, functions, subshells or here-documents; redirecting `source` does not redirect the script. Not a POSIX shell |
+| URE shell | 3 | Scripts in `tests/shell` print the same as in `bash --posix` | POSIX shell language without `[[ ]]`, arrays, descriptors above 2 and traps other than `EXIT`. More in [ADR 0009](../architecture/decisions/0009-shell-without-fork.md) |
 | WebAssembly components (WASI 0.2+) | 0 | Prototype only | Refused with an explanation |
 | Native programs (ELF, PE, Mach-O) | 0, by design | | Refused with an explanation |
-| Any language toolchain or package manager | 0 | | Phase 5 onwards |
+| C and C++: Clang 22.1.6, wasi-libc, libc++ | 3 | Multi-file C and C++ projects, exceptions, `setjmp`, `posix_spawn`, pipes; two programs print the same as on Linux | No `fork`, threads or shared libraries; signal handlers run only for signals a program raises itself. Slow: about 18 s for C++ with many headers; `clang -E -o FILE` can take over a minute. More in [ADR 0007](../architecture/decisions/0007-c-and-cpp.md) and [0010](../architecture/decisions/0010-processes-for-c-and-make.md) |
+| GNU make 4.4.1 | 3 | One Makefile project prints the same as on Linux; upstream's tests were not run | `-j` and `--output-sync`: see [ADR 0010](../architecture/decisions/0010-processes-for-c-and-make.md) |
+| JavaScript and TypeScript (`js`) | 2 | Six programs in `tests/js` print the same as in Node 26 | Part of Node's API: no network, streams, `zlib`, workers or native addons. Types are not checked. Number loops are about 25 times slower than in Node. More in [ADR 0011](../architecture/decisions/0011-javascript-in-quickjs.md) |
+| Rust 1.83 (`rustc`) | 1 in `ure-mt.html`, 0 in `ure.html` | Programs, a library, tests, errors | Optional third-party build. No cargo, no procedural macros. More in [ADR 0012](../architecture/decisions/0012-rust-compiler.md) |
+| Program windows (C, C++, Rust) | 1 | Drawing, keyboard, mouse, resize, close | Pictures only: no GPU, menus, clipboard or sound. [ADR 0008](../architecture/decisions/0008-program-windows.md) |
+| Package managers (pip, npm, cargo) | 0 | | `pkg` installs URE's own `.urepkg` files, which are checked for damage but not signed |
 | Network | 0 | | The page's security policy forbids it |
 
 ### The ten conformance tests that fail
@@ -39,4 +44,6 @@ Chrome tests use a real folder and the released files. The native folder *picker
 - Modification times set by programs (`touch -d`) last for the session.
 - Unsaved changes are restored after a crash only in the same browser profile and from the same address.
 - A folder can be open in one tab at a time. A second browser, or the same folder opened from both a file and a server, is not detected; do not do this.
+- Missing tools that build scripts expect: `grep`, `sed`, `awk`, `find`, `tar`, `patch`.
+- Locking the keyboard in full screen works only in Chromium browsers. Elsewhere URE says so and only fills the screen.
 - The desktop's own apps are trusted code. Programs are limited by the permissions shown in System Monitor.

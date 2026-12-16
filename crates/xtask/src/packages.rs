@@ -12,6 +12,11 @@ const BUILTINS: Source = Source { url: "https://github.com/WebAssembly/wasi-sdk/
 
 const MAKE: Source = Source { url: "https://ftp.gnu.org/gnu/make/make-4.4.1.tar.gz", sha256: "dd16fb1d67bfab79a72f5e8390735c49e3e8e70b4945a15ab1f81ddb78658fb3" };
 
+/// rustc 1.83 for WASI with threads, and the standard library for wasm32-wasip1. Built by the project's public workflow
+/// from github.com/oligamiq/rust at cf327c2068549194a29160499c2ecafa9061e46e.
+const RUSTC: Source = Source { url: "https://github.com/oligamiq/rust_wasm/releases/download/v3.0.0-release/rustc_unwind_opt.wasm.tar.gz", sha256: "874588dc64af5e3d4805603d141d1dd2a7ffc24c9f22726fe731b7cf754e3bfb" };
+const RUST_STD: Source = Source { url: "https://github.com/oligamiq/rust_wasm/releases/download/v3.0.0-release/wasm32-wasip1.tar.gz", sha256: "c821557a915c62d523cdf70372ec5fc37b305ed8c12c5bdd0d9ad318598b010d" };
+
 /// Downloads once, checks the hash, and unpacks into target/downloads.
 fn fetch(s: &Source) -> Res<PathBuf> {
     let dir = root().join("target/downloads");
@@ -78,7 +83,11 @@ fn add(files: &mut Files, from: &Path, to: &str, want: &dyn Fn(&str) -> bool) ->
 fn only_entry(dir: &Path) -> Res<PathBuf> { Ok(fs::read_dir(dir)?.next().ok_or("empty archive")??.path()) }
 fn applet(target: &str) -> Vec<u8> { format!("#!ure-applet {target}\n").into_bytes() }
 
-pub fn build() -> Res { let sdk = sdk()?; save(make(&sdk)?)?; save(js(&sdk)?)?; save(clang(&sdk)?) }
+/// Rust is only made on request: nobody here has rebuilt its compiler from source (ADR 0012).
+pub fn build(only: Option<&str>) -> Res {
+    match only { None => {} Some("rust") => return save(rust()?), Some(p) => return Err(format!("no such package: {p}. Without a name, all but rust are made.").into()) }
+    let sdk = sdk()?; save(make(&sdk)?)?; save(js(&sdk)?)?; save(clang(&sdk)?)
+}
 fn save((m, files): (Manifest, Files)) -> Res {
     let out = root().join("dist").join(format!("{}.urepkg", m.name));
     let b = pkg::pack(m, files)?;
@@ -135,6 +144,21 @@ fn make(sdk: &Sdk) -> Res<(Manifest, Files)> {
         name: "make".into(), version: "4.4.1".into(), title: "GNU make".into(),
         description: "Builds projects from Makefiles. Includes its source code in /usr/src/make, as its licence asks.".into(),
         license: "GPL-3.0-or-later".into(), homepage: "https://www.gnu.org/software/make/".into(), ..Manifest::default()
+    }, f))
+}
+fn rust() -> Res<(Manifest, Files)> {
+    let std = "/usr/lib/rust/lib/rustlib/wasm32-wasip1/lib";
+    let mut f: Files = vec![
+        ("/usr/bin/rustc".into(), guest("rust")?),
+        ("/usr/lib/rust/rustc.wasm".into(), fs::read(only_entry(&fetch(&RUSTC)?)?)?),
+        (format!("{std}/self-contained/ure-start.o"), fs::read(crate::image::start_object()?)?),
+    ];
+    add(&mut f, &fetch(&RUST_STD)?, std, &|_| true)?;
+    for n in ["Rust.txt", "LLVM.txt", "wasi-libc.txt"] { f.push((format!("/usr/share/licenses/rust/{n}"), fs::read(root().join("crates/xtask/licenses").join(n))?)); }
+    Ok((Manifest {
+        name: "rust".into(), version: "1.83.0-dev".into(), title: "Rust compiler (experimental)".into(),
+        description: "Compiles Rust to WebAssembly programs, entirely in the browser. Needs the multithreaded build of URE, and the package clang for its linker. The compiler is a third-party build of Rust 1.83 for WebAssembly. No cargo and no procedural macros.".into(),
+        license: "(MIT OR Apache-2.0) AND Apache-2.0 WITH LLVM-exception".into(), homepage: "https://github.com/oligamiq/rust_wasm".into(), ..Manifest::default()
     }, f))
 }
 fn clang(sdk: &Sdk) -> Res<(Manifest, Files)> {
