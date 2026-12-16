@@ -183,3 +183,10 @@ t!(waiting_for_whichever_child_ends_first, |t| {
     assert_eq!(wait(vec![a, b], false).await.unwrap(), Val::Child(None)); let mut w = Box::pin(wait(vec![a, b], true)); assert!(blocked(&mut w).await); t.k.call(b, Req::Exit { code: 4, error: None }).await.unwrap();
     let Val::Child(Some((pid, s))) = w.await.unwrap() else { panic!() }; assert_eq!((pid, s.code), (b, 4)); err!(wait(vec![], true), ECHILD); err!(wait(vec![a, 12345], false), ECHILD); err!(t.k.call(a, Req::WaitAny { pids: vec![b], block: false }), ECHILD);
 });
+
+t!(programs_in_bin_are_found_where_ure_keeps_them, |t| {
+    // Many programs start "/bin/sh" by that name.
+    for p in ["/system", "/system/bin", "/usr", "/usr/bin", "/opt"] { t.c(Req::Mkdir { at: p.into() }).await.unwrap(); } t.file("/system/bin/sh", WASM).await; t.file("/usr/bin/tool", WASM).await; let argv = |t: &T| t.h.started.borrow().last().unwrap().argv.clone();
+    t.spawn(&["/bin/sh", "-c", "x"], |_| {}).await.unwrap(); assert_eq!(argv(&t), ["/bin/sh", "-c", "x"]); t.spawn(&["/usr/bin/sh"], |_| {}).await.unwrap(); t.spawn(&["/bin/tool"], |_| {}).await.unwrap(); err!(t.spawn(&["/bin/none"], |_| {}), ENOENT); err!(t.spawn(&["/opt/bin/sh"], |_| {}), ENOENT);
+    for p in ["/bin/sh", "/bin/../bin/sh"] { assert_eq!(t.c(Req::Stat { at: p.into() }).await.unwrap().stat().unwrap().kind, NodeKind::File, "programs look before they start it"); } err!(t.c(Req::Stat { at: "/bin/tool".into() }), ENOENT);
+});

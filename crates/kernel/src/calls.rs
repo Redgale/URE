@@ -31,6 +31,8 @@ impl Proc {
             None => path::resolve(&self.cwd.borrow(), &at.path)?,
             Some(fd) => match &self.fd(fd)?.file { File::Dir { path, .. } => path::beneath(path, &at.path)?, _ => return Err(Code::ENOTDIR.into()) },
         };
+        // Two programs that others expect at fixed places, also when they only look whether they exist.
+        let path = match path.as_str() { "/bin/sh" => "/system/bin/sh".into(), "/usr/bin/env" => "/system/bin/env".into(), _ => path };
         Ok(Place { path, must_be_dir: at.path.ends_with('/') || at.path.ends_with("/.") })
     }
     fn add_fd(&self, d: Rc<Desc>) -> Result<Fd> {
@@ -292,7 +294,14 @@ impl Kernel {
     }
 
     async fn find_program(&self, p: &Proc, name: &str, cwd: &str, env: &[(String, String)]) -> Result<String> {
-        if name.contains('/') { return path::resolve(cwd, name); }
+        if name.contains('/') {
+            let path = path::resolve(cwd, name)?;
+            // Programs and scripts expect some others in fixed places, which a URE folder does not have.
+            if let Some(n) = path.strip_prefix("/usr/bin/").or(path.strip_prefix("/bin/")) && self.vfs.stat(&path).await.is_err() {
+                for dir in ["/usr/bin", "/system/bin"] { let ours = format!("{dir}/{n}"); if self.vfs.stat(&ours).await.is_ok() { return Ok(ours); } }
+            }
+            return Ok(path);
+        }
         let dirs = env.iter().find(|(k, _)| k == "PATH").map_or("", |(_, v)| v.as_str());
         for dir in dirs.split(':').filter(|d| !d.is_empty()) {
             let path = path::resolve(cwd, &format!("{dir}/{name}"))?;
@@ -315,11 +324,10 @@ impl Kernel {
                     // The script sees the name it was started by, unless it was found through PATH.
                     let script = argv.pop().filter(|n| n.contains('/')).unwrap_or(path.clone());
                     let found = async |path: &str| self.vfs.stat(path).await.is_ok();
-                    let (name, arg, at) = match (path::resolve("/", &interpreter)?, arg) {
+                    let (name, arg, at) = match (self.find_program(p, &format!("/{interpreter}"), "/", env).await?, arg) {
                         (at, arg) if found(&at).await => (interpreter, arg, at),
-                        // Scripts expect these in fixed places, which a URE folder does not have.
                         (at, Some(arg)) if at == "/usr/bin/env" && !arg.contains(' ') => { let at = self.find_program(p, &arg, "/", env).await?; (arg, None, at) }
-                        (at, arg) => { let ours = format!("/system/bin/{}", path::basename(&at)); if at.contains("/bin/") && found(&ours).await { (interpreter, arg, ours) } else { return Err(Error::new(Code::ENOENT, format!("{path} needs {interpreter}"))); } }
+                        _ => return Err(Error::new(Code::ENOENT, format!("{path} needs {interpreter}"))),
                     };
                     argv = [name].into_iter().chain(arg).chain([script]).chain(rest).collect();
                     path = at;

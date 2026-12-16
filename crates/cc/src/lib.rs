@@ -40,7 +40,7 @@ fn unquote(line: &str) -> Option<Vec<String>> {
 /// Options that go before the user's, so that the user's win. `columns` is the width of the terminal, if output goes to one.
 pub fn defaults(args: &[String], columns: Option<u16>) -> Vec<String> {
     let has = |f: &str| args.iter().any(|a| a == f);
-    let mut d = vec!["-resource-dir".to_string(), RESOURCES.into()];
+    let mut d = vec!["--start-no-unused-arguments".to_string(), "-resource-dir".into(), RESOURCES.into()];
     let mut llvm = |f: &str| if !args.iter().any(|a| a.starts_with(f.split('=').next().unwrap_or(f))) { d.extend(["-mllvm".into(), f.into()]); };
     llvm("-wasm-use-legacy-eh=false");
     llvm("-wasm-enable-sjlj");
@@ -49,6 +49,7 @@ pub fn defaults(args: &[String], columns: Option<u16>) -> Vec<String> {
     d.extend(EMULATED.map(|(define, _)| define.into()));
     if !has("-nostdinc") { d.extend(["-isystem".into(), HEADERS.into()]); }
     if let Some(c) = columns { d.extend(["-fcolor-diagnostics".into(), format!("-fmessage-length={c}")]); }
+    d.push("--end-no-unused-arguments".into());
     d
 }
 /// Completes a linker command that links the C library.

@@ -10,6 +10,8 @@ const CLANG: Source = Source { url: "https://registry.npmjs.org/@yowasp/clang/-/
 const SYSROOT: Source = Source { url: "https://github.com/WebAssembly/wasi-sdk/releases/download/wasi-sdk-33/wasi-sysroot-33.0%2Bm.tar.gz", sha256: "063bc1b56582b9923e08ac9b89e58789618d851763f01530b3ff20b9e5df0ca3" };
 const BUILTINS: Source = Source { url: "https://github.com/WebAssembly/wasi-sdk/releases/download/wasi-sdk-33/libclang_rt-33.0%2Bm.tar.gz", sha256: "d3302760b78c8c50f2875650833b3584479131eab9ec2e6c72f7dfec26288be3" };
 
+const MAKE: Source = Source { url: "https://ftp.gnu.org/gnu/make/make-4.4.1.tar.gz", sha256: "dd16fb1d67bfab79a72f5e8390735c49e3e8e70b4945a15ab1f81ddb78658fb3" };
+
 /// Downloads once, checks the hash, and unpacks into target/downloads.
 fn fetch(s: &Source) -> Res<PathBuf> {
     let dir = root().join("target/downloads");
@@ -37,12 +39,27 @@ struct Sdk { headers: [PathBuf; 2], libraries: PathBuf, builtins: PathBuf, ours:
 fn sdk() -> Res<Sdk> {
     let (sysroot, builtins) = (only_entry(&fetch(&SYSROOT)?)?, only_entry(&fetch(&BUILTINS)?)?);
     let (headers, dir) = ([root().join("sdk/libc/include"), sysroot.join("include/wasm32-wasip1")], root().join("target/system"));
-    let (object, ours) = (dir.join("process.o"), dir.join("libure.a"));
+    let ours = dir.join("libure.a");
     crate::image::start_object()?;
-    run(Command::new("clang").args(["--target=wasm32-wasip1", "-O2", "-Wall", "-Werror", "-D_WASI_EMULATED_SIGNAL", "-nostdlibinc", "-isystem"]).arg(&headers[0]).arg("-isystem").arg(&headers[1]).arg("-c").arg(root().join("sdk/libc/process.c")).arg("-o").arg(&object))?;
-    fs::remove_file(&ours).ok();
-    run(Command::new("llvm-ar").arg("rcs").arg(&ours).arg(&object))?;
-    Ok(Sdk { headers, libraries: sysroot.join("lib/wasm32-wasip1"), builtins: builtins.join("wasm32-unknown-wasip1/libclang_rt.builtins.a"), ours })
+    let sdk = Sdk { headers, libraries: sysroot.join("lib/wasm32-wasip1"), builtins: builtins.join("wasm32-unknown-wasip1/libclang_rt.builtins.a"), ours };
+    let parts = ["process", "start", "environment"].map(|n| (root().join(format!("sdk/libc/{n}.c")), dir.join(format!("{n}.o"))));
+    for (source, object) in &parts { run(sdk.clang().args(["-Wall", "-Werror", "-c"]).arg(source).arg("-o").arg(object))?; }
+    fs::remove_file(&sdk.ours).ok();
+    run(Command::new("llvm-ar").arg("rcs").arg(&sdk.ours).args(parts.iter().map(|p| &p.1)))?;
+    Ok(sdk)
+}
+
+impl Sdk {
+    fn clang(&self) -> Command {
+        let mut c = Command::new("clang");
+        c.args(["--target=wasm32-wasip1", "-O2", "-D_WASI_EMULATED_SIGNAL", "-D_WASI_EMULATED_PROCESS_CLOCKS", "-nostdlibinc"]);
+        for h in &self.headers { c.arg("-isystem").arg(h); }
+        c
+    }
+    /// Links objects into a program, as `cc` does in URE.
+    fn link(&self, objects: &[PathBuf], out: &Path) -> Res {
+        run(Command::new(linker()?.join("wasm-ld")).args(["-m", "wasm32", "--strip-all", "-z", "stack-size=8388608", "--stack-first"]).arg(self.libraries.join("crt1-command.o")).arg(crate::image::start_object()?).args(objects).arg("-L").arg(&self.libraries).arg(&self.ours).args(["-lwasi-emulated-signal", "-lwasi-emulated-process-clocks", "-lc"]).arg(&self.builtins).arg("-o").arg(out))
+    }
 }
 
 type Files = Vec<(String, Vec<u8>)>;
@@ -61,7 +78,7 @@ fn add(files: &mut Files, from: &Path, to: &str, want: &dyn Fn(&str) -> bool) ->
 fn only_entry(dir: &Path) -> Res<PathBuf> { Ok(fs::read_dir(dir)?.next().ok_or("empty archive")??.path()) }
 fn applet(target: &str) -> Vec<u8> { format!("#!ure-applet {target}\n").into_bytes() }
 
-pub fn build() -> Res { save(clang()?) }
+pub fn build() -> Res { let sdk = sdk()?; save(make(&sdk)?)?; save(clang(&sdk)?) }
 fn save((m, files): (Manifest, Files)) -> Res {
     let out = root().join("dist").join(format!("{}.urepkg", m.name));
     let b = pkg::pack(m, files)?;
@@ -71,7 +88,43 @@ fn save((m, files): (Manifest, Files)) -> Res {
     Ok(())
 }
 
-fn clang() -> Res<(Manifest, Files)> {
+/// GNU make. Its licence asks for the source next to the program, so the package contains all that is needed to build it.
+fn make(sdk: &Sdk) -> Res<(Manifest, Files)> {
+    let (ours, dir) = (root().join("sdk/make"), root().join("target/make"));
+    let source = dir.join("make-4.4.1");
+    let archive = root().join("target/downloads").join(MAKE.sha256);
+    fetch(&MAKE)?;
+    fs::remove_dir_all(&dir).ok(); fs::create_dir_all(&dir)?;
+    run(Command::new("tar").arg("xzf").arg(&archive).arg("-C").arg(&dir))?;
+    run(Command::new("patch").args(["--quiet", "-p1", "-d"]).arg(&source).arg("-i").arg(ours.join("ure.patch")))?;
+    fs::copy(ours.join("config.h"), source.join("src/config.h"))?;
+    for h in ["fnmatch", "glob"] { fs::copy(source.join(format!("lib/{h}.in.h")), source.join(format!("lib/{h}.h")))?; }
+    let mut objects = vec![];
+    for (d, files) in [("src", "ar arscan commands default dir expand file function getopt getopt1 guile hash implicit job load loadapi main misc output posixos read remake remote-stub rule shuffle signame strcache variable version vpath"), ("lib", "concat-filename findprog-in fnmatch getloadavg glob")] {
+        for f in files.split(' ') {
+            let o = dir.join(format!("{f}.o"));
+            run(sdk.clang().args(["-w", "-DHAVE_CONFIG_H", "-DLIBDIR=\"/usr/lib\"", "-DINCLUDEDIR=\"/usr/include\"", "-DLOCALEDIR=\"/usr/share/locale\"", "-I"]).arg(source.join("src")).arg("-I").arg(source.join("lib")).arg("-c").arg(source.join(d).join(format!("{f}.c"))).arg("-o").arg(&o))?;
+            objects.push(o);
+        }
+    }
+    let out = dir.join("make.wasm");
+    sdk.link(&objects, &out)?;
+    let f = vec![
+        ("/usr/bin/make".into(), fs::read(&out)?),
+        ("/usr/share/licenses/make/COPYING".into(), fs::read(source.join("COPYING"))?),
+        ("/usr/share/licenses/make/wasi-libc.txt".into(), fs::read(root().join("crates/xtask/licenses/wasi-libc.txt"))?),
+        ("/usr/src/make/make-4.4.1.tar.gz".into(), fs::read(&archive)?),
+        ("/usr/src/make/ure.patch".into(), fs::read(ours.join("ure.patch"))?),
+        ("/usr/src/make/config.h".into(), fs::read(ours.join("config.h"))?),
+        ("/usr/src/make/build.sh".into(), fs::read(ours.join("build.sh"))?),
+    ];
+    Ok((Manifest {
+        name: "make".into(), version: "4.4.1".into(), title: "GNU make".into(),
+        description: "Builds projects from Makefiles. Includes its source code in /usr/src/make, as its licence asks.".into(),
+        license: "GPL-3.0-or-later".into(), homepage: "https://www.gnu.org/software/make/".into(), ..Manifest::default()
+    }, f))
+}
+fn clang(sdk: &Sdk) -> Res<(Manifest, Files)> {
     let (yowasp, sysroot, builtins) = (fetch(&CLANG)?.join("package/gen"), only_entry(&fetch(&SYSROOT)?)?, only_entry(&fetch(&BUILTINS)?)?);
     let resources = root().join("target/downloads/clang-resources");
     if !resources.exists() { fs::create_dir_all(&resources)?; run(Command::new("tar").arg("xf").arg(yowasp.join("llvm-resources.tar")).arg("-C").arg(&resources))?; }
@@ -97,7 +150,6 @@ fn clang() -> Res<(Manifest, Files)> {
     f.push(("/usr/lib/wasm32-wasip1/ure-start.o".into(), fs::read(crate::image::start_object()?)?));
     f.push(("/usr/include/wasm32-wasip1/ure.h".into(), fs::read(root().join("sdk/c/ure.h"))?));
     f.push(("/usr/share/ure/examples/paint.c".into(), fs::read(root().join("sdk/c/paint.c"))?));
-    let sdk = sdk()?;
     f.push(("/usr/lib/wasm32-wasip1/libure.a".into(), fs::read(&sdk.ours)?));
     add(&mut f, &sdk.headers[0], "/usr/include/ure", &|_| true)?;
     for n in ["LLVM.txt", "wasi-libc.txt"] { f.push((format!("/usr/share/licenses/clang/{n}"), fs::read(root().join("crates/xtask/licenses").join(n))?)); }

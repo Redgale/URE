@@ -9,6 +9,9 @@
 extern "C" {
 #endif
 int pipe(int [2]);
+/* The C library's own versions say that nothing can be started. */
+int access(const char *, int) __asm__("ure_access");
+int faccessat(int, const char *, int, int) __asm__("ure_faccessat");
 int dup(int);
 int dup2(int, int);
 int execv(const char *, char *const []);
@@ -18,6 +21,7 @@ uid_t getuid(void);
 uid_t geteuid(void);
 gid_t getgid(void);
 gid_t getegid(void);
+char *getlogin(void);
 #ifdef __cplusplus
 }
 #endif

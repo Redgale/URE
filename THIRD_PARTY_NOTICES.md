@@ -18,6 +18,8 @@ The optional package `clang.urepkg` (made by `cargo xtask packages`, not part of
 | [LLVM: Clang, LLD, tools, libc++, libc++abi, libunwind, compiler-rt](https://llvm.org), built by [YoWASP](https://github.com/YoWASP/clang) and [wasi-sdk](https://github.com/WebAssembly/wasi-sdk) | 22.1.6 (tools), 22.1.0 (libraries) | Apache-2.0 WITH LLVM-exception |
 | [wasi-libc](https://github.com/WebAssembly/wasi-libc), with parts of musl, cloudlibc, dlmalloc and musl-fts | from wasi-sdk 33 | Apache-2.0 WITH LLVM-exception, Apache-2.0, MIT, BSD-2-Clause, BSD-3-Clause, CC0-1.0 |
 
-All linked packages use permissive licences. `cargo metadata` and the file above are authoritative.
+The optional package `make.urepkg` contains [GNU make](https://www.gnu.org/software/make/) 4.4.1, **GPL-3.0-or-later**, linked with wasi-libc. Its complete source, URE's configuration and one-line patch, and the build steps are in the package itself (`/usr/src/make`). It is a separate program: its licence does not extend to URE or to projects built with it.
+
+All packages linked into the HTML files use permissive licences. `cargo metadata` and the file above are authoritative.
 
 Not shipped: [wasi-testsuite](https://github.com/WebAssembly/wasi-testsuite) (`tests/conformance`, licence included there), playwright-core (Apache-2.0), wabt (Apache-2.0).

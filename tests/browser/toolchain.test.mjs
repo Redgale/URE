@@ -106,9 +106,20 @@ for (const build of ['st', 'mt']) describe(`C and C++, ${build}`, { timeout: 400
     await page.keyboard.type('clear\nclang++ slow.cc -o slow\n'); await page.waitForTimeout(2500); await page.keyboard.press('Control+c'); await until(async () => /\$\s*$/.test((await screen(page)).trimEnd()), 'the prompt');
     const left = (await sh(page, 'ps')).split('\n').filter(l => /cc1|slow\.cc/.test(l) && !/ended|exit|INT/i.test(l)); assert.deepEqual(left, [], 'the compiler behind the driver stopped too');
   });
-  test('programs start, connect, wait for and stop other programs, as on Linux', async () => {
-    const { page } = b, source = path.join(ROOT, 'tests/fixtures/processes.c'), dir = tempFolder(); execFileSync('cc', ['-o', path.join(dir, 'p'), source]); const want = execFileSync('./p', { cwd: dir, encoding: 'utf8' }); fs.rmSync(dir, { recursive: true });
-    put({ 'p.c': fs.readFileSync(source, 'utf8') }, 'p'); assert.equal(await sh(page, 'cd p; clang -Wall -Werror p.c -o p; echo "built $?"', 60000), 'built 0'); assert.equal(await sh(page, './p > log 2>&1; cd ..; echo; sync', 60000), ''); assert.equal(fs.readFileSync(disk('home/user/p/log'), 'utf8'), want);
+  test('every form of main works, and a missing one is noticed when linking', async () => {
+    const { page } = b; put({ 'm0.c': 'int main(void) { return 3; }', 'm2.c': 'int main(int c, char **v) { return c; }', 'm3.c': 'int main(int c, char **v, char **e) { return c + (*e != 0); }', 'none.c': 'int f(void) { return 1; }', 'm2.cc': 'int main(int c, char **v, char **) { return c; }' }, 'mains');
+    assert.equal(await sh(page, 'cd mains; for f in m0.c m2.c m3.c m2.cc; do cc $f -o m && ./m x; echo "$f $?"; done; cc none.c -o none 2>&1 | head -n 1; cd ..', 60000), 'm0.c 3\nm2.c 2\nm3.c 3\nm2.cc 2\nwasm-ld: error: /usr/lib/wasm32-wasip1/libure.a(environment.o): undefined symbol: main');
+  });
+  for (const name of ['processes', 'posix']) test(`${name}.c does the same as on Linux`, async () => {
+    const { page } = b, source = path.join(ROOT, `tests/fixtures/${name}.c`), dir = tempFolder(); execFileSync('cc', ['-o', path.join(dir, 'p'), source]); const want = execFileSync('./p', { cwd: dir, encoding: 'utf8' }); fs.rmSync(dir, { recursive: true });
+    put({ 'p.c': fs.readFileSync(source, 'utf8') }, name); assert.equal(await sh(page, `cd ${name}; clang -Wall -Werror p.c -o p; echo "built $?"`, 60000), 'built 0'); assert.equal(await sh(page, './p > log 2>&1; cd ..; echo; sync', 60000), ''); assert.equal(fs.readFileSync(disk(`home/user/${name}/log`), 'utf8'), want);
+  });
+  test('GNU make does the same as on Linux, and builds C projects', async () => {
+    const { page } = b, dir = tempFolder(), project = path.join(ROOT, 'tests/fixtures/make'), plain = s => s.replace(/directory '.*?\/make/g, "directory 'make").replace(/time \d+ s/g, 'time N s');
+    assert.match(execFileSync('make', ['--version'], { encoding: 'utf8' }), /^GNU Make 4\.4\.1\n/, 'the reference is the same version'); fs.cpSync(project, path.join(dir, 'make'), { recursive: true }); const want = execFileSync('/bin/bash', ['--posix', 'run.sh'], { cwd: path.join(dir, 'make'), encoding: 'utf8', env: { PATH: '/usr/bin', HOME: '/' } }); fs.rmSync(dir, { recursive: true });
+    fs.copyFileSync(path.join(ROOT, 'dist/make.urepkg'), disk('home/user/make.urepkg')); assert.match(await sh(page, 'pkg install make.urepkg', 60000), /^Installed make 4\.4\.1/m); fs.cpSync(project, disk('home/user/make'), { recursive: true });
+    assert.equal(await sh(page, 'cd make; sh run.sh > log; cd ..; sync; echo ready', 120000), 'ready'); assert.equal(plain(fs.readFileSync(disk('home/user/make/log'), 'utf8')), plain(want));
+    put({ ...C, 'Makefile': 'CFLAGS = -O2 -Wall\nrpn: rpn.o stack.o\nrpn.o stack.o: stack.h\n' }, 'built'); assert.equal(await sh(page, 'cd built; make LDLIBS=-lm; mkdir -p log; echo 2 3 + | ./rpn; make; touch stack.c; sleep 0.1; make -j2 | head -n 1; cd ..', 120000), 'cc -O2 -Wall   -c -o rpn.o rpn.c\ncc -O2 -Wall   -c -o stack.o stack.c\ncc   rpn.o stack.o  -lm -o rpn\n5\nmake: \'rpn\' is up to date.\ncc -O2 -Wall   -c -o stack.o stack.c');
   });
   test('the Paint example builds, draws what the mouse does, and closes', async () => {
     const { page } = b; assert.equal(await sh(page, 'clang -Wall -Wextra -Werror -O2 /usr/share/ure/examples/paint.c -o paint; echo "built $?"', 60000), 'built 0');
@@ -117,6 +128,6 @@ for (const build of ['st', 'mt']) describe(`C and C++, ${build}`, { timeout: 400
     await page.keyboard.press('2'); await page.mouse.click(at.x + 300, at.y + 300); await until(async () => (await px(300, 300)) === '229,99,80,255', () => px(300, 300)); await w.locator('.close').click(); await w.waitFor({ state: 'detached' }); await until(async () => (await screen(page)).includes('480 by 320'), () => screen(page));
   });
   test('removing the package leaves the projects', async () => {
-    assert.match(await sh(b.page, 'pkg remove clang; pkg list; ls rpn/rpn', 60000), /^Removed clang\.\nNo packages are installed\.\nrpn\/rpn$/); await until(() => !fs.existsSync(disk('usr/lib/llvm')), 'the files to be gone from disk', 30000); assert.ok(fs.existsSync(disk('usr/bin')));
+    assert.match(await sh(b.page, 'pkg remove make clang; pkg list; ls rpn/rpn', 60000), /^Removed make\.\nRemoved clang\.\nNo packages are installed\.\nrpn\/rpn$/); await until(() => !fs.existsSync(disk('usr/lib/llvm')), 'the files to be gone from disk', 30000); assert.ok(fs.existsSync(disk('usr/bin')));
   });
 });

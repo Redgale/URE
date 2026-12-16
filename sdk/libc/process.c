@@ -3,6 +3,7 @@
    are passed on. */
 #include <errno.h>
 #include <fcntl.h>
+#include <pwd.h>
 #include <signal.h>
 #include <spawn.h>
 #include <stdarg.h>
@@ -190,6 +191,73 @@ uid_t geteuid(void) { return 1000; }
 gid_t getgid(void) { return 1000; }
 gid_t getegid(void) { return 1000; }
 mode_t umask(mode_t m) { static mode_t now = 022; mode_t old = now; now = m & 0777; return old; }
-/* There are no permission bits to change, so these only check that the file exists. */
+/* There are no permission bits: whatever exists can be started, and changing them only checks that the file exists. */
+int libc_access(const char *, int) __asm__("access");
+int libc_faccessat(int, const char *, int, int) __asm__("faccessat");
+int access(const char *path, int m) { return libc_access(path, m & ~X_OK); }
+int faccessat(int dir, const char *path, int m, int flags) { return libc_faccessat(dir, path, m & ~X_OK, flags); }
 int chmod(const char *path, mode_t m) { struct stat s; (void)m; return stat(path, &s); }
 int fchmod(int fd, mode_t m) { struct stat s; (void)m; return fstat(fd, &s); }
+static struct passwd user = {"user", "", 1000, 1000, "", "/home/user", "/system/bin/sh"};
+struct passwd *getpwuid(uid_t u) { char *home = getenv("HOME"); if (home && *home) user.pw_dir = home; return u == user.pw_uid ? &user : NULL; }
+struct passwd *getpwnam(const char *name) { return strcmp(name, user.pw_name) ? NULL : getpwuid(user.pw_uid); }
+char *getlogin(void) { return user.pw_name; }
+
+/* ---- Signals. Handlers run only for signals that a program sends to itself, so blocking is only remembered ---- */
+static int valid(int s) { if (s > 0 && s <= 64) return 1; errno = EINVAL; return 0; }
+int sigemptyset(sigset_t *s) { *s = 0; return 0; }
+int sigfillset(sigset_t *s) { *s = ~0ull; return 0; }
+int sigaddset(sigset_t *s, int n) { if (!valid(n)) return -1; *s |= 1ull << (n - 1); return 0; }
+int sigdelset(sigset_t *s, int n) { if (!valid(n)) return -1; *s &= ~(1ull << (n - 1)); return 0; }
+int sigismember(const sigset_t *s, int n) { return valid(n) ? (*s >> (n - 1)) & 1 : -1; }
+int sigprocmask(int how, const sigset_t *restrict set, sigset_t *restrict old) {
+  static sigset_t now;
+  sigset_t was = now;
+  if (set) switch (how) {
+    case SIG_BLOCK: now |= *set; break;
+    case SIG_UNBLOCK: now &= ~*set; break;
+    case SIG_SETMASK: now = *set; break;
+    default: errno = EINVAL; return -1;
+  }
+  if (old) *old = was;
+  return 0;
+}
+int sigaction(int n, const struct sigaction *restrict set, struct sigaction *restrict old) {
+  if (!valid(n)) return -1;
+  /* There is nothing to tell such a handler. */
+  if (set && set->sa_flags & SA_SIGINFO) { errno = ENOTSUP; return -1; }
+  void (*was)(int) = signal(n, set ? set->sa_handler : SIG_DFL);
+  if (was == SIG_ERR) return -1;
+  if (!set) signal(n, was);
+  if (old) *old = (struct sigaction){.sa_handler = was};
+  return 0;
+}
+
+/* ---- Temporary files ---- */
+static int unique(char *name, int (*make)(const char *)) {
+  static const char letters[] = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
+  size_t n = strlen(name);
+  if (n < 6 || strcmp(name + n - 6, "XXXXXX")) { errno = EINVAL; return -1; }
+  for (int tries = 0; tries < 100; tries++) {
+    for (size_t i = n - 6; i < n; i++) name[i] = letters[arc4random_uniform(sizeof letters - 1)];
+    int r = make(name);
+    if (r >= 0 || errno != EEXIST) return r;
+  }
+  return -1;
+}
+static int make_file(const char *p) { return open(p, O_RDWR | O_CREAT | O_EXCL, 0600); }
+static int make_dir(const char *p) { return mkdir(p, 0700); }
+static int is_free(const char *p) { struct stat s; if (stat(p, &s) == 0) { errno = EEXIST; return -1; } return 0; }
+int mkstemp(char *name) { return unique(name, make_file); }
+char *mkdtemp(char *name) { return unique(name, make_dir) < 0 ? NULL : name; }
+char *mktemp(char *name) { if (unique(name, is_free) < 0) *name = 0; return name; }
+char *tmpnam(char *to) { static char own[L_tmpnam]; char *p = mktemp(strcpy(to ? to : own, "/tmp/tmp.XXXXXX")); return *p ? p : NULL; }
+FILE *tmpfile(void) {
+  char name[] = "/tmp/tmp.XXXXXX";
+  int fd = mkstemp(name);
+  if (fd < 0) return NULL;
+  unlink(name);
+  FILE *f = fdopen(fd, "w+");
+  if (!f) close(fd);
+  return f;
+}

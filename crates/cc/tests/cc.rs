@@ -17,6 +17,7 @@ Build config: +assertions
 #[test] fn exceptions_and_setjmp_work_by_default_but_can_be_chosen() {
     let d = defaults(&v("a.cc -o a"), None).join(" "); for f in ["-resource-dir /usr/lib/clang/22", "-fwasm-exceptions", "-mllvm -wasm-use-legacy-eh=false", "-mllvm -wasm-enable-sjlj", "-D_WASI_EMULATED_SIGNAL"] { assert!(d.contains(f), "{d}"); } assert!(!d.contains("color"));
     // LLVM refuses an option given twice.
+    let d = defaults(&v("a.o -o a"), Some(80)); assert_eq!((d[0].as_str(), d.last().unwrap().as_str()), ("--start-no-unused-arguments", "--end-no-unused-arguments"), "no warnings about options that the user did not write");
     let d = defaults(&v("-mllvm -wasm-enable-sjlj -fno-exceptions a.cc"), Some(100)).join(" "); assert!(!d.contains("sjlj") && !d.contains("wasm-exceptions") && d.contains("-fcolor-diagnostics") && d.contains("-fmessage-length=100"), "{d}");
 }
 #[test] fn linking_adds_what_unix_programs_expect() {

@@ -6,6 +6,9 @@
 extern "C" {
 #endif
 int system(const char *);
+int mkstemp(char *);
+char *mkdtemp(char *);
+char *mktemp(char *);
 #ifdef __cplusplus
 }
 #endif
