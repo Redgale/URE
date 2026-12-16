@@ -13,14 +13,20 @@ pub fn start_object() -> Res<PathBuf> {
     run(Command::new("clang").args(["--target=wasm32-wasip1", "-O2", "-c"]).arg(root().join("tools/ure-start.c")).arg("-o").arg(&out))?;
     Ok(out)
 }
-fn wasi(c: &mut Command, dir: &str) -> Res {
-    let flags = format!("-C link-arg={} {}", start_object()?.display(), crate::remap());
-    run(c.env("RUSTFLAGS", flags).env("CARGO_PROFILE_RELEASE_STRIP", "true").env("CARGO_PROFILE_RELEASE_OPT_LEVEL", "s").args(["--target", "wasm32-wasip1", "--target-dir"]).arg(root().join(dir)))
+fn wasi(c: &mut Command, dir: &str, level: &str, more: &str) -> Res {
+    let flags = format!("-C link-arg={} {} {more}", start_object()?.display(), crate::remap());
+    run(c.env("RUSTFLAGS", flags).env("CARGO_PROFILE_RELEASE_STRIP", "true").env("CARGO_PROFILE_RELEASE_OPT_LEVEL", level).args(["--target", "wasm32-wasip1", "--target-dir"]).arg(root().join(dir)))
 }
 /// Builds one of our own crates as a URE program.
 pub fn guest(krate: &str) -> Res<Vec<u8>> {
-    wasi(cargo().args(["build", "--quiet", "--release", "-p", krate]), "target/guest")?;
+    wasi(cargo().args(["build", "--quiet", "--release", "-p", krate]), "target/guest", "s", "")?;
     Ok(fs::read(root().join(format!("target/guest/wasm32-wasip1/release/{krate}.wasm")))?)
+}
+
+/// Builds a program that contains C code. It gets speed and the 8 MB stack that C programs have.
+pub fn guest_with_c(krate: &str, flags: &str) -> Res<Vec<u8>> {
+    wasi(cargo().args(["build", "--quiet", "--release", "-p", krate]).env("CC_wasm32_wasip1", "clang").env("AR_wasm32_wasip1", "llvm-ar").env("CFLAGS_wasm32_wasip1", flags), "target/guest-c", "3", "-C link-arg=-zstack-size=8388608")?;
+    Ok(fs::read(root().join(format!("target/guest-c/wasm32-wasip1/release/{krate}.wasm")))?)
 }
 
 pub fn build(version: &str) -> Res<Image> {
@@ -28,7 +34,7 @@ pub fn build(version: &str) -> Res<Image> {
     let coreutils = dir.join("bin/coreutils.wasm");
     if !coreutils.exists() {
         println!("building coreutils {COREUTILS} (first time only)");
-        wasi(cargo().args(["install", "coreutils", "--version", COREUTILS, "--locked", "--no-default-features", "--features", "feat_wasm", "--root"]).arg(&dir), "target/coreutils-build")?;
+        wasi(cargo().args(["install", "coreutils", "--version", COREUTILS, "--locked", "--no-default-features", "--features", "feat_wasm", "--root"]).arg(&dir), "target/coreutils-build", "s", "")?;
     }
     let mut files = vec![
         ("/system/bin/sh".into(), guest("sh")?),
@@ -41,6 +47,14 @@ pub fn build(version: &str) -> Res<Image> {
     Ok(Image { version: version.into(), files })
 }
 
+/// Licence texts of everything compiled into one of our crates.
+pub fn licences_of(krate: &str) -> Res<String> {
+    let mut all = BTreeMap::new();
+    collect(&root().join("Cargo.toml"), &[], "wasm32-wasip1", &[krate], &mut all)?;
+    let mut out = format!("{krate} includes the following software, and the Rust standard library (MIT OR Apache-2.0) and wasi-libc\n(Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT; parts derived from musl, MIT).\n");
+    out += &listed(all);
+    Ok(out)
+}
 /// Licence texts of everything compiled into URE and its programs.
 fn licences() -> Res<String> {
     let mut all = BTreeMap::new();
@@ -49,8 +63,13 @@ fn licences() -> Res<String> {
     collect(&root().join("Cargo.toml"), &[], "wasm32-wasip1", &["sh", "pkg"], &mut all)?;
     collect(&src, &["--no-default-features", "--features", "feat_wasm"], "wasm32-wasip1", &["coreutils"], &mut all)?;
     let mut out = String::from("URE includes the following software.\n\nThe Rust standard library (MIT OR Apache-2.0), and wasi-libc (Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT;\nparts derived from musl, MIT) are linked into its programs. See https://github.com/rust-lang/rust and\nhttps://github.com/WebAssembly/wasi-libc for their notices.\n");
-    for ((name, version), (licence, texts)) in all { out += &format!("\n{}\n{name} {version} — {licence}\n{}", "=".repeat(78), if texts.is_empty() { "(the package contains no licence file)\n".into() } else { texts }); }
+    out += &listed(all);
     Ok(out)
+}
+fn listed(all: Licences) -> String {
+    let mut out = String::new();
+    for ((name, version), (licence, texts)) in all { out += &format!("\n{}\n{name} {version} — {licence}\n{}", "=".repeat(78), if texts.is_empty() { "(the package contains no licence file)\n".into() } else { texts }); }
+    out
 }
 pub fn cargo_home() -> std::path::PathBuf { std::env::var_os("CARGO_HOME").map(Into::into).unwrap_or_else(|| std::env::home_dir().unwrap_or_default().join(".cargo")) }
 

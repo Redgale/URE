@@ -78,7 +78,7 @@ fn add(files: &mut Files, from: &Path, to: &str, want: &dyn Fn(&str) -> bool) ->
 fn only_entry(dir: &Path) -> Res<PathBuf> { Ok(fs::read_dir(dir)?.next().ok_or("empty archive")??.path()) }
 fn applet(target: &str) -> Vec<u8> { format!("#!ure-applet {target}\n").into_bytes() }
 
-pub fn build() -> Res { let sdk = sdk()?; save(make(&sdk)?)?; save(clang(&sdk)?) }
+pub fn build() -> Res { let sdk = sdk()?; save(make(&sdk)?)?; save(js(&sdk)?)?; save(clang(&sdk)?) }
 fn save((m, files): (Manifest, Files)) -> Res {
     let out = root().join("dist").join(format!("{}.urepkg", m.name));
     let b = pkg::pack(m, files)?;
@@ -88,6 +88,19 @@ fn save((m, files): (Manifest, Files)) -> Res {
     Ok(())
 }
 
+/// JavaScript and TypeScript (crates/js).
+fn js(sdk: &Sdk) -> Res<(Manifest, Files)> {
+    let flags = format!("--target=wasm32-wasip1 -nostdlibinc -isystem {} -D_WASI_EMULATED_SIGNAL -D_WASI_EMULATED_PROCESS_CLOCKS", sdk.headers[1].display());
+    let f = vec![
+        ("/usr/bin/js".into(), crate::image::guest_with_c("js", &flags)?),
+        ("/usr/share/licenses/js/THIRD_PARTY.txt".into(), format!("{}\n{}\n{}", crate::image::licences_of("js")?, "=".repeat(78), fs::read_to_string(root().join("crates/xtask/licenses/node-inspect.txt"))?).into_bytes()),
+    ];
+    Ok((Manifest {
+        name: "js".into(), version: env!("CARGO_PKG_VERSION").into(), title: "JavaScript and TypeScript".into(),
+        description: "Runs JavaScript and TypeScript programs with QuickJS and a part of Node's API: files, paths, processes, events, timers, modules and packages. No network and no native addons. TypeScript types are removed, not checked.".into(),
+        license: "(MIT OR Apache-2.0) AND MIT".into(), homepage: "https://github.com/quickjs-ng/quickjs".into(), ..Manifest::default()
+    }, f))
+}
 /// GNU make. Its licence asks for the source next to the program, so the package contains all that is needed to build it.
 fn make(sdk: &Sdk) -> Res<(Manifest, Files)> {
     let (ours, dir) = (root().join("sdk/make"), root().join("target/make"));

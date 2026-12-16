@@ -20,6 +20,8 @@ The optional package `clang.urepkg` (made by `cargo xtask packages`, not part of
 
 The optional package `make.urepkg` contains [GNU make](https://www.gnu.org/software/make/) 4.4.1, **GPL-3.0-or-later**, linked with wasi-libc. Its complete source, URE's configuration and one-line patch, and the build steps are in the package itself (`/usr/src/make`). It is a separate program: its licence does not extend to URE or to projects built with it.
 
+The optional package `js.urepkg` contains [QuickJS-ng](https://github.com/quickjs-ng/quickjs) through [rquickjs](https://github.com/DelSkayn/rquickjs) 0.15.0 (MIT), [oxc](https://github.com/oxc-project/oxc) 0.163.0 with oxc_resolver and oxc_sourcemap (MIT), [url](https://github.com/servo/rust-url) (MIT OR Apache-2.0), and their dependencies. `util.inspect` follows the layout rules of Node.js (MIT). It installs all licence texts in `/usr/share/licenses/js`.
+
 All packages linked into the HTML files use permissive licences. `cargo metadata` and the file above are authoritative.
 
 Not shipped: [wasi-testsuite](https://github.com/WebAssembly/wasi-testsuite) (`tests/conformance`, licence included there), playwright-core (Apache-2.0), wabt (Apache-2.0).

@@ -18,7 +18,8 @@ onmessage = async e => {
     proc.set_memory(memory ?? exports.memory);
     const entry = thread ? exports.wasi_thread_start : exports._start;
     if (!entry) throw new Error(`this module has no ${thread ? 'wasi_thread_start' : '_start'} function, so it is a library, not a program`);
-    await (suspend ? WebAssembly.promising(entry) : entry)(...(thread ?? []));
+    // Programs that block instead of being suspended get such a stack as well, because it is about twice as large as a worker's own.
+    await (WebAssembly.promising ? WebAssembly.promising(entry) : entry)(...(thread ?? []));
     proc.finished();
   } catch (err) { proc.crashed(String(err?.message ?? err)); }
  // Reaches the kernel as an error event: this worker could not even start its own code, or is stopping.
