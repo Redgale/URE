@@ -11,6 +11,13 @@ The built HTML files contain the complete licence texts of every linked package.
 | [postcard](https://github.com/jamesmunns/postcard), [serde](https://serde.rs) | 1 | MIT OR Apache-2.0 | Messages and settings |
 | Rust standard library, [wasi-libc](https://github.com/WebAssembly/wasi-libc) | | MIT OR Apache-2.0 (with LLVM exception for wasi-libc) | Linked into programs |
 
+The optional package `clang.urepkg` (made by `cargo xtask packages`, not part of the HTML files) contains these, and installs their licences in `/usr/share/licenses/clang`:
+
+| Software | Version | Licence |
+|---|---|---|
+| [LLVM: Clang, LLD, tools, libc++, libc++abi, libunwind, compiler-rt](https://llvm.org), built by [YoWASP](https://github.com/YoWASP/clang) and [wasi-sdk](https://github.com/WebAssembly/wasi-sdk) | 22.1.6 (tools), 22.1.0 (libraries) | Apache-2.0 WITH LLVM-exception |
+| [wasi-libc](https://github.com/WebAssembly/wasi-libc), with parts of musl, cloudlibc, dlmalloc and musl-fts | from wasi-sdk 33 | Apache-2.0 WITH LLVM-exception, Apache-2.0, MIT, BSD-2-Clause, BSD-3-Clause, CC0-1.0 |
+
 All linked packages use permissive licences. `cargo metadata` and the file above are authoritative.
 
 Not shipped: [wasi-testsuite](https://github.com/WebAssembly/wasi-testsuite) (`tests/conformance`, licence included there), playwright-core (Apache-2.0), wabt (Apache-2.0).
