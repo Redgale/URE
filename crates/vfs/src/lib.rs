@@ -92,18 +92,17 @@ impl Inner {
     pub async fn recover(&self) -> Result<RecoveryReport> {
         let mut report = RecoveryReport::default();
         for f in journal::pending(self.journal.load().await?) {
-            let (stat, disk) = match self.backend.stat(&f.path).await {
-                Ok(s) if s.kind == NodeKind::File => (Some(s), self.backend.read(&f.path).await?.read(0, s.size).await?),
-                Ok(s) => (Some(s), vec![]),
-                Err(e) if matches!(e.code, Code::ENOENT | Code::ENOTDIR) => (None, vec![]),
+            let (stat, disk) = match self.backend.open(&f.path).await {
+                Ok((s, b)) => (Some(s), b.read(0, s.size).await?),
+                // Something else is there now, or nothing.
+                Err(e) if matches!(e.code, Code::ENOENT | Code::ENOTDIR | Code::EISDIR) => (None, vec![]),
                 Err(e) => return Err(e),
             };
             let mut data = disk.clone();
             for op in &f.ops { op.apply(&mut data); }
-            let is_file = stat.is_some_and(|s| s.kind == NodeKind::File);
-            if is_file && data == disk { continue; }
+            if stat.is_some() && data == disk { continue; }
             let sum = (crc32(&[&disk]), disk.len() as u64);
-            if is_file && (stat.is_some_and(|s| f.base.matches(&s)) || f.prepared.contains(&sum)) {
+            if stat.is_some_and(|s| f.base.matches(&s) || f.prepared.contains(&sum)) {
                 self.backend.write(&f.path, &data).await?;
                 report.restored.push(f.path);
             } else { let saved = self.keep_copy(&f.path, &data).await?; report.conflicts.push((f.path, saved)); }
@@ -130,14 +129,12 @@ impl Inner {
             if flags.create && flags.exclusive { return err(Code::EEXIST, path); }
             n
         } else {
-            let st = match self.backend.stat(path).await {
+            let (st, blob) = match self.backend.open(path).await {
                 Ok(_) if flags.create && flags.exclusive => return err(Code::EEXIST, path),
-                Ok(s) if s.kind == NodeKind::Dir => return err(Code::EISDIR, path),
-                Ok(s) => s,
-                Err(e) if e.code == Code::ENOENT && flags.create => self.backend.create_file(path).await?,
-                Err(e) => return Err(e),
+                Err(e) if e.code == Code::EISDIR && flags.create && flags.exclusive => return err(Code::EEXIST, path),
+                Err(e) if e.code == Code::ENOENT && flags.create => { self.backend.create_file(path).await?; self.backend.open(path).await? }
+                r => r?,
             };
-            let blob = self.backend.read(path).await?;
             let node = self.nodes.borrow_mut().entry(path.into()).or_insert_with(|| Rc::new(Node { ino: self.ino(path), st: RefCell::new(State { path: Some(path.into()), base: Base::none(), ..State::default() }), busy: Mutex::new(()) })).clone();
             {
                 // The file may have been written through another descriptor while we waited.
@@ -233,6 +230,11 @@ impl Inner {
         let s = self.backend.stat(path).await?;
         let set = self.set_times.borrow().get(path).filter(|t| t.1 == s.mtime_ms).map(|t| t.0);
         Ok(Stat { kind: s.kind, size: s.size, mtime_ms: set.unwrap_or(s.mtime_ms), ino: self.ino(path) })
+    }
+    /// Like `stat`, for an open file: needs no question to storage.
+    pub fn stat_open(&self, n: &Node) -> Stat {
+        let set = { let s = n.st.borrow(); if s.dirty { None } else { s.path.as_ref().and_then(|p| self.set_times.borrow().get(p).filter(|t| t.1 == s.mtime_ms).map(|t| t.0)) } };
+        Stat { kind: NodeKind::File, size: n.size(), mtime_ms: set.unwrap_or_else(|| n.mtime_ms()), ino: n.ino }
     }
     pub async fn readdir(&self, path: &str) -> Result<Vec<DirEntry>> {
         let mut l: Vec<_> = self.backend.list(path).await?.into_iter().map(|(name, kind)| { let ino = self.ino(&path::join(path, &name)); DirEntry { name, kind, ino } }).collect();
@@ -330,8 +332,8 @@ impl Inner {
             self.backend.remove(from).await?;
         } else {
             if !self.backend.move_file(from, to).await? {
-                let size = self.backend.stat(from).await?.size;
-                let data = self.backend.read(from).await?.read(0, size).await?;
+                let (s, blob) = self.backend.open(from).await?;
+                let data = blob.read(0, s.size).await?;
                 self.backend.write(to, &data).await?;
                 self.backend.remove(from).await?;
             }
@@ -387,8 +389,8 @@ impl Inner {
     async fn commit(&self, node: &Node) -> Result<()> {
         self.load(node).await?;
         let (path, generation, data, base, id) = { let s = node.st.borrow(); match &s.path { Some(p) if s.dirty => (p.clone(), s.generation, s.data.clone().unwrap_or_default(), s.base, s.journal_id), _ => return Ok(()) } };
-        match self.backend.stat(&path).await {
-            Ok(d) if !base.matches(&d) => { let theirs = self.backend.read(&path).await?.read(0, d.size).await?; self.keep_copy(&path, &theirs).await?; }
+        match self.backend.open(&path).await {
+            Ok((d, theirs)) if !base.matches(&d) => { self.keep_copy(&path, &theirs.read(0, d.size).await?).await?; }
             Err(e) if e.code != Code::ENOENT => return Err(e),
             _ => {}
         }

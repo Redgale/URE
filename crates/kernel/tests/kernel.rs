@@ -114,3 +114,7 @@ t!(revocation_closes_open_files, |t| { let p = t.spawn(&["/bin/cat"], |_| ()).aw
 }).await }
 t!(a_fork_bomb_hits_a_limit, |t| { let mut pids = vec![]; let e = loop { match t.spawn(&["/bin/cat"], |_| ()).await { Ok(p) => pids.push(p), Err(e) => break e } assert!(pids.len() < 1000, "no limit"); };
     assert_eq!(e.code, Code::EAGAIN); assert_eq!(t.k.call(pids[0], Req::ThreadSpawn { arg: 0 }).await.unwrap_err().code, Code::EAGAIN); t.k.call(t.d, Req::Kill { pid: pids[0], signal: Signal::Kill }).await.unwrap(); t.spawn(&["/bin/cat"], |_| ()).await.unwrap(); });
+t!(ctrl_c_reaches_what_the_foreground_program_started, |t| { t.file("/p", WASM).await; let term = t.k.open_terminal((80, 24), Box::new(|_| {})); let sh = term.spawn(SpawnArgs { argv: strs(&["/p"]), ..Default::default() }).await.unwrap();
+    let child = |of: Pid| { let k = t.k.clone(); async move { k.call(of, Req::Spawn(SpawnArgs { argv: strs(&["/p"]), ..Default::default() })).await.unwrap().num().unwrap() as Pid } };
+    let driver = child(sh).await; let compiler = child(driver).await; let other = child(sh).await; t.k.call(sh, Req::TtyForeground { fd: 0, pids: vec![driver] }).await.unwrap(); term.tty.input(b"\x03");
+    let alive: Vec<Pid> = t.k.processes().iter().filter(|p| p.status.is_none()).map(|p| p.pid).collect(); assert!(!alive.contains(&driver) && !alive.contains(&compiler)); assert!(alive.contains(&sh) && alive.contains(&other)); });

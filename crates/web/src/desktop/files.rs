@@ -14,6 +14,8 @@ struct Files {
 }
 fn join(dir: &str, name: &str) -> String { if dir == "/" { format!("/{name}") } else { format!("{dir}/{name}") } }
 
+fn name_ends(path: &str, extension: &str) -> bool { path.to_lowercase().ends_with(extension) }
+
 pub fn open(desk: &Rc<Desktop>, path: &str) {
     let win = desk.wm.open("files", "Files", (680.0, 440.0));
     let tool = |i: &str, label: &str| button("tool", "").attr("aria-label", label).attr("title", label).with(&[&icon(i)]);
@@ -122,10 +124,19 @@ impl Files {
         if kind == NodeKind::Dir { return self.go(path); }
         let f = self.clone();
         spawn_local(async move {
+            if name_ends(&path, ".urepkg") { return f.install(path).await; }
             // Programs run in a terminal; everything else opens as text.
             let head = async { let fd = f.desk.client.open(&path, usi::OpenFlags { read: true, ..Default::default() }).await?; let r = f.desk.client.call(Req::Read { fd, len: 16, at: None }).await; f.desk.client.call(Req::Close { fd }).await.ok(); r?.data() }.await;
             match head { Ok(h) if h.starts_with(b"\0asm") || h.starts_with(b"#!") => term::open(&f.desk, &f.path.borrow(), Some(vec![path])), Ok(_) => editor::open(&f.desk, &path), Err(e) => f.fail("Open", &e) }
         });
+    }
+    /// Shows what a package is, then lets `pkg` install it where its progress can be seen.
+    async fn install(&self, path: String) {
+        let m = match self.desk.client.read_file(&path).await { Ok(b) => pkg::read_manifest(std::io::Cursor::new(b)), Err(e) => Err(e.to_string()) };
+        let m = match m { Ok(m) => m, Err(e) => return self.desk.notify(&format!("{} cannot be installed: {e}", basename(&path)), true) };
+        let text = |t: &str| el("p", "").text(t);
+        let content = [text(&m.description), text(&format!("{} {}, {} files. Licence: {}.", m.name, m.version, m.files.len(), m.license)), text("Nobody has reviewed this package. Its programs can read and change your files in this URE folder, so install it only if you trust where it came from.")];
+        if dom::dialog(&format!("Install {}?", m.title), &content.each_ref(), &["Cancel", "Install"]).await == Some(1) { term::open(&self.desk, "/", Some(["/system/bin/pkg", "install", &path].map(String::from).into())); }
     }
     fn chosen(&self) -> Option<String> { self.selected.borrow().as_ref().map(|n| join(&self.path.borrow(), n)) }
     /// Asks for a name in this folder and does something with the resulting path.

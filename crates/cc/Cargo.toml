@@ -1,0 +1,13 @@
+[package]
+name = "cc"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "The clang and clang++ commands of URE: starts the compiler's steps as processes"
+
+[dependencies]
+ure-sys.workspace = true
+
+[lints]
+workspace = true

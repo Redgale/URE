@@ -1,0 +1,57 @@
+//! Clang's driver normally starts the compiler and the linker as programs, which WASI cannot do. This reads the steps from
+//! `clang -###` and starts them itself, adding the options that make ordinary Unix sources work in URE.
+
+const RESOURCES: &str = "/usr/lib/clang/22";
+const LIBRARIES: &str = "/usr/lib/wasm32-wasip1";
+/// As on Linux. LLVM's default for WASM is 64 KB, and overflowing it silently corrupts memory.
+const STACK: &str = "stack-size=8388608";
+
+/// Parts of POSIX that wasi-libc offers only on request, because they are approximations: signal handlers run only for
+/// signals a program raises itself, mmap copies files, and clock() counts elapsed time.
+const EMULATED: [(&str, &str); 3] = [("-D_WASI_EMULATED_SIGNAL", "-lwasi-emulated-signal"), ("-D_WASI_EMULATED_MMAN", "-lwasi-emulated-mman"), ("-D_WASI_EMULATED_PROCESS_CLOCKS", "-lwasi-emulated-process-clocks")];
+
+/// The lines that `-###` prints before the steps, besides warnings.
+fn is_banner(l: &str) -> bool { ["Target:", "Thread model:", "InstalledDir:", "Build config:", "Configuration file:", " (in-process)"].iter().any(|p| l.starts_with(p)) || l.split_once(" version ").is_some_and(|(a, _)| a.ends_with("clang")) }
+fn is_step(l: &str) -> bool { l.starts_with(" \"") }
+pub fn messages(out: &str) -> String { out.lines().filter(|l| !is_banner(l) && !is_step(l)).map(|l| format!("{l}\n")).collect() }
+/// The commands to run, each with the tool's name first.
+pub fn steps(out: &str) -> Result<Vec<Vec<String>>, String> {
+    out.lines().filter(|l| is_step(l)).map(|l| {
+        let words = unquote(l).ok_or_else(|| format!("cannot read this step: {l}"))?;
+        // Being one program with many names, LLVM writes its path (or nothing), then the tool's name, then the arguments.
+        if let Some(c) = words.iter().take(3).position(|w| w == "-cc1") { return Ok(["clang".to_string()].into_iter().chain(words[c..].iter().cloned()).collect()); }
+        let tool = words.first().and_then(|w| w.rsplit('/').next()).filter(|t| !t.is_empty()).ok_or("the compiler named no program to run")?;
+        Ok([tool.to_string()].into_iter().chain(words[1..].iter().cloned()).collect())
+    }).collect()
+}
+fn unquote(line: &str) -> Option<Vec<String>> {
+    let (mut words, mut chars) = (vec![], line.chars().peekable());
+    loop {
+        while chars.next_if_eq(&' ').is_some() {}
+        let Some(first) = chars.next() else { return Some(words) };
+        let mut w = String::new();
+        if first == '"' { loop { match chars.next()? { '"' => break, '\\' => w.push(chars.next()?), c => w.push(c) } } } else { w.push(first); while let Some(c) = chars.next_if(|c| *c != ' ') { w.push(c); } }
+        words.push(w);
+    }
+}
+
+/// Options that go before the user's, so that the user's win. `columns` is the width of the terminal, if output goes to one.
+pub fn defaults(args: &[String], columns: Option<u16>) -> Vec<String> {
+    let has = |f: &str| args.iter().any(|a| a == f);
+    let mut d = vec!["-resource-dir".to_string(), RESOURCES.into()];
+    let mut llvm = |f: &str| if !args.iter().any(|a| a.starts_with(f.split('=').next().unwrap_or(f))) { d.extend(["-mllvm".into(), f.into()]); };
+    llvm("-wasm-use-legacy-eh=false");
+    llvm("-wasm-enable-sjlj");
+    // setjmp is built on exceptions too, so plain C gets them as well.
+    d.push(if has("-fno-exceptions") { "-mexception-handling" } else { "-fwasm-exceptions" }.into());
+    d.extend(EMULATED.map(|(define, _)| define.into()));
+    if let Some(c) = columns { d.extend(["-fcolor-diagnostics".into(), format!("-fmessage-length={c}")]); }
+    d
+}
+/// Completes a linker command that links the C library.
+pub fn link_line(mut l: Vec<String>) -> Vec<String> {
+    if l[0] != "wasm-ld" { return l; }
+    if let Some(c) = l.iter().position(|a| a == "-lc") { l.splice(c..c, ["-lunwind", "-lsetjmp"].into_iter().chain(EMULATED.map(|(_, lib)| lib)).map(String::from)); }
+    if let Some(c) = l.iter().position(|a| a.ends_with("crt1-command.o")) { l.insert(c + 1, format!("{LIBRARIES}/ure-start.o")); l.splice(1..1, ["-z", STACK, "--stack-first"].map(String::from)); }
+    l
+}

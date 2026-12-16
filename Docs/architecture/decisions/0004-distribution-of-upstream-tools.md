@@ -6,4 +6,4 @@ Status: accepted, 2026-12-15.
 - The system image is embedded in the HTML file. Its files are copied into `/system` of the user's root, so the folder stays portable. Their hashes are recorded in `/.ure/install.json`.
 - Multi-call binaries are exposed with small `#!ure-applet` files, because the folder cannot hold symlinks.
 - Licences ship in `/system/share/licenses/THIRD_PARTY.txt`, collected from every linked crate at build time, and are summarised in `THIRD_PARTY_NOTICES.md`.
-- Planned for Phase 5: **YoWASP Clang/LLD 22** (ISC packaging, LLVM licence), 74 MB plus a 30 MB sysroot (23 MB gzipped for the binary), installed on demand rather than bundled.
+- Toolchains are too large to embed and come as packages (ADR 0006 and 0007).

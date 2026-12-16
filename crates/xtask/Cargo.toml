@@ -8,6 +8,7 @@ description = "Builds URE into single HTML files and serves them for development
 
 [dependencies]
 kernel.workspace = true
+pkg.workspace = true
 usi.workspace = true
 serde_json.workspace = true
 base64 = "0.22"

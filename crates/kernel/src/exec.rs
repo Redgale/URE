@@ -18,7 +18,7 @@ pub fn identify(path: &str, head: &[u8]) -> Result<Program> {
 }
 
 #[derive(Debug, Default, PartialEq)]
-pub struct ModuleInfo { /** Imported shared memory limits, in pages: the program uses threads. */ pub shared_memory: Option<(u32, u32)>, /** Enters $PWD by itself (tools/enter-cwd.c). */ pub enters_cwd: bool }
+pub struct ModuleInfo { /** Imported shared memory limits, in pages: the program uses threads. */ pub shared_memory: Option<(u32, u32)>, /** Enters $PWD by itself (tools/ure-start.c). */ pub enters_cwd: bool }
 
 struct Reader<'a>(&'a [u8]);
 impl<'a> Reader<'a> {

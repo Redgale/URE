@@ -99,6 +99,12 @@ impl Kernel {
         Ok(())
     }
 
+    /// These processes and everything they started, directly or not. Pids only grow, so one pass finds them all.
+    fn with_descendants(&self, pids: &[Pid]) -> Vec<Rc<Proc>> {
+        let mut found: Vec<Rc<Proc>> = vec![];
+        for p in self.procs.borrow().values() { if pids.contains(&p.pid) || found.iter().any(|f| f.pid == p.ppid) { found.push(p.clone()); } }
+        found
+    }
     fn signal(&self, p: &Proc, s: Signal) { self.finish(p, ExitStatus { code: 128 + s.number(), signal: Some(s), error: None }); }
     fn finish(&self, p: &Proc, status: ExitStatus) {
         if !p.alive() { return; }
@@ -119,7 +125,7 @@ impl Kernel {
     /// A terminal whose programs die with it.
     pub fn open_terminal(&self, size: (u16, u16), on_output: Box<dyn Fn(&[u8])>) -> Terminal {
         let k = self.me.clone();
-        let tty = Tty::new(size, on_output, Box::new(move |pids| { let Some(k) = k.upgrade() else { return }; for pid in pids { if let Some(p) = k.proc(*pid) { k.signal(&p, Signal::Int); } } }));
+        let tty = Tty::new(size, on_output, Box::new(move |pids| { let Some(k) = k.upgrade() else { return }; for p in k.with_descendants(pids) { k.signal(&p, Signal::Int); } }));
         Terminal { tty, kernel: self.me.clone(), sessions: RefCell::default() }
     }
 

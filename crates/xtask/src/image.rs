@@ -1,34 +1,38 @@
 //! The system image: programs and licences that get installed into the user's folder under /system.
 use crate::{Res, cargo, root, run};
 use kernel::root::Image;
-use std::{collections::BTreeMap, fs, path::Path, process::Command};
+use std::{collections::BTreeMap, fs, path::{Path, PathBuf}, process::Command};
 
 const COREUTILS: &str = "0.9.0";
 const APPLETS: &str = include_str!("../../../tools/coreutils-applets.txt");
 
+/// Linked into every program URE builds, see tools/ure-start.c.
+pub fn start_object() -> Res<PathBuf> {
+    let out = root().join("target/system/ure-start.o");
+    fs::create_dir_all(root().join("target/system"))?;
+    run(Command::new("clang").args(["--target=wasm32-wasip1", "-O2", "-c"]).arg(root().join("tools/ure-start.c")).arg("-o").arg(&out))?;
+    Ok(out)
+}
+fn wasi(c: &mut Command, dir: &str) -> Res {
+    let flags = format!("-C link-arg={} {}", start_object()?.display(), crate::remap());
+    run(c.env("RUSTFLAGS", flags).env("CARGO_PROFILE_RELEASE_STRIP", "true").env("CARGO_PROFILE_RELEASE_OPT_LEVEL", "s").args(["--target", "wasm32-wasip1", "--target-dir"]).arg(root().join(dir)))
+}
+/// Builds one of our own crates as a URE program.
+pub fn guest(krate: &str) -> Res<Vec<u8>> {
+    wasi(cargo().args(["build", "--quiet", "--release", "-p", krate]), "target/guest")?;
+    Ok(fs::read(root().join(format!("target/guest/wasm32-wasip1/release/{krate}.wasm")))?)
+}
+
 pub fn build(version: &str) -> Res<Image> {
     let dir = root().join("target/system");
-    fs::create_dir_all(&dir)?;
-    let enter = dir.join("enter-cwd.o");
-    run(Command::new("clang").args(["--target=wasm32-wasip1", "-O2", "-c"]).arg(root().join("tools/enter-cwd.c")).arg("-o").arg(&enter))?;
-    let flags = format!("-C link-arg={} {}", enter.display(), crate::remap());
-    let wasi = |c: &mut Command, target: &str| { c.env("RUSTFLAGS", &flags).env("CARGO_PROFILE_RELEASE_STRIP", "true").env("CARGO_PROFILE_RELEASE_OPT_LEVEL", "s").args(["--target", "wasm32-wasip1", "--target-dir"]).arg(root().join(target)); };
-
     let coreutils = dir.join("bin/coreutils.wasm");
     if !coreutils.exists() {
         println!("building coreutils {COREUTILS} (first time only)");
-        let mut c = cargo();
-        c.args(["install", "coreutils", "--version", COREUTILS, "--locked", "--no-default-features", "--features", "feat_wasm", "--root"]).arg(&dir);
-        wasi(&mut c, "target/coreutils-build");
-        run(&mut c)?;
+        wasi(cargo().args(["install", "coreutils", "--version", COREUTILS, "--locked", "--no-default-features", "--features", "feat_wasm", "--root"]).arg(&dir), "target/coreutils-build")?;
     }
-    let mut c = cargo();
-    c.args(["build", "--quiet", "--release", "-p", "sh"]);
-    wasi(&mut c, "target/guest");
-    run(&mut c)?;
-
     let mut files = vec![
-        ("/system/bin/sh".into(), fs::read(root().join("target/guest/wasm32-wasip1/release/sh.wasm"))?),
+        ("/system/bin/sh".into(), guest("sh")?),
+        ("/system/bin/pkg".into(), guest("pkg")?),
         ("/system/lib/coreutils.wasm".into(), fs::read(coreutils)?),
         ("/system/share/licenses/URE.txt".into(), format!("URE is licensed under either of the following, at your choice.\n\n{}\n{}\n{}", fs::read_to_string(root().join("LICENSE-MIT"))?, "=".repeat(78), fs::read_to_string(root().join("LICENSE-APACHE"))?).into_bytes()),
         ("/system/share/licenses/THIRD_PARTY.txt".into(), licences()?.into_bytes()),
@@ -42,7 +46,7 @@ fn licences() -> Res<String> {
     let mut all = BTreeMap::new();
     let src = fs::read_dir(cargo_home().join("registry/src"))?.filter_map(|d| Some(d.ok()?.path().join(format!("coreutils-{COREUTILS}/Cargo.toml")))).find(|p| p.exists()).ok_or("coreutils source not found")?;
     collect(&root().join("Cargo.toml"), &["--features", "web/threads,runtime/threads"], "wasm32-unknown-unknown", &["web", "runtime"], &mut all)?;
-    collect(&root().join("Cargo.toml"), &[], "wasm32-wasip1", &["sh"], &mut all)?;
+    collect(&root().join("Cargo.toml"), &[], "wasm32-wasip1", &["sh", "pkg"], &mut all)?;
     collect(&src, &["--no-default-features", "--features", "feat_wasm"], "wasm32-wasip1", &["coreutils"], &mut all)?;
     let mut out = String::from("URE includes the following software.\n\nThe Rust standard library (MIT OR Apache-2.0), and wasi-libc (Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT;\nparts derived from musl, MIT) are linked into its programs. See https://github.com/rust-lang/rust and\nhttps://github.com/WebAssembly/wasi-libc for their notices.\n");
     for ((name, version), (licence, texts)) in all { out += &format!("\n{}\n{name} {version} — {licence}\n{}", "=".repeat(78), if texts.is_empty() { "(the package contains no licence file)\n".into() } else { texts }); }

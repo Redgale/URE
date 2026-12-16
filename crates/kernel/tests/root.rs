@@ -4,12 +4,12 @@ use usi::{Code, NodeKind, Result};
 use vfs::{Backend, BackendStat, Blob, MemoryBackend};
 
 fn image(v: &str, files: &[(&str, &str)]) -> Image { Image { version: v.into(), files: files.iter().map(|(p, c)| (p.to_string(), c.as_bytes().to_vec())).collect() } }
-async fn text(b: &dyn Backend, p: &str) -> String { let s = b.stat(p).await.unwrap(); String::from_utf8(b.read(p).await.unwrap().read(0, s.size).await.unwrap()).unwrap() }
+async fn text(b: &dyn Backend, p: &str) -> String { let (s, f) = b.open(p).await.unwrap(); String::from_utf8(f.read(0, s.size).await.unwrap()).unwrap() }
 /// Fails every write after a given number, like a closed tab.
 struct Dying(MemoryBackend, Cell<u32>);
 #[async_trait::async_trait(?Send)]
 impl Backend for Dying {
-    async fn stat(&self, p: &str) -> Result<BackendStat> { self.0.stat(p).await } async fn list(&self, p: &str) -> Result<Vec<(String, NodeKind)>> { self.0.list(p).await } async fn read(&self, p: &str) -> Result<Rc<dyn Blob>> { self.0.read(p).await }
+    async fn stat(&self, p: &str) -> Result<BackendStat> { self.0.stat(p).await } async fn list(&self, p: &str) -> Result<Vec<(String, NodeKind)>> { self.0.list(p).await } async fn open(&self, p: &str) -> Result<(BackendStat, Rc<dyn Blob>)> { self.0.open(p).await }
     async fn create_file(&self, p: &str) -> Result<BackendStat> { self.0.create_file(p).await } async fn mkdir(&self, p: &str) -> Result<()> { self.0.mkdir(p).await } async fn remove(&self, p: &str) -> Result<()> { self.0.remove(p).await } async fn move_file(&self, a: &str, b: &str) -> Result<bool> { self.0.move_file(a, b).await }
     async fn write(&self, p: &str, d: &[u8]) -> Result<BackendStat> { if self.1.get() == 0 { return Err(Code::EIO.into()); } self.1.set(self.1.get() - 1); self.0.write(p, d).await }
 }

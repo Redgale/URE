@@ -26,7 +26,7 @@ struct Install { format: u32, id: String, version: String, /** False while insta
 
 fn hash(b: &[u8]) -> String { Sha256::digest(b).iter().map(|b| format!("{b:02x}")).collect() }
 async fn read(b: &dyn Backend, p: &str) -> Result<Option<Vec<u8>>> {
-    match b.stat(p).await { Ok(s) => Ok(Some(b.read(p).await?.read(0, s.size).await?)), Err(e) if matches!(e.code, Code::ENOENT | Code::ENOTDIR) => Ok(None), Err(e) => Err(e) }
+    match b.open(p).await { Ok((s, f)) => Ok(Some(f.read(0, s.size).await?)), Err(e) if matches!(e.code, Code::ENOENT | Code::ENOTDIR) => Ok(None), Err(e) => Err(e) }
 }
 async fn mkdirp(b: &dyn Backend, dir: &str) -> Result<()> {
     let mut p = String::new();

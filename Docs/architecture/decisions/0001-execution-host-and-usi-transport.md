@@ -24,7 +24,7 @@ Programs and language runtimes make *synchronous* system calls. Browser storage 
 Run native ELF/PE/Mach-O (by design), `fork()`, threads in the single-threaded build, or deliver catchable signals to a WASM program.
 
 ## Two findings from running real programs
-- **Working directory.** wasi-libc starts every program in `/` and strips the leading slash before calling the host, so the host cannot tell `/tmp/x` from `tmp/x`. Programs built by URE link `tools/enter-cwd.c`, which enters `$PWD` before `main` and marks the module with a `ure.cwd` section. Other programs get every top-level directory as a preopen plus `.`; for them a *relative* path that starts with the name of a top-level directory (`tmp/x`) is taken as absolute.
+- **Working directory.** wasi-libc starts every program in `/` and strips the leading slash before calling the host, so the host cannot tell `/tmp/x` from `tmp/x`. Programs built by URE link `tools/ure-start.c`, which enters `$PWD` before `main` and marks the module with a `ure.cwd` section. Other programs get every top-level directory as a preopen plus `.`; for them a *relative* path that starts with the name of a top-level directory (`tmp/x`) is taken as absolute.
 - **Address space.** Each WASM memory reserves gigabytes, and Chrome allows about a terabyte: the 62nd simultaneous program fails. The kernel refuses beyond 56 programs and threads with a clear error. A worker blocked in `Atomics.wait` is freed only after seconds, so ending processes are woken first.
 
 ## Licensing and size

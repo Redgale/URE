@@ -15,7 +15,8 @@ pub trait Blob { async fn read(&self, start: u64, end: u64) -> Result<Vec<u8>>; 
 pub trait Backend {
     async fn stat(&self, path: &str) -> Result<BackendStat>;
     async fn list(&self, path: &str) -> Result<Vec<(String, NodeKind)>>;
-    async fn read(&self, path: &str) -> Result<Rc<dyn Blob>>;
+    /// A file's state and contents as of one moment. Fails with EISDIR for a directory.
+    async fn open(&self, path: &str) -> Result<(BackendStat, Rc<dyn Blob>)>;
     /// Creates an empty file, or leaves an existing one alone.
     async fn create_file(&self, path: &str) -> Result<BackendStat>;
     /// Replaces the whole file. Readers see the old or the new contents, never a mixture.
@@ -55,7 +56,7 @@ impl Backend for MemoryBackend {
         Ok(match self.files.borrow().get(path) { Some(Entry::File(d, t)) => BackendStat { kind, size: d.len() as u64, mtime_ms: *t }, _ => BackendStat { kind, size: 0, mtime_ms: 0.0 } })
     }
     async fn list(&self, path: &str) -> Result<Vec<(String, NodeKind)>> { if self.kind(path)? == NodeKind::File { return Err(Error::new(Code::ENOTDIR, path)); } Ok(self.children(path)) }
-    async fn read(&self, path: &str) -> Result<Rc<dyn Blob>> { self.kind(path)?; match self.files.borrow().get(path) { Some(Entry::File(d, _)) => Ok(Rc::new(MemoryBlob(d.clone()))), _ => Err(Error::new(Code::EISDIR, path)) } }
+    async fn open(&self, path: &str) -> Result<(BackendStat, Rc<dyn Blob>)> { let kind = self.kind(path)?; match self.files.borrow().get(path) { Some(Entry::File(d, t)) => Ok((BackendStat { kind, size: d.len() as u64, mtime_ms: *t }, Rc::new(MemoryBlob(d.clone())))), _ => Err(Error::new(Code::EISDIR, path)) } }
     async fn create_file(&self, path: &str) -> Result<BackendStat> {
         match self.kind(path) { Ok(NodeKind::Dir) => return Err(Error::new(Code::EISDIR, path)), Ok(_) => {} Err(e) if e.code == Code::ENOENT => { self.write(path, &[]).await?; } Err(e) => return Err(e) }
         self.stat(path).await

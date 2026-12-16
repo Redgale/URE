@@ -9,16 +9,16 @@ impl Clock for TokioClock {
 }
 /// The memory backend plus the failures a real folder can produce.
 #[derive(Default)]
-struct Disk { mem: MemoryBackend, revoked: Cell<bool>, full: Cell<bool>, slow: Cell<bool>, no_move: Cell<bool>, writes: Cell<u32> }
+struct Disk { mem: MemoryBackend, revoked: Cell<bool>, full: Cell<bool>, slow: Cell<bool>, no_move: Cell<bool>, writes: Cell<u32>, /** Questions asked; each is a slow round trip in a browser. */ asked: Cell<u32> }
 impl Disk {
     fn check(&self) -> Result<()> { if self.revoked.get() { Err(Error::new(Code::EACCES, "the browser no longer has permission")) } else { Ok(()) } }
-    async fn text(&self, p: &str) -> String { String::from_utf8(self.mem.read(p).await.unwrap().read(0, 1 << 20).await.unwrap()).unwrap() }
+    async fn text(&self, p: &str) -> String { String::from_utf8(self.mem.open(p).await.unwrap().1.read(0, 1 << 20).await.unwrap()).unwrap() }
 }
 #[async_trait::async_trait(?Send)]
 impl Backend for Disk {
-    async fn stat(&self, p: &str) -> Result<BackendStat> { self.check()?; self.mem.stat(p).await }
+    async fn stat(&self, p: &str) -> Result<BackendStat> { self.check()?; self.asked.set(self.asked.get() + 1); self.mem.stat(p).await }
     async fn list(&self, p: &str) -> Result<Vec<(String, NodeKind)>> { self.check()?; self.mem.list(p).await }
-    async fn read(&self, p: &str) -> Result<Rc<dyn Blob>> { self.check()?; self.mem.read(p).await }
+    async fn open(&self, p: &str) -> Result<(BackendStat, Rc<dyn Blob>)> { self.check()?; self.asked.set(self.asked.get() + 1); self.mem.open(p).await }
     async fn create_file(&self, p: &str) -> Result<BackendStat> { self.check()?; self.mem.create_file(p).await }
     async fn write(&self, p: &str, d: &[u8]) -> Result<BackendStat> {
         self.check()?; if self.full.get() { return Err(Code::ENOSPC.into()); }
@@ -88,3 +88,7 @@ t!(flush_racing_with_unlink_or_rename_does_not_resurrect, |d, j| { let _ = &d; f
 t!(set_time_survives_commit, |d, j| { let (v, _) = boot(&d, &j, NEVER).await; put(&v, "/a", "x").await; v.set_time("/a", 5000.0).await.unwrap(); assert_eq!(v.stat("/a").await.unwrap().mtime_ms, 5000.0); v.sync().await.unwrap(); assert_eq!(v.stat("/a").await.unwrap().mtime_ms, 5000.0); put(&v, "/a", "y").await; assert_ne!(v.stat("/a").await.unwrap().mtime_ms, 5000.0); });
 t!(large_files_are_read_in_windows, |d, j| { let big: Vec<u8> = (0..9usize << 20).map(|i| (i / 1000) as u8).collect(); d.mem.write("/big", &big).await.unwrap(); let (v, _) = boot(&d, &j, NEVER).await; let f = v.open("/big", R).await.unwrap();
     for at in [0usize, 10, (1 << 20) - 5, 5 << 20, (9 << 20) - 3] { assert_eq!(v.read(&f, at as u64, 100).await.unwrap(), big[at..(at + 100).min(big.len())]); } });
+t!(opening_asks_storage_once, |d, j| { d.mem.write("/a", b"hi").await.unwrap(); let (v, _) = boot(&d, &j, NEVER).await; d.asked.set(0);
+    let f = v.open("/a", R).await.unwrap(); assert_eq!(v.stat_open(&f).size, 2); assert_eq!(read(&v, &f).await, b"hi"); assert_eq!(d.asked.get(), 1); });
+t!(an_open_file_reports_the_time_a_program_set, |d, j| { let (v, _) = boot(&d, &j, NEVER).await; put(&v, "/a", "x").await; v.sync().await.unwrap(); let f = v.open("/a", R).await.unwrap();
+    v.set_time("/a", 5000.0).await.unwrap(); assert_eq!(v.stat_open(&f).mtime_ms, 5000.0); assert_eq!(v.stat_open(&f), v.stat("/a").await.unwrap()); });

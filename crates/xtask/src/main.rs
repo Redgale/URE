@@ -1,6 +1,7 @@
 //! `cargo xtask build` makes dist/ure.html and dist/ure-mt.html. `cargo xtask serve` serves dist/ with the isolation
-//! headers that the multithreaded build needs.
+//! headers that the multithreaded build needs. `cargo xtask packages` makes the optional packages in dist/.
 mod image;
+mod packages;
 mod serve;
 
 use base64::{Engine, prelude::BASE64_STANDARD};
@@ -19,8 +20,9 @@ fn main() {
     let args: Vec<String> = env::args().skip(1).collect();
     let r = match args.first().map(String::as_str) {
         Some("build") => build(args.iter().any(|a| a == "--testing")),
+        Some("packages") => packages::build(),
         Some("serve") => serve::serve(args.get(1).and_then(|p| p.parse().ok()).unwrap_or(8787)),
-        _ => Err("usage: cargo xtask build [--testing] | serve [port]".into()),
+        _ => Err("usage: cargo xtask build [--testing] | packages | serve [port]".into()),
     };
     if let Err(e) = r { eprintln!("error: {e}"); std::process::exit(1); }
 }

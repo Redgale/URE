@@ -1,0 +1,48 @@
+use cc::{defaults, link_line, messages, steps};
+use std::process::exit;
+use ure_sys::{ExitStatus, Fd, Pid, Req, SpawnArgs, Val, close, read_to_end, sys, write_all};
+
+const TOOLS: &str = "/usr/lib/llvm/bin";
+
+fn start(argv: Vec<String>, stdio: [Fd; 3]) -> Pid {
+    let tool = argv[0].clone();
+    match sys(Req::Spawn(SpawnArgs { argv: [format!("{TOOLS}/{tool}")].into_iter().chain(argv.into_iter().skip(1)).collect(), stdio: Some(stdio), ..SpawnArgs::default() })).and_then(Val::num) {
+        Ok(pid) => pid as Pid,
+        Err(e) => { eprintln!("clang: cannot start {tool}: {e}"); exit(1) }
+    }
+}
+fn wait(pid: Pid) -> ExitStatus { sys(Req::Wait { pid }).and_then(Val::status).unwrap_or(ExitStatus { code: 1, signal: None, error: None }) }
+
+fn main() {
+    let mut args: Vec<String> = std::env::args().collect();
+    let name = args.first().map_or("clang", |a| a.rsplit('/').next().unwrap_or(a));
+    let name = if name.ends_with("++") { "clang++" } else { "clang" }.to_string();
+    if !args.is_empty() { args.remove(0); }
+    let columns = match sys(Req::TtySize { fd: 2 }) { Ok(Val::Size { cols, .. }) => Some(cols), _ => None };
+    let command = |extra: &[&str]| -> Vec<String> { [name.clone()].into_iter().chain(extra.iter().map(|s| s.to_string())).chain(defaults(&args, columns)).chain(args.iter().cloned()).collect() };
+
+    // The compiler proper, and requests that only print something.
+    if args.first().is_some_and(|a| a == "-cc1") { exit(wait(start([name].into_iter().chain(args).collect(), [0, 1, 2])).code); }
+    if args.iter().any(|a| matches!(a.as_str(), "-###" | "--version" | "-help" | "--help" | "--help-hidden") || a.starts_with("-print-") || a.starts_with("--print-") || a.starts_with("-dump")) { exit(wait(start(command(&[]), [0, 1, 2])).code); }
+
+    let Ok(Val::Fds(r, w)) = sys(Req::Pipe) else { eprintln!("clang: cannot create a pipe"); exit(1) };
+    let pid = start(command(&["-###"]), [0, w, w]);
+    close(w);
+    let out = String::from_utf8_lossy(&read_to_end(r).unwrap_or_default()).into_owned();
+    close(r);
+    let planned = wait(pid);
+    write_all(2, messages(&out).as_bytes()).ok();
+    if planned.code != 0 { exit(planned.code); }
+    let todo = steps(&out).unwrap_or_else(|e| { eprintln!("clang: {e}"); exit(1) });
+
+    // Clang would delete these itself.
+    let temporary: Vec<String> = todo.iter().filter_map(|s| Some(s[s.iter().position(|a| a == "-o")? + 1..].first()?.clone())).filter(|f| f.starts_with("/tmp/") && !args.contains(f)).collect();
+    let mut code = 0;
+    for s in todo {
+        let end = wait(start(link_line(s), [0, 1, 2]));
+        if let Some(e) = end.error { eprintln!("clang: {e}"); }
+        if end.code != 0 { code = end.code; break; }
+    }
+    for f in temporary { std::fs::remove_file(f).ok(); }
+    exit(code);
+}

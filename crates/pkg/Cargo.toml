@@ -1,0 +1,16 @@
+[package]
+name = "pkg"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "The .urepkg format, and the program that installs it"
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+sha2 = "0.10"
+zip.workspace = true
+
+[lints]
+workspace = true

@@ -56,7 +56,8 @@ impl Core {
         loop {
             Atomics::store(&head, 0, 0).expect("shared header");
             self.post(0, next.take());
-            Atomics::wait(&head, 0, 0).expect("a worker may block");
+            // Waking up proves nothing: the kernel may only now be getting round to the wake-up for the previous answer.
+            while Atomics::load(&head, 0).expect("shared header") == 0 { Atomics::wait(&head, 0, 0).expect("a worker may block"); }
             if head.get_index(0) == 2 { self.stop(); }
             let total = head.get_index(1) as usize;
             let n = (total - out.len()).min(usi::SHARED_CHUNK as usize);

@@ -7,7 +7,7 @@ type_complexity = "allow"
 collapsible_match = "allow"
 
 [workspace.package]
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 license = "MIT OR Apache-2.0"
 publish = false
@@ -15,6 +15,7 @@ publish = false
 [workspace.dependencies]
 usi = { path = "crates/usi" }
 vfs = { path = "crates/vfs" }
+pkg = { path = "crates/pkg" }
 kernel = { path = "crates/kernel" }
 ure-sys = { path = "crates/ure-sys" }
 async-trait = "0.1"
@@ -28,6 +29,7 @@ wasm-bindgen = "=0.2.130"
 wasm-bindgen-futures = "0.4"
 js-sys = "0.3"
 web-sys = "0.3"
+zip = { version = "9", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 
 [profile.release]
 opt-level = "s"

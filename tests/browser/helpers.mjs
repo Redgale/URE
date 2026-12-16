@@ -67,9 +67,9 @@ export const app = async (page, name) => { await page.click('.launcher'); await 
 export async function boot(o) { const b = await launch(o); await b.page.waitForSelector('.boot'); await dropFolder(b.page, '.boot', o.folder); await b.page.waitForSelector('.taskbar'); return b; }
 export async function terminal(page) { await app(page, 'Terminal'); await until(async () => /\$ $/.test((await screen(page)).trimEnd() + ' '), 'a prompt'); }
 /** Types a command and waits until the prompt is back. Returns only this command's output. */
-export async function sh(page, cmd) {
+export async function sh(page, cmd, ms) {
   await page.keyboard.type('clear\n'); await until(async () => /^\S+ \$\s*$/.test((await screen(page)).trim()), () => screen(page));
   await page.keyboard.type(`${cmd}\n`);
-  const lines = await until(async () => { const l = (await screen(page)).trimEnd().split('\n'); return l.length > 1 && /^\S+ \$\s*$/.test(l.at(-1)) ? l : null; }, async () => `the prompt after ${cmd}:\n${await screen(page)}`);
+  const lines = await until(async () => { const l = (await screen(page)).trimEnd().split('\n'); return l.length > 1 && /^\S+ \$\s*$/.test(l.at(-1)) ? l : null; }, async () => `the prompt after ${cmd}:\n${await screen(page)}`, ms);
   return lines.slice(1, -1).join('\n');
 }

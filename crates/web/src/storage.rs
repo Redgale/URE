@@ -20,7 +20,11 @@ impl Blob for FileBlob {
     }
 }
 
-pub struct HandleBackend { root: DirHandle, dirs: RefCell<HashMap<String, DirHandle>> }
+pub struct HandleBackend { root: DirHandle, dirs: RefCell<HashMap<String, DirHandle>>, seen: RefCell<HashMap<String, f64>> }
+/// How long a directory that was just seen is believed to still exist. Programs look at the directories above a file
+/// again and again, and every look is a round trip to the browser.
+const BELIEVED_MS: f64 = 1000.0;
+fn stat_of(f: &web_sys::File) -> BackendStat { BackendStat { kind: NodeKind::File, size: f.size() as u64, mtime_ms: f.last_modified() } }
 const DIR: BackendStat = BackendStat { kind: NodeKind::Dir, size: 0, mtime_ms: 0.0 };
 
 /// `mismatch` is what finding the other kind of entry means for this operation.
@@ -37,7 +41,7 @@ fn translate(e: JsValue, path: &str, mismatch: Code) -> Error {
     }
 }
 impl HandleBackend {
-    pub fn new(root: DirHandle) -> Self { HandleBackend { root, dirs: RefCell::default() } }
+    pub fn new(root: DirHandle) -> Self { HandleBackend { root, dirs: RefCell::default(), seen: RefCell::default() } }
     async fn dir(&self, path: &str) -> Result<DirHandle> {
         let mut at = self.root.clone();
         let mut p = String::new();
@@ -59,7 +63,7 @@ impl HandleBackend {
         unreachable!()
     }
     async fn contents(&self, h: &FileHandle, path: &str) -> Result<web_sys::File> { Ok(h.get_file().await.map_err(|e| translate(e, path, Code::EISDIR))?.unchecked_into()) }
-    async fn stat_file(&self, h: &FileHandle, path: &str) -> Result<BackendStat> { let f = self.contents(h, path).await?; Ok(BackendStat { kind: NodeKind::File, size: f.size() as u64, mtime_ms: f.last_modified() }) }
+    async fn stat_file(&self, h: &FileHandle, path: &str) -> Result<BackendStat> { Ok(stat_of(&self.contents(h, path).await?)) }
     async fn entries(&self, path: &str) -> Result<Vec<(String, NodeKind)>> {
         let it = self.dir(path).await?.entries();
         let mut out = vec![];
@@ -79,12 +83,18 @@ impl HandleBackend {
 impl Backend for HandleBackend {
     async fn stat(&self, path: &str) -> Result<BackendStat> {
         if path == "/" { return Ok(DIR); }
-        match self.file(path, false).await { Ok(h) => self.stat_file(&h, path).await, Err(e) if e.code == Code::EISDIR => Ok(DIR), Err(e) => Err(e) }
+        let now = js_sys::Date::now();
+        if self.seen.borrow().get(path).is_some_and(|t| (0.0..BELIEVED_MS).contains(&(now - t))) { return Ok(DIR); }
+        match self.file(path, false).await { Ok(h) => self.stat_file(&h, path).await, Err(e) if e.code == Code::EISDIR => { self.seen.borrow_mut().insert(path.into(), now); Ok(DIR) } Err(e) => Err(e) }
     }
     async fn list(&self, path: &str) -> Result<Vec<(String, NodeKind)>> {
         match self.entries(path).await { Err(e) if e.code == Code::ENOENT && path != "/" => { self.dirs.borrow_mut().clear(); self.entries(path).await } r => r }
     }
-    async fn read(&self, path: &str) -> Result<Rc<dyn Blob>> { let h = self.file(path, false).await?; Ok(Rc::new(FileBlob(self.contents(&h, path).await?, path.into()))) }
+    async fn open(&self, path: &str) -> Result<(BackendStat, Rc<dyn Blob>)> {
+        if path == "/" { return Err(Error::new(Code::EISDIR, path)); }
+        let f = self.contents(&self.file(path, false).await?, path).await?;
+        Ok((stat_of(&f), Rc::new(FileBlob(f, path.into()))))
+    }
     async fn create_file(&self, path: &str) -> Result<BackendStat> { let h = self.file(path, true).await?; self.stat_file(&h, path).await }
     async fn write(&self, path: &str, data: &[u8]) -> Result<BackendStat> {
         let h = self.file(path, true).await?;
@@ -103,6 +113,7 @@ impl Backend for HandleBackend {
     async fn remove(&self, path: &str) -> Result<()> {
         self.dir(dirname(path)).await?.remove_entry(basename(path)).await.map_err(|e| translate(e, path, Code::ENOTDIR))?;
         self.dirs.borrow_mut().retain(|k, _| !vfs::path::within(k, path));
+        self.seen.borrow_mut().remove(path);
         Ok(())
     }
     async fn move_file(&self, from: &str, to: &str) -> Result<bool> {

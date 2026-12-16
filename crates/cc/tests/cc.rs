@@ -1,0 +1,30 @@
+use cc::{defaults, link_line, steps};
+fn v(s: &str) -> Vec<String> { s.split(' ').map(String::from).collect() }
+const HASHES: &str = r#"clang version 22.1.6 (https://example/llvm a8982d3)
+Target: wasm32-unknown-wasip1
+Thread model: posix
+InstalledDir: 
+Build config: +assertions
+ (in-process)
+ "" "clang" "-cc1" "-triple" "wasm32-unknown-wasip1" "-D" "GREETING=\"it costs \$5 \\ day\"" "-o" "/tmp/a b-1.o" "-x" "c" "a b.c"
+ "wasm-ld" "-m" "wasm32" "-L/usr/lib/wasm32-wasip1" "/usr/lib/wasm32-wasip1/crt1-command.o" "/tmp/a b-1.o" "-lc" "-o" "t"
+"#;
+#[test] fn reads_the_steps_with_their_quoting() {
+    let s = steps(HASHES).unwrap(); assert_eq!(s.len(), 2); assert_eq!(s[0][..3], ["clang", "-cc1", "-triple"]); assert_eq!(s[0][5], r#"GREETING="it costs $5 \ day""#); assert_eq!(s[0].last().unwrap(), "a b.c"); assert_eq!(s[1][0], "wasm-ld");
+    assert_eq!(steps("clang: warning: argument unused during compilation: '-lm'\nclang version 22\nTarget: x\n \"\" \"clang\" \"-cc1\" \"a.c\"\n").unwrap().len(), 1);
+}
+#[test] fn messages_that_are_not_steps_are_kept_for_the_user() { assert_eq!(cc::messages("clang: warning: odd [-Wodd]\nclang version 22.1.6 (x)\nTarget: t\nThread model: posix\nInstalledDir: \nBuild config: +assertions\n \"\" \"clang\"\n"), "clang: warning: odd [-Wodd]\n"); }
+#[test] fn exceptions_and_setjmp_work_by_default_but_can_be_chosen() {
+    let d = defaults(&v("a.cc -o a"), None).join(" "); for f in ["-resource-dir /usr/lib/clang/22", "-fwasm-exceptions", "-mllvm -wasm-use-legacy-eh=false", "-mllvm -wasm-enable-sjlj", "-D_WASI_EMULATED_SIGNAL"] { assert!(d.contains(f), "{d}"); } assert!(!d.contains("color"));
+    // LLVM refuses an option given twice.
+    let d = defaults(&v("-mllvm -wasm-enable-sjlj -fno-exceptions a.cc"), Some(100)).join(" "); assert!(!d.contains("sjlj") && !d.contains("wasm-exceptions") && d.contains("-fcolor-diagnostics") && d.contains("-fmessage-length=100"), "{d}");
+}
+#[test] fn linking_adds_what_unix_programs_expect() {
+    let l = link_line(steps(HASHES).unwrap().remove(1)); let at = |s: &str| l.iter().position(|a| a == s).unwrap_or_else(|| panic!("no {s} in {l:?}"));
+    assert!(at("-lsetjmp") < at("-lc") && at("-lunwind") < at("-lc") && at("-lwasi-emulated-signal") < at("-lc") && at("/usr/lib/wasm32-wasip1/ure-start.o") < at("/tmp/a b-1.o")); assert!(l.contains(&"stack-size=8388608".into())); assert_eq!(l[0], "wasm-ld");
+    let own = link_line(v("wasm-ld crt1-command.o -z stack-size=65536 -lc")); assert!(own.iter().position(|a| a == "stack-size=8388608") < own.iter().position(|a| a == "stack-size=65536"), "the user's choice comes last and wins");
+    let bare = v("wasm-ld --no-entry a.o -o a.wasm"); assert_eq!(link_line(bare.clone()), bare, "without the C library nothing is added");
+}
+#[test] fn tools_are_named_without_their_place() {
+    let s = steps(" \"/usr/bin/clang\" \"clang\" \"-cc1\" \"a.c\"\n \"/usr/bin/clang-22\" \"-cc1\" \"b.c\"\n \"/usr/bin/wasm-ld\" \"-lc\"\n").unwrap(); assert_eq!(s, [v("clang -cc1 a.c"), v("clang -cc1 b.c"), v("wasm-ld -lc")]);
+}

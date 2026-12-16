@@ -141,15 +141,24 @@ impl Kernel {
         let flags = FdFlags { read: f.read, write: f.write, append: f.append, nonblock: f.nonblock };
         if w.path == "/dev/null" { return Ok(Val::Num(p.add_fd(self.desc(File::Null, flags, f.rights))? as u64)); }
         p.check(&w.path, f.write || f.create || f.truncate)?;
-        let kind = match self.vfs.stat(&w.path).await { Ok(s) => Some(s.kind), Err(e) if e.code == Code::ENOENT && f.create => None, Err(e) => return Err(e) };
-        let fail = |c: Code| Err(Error::new(c, w.path.clone()));
-        let file = match kind {
-            Some(_) if f.create && f.exclusive => return fail(Code::EEXIST),
-            Some(NodeKind::Dir) if f.write || f.create || f.truncate => return fail(Code::EISDIR),
-            Some(NodeKind::Dir) => File::Dir { path: w.path, preopen: None },
-            Some(NodeKind::File) if f.directory || w.must_be_dir => return fail(Code::ENOTDIR),
-            None if w.must_be_dir => return fail(Code::EISDIR),
-            _ => File::Node(self.vfs.open(&w.path, f).await?),
+        let dir = |path| File::Dir { path, preopen: None };
+        let file = if f.directory || w.must_be_dir {
+            let writes = f.write || f.create || f.truncate;
+            match self.vfs.stat(&w.path).await {
+                Ok(_) if f.create && f.exclusive => return Err(Error::new(Code::EEXIST, w.path)),
+                Ok(s) if s.kind == NodeKind::File => return Err(Error::new(Code::ENOTDIR, w.path)),
+                Ok(_) if writes => return Err(Error::new(Code::EISDIR, w.path)),
+                Ok(_) => dir(w.path),
+                Err(e) if e.code == Code::ENOENT && f.create => return Err(Error::new(Code::EISDIR, w.path)),
+                Err(e) => return Err(e),
+            }
+        } else {
+            // Most opens are of files, so this asks storage only once for those.
+            match self.vfs.open(&w.path, f).await {
+                Ok(n) => File::Node(n),
+                Err(e) if e.code == Code::EISDIR && !(f.write || f.create || f.truncate) => dir(w.path),
+                Err(e) => return Err(e),
+            }
         };
         // From here the descriptor owns the node, so an error closes it again.
         let d = self.desc(file, flags, f.rights);
@@ -194,7 +203,7 @@ impl Kernel {
         let d = p.fd(fd)?;
         let mut i = FdInfo { kind: FdKind::Null, size: 0, mtime_ms: 0.0, ino: 0, flags: d.flags.get(), rights: d.rights.get(), preopen: None };
         match &d.file {
-            File::Node(n) => { i.kind = FdKind::File; i.size = n.size(); i.mtime_ms = match n.path() { Some(path) => self.vfs.stat(&path).await?.mtime_ms, None => n.mtime_ms() }; i.ino = n.ino; }
+            File::Node(n) => { let s = self.vfs.stat_open(n); i.kind = FdKind::File; i.size = s.size; i.mtime_ms = s.mtime_ms; i.ino = s.ino; }
             File::Dir { path, preopen } => { i.kind = FdKind::Dir; i.preopen = preopen.clone(); if let Ok(s) = self.vfs.stat(path).await { i.ino = s.ino; i.mtime_ms = s.mtime_ms; } }
             File::PipeRead(pipe) | File::PipeWrite(pipe) => { i.kind = FdKind::Pipe; i.size = pipe.len() as u64; }
             File::Tty(_) => i.kind = FdKind::Tty,
