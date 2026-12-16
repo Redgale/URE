@@ -6,15 +6,17 @@ mod pipe;
 pub mod root;
 mod tty;
 mod wait;
+mod window;
 
 pub use exec::{ModuleInfo, inspect};
 pub use pipe::Pipe;
 pub use tty::Tty;
 
 use std::{any::Any, cell::{Cell, RefCell}, collections::{BTreeMap, HashMap}, rc::{Rc, Weak}};
-use usi::{Access, Code, Error, ExitStatus, Fd, FdFlags, Grant, Pid, ProcInfo, ProcessInit, Reply, Req, Result, Signal, SpawnArgs, Val};
+use usi::{Access, Code, Error, ExitStatus, Fd, FdFlags, Grant, Pid, ProcInfo, ProcessInit, Reply, Req, Result, Signal, SpawnArgs, Val, WindowEvent};
 use vfs::{Clock, NodeRef, Vfs, path};
 use wait::Waiters;
+use window::Window;
 
 /// A compiled module, opaque to the kernel.
 pub type Module = Rc<dyn Any>;
@@ -26,7 +28,10 @@ pub trait Host {
     fn threads(&self) -> bool;
     /// The process table changed.
     fn changed(&self);
+    fn window(&self, id: u32, change: WindowChange);
 }
+/// What the desktop has to do to a window.
+pub enum WindowChange { Open { pid: Pid, title: String, width: u32, height: u32 }, Title(String), /** Pixels in whatever form the host uses. */ Frame { width: u32, height: u32, pixels: Box<dyn Any> }, Close }
 pub trait Worker {
     fn start_thread(&self, init: ProcessInit) -> Result<()>;
     /// Stops all of the process's threads immediately, whatever they are doing.
@@ -37,7 +42,7 @@ const EXITED_KEPT: usize = 100;
 
 /// What an open descriptor refers to. Shared by every descriptor inherited or duplicated from it.
 struct Desc { file: File, pos: Cell<u64>, flags: Cell<FdFlags>, rights: Cell<(u64, u64)>, vfs: Vfs }
-enum File { Node(NodeRef), Dir { path: String, preopen: Option<String> }, PipeRead(Rc<Pipe>), PipeWrite(Rc<Pipe>), Tty(Rc<Tty>), Null }
+enum File { Node(NodeRef), Dir { path: String, preopen: Option<String> }, PipeRead(Rc<Pipe>), PipeWrite(Rc<Pipe>), Tty(Rc<Tty>), Null, Window(Rc<Window>) }
 impl Drop for Desc {
     fn drop(&mut self) { match &self.file { File::Node(n) => self.vfs.release(n.clone()), File::PipeRead(p) => p.close_reader(), File::PipeWrite(p) => p.close_writer(), _ => {} } }
 }
@@ -67,11 +72,12 @@ type Compiled = (f64, u64, Module, Rc<ModuleInfo>);
 pub struct Kernel {
     me: Weak<Kernel>, pub vfs: Vfs, host: Rc<dyn Host>, clock: Rc<dyn Clock>,
     procs: RefCell<BTreeMap<Pid, Rc<Proc>>>, next_pid: Cell<Pid>, modules: RefCell<HashMap<String, Compiled>>,
+    windows: RefCell<BTreeMap<u32, Weak<Window>>>, next_window: Cell<u32>,
 }
 
 impl Kernel {
     pub fn new(vfs: Vfs, host: Rc<dyn Host>, clock: Rc<dyn Clock>) -> Rc<Kernel> {
-        Rc::new_cyclic(|me| Kernel { me: me.clone(), vfs, host, clock, procs: RefCell::default(), next_pid: Cell::new(1), modules: RefCell::default() })
+        Rc::new_cyclic(|me| Kernel { me: me.clone(), vfs, host, clock, procs: RefCell::default(), next_pid: Cell::new(1), modules: RefCell::default(), windows: RefCell::default(), next_window: Cell::new(1) })
     }
     fn proc(&self, pid: Pid) -> Option<Rc<Proc>> { self.procs.borrow().get(&pid).cloned() }
     fn add(&self, ppid: Pid, session: Option<Pid>, argv: Vec<String>, env: Vec<(String, String)>, cwd: String, grants: Vec<Grant>) -> Rc<Proc> {
@@ -129,11 +135,18 @@ impl Kernel {
         Terminal { tty, kernel: self.me.clone(), sessions: RefCell::default() }
     }
 
+    fn window(&self, id: u32) -> Option<Rc<Window>> { self.windows.borrow().get(&id).and_then(Weak::upgrade) }
+    /// Something the user did in a window. Ignored when the window has just gone.
+    pub fn window_event(&self, id: u32, e: WindowEvent) { if let Some(w) = self.window(id) { w.push(e); } }
+    /// The latest frame of a window has reached the screen.
+    pub fn window_shown(&self, id: u32) { if let Some(w) = self.window(id) { w.shown(); } }
+
+    pub async fn call(&self, pid: Pid, req: Req) -> Reply { self.call_with(pid, req, None).await }
     /// Performs one system call for a process. Calls that wait are abandoned if the process ends.
-    pub async fn call(&self, pid: Pid, req: Req) -> Reply {
+    pub async fn call_with(&self, pid: Pid, req: Req, attached: Option<Box<dyn Any>>) -> Reply {
         let p = self.proc(pid).filter(|p| p.alive()).ok_or(Code::ESRCH)?;
         p.syscalls.set(p.syscalls.get() + 1);
-        self.dispatch(&p, req).await
+        self.dispatch(&p, req, attached).await
     }
 }
 

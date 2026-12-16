@@ -54,6 +54,10 @@ extern "C" {
     #[wasm_bindgen(method)]
     fn unlock(this: &Keyboard);
 
+    pub type Pixels;
+    #[wasm_bindgen(constructor, catch, js_class = "ImageData")]
+    pub fn new(data: &js_sys::Uint8ClampedArray, width: u32, height: u32) -> Result<Pixels, JsValue>;
+
     #[wasm_bindgen(js_namespace = performance, js_name = now)]
     pub fn performance_now() -> f64;
     #[wasm_bindgen(js_name = setTimeout)]

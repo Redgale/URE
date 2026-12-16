@@ -1,13 +1,18 @@
 //! URE System Interface: every call a process can make, and the error codes it can get back.
-//! Messages are encoded with postcard, so any change to these types must bump `VERSION`.
+//! Messages are encoded with postcard, so any change to these types must bump `VERSION`. New variants go at the end: programs
+//! built for an older minor version then keep working.
 
+mod abi;
 mod error;
+pub use abi::EVENT_SIZE;
 pub use error::{Code, Error, Result};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
-pub const VERSION: (u16, u16) = (0, 1);
+pub const VERSION: (u16, u16) = (0, 2);
 /// Largest payload of one read or write.
 pub const MAX_IO: usize = 1 << 20;
+/// Largest width and height of a window's picture.
+pub const MAX_WINDOW: u32 = 8192;
 
 pub type Fd = u32;
 pub type Pid = u32;
@@ -15,7 +20,7 @@ pub type Pid = u32;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum NodeKind { File, Dir }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum FdKind { File, Dir, Pipe, Tty, Null }
+pub enum FdKind { File, Dir, Pipe, Tty, Null, Window }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Stat { pub kind: NodeKind, pub size: u64, pub mtime_ms: f64, pub ino: u64 }
@@ -132,7 +137,36 @@ pub enum Req {
     /// Multithreaded build only: runs `wasi_thread_start(tid, arg)` in a new worker of this process.
     ThreadSpawn { arg: i32 },
     ThreadDone,
+    /// Opens a window and returns its descriptor. Sizes are in the desktop's units; the first event says what it became.
+    WindowOpen { title: String, width: u32, height: u32 },
+    WindowTitle { fd: Fd, title: String },
+    /// Shows a picture, stretched to the window. Its RGBA pixels travel beside the message, so only the `present` import can send this.
+    WindowPresent { fd: Fd, width: u32, height: u32 },
+    /// The next event, if one is waiting. `Poll` waits for events.
+    WindowEvent { fd: Fd },
 }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PointerAction { Move, Down, Up, Leave }
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum WindowEvent {
+    /// The user wants the window closed. The program decides.
+    Close,
+    /// Also the first event of every window. `scale` is the number of screen pixels per unit, in percent.
+    Resize { width: u32, height: u32, scale: u32 },
+    Focus(bool),
+    /// `key` is the place on the keyboard as a USB HID usage; `symbol` the character it has in the user's layout, or 0.
+    Key { down: bool, repeat: bool, key: u32, symbol: u32, modifiers: u32 },
+    /// Typed text, after dead keys and input methods.
+    Text(String),
+    /// Buttons: 0 left, 1 middle, 2 right. `buttons` has bit n set while button n is down.
+    Pointer { action: PointerAction, x: i32, y: i32, button: u32, buttons: u32, modifiers: u32 },
+    Wheel { x: i32, y: i32, dx: i32, dy: i32, modifiers: u32 },
+}
+pub const MOD_SHIFT: u32 = 1;
+pub const MOD_CTRL: u32 = 2;
+pub const MOD_ALT: u32 = 4;
+pub const MOD_META: u32 = 8;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Val {
@@ -149,6 +183,7 @@ pub enum Val {
     Status(ExitStatus),
     Procs(Vec<ProcInfo>),
     Size { cols: u16, rows: u16 },
+    WindowEvent(Option<WindowEvent>),
 }
 pub type Reply = Result<Val>;
 
@@ -168,4 +203,4 @@ pub fn encode<T: Serialize>(v: &T) -> Vec<u8> { postcard::to_stdvec(v).expect("U
 pub fn decode<T: DeserializeOwned>(b: &[u8]) -> Result<T> { postcard::from_bytes(b).map_err(|_| Error::new(Code::EINVAL, "malformed message")) }
 
 macro_rules! accessors { ($($name:ident: $variant:ident($v:ident) -> $t:ty;)*) => { impl Val { $(pub fn $name(self) -> Result<$t> { match self { Val::$variant($v) => Ok($v), _ => Err(Error::new(Code::EIO, "unexpected reply")) } })* } } }
-accessors! { num: Num(v) -> u64; data: Data(v) -> Vec<u8>; text: Text(v) -> String; fd_info: FdInfo(v) -> FdInfo; stat: Stat(v) -> Stat; entries: Entries(v) -> Vec<DirEntry>; ready: Ready(v) -> Vec<u32>; status: Status(v) -> ExitStatus; procs: Procs(v) -> Vec<ProcInfo>; }
+accessors! { num: Num(v) -> u64; data: Data(v) -> Vec<u8>; text: Text(v) -> String; fd_info: FdInfo(v) -> FdInfo; stat: Stat(v) -> Stat; entries: Entries(v) -> Vec<DirEntry>; ready: Ready(v) -> Vec<u32>; status: Status(v) -> ExitStatus; procs: Procs(v) -> Vec<ProcInfo>; window_event: WindowEvent(v) -> Option<WindowEvent>; }

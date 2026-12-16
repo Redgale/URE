@@ -33,29 +33,33 @@ pub(crate) struct Core {
 }
 
 impl Core {
-    fn post(&self, id: u32, req: Option<&[u8]>) {
+    /// `attached` is handed over, not copied.
+    fn post(&self, id: u32, req: Option<&[u8]>, attached: Option<Uint8Array>) {
         let msg = Array::of(&[id.into(), (self.memory.size() as f64).into(), req.map_or(JsValue::NULL, |r| Uint8Array::from(r).into())]);
-        self.port.post_message(&msg).expect("kernel port");
+        let moved = Array::new();
+        if let Some(a) = attached { msg.push(&a); moved.push(&a.buffer()); }
+        self.port.post_message_with_transferable(&msg, &moved).expect("kernel port");
     }
-    pub async fn raw(&self, req: &[u8]) -> Vec<u8> {
+    pub async fn raw(&self, req: &[u8]) -> Vec<u8> { self.raw_with(req, None).await }
+    pub async fn raw_with(&self, req: &[u8], attached: Option<Uint8Array>) -> Vec<u8> {
         #[cfg(feature = "threads")]
-        if let Some(sab) = &self.shared { return self.raw_shared(sab, req); }
+        if let Some(sab) = &self.shared { return self.raw_shared(sab, req, attached); }
         let id = self.next_id.replace(self.next_id.get().wrapping_add(1));
         let (tx, rx) = oneshot::channel();
         self.waiting.borrow_mut().insert(id, tx);
-        self.post(id, Some(req));
+        self.post(id, Some(req), attached);
         rx.await.unwrap_or_default()
     }
     /// Blocks this worker until the kernel answers. Long answers arrive in chunks.
     #[cfg(feature = "threads")]
-    fn raw_shared(&self, sab: &js_sys::SharedArrayBuffer, req: &[u8]) -> Vec<u8> {
+    fn raw_shared(&self, sab: &js_sys::SharedArrayBuffer, req: &[u8], mut attached: Option<Uint8Array>) -> Vec<u8> {
         use js_sys::{Atomics, Int32Array};
         let head = Int32Array::new_with_byte_offset_and_length(sab, 0, 2);
         let mut out = vec![];
         let mut next = Some(req);
         loop {
             Atomics::store(&head, 0, 0).expect("shared header");
-            self.post(0, next.take());
+            self.post(0, next.take(), attached.take());
             // Waking up proves nothing: the kernel may only now be getting round to the wake-up for the previous answer.
             while Atomics::load(&head, 0).expect("shared header") == 0 { Atomics::wait(&head, 0, 0).expect("a worker may block"); }
             if head.get_index(0) == 2 { self.stop(); }
@@ -73,7 +77,7 @@ impl Core {
     pub async fn exit(&self, code: i32, error: Option<String>) {
         let req = Req::Exit { code, error };
         #[cfg(feature = "threads")]
-        if self.shared.is_some() { self.post(0, Some(&usi::encode(&req))); self.stop(); }
+        if self.shared.is_some() { self.post(0, Some(&usi::encode(&req)), None); self.stop(); }
         self.sys(req).await.ok();
     }
     pub async fn sys(&self, req: Req) -> Reply { usi::decode::<Reply>(&self.raw(&usi::encode(&req)).await)? }

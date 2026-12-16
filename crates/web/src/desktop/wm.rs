@@ -76,7 +76,8 @@ impl Wm {
         let id = self.next.replace(self.next.get() + 1);
         let (bw, bh) = self.bounds();
         let same = self.wins.borrow().iter().filter(|w| w.app == app).count() as f64;
-        let mut r = self.positions.borrow().get(app).copied().unwrap_or_else(|| self.free_place(size));
+        // Every program has its own idea of its size.
+        let mut r = self.positions.borrow().get(app).filter(|_| app != "program").copied().unwrap_or_else(|| self.free_place(size));
         r.w = r.w.min(bw - 16.0).max(MIN_W); r.h = r.h.min(bh - 16.0).max(MIN_H);
         r.x = (r.x + same * 28.0).min(bw - r.w).max(0.0); r.y = (r.y + same * 28.0).min(bh - r.h).max(0.0);
         let control = |i: &str, label: &str, class: &str| el("button", class).attr("type", "button").attr("aria-label", label).attr("title", label).with(&[&icon(i)]);
@@ -109,6 +110,14 @@ impl Wm {
 impl Win {
     pub fn set_title(&self, t: &str) { self.title.set_text_content(Some(t)); self.task_label.set_text_content(Some(t)); self.task.set_title(t); self.root.set_attribute("aria-label", t).ok(); }
     pub fn focus_on(&self, e: &HtmlElement) { *self.focus.borrow_mut() = Some(e.clone()); if self.is_active() { dom::focus(e); } }
+    /// Makes the inside this large, as far as there is room.
+    pub fn fit(&self, w: f64, h: f64) {
+        let Some((bw, bh)) = self.wm.upgrade().map(|w| w.bounds()) else { return };
+        let mut r = self.rect.get();
+        r.w = (w + r.w - self.body.client_width() as f64).clamp(MIN_W, bw.max(MIN_W)); r.h = (h + r.h - self.body.client_height() as f64).clamp(MIN_H, bh.max(MIN_H));
+        r.x = r.x.min(bw - r.w).max(0.0); r.y = r.y.min(bh - r.h).max(0.0);
+        self.rect.set(r); self.place();
+    }
     pub fn guard(&self, f: impl Fn() -> bool + 'static) { *self.guard.borrow_mut() = Some(Rc::new(f)); }
     pub fn on_close(&self, f: impl FnOnce() + 'static) { self.on_close.borrow_mut().push(Box::new(f)); }
     /// Keeps something alive until the window closes.

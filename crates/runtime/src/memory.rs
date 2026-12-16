@@ -16,6 +16,8 @@ impl Memory {
         Ok(v.subarray(ptr, end))
     }
     pub fn get(&self, ptr: u32, len: u32) -> Result<Vec<u8>> { Ok(self.range(ptr, len)?.to_vec()) }
+    /// A copy outside the program's memory, which can be handed to another thread.
+    pub fn copy(&self, ptr: u32, len: u32) -> Result<Uint8Array> { Ok(self.range(ptr, len)?.slice(0, len)) }
     pub fn put(&self, ptr: u32, data: &[u8]) -> Result<()> { let r = self.range(ptr, data.len() as u32)?; r.unchecked_ref::<Uint8Array>().copy_from(data); Ok(()) }
     pub fn u32(&self, ptr: u32) -> Result<u32> { let mut b = [0; 4]; self.range(ptr, 4)?.copy_to(&mut b); Ok(u32::from_le_bytes(b)) }
     pub fn put_u32(&self, ptr: u32, v: u32) -> Result<()> { self.put(ptr, &v.to_le_bytes()) }

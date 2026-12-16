@@ -105,6 +105,12 @@ for (const build of ['st', 'mt']) describe(`C and C++, ${build}`, { timeout: 400
     await page.keyboard.type('clear\nclang++ slow.cc -o slow\n'); await page.waitForTimeout(2500); await page.keyboard.press('Control+c'); await until(async () => /\$\s*$/.test((await screen(page)).trimEnd()), 'the prompt');
     const left = (await sh(page, 'ps')).split('\n').filter(l => /cc1|slow\.cc/.test(l) && !/ended|exit|INT/i.test(l)); assert.deepEqual(left, [], 'the compiler behind the driver stopped too');
   });
+  test('the Paint example builds, draws what the mouse does, and closes', async () => {
+    const { page } = b; assert.equal(await sh(page, 'clang -Wall -Wextra -Werror -O2 /usr/share/ure/examples/paint.c -o paint; echo "built $?"', 60000), 'built 0');
+    await page.keyboard.type('clear\n./paint\n'); const w = win(page, 'program'); await w.waitFor(); const c = w.locator('canvas'); await until(async () => (await c.getAttribute('width')) === '480', 'the first picture'); const at = await c.boundingBox(), px = (x, y) => c.evaluate((c, [x, y]) => [...c.getContext('2d').getImageData(x, y, 1, 1).data].join(), [x, y]);
+    await page.mouse.move(at.x + 100, at.y + 100); await page.mouse.down(); await page.mouse.move(at.x + 200, at.y + 150, { steps: 5 }); await page.mouse.up(); await until(async () => (await px(150, 125)) === '29,38,48,255', () => px(150, 125)); assert.equal(await px(300, 300), '255,255,255,255');
+    await page.keyboard.press('2'); await page.mouse.click(at.x + 300, at.y + 300); await until(async () => (await px(300, 300)) === '229,99,80,255', () => px(300, 300)); await w.locator('.close').click(); await w.waitFor({ state: 'detached' }); await until(async () => (await screen(page)).includes('480 by 320'), () => screen(page));
+  });
   test('removing the package leaves the projects', async () => {
     assert.match(await sh(b.page, 'pkg remove clang; pkg list; ls rpn/rpn', 60000), /^Removed clang\.\nNo packages are installed\.\nrpn\/rpn$/); await until(() => !fs.existsSync(disk('usr/lib/llvm')), 'the files to be gone from disk', 30000); assert.ok(fs.existsSync(disk('usr/bin')));
   });

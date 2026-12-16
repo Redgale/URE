@@ -10,7 +10,10 @@ const MAX_FDS: usize = 1024;
 /// Programs and threads running at once. Every WASM memory reserves gigabytes of address space, of which browsers allow
 /// about a terabyte: Chrome 158 fails at the 62nd program.
 const MAX_WORKERS: u32 = 56;
+const MAX_WINDOWS: usize = 16;
 const PIPE_SIZE: usize = 64 << 10;
+
+fn window(p: &Proc, fd: Fd) -> Result<Rc<Window>> { match &p.fd(fd)?.file { File::Window(w) => Ok(w.clone()), _ => Err(Error::new(Code::EINVAL, "not a window")) } }
 
 /// A resolved path. `must_be_dir` records a trailing slash.
 struct Place { path: String, must_be_dir: bool }
@@ -48,7 +51,7 @@ impl Kernel {
         select_biased! { _ = dead => Err(Code::EINTR.into()), v = f => Ok(v) }
     }
 
-    pub(super) async fn dispatch(&self, p: &Rc<Proc>, req: Req) -> Reply {
+    pub(super) async fn dispatch(&self, p: &Rc<Proc>, req: Req, attached: Option<Box<dyn Any>>) -> Reply {
         let v = &self.vfs;
         match req {
             Req::Version => Ok(Val::Version(usi::VERSION.0, usi::VERSION.1)),
@@ -131,6 +134,21 @@ impl Kernel {
                 p.threads.set(p.threads.get() + 1);
                 Ok(Val::Num(tid as u64))
             }
+            Req::WindowOpen { title, width, height } => {
+                let w = {
+                    let mut all = self.windows.borrow_mut();
+                    all.retain(|_, w| w.strong_count() > 0);
+                    if all.values().filter_map(Weak::upgrade).filter(|w| w.pid == p.pid).count() >= MAX_WINDOWS { return Err(Error::new(Code::EMFILE, "too many windows")); }
+                    let id = self.next_window.replace(self.next_window.get() + 1);
+                    let w = Window::open(id, p.pid, title, (width, height), self.host.clone())?;
+                    all.insert(id, Rc::downgrade(&w));
+                    w
+                };
+                Ok(Val::Num(p.add_fd(self.desc(File::Window(w), FdFlags::default(), (0, 0)))? as u64))
+            }
+            Req::WindowTitle { fd, title } => { window(p, fd)?.set_title(title); Ok(Val::Unit) }
+            Req::WindowPresent { fd, width, height } => { let w = window(p, fd)?; let pixels = attached.ok_or(Code::EINVAL)?; self.interruptible(p, w.present((width, height), pixels)).await?.map(|_| Val::Unit) }
+            Req::WindowEvent { fd } => Ok(Val::WindowEvent(window(p, fd)?.next())),
             Req::ThreadDone => { p.threads.set(p.threads.get().saturating_sub(1)); Ok(Val::Unit) }
         }
     }
@@ -176,6 +194,7 @@ impl Kernel {
             File::PipeRead(pipe) => self.interruptible(p, pipe.read(len)).await,
             File::Tty(t) => self.interruptible(p, t.read(len)).await,
             File::Null => Ok(vec![]),
+            File::Window(_) => Err(Code::EINVAL.into()),
             File::PipeWrite(_) => Err(Code::EBADF.into()),
         }
     }
@@ -195,7 +214,7 @@ impl Kernel {
             },
             File::Tty(t) => self.interruptible(p, t.write(data)).await??,
             File::Null => {}
-            File::Dir { .. } | File::PipeRead(_) => return Err(Code::EBADF.into()),
+            File::Dir { .. } | File::PipeRead(_) | File::Window(_) => return Err(Code::EBADF.into()),
         }
         Ok(Val::Num(data.len() as u64))
     }
@@ -207,13 +226,14 @@ impl Kernel {
             File::Dir { path, preopen } => { i.kind = FdKind::Dir; i.preopen = preopen.clone(); if let Ok(s) = self.vfs.stat(path).await { i.ino = s.ino; i.mtime_ms = s.mtime_ms; } }
             File::PipeRead(pipe) | File::PipeWrite(pipe) => { i.kind = FdKind::Pipe; i.size = pipe.len() as u64; }
             File::Tty(_) => i.kind = FdKind::Tty,
+            File::Window(_) => i.kind = FdKind::Window,
             File::Null => {}
         }
         Ok(Val::FdInfo(i))
     }
 
     fn ready(&self, d: &Desc, want: Want) -> bool {
-        match (&d.file, want) { (File::PipeRead(p), Want::Read) => p.readable(), (File::PipeWrite(p), Want::Write) => p.writable(), (File::Tty(t), Want::Read) => t.readable(), (File::Tty(t), Want::Write) => t.writable(), _ => true }
+        match (&d.file, want) { (File::PipeRead(p), Want::Read) => p.readable(), (File::PipeWrite(p), Want::Write) => p.writable(), (File::Tty(t), Want::Read) => t.readable(), (File::Tty(t), Want::Write) => t.writable(), (File::Window(w), Want::Read) => w.readable(), _ => true }
     }
     async fn poll(&self, p: &Proc, subs: Vec<(Fd, Want)>, timeout_ms: Option<f64>) -> Reply {
         let subs = subs.into_iter().map(|(fd, w)| Ok((p.fd(fd)?, w))).collect::<Result<Vec<_>>>()?;
@@ -223,7 +243,7 @@ impl Kernel {
             let ready: Vec<u32> = subs.iter().enumerate().filter(|(_, (d, w))| self.ready(d, *w)).map(|(i, _)| i as u32).collect();
             if !ready.is_empty() || timer.0.get() { return Poll::Ready(ready); }
             timer.1.add(cx.waker());
-            for (d, _) in &subs { match &d.file { File::PipeRead(p) | File::PipeWrite(p) => p.changed.add(cx.waker()), File::Tty(t) => t.changed.add(cx.waker()), _ => {} } }
+            for (d, _) in &subs { match &d.file { File::PipeRead(p) | File::PipeWrite(p) => p.changed.add(cx.waker()), File::Tty(t) => t.changed.add(cx.waker()), File::Window(w) => w.changed.add(cx.waker()), _ => {} } }
             Poll::Pending
         });
         self.interruptible(p, wait).await.map(Val::Ready)

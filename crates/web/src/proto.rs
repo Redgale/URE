@@ -1,6 +1,6 @@
 //! Messages between the desktop (page) and the kernel worker. Both ends come from the same file, so no versioning is needed.
 use serde::{Deserialize, Serialize};
-use usi::{ExitStatus, Grant, Pid, ProcInfo, Reply, Req, SpawnArgs};
+use usi::{ExitStatus, Grant, Pid, ProcInfo, Reply, Req, SpawnArgs, WindowEvent};
 
 #[derive(Debug, Serialize, Deserialize)]
 pub enum ToKernel {
@@ -16,6 +16,9 @@ pub enum ToKernel {
     TermResize { term: u32, cols: u16, rows: u16 },
     TermAck { term: u32, bytes: u32 },
     TermClose { term: u32 },
+    WindowEvent { window: u32, event: WindowEvent },
+    /// The window's latest picture is on the screen.
+    WindowShown { window: u32 },
 }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum RootState { Empty, Foreign { files: usize }, Ready { version: String }, Incomplete, Newer { format: u32 }, Damaged }
@@ -23,6 +26,9 @@ pub enum RootState { Empty, Foreign { files: usize }, Ready { version: String },
 pub struct Opened { pub upgraded: bool, pub restored: Vec<String>, pub conflicts: Vec<(String, String)>, /** Why crash protection is off, if it is. */ pub no_journal: Option<String> }
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct UnsavedInfo { pub files: usize, pub bytes: u64, pub blocked: Option<String> }
+
+#[derive(Debug, Serialize, Deserialize)]
+pub enum WindowMsg { Open { pid: Pid, title: String, width: u32, height: u32 }, Title(String), /** Attachment: the pixels. */ Frame { width: u32, height: u32 }, Close }
 
 #[derive(Debug, Serialize, Deserialize)]
 pub enum FromKernel {
@@ -33,6 +39,7 @@ pub enum FromKernel {
     TermExited { term: u32, status: ExitStatus },
     Processes(Vec<ProcInfo>),
     Unsaved(UnsavedInfo),
+    Window { window: u32, change: WindowMsg },
     /// Something went wrong that no call is waiting for.
     Problem(String),
 }

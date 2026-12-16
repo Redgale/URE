@@ -1,8 +1,8 @@
 //! The kernel worker: connects the kernel crate to workers, storage and the page.
-use crate::{idb::IdbJournal, js::{self, BrowserClock, DirHandle}, proto::{FromKernel, Opened, RootState, ToKernel, UnsavedInfo}, storage::HandleBackend};
+use crate::{idb::IdbJournal, js::{self, BrowserClock, DirHandle}, proto::{FromKernel, Opened, RootState, ToKernel, UnsavedInfo, WindowMsg}, storage::HandleBackend};
 use async_trait::async_trait;
 use js_sys::{Array, Function, Uint8Array, WebAssembly};
-use kernel::{Host, Kernel, Module, Terminal, Worker, root::{self, Image, Root}};
+use kernel::{Host, Kernel, Module, Terminal, WindowChange, Worker, root::{self, Image, Root}};
 use std::{cell::{Cell, RefCell}, collections::HashMap, rc::Rc};
 use usi::{Code, Error, ExitStatus, Grant, Pid, ProcessInit, Req, Result};
 use vfs::{Backend, JournalStore, MemoryBackend, MemoryJournal, Options, Vfs};
@@ -53,10 +53,11 @@ fn serve(state: &Shared, pid: Pid, port: &MessagePort, shared: JsValue) -> Closu
         let (shared, rest) = (shared.clone(), rest.clone());
         #[cfg(not(feature = "threads"))]
         let _ = &shared;
+        let attached = Some(a.get(3)).filter(|v| !v.is_undefined()).map(|v| Box::new(v) as Box<dyn std::any::Any>);
         spawn_local(async move {
             // A program never continues after exiting, so that call gets no answer.
             let exiting = matches!(req, Ok(Req::Exit { .. }));
-            let reply = match req { Ok(r) => k.call(pid, r).await, Err(e) => Err(e) };
+            let reply = match req { Ok(r) => k.call_with(pid, r, attached).await, Err(e) => Err(e) };
             if exiting { return; }
             let bytes = usi::encode(&reply);
             #[cfg(feature = "threads")]
@@ -129,6 +130,21 @@ impl Host for BrowserHost {
         Ok(Box::new(w))
     }
     fn threads(&self) -> bool { cfg!(feature = "threads") && js::isolated() }
+    fn window(&self, window: u32, change: WindowChange) {
+        let change = match change {
+            WindowChange::Open { pid, title, width, height } => WindowMsg::Open { pid, title, width, height },
+            WindowChange::Title(t) => WindowMsg::Title(t),
+            WindowChange::Close => WindowMsg::Close,
+            // Pixels pass through without being copied.
+            WindowChange::Frame { width, height, pixels } => {
+                let Some(pixels) = pixels.downcast_ref::<JsValue>().and_then(|p| p.dyn_ref::<Uint8Array>()) else { return };
+                let b = Uint8Array::from(&usi::encode(&FromKernel::Window { window, change: WindowMsg::Frame { width, height } })[..]);
+                scope().post_message_with_transfer(&Array::of2(&b, pixels), &Array::of1(&pixels.buffer())).ok();
+                return;
+            }
+        };
+        send(&FromKernel::Window { window, change });
+    }
     fn changed(&self) {
         if self.0.announcing.replace(true) { return; }
         let s = self.0.clone();
@@ -204,6 +220,8 @@ async fn handle(s: Shared, id: u32, m: ToKernel, attached: JsValue) {
         ToKernel::TermInput { term: t, data } => if let Some(t) = term(t) { t.tty.input(&data) },
         ToKernel::TermResize { term: t, cols, rows } => if let Some(t) = term(t) { t.tty.resize(cols, rows) },
         ToKernel::TermAck { term: t, bytes } => if let Some(t) = term(t) { t.tty.ack(bytes as usize) },
+        ToKernel::WindowEvent { window, event } => if let Ok(k) = s.kernel() { k.window_event(window, event) },
+        ToKernel::WindowShown { window } => if let Ok(k) = s.kernel() { k.window_shown(window) },
         ToKernel::TermClose { term: t } => { let t = s.terms.borrow_mut().remove(&t); if let Some(t) = t { t.close() } }
     }
 }

@@ -75,6 +75,8 @@ fn clang() -> Res<(Manifest, Files)> {
     add(&mut f, &lib, "/usr/lib/wasm32-wasip1", &|p| !p.contains('/') && !p.ends_with(".so"))?;
     add(&mut f, &lib.join("eh"), "/usr/lib/wasm32-wasip1", &|p| p.ends_with(".a") && !p.contains('/'))?;
     f.push(("/usr/lib/wasm32-wasip1/ure-start.o".into(), fs::read(crate::image::start_object()?)?));
+    f.push(("/usr/include/wasm32-wasip1/ure.h".into(), fs::read(root().join("sdk/c/ure.h"))?));
+    f.push(("/usr/share/ure/examples/paint.c".into(), fs::read(root().join("sdk/c/paint.c"))?));
     for n in ["LLVM.txt", "wasi-libc.txt"] { f.push((format!("/usr/share/licenses/clang/{n}"), fs::read(root().join("crates/xtask/licenses").join(n))?)); }
 
     Ok((Manifest {

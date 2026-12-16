@@ -1,5 +1,6 @@
 //! Direct access to URE system calls (import module `ure_v0`) for programs that need more than WASI offers.
 pub use usi::*;
+pub mod window;
 
 #[cfg(target_family = "wasm")]
 mod imp {
@@ -9,6 +10,7 @@ mod imp {
         fn call(req: *const u8, len: usize) -> i32;
         /// Copies out the reply of the latest call.
         fn reply(to: *mut u8) -> i32;
+        fn window_present(fd: u32, pixels: *const u8, width: u32, height: u32) -> i32;
     }
     pub fn raw(req: &[u8]) -> Option<Vec<u8>> {
         // SAFETY: `call` only reads `req`; `reply` writes exactly the number of bytes `call` returned.
@@ -18,9 +20,11 @@ mod imp {
             (reply(out.as_mut_ptr()) == 0).then_some(out)
         }
     }
+    // SAFETY: the caller has checked that `pixels` holds `width * height * 4` bytes, which is all the import reads.
+    pub fn present(fd: u32, pixels: &[u8], width: u32, height: u32) -> i32 { unsafe { window_present(fd, pixels.as_ptr(), width, height) } }
 }
 #[cfg(not(target_family = "wasm"))]
-mod imp { pub fn raw(_: &[u8]) -> Option<Vec<u8>> { None } }
+mod imp { pub fn raw(_: &[u8]) -> Option<Vec<u8>> { None } pub fn present(_: u32, _: &[u8], _: u32, _: u32) -> i32 { -(crate::Code::ENOSYS as i32) } }
 
 pub fn sys(req: Req) -> Reply { decode::<Reply>(&imp::raw(&encode(&req)).ok_or(Error::new(Code::ENOSYS, "not running in URE"))?)? }
 

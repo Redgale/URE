@@ -1,5 +1,5 @@
 use futures::future::LocalBoxFuture;
-use kernel::{Host, Kernel, Module, Pipe, Terminal, Tty, Worker};
+use kernel::{Host, Kernel, Module, Pipe, Terminal, Tty, WindowChange, Worker};
 use std::{any::Any, cell::RefCell, future::Future, rc::Rc, time::Duration};
 use usi::*;
 use vfs::{Clock, MemoryBackend, MemoryJournal, Options, Vfs};
@@ -11,7 +11,7 @@ impl Clock for TokioClock {
 }
 /// Starts nothing: tests act as the process by calling the kernel with its pid.
 #[derive(Default)]
-struct FakeHost { started: RefCell<Vec<ProcessInit>>, stopped: Rc<RefCell<Vec<Pid>>>, threads: bool }
+struct FakeHost { started: RefCell<Vec<ProcessInit>>, stopped: Rc<RefCell<Vec<Pid>>>, threads: bool, windows: RefCell<Vec<(u32, String)>> }
 struct FakeWorker(Pid, Rc<RefCell<Vec<Pid>>>);
 impl Worker for FakeWorker { fn start_thread(&self, _: ProcessInit) -> Result<()> { Ok(()) } fn terminate(&self) { self.1.borrow_mut().push(self.0) } }
 #[async_trait::async_trait(?Send)]
@@ -20,6 +20,7 @@ impl Host for FakeHost {
     fn start(&self, i: ProcessInit, _: &Module) -> Result<Box<dyn Worker>> { let p = i.pid; self.started.borrow_mut().push(i); Ok(Box::new(FakeWorker(p, self.stopped.clone()))) }
     fn threads(&self) -> bool { self.threads }
     fn changed(&self) {}
+    fn window(&self, id: u32, c: WindowChange) { self.windows.borrow_mut().push((id, match c { WindowChange::Open { pid, title, width, height } => format!("open {pid} {title} {width}x{height}"), WindowChange::Title(t) => format!("title {t}"), WindowChange::Frame { width, height, pixels } => format!("frame {width}x{height} {}", pixels.downcast_ref::<&str>().unwrap()), WindowChange::Close => "close".into() })); }
 }
 struct T { k: Rc<Kernel>, h: Rc<FakeHost>, d: Pid }
 impl T {
@@ -118,3 +119,36 @@ t!(ctrl_c_reaches_what_the_foreground_program_started, |t| { t.file("/p", WASM).
     let child = |of: Pid| { let k = t.k.clone(); async move { k.call(of, Req::Spawn(SpawnArgs { argv: strs(&["/p"]), ..Default::default() })).await.unwrap().num().unwrap() as Pid } };
     let driver = child(sh).await; let compiler = child(driver).await; let other = child(sh).await; t.k.call(sh, Req::TtyForeground { fd: 0, pids: vec![driver] }).await.unwrap(); term.tty.input(b"\x03");
     let alive: Vec<Pid> = t.k.processes().iter().filter(|p| p.status.is_none()).map(|p| p.pid).collect(); assert!(!alive.contains(&driver) && !alive.contains(&compiler)); assert!(alive.contains(&sh) && alive.contains(&other)); });
+
+// ---- Windows ----
+
+impl T {
+    async fn window(&self, pid: Pid) -> Result<Fd> { self.k.call(pid, Req::WindowOpen { title: "Draw".into(), width: 300, height: 200 }).await?.num().map(|n| n as Fd) }
+    async fn event(&self, pid: Pid, fd: Fd) -> Option<WindowEvent> { match self.k.call(pid, Req::WindowEvent { fd }).await.unwrap() { Val::WindowEvent(e) => e, v => panic!("{v:?}") } }
+    fn seen(&self) -> Vec<(u32, String)> { std::mem::take(&mut *self.h.windows.borrow_mut()) }
+}
+fn pointer(action: PointerAction, x: i32, buttons: u32) -> WindowEvent { WindowEvent::Pointer { action, x, y: 5, button: 0, buttons, modifiers: 0 } }
+t!(a_window_lives_as_long_as_its_descriptor, |t| {
+    let a = t.spawn(&["/bin/cat"], |_| {}).await.unwrap(); let fd = t.window(a).await.unwrap(); let FdInfo { kind, .. } = t.k.call(a, Req::FdInfo { fd }).await.unwrap().fd_info().unwrap(); assert_eq!(kind, FdKind::Window);
+    t.k.call(a, Req::WindowTitle { fd, title: "Draw - new".into() }).await.unwrap(); let seen = t.seen(); let id = seen[0].0; assert_eq!(seen, [(id, format!("open {a} Draw 300x200")), (id, "title Draw - new".into())]);
+    t.k.call(a, Req::Close { fd }).await.unwrap(); assert_eq!(t.seen(), [(id, "close".into())]); t.k.window_event(id, WindowEvent::Close);
+    t.window(a).await.unwrap(); let id2 = t.seen()[0].0; assert_ne!(id, id2); t.c(Req::Kill { pid: a, signal: Signal::Kill }).await.unwrap(); assert_eq!(t.seen(), [(id2, "close".into())]);
+    let b = t.spawn(&["/bin/cat"], |_| {}).await.unwrap(); err!(t.k.call(b, Req::WindowOpen { title: "".into(), width: 0, height: 5 }), EINVAL); err!(t.k.call(b, Req::WindowEvent { fd: 0 }), EINVAL);
+    for _ in 0..16 { t.window(b).await.unwrap(); } err!(t.window(b), EMFILE);
+});
+t!(window_events_arrive_in_order_and_wake_a_poll, |t| {
+    let a = t.spawn(&["/bin/cat"], |_| {}).await.unwrap(); let fd = t.window(a).await.unwrap(); let id = t.seen()[0].0; assert_eq!(t.event(a, fd).await, None);
+    let mut poll = Box::pin(t.k.call(a, Req::Poll { subs: vec![(fd, Want::Read)], timeout_ms: None })); assert!(blocked(&mut poll).await);
+    use PointerAction::*; for e in [pointer(Move, 1, 0), pointer(Move, 2, 0), pointer(Down, 2, 1), pointer(Move, 3, 1), pointer(Move, 4, 1), pointer(Up, 4, 0), WindowEvent::Text("é".into())] { t.k.window_event(id, e); }
+    assert_eq!(poll.await.unwrap(), Val::Ready(vec![0])); let mut got = vec![]; while let Some(e) = t.event(a, fd).await { got.push(e); }
+    // A slow program sees where the pointer is, not everywhere it has been.
+    assert_eq!(got, [pointer(Move, 2, 0), pointer(Down, 2, 1), pointer(Move, 4, 1), pointer(Up, 4, 0), WindowEvent::Text("é".into())]);
+    for _ in 0..5000 { t.k.window_event(id, WindowEvent::Text("x".into())); } t.k.window_event(id, WindowEvent::Close); let (mut n, mut last) = (0, None); while let Some(e) = t.event(a, fd).await { n += 1; last = Some(e); } assert!(n < 2000, "{n}"); assert_eq!(last, Some(WindowEvent::Close), "a request to close is never lost");
+});
+t!(frames_wait_until_the_screen_has_shown_the_previous_one, |t| {
+    let a = t.spawn(&["/bin/cat"], |_| {}).await.unwrap(); let fd = t.window(a).await.unwrap(); let id = t.seen()[0].0;
+    let show = |width, what: &'static str| t.k.call_with(a, Req::WindowPresent { fd, width, height: 2 }, Some(Box::new(what)));
+    show(2, "one").await.unwrap(); let mut second = Box::pin(show(2, "two")); assert!(blocked(&mut second).await); assert_eq!(t.seen(), [(id, "frame 2x2 one".into())]);
+    t.k.window_shown(id); second.await.unwrap(); assert_eq!(t.seen(), [(id, "frame 2x2 two".into())]);
+    err!(show(0, "none"), EINVAL); err!(show(20000, "huge"), EINVAL); err!(t.k.call(a, Req::WindowPresent { fd, width: 2, height: 2 }), EINVAL);
+});

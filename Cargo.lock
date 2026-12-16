@@ -671,6 +671,7 @@ dependencies = [
 name = "sh"
 version = "0.2.0"
 dependencies = [
+ "serde",
  "unicode-width",
  "ure-sys",
 ]

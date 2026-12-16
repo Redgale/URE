@@ -30,6 +30,7 @@ imports! {
     33 p1 "path_remove_directory" 34 p1 "path_rename" 35 p1 "path_symlink" 36 p1 "path_unlink_file" 37 p1 "poll_oneoff" 38 p1 "proc_exit" 39 p1 "proc_raise"
     40 p1 "random_get" 41 p1 "sched_yield" 42 p1 "sock_accept" 43 p1 "sock_recv" 44 p1 "sock_send" 45 p1 "sock_shutdown"
     50 wasi "thread-spawn" 60 ure "call" 61 ure "reply"
+    62 ure "window_open" 63 ure "window_title" 64 ure "window_present" 65 ure "window_event"
 }
 
 #[wasm_bindgen]
@@ -47,10 +48,30 @@ pub fn dispatch(c: Rc<Core>, id: u32, a: Vec<i64>) -> Pin<Box<dyn Future<Output 
             50 => return match c.sys(Req::ThreadSpawn { arg: u(&a, 0) as i32 }).await.and_then(Val::num) { Ok(tid) => tid as i32, Err(e) => -(e.code as i32) },
             60 => { let Ok(req) = c.memory.get(u(&a, 0), u(&a, 1)) else { return -1 }; let r = c.raw(&req).await; let n = r.len() as i32; *c.reply.borrow_mut() = r; return n; }
             61 => { let r = std::mem::take(&mut *c.reply.borrow_mut()); return c.memory.put(u(&a, 0), &r).map_or(-1, |_| 0); }
+            62..=65 => return window(&c, id, &a).await.unwrap_or_else(|e| -(e.code as i32)),
             _ => {}
         }
         wasi(&c, id, &a).await.map_or_else(|e| e.code as i32, |_| 0)
     })
+}
+/// The calls of sdk/c/ure.h: plain arguments instead of encoded messages. Their result is a number, or a negative error code.
+async fn window(c: &Core, id: u32, a: &[i64]) -> Result<i32> {
+    let fd = u(a, 0);
+    match id {
+        62 => { let title = c.memory.text(u(a, 0), u(a, 1))?; Ok(c.sys(Req::WindowOpen { title, width: u(a, 2), height: u(a, 3) }).await?.num()? as i32) }
+        63 => { let title = c.memory.text(u(a, 1), u(a, 2))?; c.sys(Req::WindowTitle { fd, title }).await.map(|_| 0) }
+        64 => {
+            let (width, height) = (u(a, 2), u(a, 3));
+            let bytes = width.checked_mul(height).and_then(|n| n.checked_mul(4)).filter(|_| width.max(height) <= usi::MAX_WINDOW).ok_or(Code::EINVAL)?;
+            let pixels = c.memory.copy(u(a, 1), bytes)?;
+            usi::decode::<usi::Reply>(&c.raw_with(&usi::encode(&Req::WindowPresent { fd, width, height }), Some(pixels)).await)?.map(|_| 0)
+        }
+        _ => {
+            let timeout = u(a, 2) as i32;
+            if timeout != 0 { c.sys(Req::Poll { subs: vec![(fd, Want::Read)], timeout_ms: (timeout > 0).then_some(timeout as f64) }).await?; }
+            match c.sys(Req::WindowEvent { fd }).await?.window_event()? { Some(e) => c.memory.put(u(a, 1), &e.to_c()).map(|_| 1), None => Ok(0) }
+        }
+    }
 }
 fn u(a: &[i64], i: usize) -> u32 { a.get(i).copied().unwrap_or_default() as u32 }
 
@@ -137,14 +158,14 @@ impl Core {
     }
 }
 fn node_type(k: NodeKind) -> u8 { match k { NodeKind::Dir => 3, NodeKind::File => 4 } }
-fn fd_type(k: FdKind) -> u8 { match k { FdKind::Dir => 3, FdKind::File => 4, FdKind::Tty | FdKind::Null => 2, FdKind::Pipe => 0 } }
+fn fd_type(k: FdKind) -> u8 { match k { FdKind::Dir => 3, FdKind::File => 4, FdKind::Tty | FdKind::Null => 2, FdKind::Pipe | FdKind::Window => 0 } }
 fn rights(i: &FdInfo) -> (u64, u64) {
     if i.rights.0 & RIGHTS_SET != 0 { return (i.rights.0 & !RIGHTS_SET, i.rights.1); }
     if i.kind == FdKind::Dir { return (RIGHTS_DIR, RIGHTS_ALL); }
     let mut r = RIGHTS_FILE;
     if !i.flags.read { r &= !RIGHT_READ; }
     if !i.flags.write { r &= !RIGHT_WRITE; }
-    if matches!(i.kind, FdKind::Tty | FdKind::Pipe) { r &= !(RIGHT_SEEK | RIGHT_TELL); }
+    if matches!(i.kind, FdKind::Tty | FdKind::Pipe | FdKind::Window) { r &= !(RIGHT_SEEK | RIGHT_TELL); }
     (r, 0)
 }
 

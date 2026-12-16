@@ -34,7 +34,7 @@ zip.workspace = true
 [dependencies.web-sys]
 workspace = true
 features = [
-  "Blob", "BlobPropertyBag", "Clipboard", "ClipboardEvent", "CssStyleDeclaration", "DataTransfer", "DataTransferItem", "DataTransferItemList", "DedicatedWorkerGlobalScope",
+  "Blob", "BlobPropertyBag", "CanvasRenderingContext2d", "HtmlCanvasElement", "ImageData", "Clipboard", "ClipboardEvent", "CssStyleDeclaration", "DataTransfer", "DataTransferItem", "DataTransferItemList", "DedicatedWorkerGlobalScope",
   "Document", "DomException", "DomTokenList", "DomRect", "DragEvent", "Element", "Event", "EventTarget", "File", "FileList", "FileSystemDirectoryHandle", "FileSystemFileHandle", "FileSystemGetDirectoryOptions",
   "FileSystemGetFileOptions", "FileSystemHandle", "FileSystemHandleKind", "FileSystemWritableFileStream", "HtmlAnchorElement", "HtmlButtonElement", "HtmlDialogElement", "HtmlDocument", "HtmlElement", "HtmlImageElement", "HtmlSelectElement", "ScrollIntoViewOptions", "ScrollLogicalPosition", "HtmlInputElement", "HtmlTextAreaElement",
   "FocusEvent", "IdbDatabase", "IdbFactory", "IdbKeyRange", "IdbObjectStore", "IdbOpenDbRequest", "IdbRequest", "IdbTransaction", "IdbTransactionMode", "KeyboardEvent", "Location", "MediaQueryList", "MessageChannel",
