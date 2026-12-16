@@ -1,0 +1,75 @@
+// Shared by the browser tests: builds' locations, a server with isolation headers, and Chrome on a real folder.
+import { chromium } from 'playwright-core';
+import fs from 'node:fs';
+import http from 'node:http';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+
+export const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
+export const BUILDS = { st: 'ure.html', mt: 'ure-mt.html' };
+const chrome = () => {
+  if (process.env.CHROME) return process.env.CHROME;
+  const base = path.join(os.homedir(), '.cache/puppeteer/chrome'), v = fs.existsSync(base) ? fs.readdirSync(base).sort().at(-1) : null;
+  if (!v) throw new Error('set CHROME to the path of a Chrome or Chromium binary');
+  return path.join(base, v, 'chrome-linux64/chrome');
+};
+/** Serves one folder the way `cargo xtask serve` serves dist/. */
+export async function serve(dir, port = 0) {
+  const server = http.createServer((q, r) => {
+    const f = path.join(dir, path.basename(q.url));
+    if (!fs.existsSync(f)) return r.writeHead(404).end();
+    r.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cross-origin-opener-policy': 'same-origin', 'cross-origin-embedder-policy': 'require-corp' }).end(fs.readFileSync(f));
+  });
+  await new Promise(ok => server.listen(port, '127.0.0.1', ok));
+  return { origin: `http://127.0.0.1:${server.address().port}`, close: () => server.close() };
+}
+/**
+ * Opens a build in Chrome. The single-threaded build is opened from disk and the multithreaded one from a server,
+ * as a user would. `folder` is granted in advance in the browser profile, since tests cannot use the native picker.
+ */
+export async function launch({ build, dir = path.join(ROOT, 'dist'), folder, profile, port, init, http: overHttp = false, viewport = { width: 1280, height: 800 } }) {
+  const server = build === 'mt' || overHttp ? await serve(dir, port) : null;
+  const url = server ? `${server.origin}/${BUILDS[build]}` : pathToFileURL(path.join(dir, BUILDS.st)).href;
+  const user = profile ?? fs.mkdtempSync(path.join(os.tmpdir(), 'ure-profile-'));
+  if (folder) {
+    const prefs = path.join(user, 'Default/Preferences'), key = server ? `${server.origin},*` : 'file:///*,*';
+    const p = fs.existsSync(prefs) ? JSON.parse(fs.readFileSync(prefs, 'utf8')) : {}, at = (p.profile ??= {}).content_settings ??= {}, ex = at.exceptions ??= {};
+    const now = String((Date.now() + 11644473600000) * 1000);
+    ex.file_system_access_extended_permission = { [key]: { last_modified: now, setting: 1 } };
+    ex.file_system_access_chooser_data = { [key]: { last_modified: now, setting: { 'chosen-objects': [{ 'display-name': path.basename(folder), 'is-directory': true, path: folder, readable: true, writable: true }] } } };
+    fs.mkdirSync(path.dirname(prefs), { recursive: true });
+    fs.writeFileSync(prefs, JSON.stringify(p));
+  }
+  const context = await chromium.launchPersistentContext(user, { executablePath: chrome(), headless: true, viewport });
+  const page = context.pages()[0] ?? await context.newPage();
+  const errors = [];
+  page.on('console', m => { if (m.type() === 'error') errors.push(m.text()); });
+  page.on('pageerror', e => errors.push(String(e)));
+  if (init) await page.addInitScript(init);
+  await page.goto(url);
+  return { page, context, errors, url, user, server, close: async () => { await context.close(); server?.close(); if (!profile) fs.rmSync(user, { recursive: true, force: true }); } };
+}
+/** Drops a real folder on an element, which gives the page a handle to it like the picker does. */
+export async function dropFolder(page, selector, folder) {
+  const cdp = await page.context().newCDPSession(page), box = await page.locator(selector).boundingBox();
+  const data = { items: [], files: [folder], dragOperationsMask: 1 }, x = box.x + box.width / 2, y = box.y + box.height / 2;
+  for (const type of ['dragEnter', 'dragOver', 'drop']) await cdp.send('Input.dispatchDragEvent', { type, x, y, data });
+  await cdp.detach();
+}
+export const tempFolder = () => fs.mkdtempSync(path.join(os.tmpdir(), 'ure-root-'));
+
+export const until = async (f, what, ms = 10000) => { const end = Date.now() + ms; for (;;) { const v = await f(); if (v) return v; if (Date.now() > end) throw new Error(`timed out waiting for ${typeof what === 'function' ? await what() : what}`); await new Promise(r => setTimeout(r, 40)); } };
+export const win = (page, app) => page.locator(`.window[data-app=${app}]`).last();
+export const screen = page => win(page, 'terminal').locator('.term-screen').innerText();
+export const app = async (page, name) => { await page.click('.launcher'); await page.click(`.menu button:has-text("${name}")`); };
+/** Opens a build on a folder, up to the desktop. */
+export async function boot(o) { const b = await launch(o); await b.page.waitForSelector('.boot'); await dropFolder(b.page, '.boot', o.folder); await b.page.waitForSelector('.taskbar'); return b; }
+export async function terminal(page) { await app(page, 'Terminal'); await until(async () => /\$ $/.test((await screen(page)).trimEnd() + ' '), 'a prompt'); }
+/** Types a command and waits until the prompt is back. Returns only this command's output. */
+export async function sh(page, cmd) {
+  await page.keyboard.type('clear\n'); await until(async () => /^\S+ \$\s*$/.test((await screen(page)).trim()), () => screen(page));
+  await page.keyboard.type(`${cmd}\n`);
+  const lines = await until(async () => { const l = (await screen(page)).trimEnd().split('\n'); return l.length > 1 && /^\S+ \$\s*$/.test(l.at(-1)) ? l : null; }, async () => `the prompt after ${cmd}:\n${await screen(page)}`);
+  return lines.slice(1, -1).join('\n');
+}

@@ -1,0 +1,59 @@
+//! `cargo xtask build` makes dist/ure.html and dist/ure-mt.html. `cargo xtask serve` serves dist/ with the isolation
+//! headers that the multithreaded build needs.
+mod image;
+mod serve;
+
+use base64::{Engine, prelude::BASE64_STANDARD};
+use std::{env, error::Error, fs, io::Write, path::{Path, PathBuf}, process::Command};
+
+pub type Res<T = ()> = Result<T, Box<dyn Error>>;
+const VERSION: &str = env!("CARGO_PKG_VERSION");
+
+pub fn root() -> PathBuf { Path::new(env!("CARGO_MANIFEST_DIR")).ancestors().nth(2).expect("crates/xtask is two levels down").into() }
+/// Keeps this computer's directory names out of the result, which also makes builds reproducible elsewhere.
+pub fn remap() -> String { format!("--remap-path-prefix={}=/cargo --remap-path-prefix={}=/ure", image::cargo_home().display(), root().display()) }
+pub fn run(c: &mut Command) -> Res { let s = c.status()?; if s.success() { Ok(()) } else { Err(format!("{c:?} failed").into()) } }
+pub fn cargo() -> Command { let mut c = Command::new(env::var("CARGO").unwrap_or("cargo".into())); c.current_dir(root()); c }
+
+fn main() {
+    let args: Vec<String> = env::args().skip(1).collect();
+    let r = match args.first().map(String::as_str) {
+        Some("build") => build(args.iter().any(|a| a == "--testing")),
+        Some("serve") => serve::serve(args.get(1).and_then(|p| p.parse().ok()).unwrap_or(8787)),
+        _ => Err("usage: cargo xtask build [--testing] | serve [port]".into()),
+    };
+    if let Err(e) = r { eprintln!("error: {e}"); std::process::exit(1); }
+}
+
+/// Testing builds export extra functions for the conformance suite, and go to target/testing instead of dist.
+fn build(testing: bool) -> Res {
+    let image = pack(&usi::encode(&image::build(VERSION)?))?;
+    let out = root().join(if testing { "target/testing" } else { "dist" });
+    fs::create_dir_all(&out)?;
+    for (name, threads) in [("ure.html", false), ("ure-mt.html", true)] {
+        let mut features = vec![]; if threads { features.push("threads"); }
+        let (runtime_js, runtime) = bindgen("runtime", &features)?;
+        if testing { features.push("testing"); }
+        let (web_js, web) = bindgen("web", &features)?;
+        let assets = root().join("crates/web/assets");
+        let mut page = fs::read_to_string(assets.join("page.html"))?;
+        let process_js = runtime_js + &fs::read_to_string(root().join("crates/runtime/src/prelude.js"))?;
+        let mut loader = fs::read_to_string(assets.join("loader.js"))?;
+        if testing { loader = loader.replace("wasm_bindgen.start_desktop(worker, image)", "globalThis.ureTest = handle => wasm_bindgen.TestKit.start(worker, image, handle)"); }
+        for (key, value) in [("style", fs::read_to_string(assets.join("style.css"))?), ("loader", loader), ("web-js", web_js), ("process-js", process_js), ("web-wasm", pack(&web)?), ("runtime-wasm", pack(&runtime)?), ("system-image", image.clone())] {
+            // The HTML parser would end the element here.
+            if value.contains("</script") || value.contains("<!--") { return Err(format!("{key} cannot be embedded in HTML").into()); }
+            page = page.replacen(&format!("{{{{{key}}}}}"), &value, 1);
+        }
+        fs::write(out.join(name), &page)?;
+        println!("{} ({:.1} MB)", out.join(name).display(), page.len() as f64 / 1e6);
+    }
+    Ok(())
+}
+fn bindgen(krate: &str, features: &[&str]) -> Res<(String, Vec<u8>)> {
+    run(cargo().env("RUSTFLAGS", remap()).args(["build", "--quiet", "--release", "--target", "wasm32-unknown-unknown", "-p", krate, "--features", &features.join(",")]))?;
+    let mut b = wasm_bindgen_cli_support::Bindgen::new();
+    let mut out = b.input_path(root().join(format!("target/wasm32-unknown-unknown/release/{krate}.wasm"))).no_modules(true)?.typescript(false).remove_name_section(true).remove_producers_section(true).generate_output().map_err(|e| format!("{e:#}"))?;
+    Ok((out.js().to_string(), out.wasm_mut().emit_wasm()))
+}
+fn pack(b: &[u8]) -> Res<String> { let mut z = flate2::write::GzEncoder::new(vec![], flate2::Compression::best()); z.write_all(b)?; Ok(BASE64_STANDARD.encode(z.finish()?)) }

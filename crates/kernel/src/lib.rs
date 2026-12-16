@@ -1,0 +1,155 @@
+//! The URE kernel. It knows nothing about browsers: storage, workers and time come in through traits.
+
+mod calls;
+mod exec;
+mod pipe;
+pub mod root;
+mod tty;
+mod wait;
+
+pub use exec::{ModuleInfo, inspect};
+pub use pipe::Pipe;
+pub use tty::Tty;
+
+use std::{any::Any, cell::{Cell, RefCell}, collections::{BTreeMap, HashMap}, rc::{Rc, Weak}};
+use usi::{Access, Code, Error, ExitStatus, Fd, FdFlags, Grant, Pid, ProcInfo, ProcessInit, Reply, Req, Result, Signal, SpawnArgs, Val};
+use vfs::{Clock, NodeRef, Vfs, path};
+use wait::Waiters;
+
+/// A compiled module, opaque to the kernel.
+pub type Module = Rc<dyn Any>;
+#[async_trait::async_trait(?Send)]
+pub trait Host {
+    async fn compile(&self, wasm: Vec<u8>) -> Result<Module>;
+    /// Starts a worker that runs the module's `_start` and sends system calls back as `init.pid`.
+    fn start(&self, init: ProcessInit, module: &Module) -> Result<Box<dyn Worker>>;
+    fn threads(&self) -> bool;
+    /// The process table changed.
+    fn changed(&self);
+}
+pub trait Worker {
+    fn start_thread(&self, init: ProcessInit) -> Result<()>;
+    /// Stops all of the process's threads immediately, whatever they are doing.
+    fn terminate(&self);
+}
+
+const EXITED_KEPT: usize = 100;
+
+/// What an open descriptor refers to. Shared by every descriptor inherited or duplicated from it.
+struct Desc { file: File, pos: Cell<u64>, flags: Cell<FdFlags>, rights: Cell<(u64, u64)>, vfs: Vfs }
+enum File { Node(NodeRef), Dir { path: String, preopen: Option<String> }, PipeRead(Rc<Pipe>), PipeWrite(Rc<Pipe>), Tty(Rc<Tty>), Null }
+impl Drop for Desc {
+    fn drop(&mut self) { match &self.file { File::Node(n) => self.vfs.release(n.clone()), File::PipeRead(p) => p.close_reader(), File::PipeWrite(p) => p.close_writer(), _ => {} } }
+}
+
+struct Proc {
+    pid: Pid, ppid: Pid, /** The process at the top of this terminal or launch. */ session: Pid,
+    argv: Vec<String>, env: Vec<(String, String)>, cwd: RefCell<String>, grants: RefCell<Vec<Grant>>,
+    fds: RefCell<BTreeMap<Fd, Rc<Desc>>>, status: RefCell<Option<ExitStatus>>, changed: Waiters,
+    worker: RefCell<Option<Box<dyn Worker>>>, threads: Cell<u32>, next_thread: Cell<u32>,
+    started_ms: f64, ended_ms: Cell<Option<f64>>, syscalls: Cell<u64>, memory_bytes: Cell<u64>,
+}
+impl Proc {
+    fn alive(&self) -> bool { self.status.borrow().is_none() }
+    fn fd(&self, fd: Fd) -> Result<Rc<Desc>> { self.fds.borrow().get(&fd).cloned().ok_or(Code::EBADF.into()) }
+    fn allowed(&self, p: &str, write: bool) -> bool {
+        if write && path::within(p, "/.ure") { return false; }
+        self.grants.borrow().iter().any(|g| path::within(p, &g.path) && (!write || g.access == Access::ReadWrite))
+    }
+    fn check(&self, p: &str, write: bool) -> Result<()> { if self.allowed(p, write) { Ok(()) } else { Err(Error::new(Code::EACCES, p)) } }
+    fn info(&self) -> ProcInfo {
+        ProcInfo { pid: self.pid, ppid: self.ppid, argv: self.argv.clone(), cwd: self.cwd.borrow().clone(), status: self.status.borrow().clone(), started_ms: self.started_ms, ended_ms: self.ended_ms.get(), syscalls: self.syscalls.get(),
+            memory_bytes: self.memory_bytes.get(), threads: self.threads.get(), open_fds: self.fds.borrow().len() as u32, grants: self.grants.borrow().clone() }
+    }
+}
+
+type Compiled = (f64, u64, Module, Rc<ModuleInfo>);
+pub struct Kernel {
+    me: Weak<Kernel>, pub vfs: Vfs, host: Rc<dyn Host>, clock: Rc<dyn Clock>,
+    procs: RefCell<BTreeMap<Pid, Rc<Proc>>>, next_pid: Cell<Pid>, modules: RefCell<HashMap<String, Compiled>>,
+}
+
+impl Kernel {
+    pub fn new(vfs: Vfs, host: Rc<dyn Host>, clock: Rc<dyn Clock>) -> Rc<Kernel> {
+        Rc::new_cyclic(|me| Kernel { me: me.clone(), vfs, host, clock, procs: RefCell::default(), next_pid: Cell::new(1), modules: RefCell::default() })
+    }
+    fn proc(&self, pid: Pid) -> Option<Rc<Proc>> { self.procs.borrow().get(&pid).cloned() }
+    fn add(&self, ppid: Pid, session: Option<Pid>, argv: Vec<String>, env: Vec<(String, String)>, cwd: String, grants: Vec<Grant>) -> Rc<Proc> {
+        let pid = self.next_pid.replace(self.next_pid.get() + 1);
+        let p = Rc::new(Proc { pid, ppid, session: session.unwrap_or(pid), argv, env, cwd: RefCell::new(cwd), grants: RefCell::new(grants), fds: RefCell::default(), status: RefCell::default(), changed: Waiters::default(), worker: RefCell::default(), threads: Cell::new(1), next_thread: Cell::new(1),
+            started_ms: self.clock.now_ms(), ended_ms: Cell::default(), syscalls: Cell::default(), memory_bytes: Cell::default() });
+        self.procs.borrow_mut().insert(pid, p.clone());
+        p
+    }
+    /// Registers trusted code outside any worker (the desktop) as a process, so it uses the same calls as everyone else.
+    pub fn create_root(&self, grants: Vec<Grant>) -> Pid { self.add(0, None, vec!["desktop".into()], vec![], "/".into(), grants).pid }
+    pub fn processes(&self) -> Vec<ProcInfo> { self.procs.borrow().values().map(|p| p.info()).collect() }
+    pub fn note_memory(&self, pid: Pid, bytes: u64) { if let Some(p) = self.proc(pid) { p.memory_bytes.set(bytes); } }
+    /// The process's worker failed outside the program itself.
+    pub fn worker_failed(&self, pid: Pid, why: String) { if let Some(p) = self.proc(pid) { self.finish(&p, ExitStatus { code: 134, signal: None, error: Some(why) }); } }
+
+    /// Replaces a running process's grants and closes files it could no longer open.
+    pub fn set_grants(&self, pid: Pid, grants: Vec<Grant>) -> Result<()> {
+        let p = self.proc(pid).filter(|p| p.alive()).ok_or(Code::ESRCH)?;
+        *p.grants.borrow_mut() = grants;
+        let lost: Vec<_> = p.fds.borrow().iter().filter(|(_, d)| match &d.file { File::Node(n) => n.path().is_some_and(|path| !p.allowed(&path, d.flags.get().write)), _ => false }).map(|(fd, _)| *fd).collect();
+        let closed: Vec<_> = lost.iter().filter_map(|fd| p.fds.borrow_mut().remove(fd)).collect();
+        drop(closed);
+        self.host.changed();
+        Ok(())
+    }
+
+    fn signal(&self, p: &Proc, s: Signal) { self.finish(p, ExitStatus { code: 128 + s.number(), signal: Some(s), error: None }); }
+    fn finish(&self, p: &Proc, status: ExitStatus) {
+        if !p.alive() { return; }
+        if let Some(w) = p.worker.take() { w.terminate(); }
+        *p.status.borrow_mut() = Some(status);
+        p.ended_ms.set(Some(self.clock.now_ms())); p.threads.set(0);
+        // Closing descriptors wakes others (pipes), so nothing may be borrowed here.
+        let fds = std::mem::take(&mut *p.fds.borrow_mut());
+        drop(fds);
+        p.changed.wake();
+        let mut procs = self.procs.borrow_mut();
+        let exited: Vec<Pid> = procs.values().filter(|p| !p.alive()).map(|p| p.pid).collect();
+        for pid in exited.iter().take(exited.len().saturating_sub(EXITED_KEPT)) { procs.remove(pid); }
+        drop(procs);
+        self.host.changed();
+    }
+
+    /// A terminal whose programs die with it.
+    pub fn open_terminal(&self, size: (u16, u16), on_output: Box<dyn Fn(&[u8])>) -> Terminal {
+        let k = self.me.clone();
+        let tty = Tty::new(size, on_output, Box::new(move |pids| { let Some(k) = k.upgrade() else { return }; for pid in pids { if let Some(p) = k.proc(*pid) { k.signal(&p, Signal::Int); } } }));
+        Terminal { tty, kernel: self.me.clone(), sessions: RefCell::default() }
+    }
+
+    /// Performs one system call for a process. Calls that wait are abandoned if the process ends.
+    pub async fn call(&self, pid: Pid, req: Req) -> Reply {
+        let p = self.proc(pid).filter(|p| p.alive()).ok_or(Code::ESRCH)?;
+        p.syscalls.set(p.syscalls.get() + 1);
+        self.dispatch(&p, req).await
+    }
+}
+
+pub struct Terminal { pub tty: Rc<Tty>, kernel: Weak<Kernel>, sessions: RefCell<Vec<Pid>> }
+impl Terminal {
+    /// Starts a program attached to this terminal, as a child of the desktop.
+    pub async fn spawn(&self, args: SpawnArgs) -> Result<Pid> {
+        let k = self.kernel.upgrade().ok_or(Code::ESRCH)?;
+        let root = k.proc(1).ok_or(Code::ESRCH)?;
+        let flags = FdFlags { read: true, write: true, ..FdFlags::default() };
+        let d = Rc::new(Desc { file: File::Tty(self.tty.clone()), pos: Cell::default(), flags: Cell::new(flags), rights: Cell::default(), vfs: k.vfs.clone() });
+        let pid = k.spawn(&root, args, Some([d.clone(), d.clone(), d])).await?;
+        self.sessions.borrow_mut().push(pid);
+        Ok(pid)
+    }
+    /// Ends input and hangs up everything started from here.
+    pub fn close(&self) {
+        self.tty.hangup();
+        let Some(k) = self.kernel.upgrade() else { return };
+        let sessions = self.sessions.take();
+        let ours: Vec<_> = k.procs.borrow().values().filter(|p| p.alive() && sessions.contains(&p.session)).cloned().collect();
+        for p in ours { k.signal(&p, Signal::Hup); }
+    }
+}
+fn unit(r: Result<()>) -> Reply { r.map(|_| Val::Unit) }

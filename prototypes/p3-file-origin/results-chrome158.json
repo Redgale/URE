@@ -1,0 +1,28 @@
+{
+ "page": {
+  "origin": "null",
+  "secure": true,
+  "isolated": false,
+  "sab": "undefined",
+  "picker": true,
+  "jspi": true,
+  "gzip": true,
+  "drop": "directory",
+  "permission": "granted",
+  "worker": {
+   "opfs": "SecurityError: It was determined that certain files are unsafe for access within a Web application, or that too many calls are being made on file resources.",
+   "idb": "ok",
+   "locks": "ok",
+   "nestedWorker": "nested true jspi true",
+   "folderHandleInWorker": "wrote"
+  },
+  "storeHandle": "ok"
+ },
+ "afterRestart": {
+  "kind": "directory",
+  "permission": "granted"
+ },
+ "onDisk": [
+  "a.txt"
+ ]
+}

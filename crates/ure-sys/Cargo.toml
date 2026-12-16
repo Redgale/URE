@@ -1,0 +1,13 @@
+[package]
+name = "ure-sys"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "System calls for WASM programs written for URE"
+
+[dependencies]
+usi.workspace = true
+
+[lints]
+workspace = true

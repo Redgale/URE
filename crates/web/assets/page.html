@@ -1,0 +1,21 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<!-- Nothing may be loaded from or sent to any server. -->
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline' 'wasm-unsafe-eval' blob:; worker-src blob:; style-src 'unsafe-inline'; img-src blob: data:; base-uri 'none'; form-action 'none'">
+<title>URE</title>
+<style>{{style}}</style>
+</head>
+<body>
+<p id="starting">Starting URE…</p>
+<noscript>URE needs JavaScript and WebAssembly.</noscript>
+<script type="application/octet-stream" id="web-wasm">{{web-wasm}}</script>
+<script type="application/octet-stream" id="runtime-wasm">{{runtime-wasm}}</script>
+<script type="application/octet-stream" id="system-image">{{system-image}}</script>
+<script type="text/plain" id="process-js">{{process-js}}</script>
+<script id="web-js">{{web-js}}</script>
+<script>{{loader}}</script>
+</body>
+</html>

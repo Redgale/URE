@@ -1,0 +1,51 @@
+{
+ "browser": "158.0.8127.91",
+ "isolated": {
+  "crossOriginIsolated": true,
+  "sab": {
+   "us": 19.978749996423723,
+   "ok": true
+  },
+  "jspi": {
+   "us": 30.370749998092652,
+   "ok": true
+  },
+  "picker": true
+ },
+ "opfs": {
+  "write4kMs": 2.892,
+  "write1MMs": 6.614,
+  "createEmptyMs": 0.637,
+  "read4kMs": 1.137,
+  "list200Ms": 7.73,
+  "listed": 200,
+  "fileMove": "ok",
+  "dirMove": "absent"
+ },
+ "opfsJournalAppendFlush4kMs": 1.2818,
+ "disk": {
+  "kind": "directory",
+  "query": "granted",
+  "request": "granted",
+  "bench": {
+   "write4kMs": 62.493,
+   "write1MMs": 65.16,
+   "createEmptyMs": 0.359,
+   "read4kMs": 0.934,
+   "list200Ms": 13.53,
+   "listed": 200,
+   "fileMove": "ok",
+   "dirMove": "absent"
+  },
+  "onDisk": 56
+ },
+ "notIsolated": {
+  "crossOriginIsolated": false,
+  "sab": "undefined",
+  "jspi": {
+   "us": 33.70500000119209,
+   "ok": true
+  },
+  "picker": true
+ }
+}

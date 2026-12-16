@@ -1,0 +1,44 @@
+[package]
+name = "web"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "URE in the browser: the desktop (page) and the kernel's host (worker)"
+
+[lib]
+crate-type = ["cdylib"]
+
+[features]
+# The multithreaded build: shared-memory system calls and WASI threads.
+threads = []
+# Extra exports for automated tests.
+testing = []
+
+[dependencies]
+usi.workspace = true
+vfs.workspace = true
+kernel.workspace = true
+async-trait.workspace = true
+futures.workspace = true
+js-sys.workspace = true
+serde.workspace = true
+serde_bytes.workspace = true
+serde_json.workspace = true
+vt100 = "0.18"
+wasm-bindgen.workspace = true
+wasm-bindgen-futures.workspace = true
+zip = { version = "9", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+
+[dependencies.web-sys]
+workspace = true
+features = [
+  "Blob", "BlobPropertyBag", "Clipboard", "ClipboardEvent", "CssStyleDeclaration", "DataTransfer", "DataTransferItem", "DataTransferItemList", "DedicatedWorkerGlobalScope",
+  "Document", "DomException", "DomTokenList", "DomRect", "DragEvent", "Element", "Event", "EventTarget", "File", "FileList", "FileSystemDirectoryHandle", "FileSystemFileHandle", "FileSystemGetDirectoryOptions",
+  "FileSystemGetFileOptions", "FileSystemHandle", "FileSystemHandleKind", "FileSystemWritableFileStream", "HtmlAnchorElement", "HtmlButtonElement", "HtmlDialogElement", "HtmlDocument", "HtmlElement", "HtmlImageElement", "HtmlSelectElement", "ScrollIntoViewOptions", "ScrollLogicalPosition", "HtmlInputElement", "HtmlTextAreaElement",
+  "FocusEvent", "IdbDatabase", "IdbFactory", "IdbKeyRange", "IdbObjectStore", "IdbOpenDbRequest", "IdbRequest", "IdbTransaction", "IdbTransactionMode", "KeyboardEvent", "Location", "MediaQueryList", "MessageChannel",
+  "MessageEvent", "MessagePort", "MouseEvent", "Navigator", "Node", "NodeList", "PointerEvent", "ResizeObserver", "Selection", "StorageManager", "Url", "WheelEvent", "Window", "Worker", "WritableStream",
+]
+
+[lints]
+workspace = true

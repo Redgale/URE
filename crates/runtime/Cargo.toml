@@ -1,0 +1,25 @@
+[package]
+name = "runtime"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Runs inside each process worker: connects a WASM program to the kernel"
+
+[lib]
+crate-type = ["cdylib"]
+
+[features]
+# Shared-memory system calls and WASI threads (the multithreaded build).
+threads = []
+
+[dependencies]
+usi.workspace = true
+futures.workspace = true
+js-sys.workspace = true
+wasm-bindgen.workspace = true
+wasm-bindgen-futures.workspace = true
+web-sys = { workspace = true, features = ["MessagePort", "MessageEvent", "WorkerGlobalScope", "Performance", "Crypto"] }
+
+[lints]
+workspace = true

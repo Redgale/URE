@@ -1,0 +1,15 @@
+[package]
+name = "usi"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "URE System Interface: the contract between processes and the kernel"
+
+[dependencies]
+postcard.workspace = true
+serde.workspace = true
+serde_bytes.workspace = true
+
+[lints]
+workspace = true

@@ -1,0 +1,11 @@
+{
+  "name": "ure-browser-tests",
+  "version": "0.1.0",
+  "private": true,
+  "license": "MIT OR Apache-2.0",
+  "type": "module",
+  "description": "Browser tests for URE. The product itself is the Rust workspace in crates/.",
+  "engines": { "node": ">=22.12.0" },
+  "scripts": { "test:browser": "node --test --test-concurrency=1 tests/browser/" },
+  "devDependencies": { "playwright-core": "1.66.0", "wabt": "1.0.39" }
+}

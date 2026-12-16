@@ -1,0 +1,223 @@
+//! The kernel worker: connects the kernel crate to workers, storage and the page.
+use crate::{idb::IdbJournal, js::{self, BrowserClock, DirHandle}, proto::{FromKernel, Opened, RootState, ToKernel, UnsavedInfo}, storage::HandleBackend};
+use async_trait::async_trait;
+use js_sys::{Array, Function, Uint8Array, WebAssembly};
+use kernel::{Host, Kernel, Module, Terminal, Worker, root::{self, Image, Root}};
+use std::{cell::{Cell, RefCell}, collections::HashMap, rc::Rc};
+use usi::{Code, Error, ExitStatus, Grant, Pid, ProcessInit, Req, Result};
+use vfs::{Backend, JournalStore, MemoryBackend, MemoryJournal, Options, Vfs};
+use wasm_bindgen::{JsCast, JsValue, prelude::*};
+use wasm_bindgen_futures::{JsFuture, spawn_local};
+use web_sys::{DedicatedWorkerGlobalScope, MessageChannel, MessageEvent, MessagePort};
+
+fn scope() -> DedicatedWorkerGlobalScope { js_sys::global().unchecked_into() }
+fn send(m: &FromKernel) { let b = Uint8Array::from(&usi::encode(m)[..]); scope().post_message_with_transfer(&b, &Array::of1(&b.buffer())).ok(); }
+
+// ---- Process workers ----
+
+type Shared = Rc<State>;
+struct State {
+    /// Compiled crates/runtime, and a blob URL of its worker script.
+    runtime: JsValue, script: String,
+    /// A worker started ahead of time: starting one takes longer than everything else in a launch.
+    spare: RefCell<Option<web_sys::Worker>>,
+    backend: RefCell<Option<(Rc<dyn Backend>, bool)>>, kernel: RefCell<Option<Rc<Kernel>>>, desktop: Cell<Pid>, terms: RefCell<HashMap<u32, Rc<Terminal>>>,
+    /// A process table update is already on its way.
+    announcing: Cell<bool>,
+}
+struct Thread { worker: web_sys::Worker, port: MessagePort, #[cfg(feature = "threads")] shared: JsValue, _closures: (Closure<dyn Fn(MessageEvent)>, Closure<dyn Fn(web_sys::Event)>) }
+struct BrowserWorker { state: Shared, pid: Pid, module: JsValue, memory: JsValue, threads: RefCell<Vec<Thread>> }
+
+impl State {
+    fn worker(&self) -> Result<web_sys::Worker> {
+        let new = || web_sys::Worker::new(&self.script).map_err(js::io_error);
+        let w = match self.spare.take() { Some(w) => w, None => new()? };
+        *self.spare.borrow_mut() = new().ok();
+        Ok(w)
+    }
+    fn kernel(&self) -> Result<Rc<Kernel>> { self.kernel.borrow().clone().ok_or(Error::new(Code::EBUSY, "no folder is open yet")) }
+}
+/// Answers one worker's system calls.
+fn serve(state: &Shared, pid: Pid, port: &MessagePort, shared: JsValue) -> Closure<dyn Fn(MessageEvent)> {
+    let (state, port) = (state.clone(), port.clone());
+    #[cfg(feature = "threads")]
+    let rest = Rc::new(RefCell::new(Vec::<u8>::new()));
+    Closure::new(move |e: MessageEvent| {
+        let a: Array = e.data().unchecked_into();
+        let Ok(k) = state.kernel() else { return };
+        k.note_memory(pid, a.get(1).as_f64().unwrap_or_default() as u64);
+        #[cfg(feature = "threads")]
+        if a.get(2).is_null() { shared_reply(&shared, &rest, None); return; }
+        let (id, req, port) = (a.get(0), usi::decode::<Req>(&a.get(2).unchecked_into::<Uint8Array>().to_vec()), port.clone());
+        #[cfg(feature = "threads")]
+        let (shared, rest) = (shared.clone(), rest.clone());
+        #[cfg(not(feature = "threads"))]
+        let _ = &shared;
+        spawn_local(async move {
+            // A program never continues after exiting, so that call gets no answer.
+            let exiting = matches!(req, Ok(Req::Exit { .. }));
+            let reply = match req { Ok(r) => k.call(pid, r).await, Err(e) => Err(e) };
+            if exiting { return; }
+            let bytes = usi::encode(&reply);
+            #[cfg(feature = "threads")]
+            if !shared.is_undefined() { shared_reply(&shared, &rest, Some(bytes)); return; }
+            let b = Uint8Array::from(&bytes[..]);
+            port.post_message_with_transferable(&Array::of2(&id, &b), &Array::of1(&b.buffer())).ok();
+        });
+    })
+}
+/// Lets a worker that is blocked in a system call leave by itself.
+#[cfg(feature = "threads")]
+fn wake_to_end(sab: &JsValue) { if !sab.is_undefined() { let head = js_sys::Int32Array::new_with_byte_offset_and_length(sab, 0, 2); js_sys::Atomics::store(&head, 0, 2).ok(); js_sys::Atomics::notify(&head, 0).ok(); } }
+/// Writes the next chunk of a reply into shared memory and wakes the worker. `new` starts a reply; None continues it.
+#[cfg(feature = "threads")]
+fn shared_reply(sab: &JsValue, rest: &RefCell<Vec<u8>>, new: Option<Vec<u8>>) {
+    use js_sys::{Atomics, Int32Array};
+    let head = Int32Array::new_with_byte_offset_and_length(sab, 0, 2);
+    let mut rest = rest.borrow_mut();
+    if let Some(b) = new { head.set_index(1, b.len() as i32); *rest = b; }
+    let n = rest.len().min(usi::SHARED_CHUNK as usize);
+    Uint8Array::new_with_byte_offset_and_length(sab, usi::SHARED_HEADER, n as u32).copy_from(&rest[..n]);
+    rest.drain(..n);
+    Atomics::store(&head, 0, 1).ok();
+    Atomics::notify(&head, 0).ok();
+}
+impl BrowserWorker {
+    fn launch(&self, init: &ProcessInit) -> Result<()> {
+        let worker = self.state.worker()?;
+        let ch = MessageChannel::new().map_err(js::io_error)?;
+        #[cfg(feature = "threads")]
+        let shared = if js::isolated() { JsValue::from(js_sys::SharedArrayBuffer::new(usi::SHARED_HEADER + usi::SHARED_CHUNK)) } else { JsValue::UNDEFINED };
+        #[cfg(not(feature = "threads"))]
+        let shared = JsValue::UNDEFINED;
+        let port = ch.port1();
+        let on_call = serve(&self.state, self.pid, &port, shared.clone());
+        port.set_onmessage(Some(on_call.as_ref().unchecked_ref()));
+        let (state, pid) = (self.state.clone(), self.pid);
+        let on_error = Closure::<dyn Fn(web_sys::Event)>::new(move |e: web_sys::Event| { if let Ok(k) = state.kernel() { k.worker_failed(pid, js::get(&e, "message").as_string().unwrap_or("the worker stopped".into())); } });
+        worker.set_onerror(Some(on_error.as_ref().unchecked_ref()));
+        let data = js::object(&[("runtime", self.state.runtime.clone()), ("program", self.module.clone()), ("init", Uint8Array::from(&usi::encode(init)[..]).into()), ("port", ch.port2().into()), ("shared", shared.clone()), ("memory", self.memory.clone())]);
+        worker.post_message_with_transfer(&data, &Array::of1(&ch.port2())).map_err(js::io_error)?;
+        self.threads.borrow_mut().push(Thread { worker, port, #[cfg(feature = "threads")] shared, _closures: (on_call, on_error) });
+        Ok(())
+    }
+}
+impl Worker for BrowserWorker {
+    fn start_thread(&self, init: ProcessInit) -> Result<()> { self.launch(&init) }
+    fn terminate(&self) {
+        let threads = self.threads.take();
+        for t in &threads { #[cfg(feature = "threads")] wake_to_end(&t.shared); t.worker.terminate(); t.port.set_onmessage(None); t.port.close(); }
+        // This can run inside one of these closures, so they are freed afterwards.
+        js::after(0.0, move || drop(threads));
+    }
+}
+#[async_trait(?Send)]
+impl Host for BrowserHost {
+    async fn compile(&self, wasm: Vec<u8>) -> Result<Module> {
+        let m = JsFuture::from(WebAssembly::compile(&Uint8Array::from(&wasm[..]))).await.map_err(|e| Error::new(Code::ENOEXEC, js::describe(&e)))?;
+        Ok(Rc::new(m))
+    }
+    fn start(&self, init: ProcessInit, module: &Module) -> Result<Box<dyn Worker>> {
+        if !self.0.can_run() { return Err(Error::new(Code::ENOTSUP, "this browser can run programs only in an isolated page or with JSPI, and has neither")); }
+        let memory = match init.shared_memory {
+            Some((min, max)) => WebAssembly::Memory::new(js::object(&[("initial", min.into()), ("maximum", max.into()), ("shared", true.into())]).unchecked_ref()).map_err(|e| Error::new(Code::ENOMEM, js::describe(&e)))?.into(),
+            None => JsValue::UNDEFINED,
+        };
+        let module = module.downcast_ref::<JsValue>().ok_or(Code::ENOEXEC)?.clone();
+        let w = BrowserWorker { state: self.0.clone(), pid: init.pid, module, memory, threads: RefCell::default() };
+        w.launch(&init)?;
+        Ok(Box::new(w))
+    }
+    fn threads(&self) -> bool { cfg!(feature = "threads") && js::isolated() }
+    fn changed(&self) {
+        if self.0.announcing.replace(true) { return; }
+        let s = self.0.clone();
+        js::after(50.0, move || { s.announcing.set(false); if let Ok(k) = s.kernel() { send(&FromKernel::Processes(k.processes())); } });
+    }
+}
+/// The kernel's view of this worker.
+struct BrowserHost(Shared);
+impl State { fn can_run(&self) -> bool { js::jspi() || (cfg!(feature = "threads") && js::isolated()) } }
+
+// ---- Opening a root ----
+
+async fn inspect(s: &Shared, handle: JsValue) -> Result<RootState> {
+    let (backend, durable): (Rc<dyn Backend>, bool) = if handle.is_undefined() || handle.is_null() { (Rc::new(MemoryBackend::default()), false) } else { (Rc::new(HandleBackend::new(handle.unchecked_into::<DirHandle>())), true) };
+    let r = root::inspect(&*backend).await?;
+    *s.backend.borrow_mut() = Some((backend, durable));
+    Ok(match r { Root::Empty => RootState::Empty, Root::Foreign { files } => RootState::Foreign { files }, Root::Ready { version, .. } => RootState::Ready { version }, Root::Incomplete { .. } => RootState::Incomplete, Root::Newer { format } => RootState::Newer { format }, Root::Damaged => RootState::Damaged })
+}
+/// Keeps other tabs out of this root for as long as this worker lives.
+async fn lock(id: &str) -> Result<()> {
+    let locks = js::get(&js::global("navigator"), "locks");
+    let Ok(request) = js::get(&locks, "request").dyn_into::<Function>() else { return Ok(()) };
+    let (tx, rx) = futures::channel::oneshot::channel();
+    let held = Closure::once_into_js(move |lock: JsValue| -> JsValue { tx.send(!lock.is_null()).ok(); if lock.is_null() { JsValue::UNDEFINED } else { js_sys::Promise::new(&mut |_, _| {}).into() } });
+    request.call3(&locks, &format!("ure-root-{id}").into(), &js::object(&[("ifAvailable", true.into())]), &held).map_err(js::io_error)?;
+    if rx.await.unwrap_or(true) { Ok(()) } else { Err(Error::new(Code::EBUSY, "this URE folder is already open in another tab or window")) }
+}
+async fn open(s: &Shared, image: JsValue) -> Result<Opened> {
+    let (backend, durable) = s.backend.borrow().clone().ok_or(Code::EINVAL)?;
+    let image: Image = usi::decode(&image.unchecked_into::<Uint8Array>().to_vec())?;
+    let (id, upgraded) = match root::inspect(&*backend).await? {
+        Root::Ready { id, version } if version == image.version => { lock(&id).await?; (id, false) }
+        r => {
+            let known = match &r { Root::Ready { id, .. } | Root::Incomplete { id } => Some(id.clone()), _ => None };
+            let id = known.clone().unwrap_or_else(js::random_id);
+            lock(&id).await?;
+            (root::install(&*backend, &image, js_sys::Date::now(), &id).await?, matches!(r, Root::Ready { .. }))
+        }
+    };
+    let mut report = Opened { upgraded, ..Opened::default() };
+    let journal: Rc<dyn JournalStore> = if !durable { Rc::new(MemoryJournal::default()) } else {
+        match IdbJournal::open(&id, Box::new(|e| send(&FromKernel::Problem(format!("Crash protection stopped working: {e}"))))).await { Ok(j) => j, Err(e) => { report.no_journal = Some(e.to_string()); Rc::new(MemoryJournal::default()) } }
+    };
+    let on_unsaved = move |u: vfs::Unsaved| if durable { send(&FromKernel::Unsaved(UnsavedInfo { files: u.files, bytes: u.bytes, blocked: u.blocked })) };
+    let vfs = Vfs::new(backend, journal, Rc::new(BrowserClock), Options { flush_delay_ms: 250.0, on_unsaved: Some(Box::new(on_unsaved)) });
+    let r = vfs.recover().await?;
+    report.restored = r.restored; report.conflicts = r.conflicts;
+    let k = Kernel::new(vfs, Rc::new(BrowserHost(s.clone())), Rc::new(BrowserClock));
+    s.desktop.set(k.create_root(vec![Grant::rw("/")]));
+    *s.kernel.borrow_mut() = Some(k);
+    Ok(report)
+}
+
+// ---- Messages from the page ----
+
+async fn term_open(s: &Shared, term: u32, size: (u16, u16), args: usi::SpawnArgs) -> Result<()> {
+    let k = s.kernel()?;
+    let t = Rc::new(k.open_terminal(size, Box::new(move |b| send(&FromKernel::TermOutput { term, data: b.to_vec() }))));
+    s.terms.borrow_mut().insert(term, t.clone());
+    let pid = t.spawn(args).await?;
+    let status = k.call(s.desktop.get(), Req::Wait { pid }).await?.status()?;
+    send(&FromKernel::TermExited { term, status });
+    Ok(())
+}
+async fn handle(s: Shared, id: u32, m: ToKernel, attached: JsValue) {
+    let term = |t: u32| s.terms.borrow().get(&t).cloned();
+    match m {
+        ToKernel::Inspect => send(&FromKernel::Inspected { id, result: inspect(&s, attached).await }),
+        ToKernel::Open => send(&FromKernel::Opened { id, result: open(&s, attached).await }),
+        ToKernel::Call(req) => { let reply = match s.kernel() { Ok(k) => k.call(s.desktop.get(), req).await, Err(e) => Err(e) }; send(&FromKernel::Reply { id, reply }); }
+        ToKernel::SetGrants(pid, g) => { let reply = s.kernel().and_then(|k| k.set_grants(pid, g)).map(|_| usi::Val::Unit); send(&FromKernel::Reply { id, reply }); }
+        ToKernel::TermOpen { term, cols, rows, args } => if let Err(e) = term_open(&s, term, (cols, rows), args).await { send(&FromKernel::TermExited { term, status: ExitStatus { code: 127, signal: None, error: Some(e.to_string()) } }); },
+        ToKernel::TermInput { term: t, data } => if let Some(t) = term(t) { t.tty.input(&data) },
+        ToKernel::TermResize { term: t, cols, rows } => if let Some(t) = term(t) { t.tty.resize(cols, rows) },
+        ToKernel::TermAck { term: t, bytes } => if let Some(t) = term(t) { t.tty.ack(bytes as usize) },
+        ToKernel::TermClose { term: t } => { let t = s.terms.borrow_mut().remove(&t); if let Some(t) = t { t.close() } }
+    }
+}
+
+/// Entry point of the kernel worker.
+#[wasm_bindgen]
+pub fn start_kernel(runtime: JsValue, process_script: String) {
+    let s: Shared = Rc::new(State { runtime, script: process_script, spare: RefCell::default(), backend: RefCell::default(), kernel: RefCell::default(), desktop: Cell::default(), terms: RefCell::default(), announcing: Cell::default() });
+    let on_message = Closure::<dyn Fn(MessageEvent)>::new(move |e: MessageEvent| {
+        let a: Array = e.data().unchecked_into();
+        let Ok(m) = usi::decode::<ToKernel>(&a.get(1).unchecked_into::<Uint8Array>().to_vec()) else { return };
+        // Keystrokes and acknowledgements must stay in order; everything handled synchronously does.
+        spawn_local(handle(s.clone(), a.get(0).as_f64().unwrap_or_default() as u32, m, a.get(2)));
+    });
+    scope().set_onmessage(Some(on_message.as_ref().unchecked_ref()));
+    on_message.forget(); // lives as long as the worker
+}

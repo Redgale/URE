@@ -1,0 +1,67 @@
+use crate::path::{basename, dirname};
+use async_trait::async_trait;
+use std::{cell::{Cell, RefCell}, collections::BTreeMap, rc::Rc};
+use usi::{Code, Error, NodeKind, Result};
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct BackendStat { pub kind: NodeKind, pub size: u64, pub mtime_ms: f64 }
+
+/// A snapshot of a file's committed contents, readable in parts.
+#[async_trait(?Send)]
+pub trait Blob { async fn read(&self, start: u64, end: u64) -> Result<Vec<u8>>; }
+
+/// Durable storage under the VFS. Paths are normalised.
+#[async_trait(?Send)]
+pub trait Backend {
+    async fn stat(&self, path: &str) -> Result<BackendStat>;
+    async fn list(&self, path: &str) -> Result<Vec<(String, NodeKind)>>;
+    async fn read(&self, path: &str) -> Result<Rc<dyn Blob>>;
+    /// Creates an empty file, or leaves an existing one alone.
+    async fn create_file(&self, path: &str) -> Result<BackendStat>;
+    /// Replaces the whole file. Readers see the old or the new contents, never a mixture.
+    async fn write(&self, path: &str, data: &[u8]) -> Result<BackendStat>;
+    async fn mkdir(&self, path: &str) -> Result<()>;
+    /// Removes a file or an empty directory.
+    async fn remove(&self, path: &str) -> Result<()>;
+    /// Moves a file without copying, replacing the target. Returns false, with nothing changed, when that is not possible.
+    async fn move_file(&self, from: &str, to: &str) -> Result<bool>;
+}
+
+enum Entry { File(Rc<Vec<u8>>, f64), Dir }
+/// Ephemeral storage: tests, and trying URE without choosing a folder.
+#[derive(Default)]
+pub struct MemoryBackend { files: RefCell<BTreeMap<String, Entry>>, ticks: Cell<u32> }
+struct MemoryBlob(Rc<Vec<u8>>);
+#[async_trait(?Send)]
+impl Blob for MemoryBlob { async fn read(&self, s: u64, e: u64) -> Result<Vec<u8>> { let n = self.0.len() as u64; Ok(self.0[s.min(n) as usize..e.min(n) as usize].to_vec()) } }
+
+impl MemoryBackend {
+    fn kind(&self, path: &str) -> Result<NodeKind> {
+        if path == "/" { return Ok(NodeKind::Dir); }
+        match self.files.borrow().get(path) { Some(Entry::Dir) => return Ok(NodeKind::Dir), Some(_) => return Ok(NodeKind::File), None => {} }
+        Err(Error::new(if self.kind(dirname(path))? == NodeKind::File { Code::ENOTDIR } else { Code::ENOENT }, path))
+    }
+    fn parent(&self, path: &str) -> Result<()> { if self.kind(dirname(path))? == NodeKind::Dir { Ok(()) } else { Err(Error::new(Code::ENOTDIR, path)) } }
+    /// Strictly increasing, so two writes never look alike.
+    fn tick(&self) -> f64 { self.ticks.set(self.ticks.get() + 1); 1.7e12 + self.ticks.get() as f64 }
+    fn children(&self, path: &str) -> Vec<(String, NodeKind)> {
+        self.files.borrow().iter().filter(|(p, _)| dirname(p) == path).map(|(p, e)| (basename(p).into(), if matches!(e, Entry::Dir) { NodeKind::Dir } else { NodeKind::File })).collect()
+    }
+}
+#[async_trait(?Send)]
+impl Backend for MemoryBackend {
+    async fn stat(&self, path: &str) -> Result<BackendStat> {
+        let kind = self.kind(path)?;
+        Ok(match self.files.borrow().get(path) { Some(Entry::File(d, t)) => BackendStat { kind, size: d.len() as u64, mtime_ms: *t }, _ => BackendStat { kind, size: 0, mtime_ms: 0.0 } })
+    }
+    async fn list(&self, path: &str) -> Result<Vec<(String, NodeKind)>> { if self.kind(path)? == NodeKind::File { return Err(Error::new(Code::ENOTDIR, path)); } Ok(self.children(path)) }
+    async fn read(&self, path: &str) -> Result<Rc<dyn Blob>> { self.kind(path)?; match self.files.borrow().get(path) { Some(Entry::File(d, _)) => Ok(Rc::new(MemoryBlob(d.clone()))), _ => Err(Error::new(Code::EISDIR, path)) } }
+    async fn create_file(&self, path: &str) -> Result<BackendStat> {
+        match self.kind(path) { Ok(NodeKind::Dir) => return Err(Error::new(Code::EISDIR, path)), Ok(_) => {} Err(e) if e.code == Code::ENOENT => { self.write(path, &[]).await?; } Err(e) => return Err(e) }
+        self.stat(path).await
+    }
+    async fn write(&self, path: &str, data: &[u8]) -> Result<BackendStat> { self.parent(path)?; let t = self.tick(); self.files.borrow_mut().insert(path.into(), Entry::File(Rc::new(data.to_vec()), t)); self.stat(path).await }
+    async fn mkdir(&self, path: &str) -> Result<()> { if self.kind(path).is_ok() { return Err(Error::new(Code::EEXIST, path)); } self.parent(path)?; self.files.borrow_mut().insert(path.into(), Entry::Dir); Ok(()) }
+    async fn remove(&self, path: &str) -> Result<()> { self.kind(path)?; if !self.children(path).is_empty() { return Err(Error::new(Code::ENOTEMPTY, path)); } self.files.borrow_mut().remove(path); Ok(()) }
+    async fn move_file(&self, from: &str, to: &str) -> Result<bool> { self.parent(to)?; self.kind(from)?; let mut f = self.files.borrow_mut(); if let Some(e) = f.remove(from) { f.insert(to.into(), e); } Ok(true) }
+}

@@ -1,0 +1,134 @@
+//! Process side of URE. `Process` carries system calls to the kernel and serves the program's imports.
+//! One asynchronous implementation covers both builds: over shared memory every call completes immediately
+//! (the worker blocks), over messages the program is suspended with JSPI.
+
+mod memory;
+mod wasi;
+
+use futures::{channel::oneshot, task::noop_waker_ref};
+use js_sys::{Array, BigInt, Uint8Array, WebAssembly};
+use memory::Memory;
+use std::{cell::{Cell, RefCell}, collections::HashMap, future::Future, pin::Pin, rc::Rc, task::{Context, Poll}};
+use usi::{Fd, ProcessInit, Reply, Req, Val};
+use wasm_bindgen::{JsCast, prelude::*};
+use wasm_bindgen_futures::future_to_promise;
+use web_sys::{MessageEvent, MessagePort};
+
+pub(crate) struct Core {
+    pub init: ProcessInit,
+    pub memory: Memory,
+    /// Reply waiting to be copied out by `ure_v0.reply`.
+    pub reply: RefCell<Vec<u8>>,
+    /// Directory listings in progress, so paging does not see changes half-way.
+    pub listings: RefCell<HashMap<Fd, Rc<Vec<wasi::Dirent>>>>,
+    /// Descriptors opened for synchronous writing, with their WASI flags.
+    pub synced: RefCell<HashMap<Fd, u8>>,
+    /// This process is over; nothing more may be reported about it.
+    ended: Cell<bool>,
+    port: MessagePort,
+    #[cfg(feature = "threads")]
+    shared: Option<js_sys::SharedArrayBuffer>,
+    next_id: Cell<u32>,
+    waiting: RefCell<HashMap<u32, oneshot::Sender<Vec<u8>>>>,
+}
+
+impl Core {
+    fn post(&self, id: u32, req: Option<&[u8]>) {
+        let msg = Array::of(&[id.into(), (self.memory.size() as f64).into(), req.map_or(JsValue::NULL, |r| Uint8Array::from(r).into())]);
+        self.port.post_message(&msg).expect("kernel port");
+    }
+    pub async fn raw(&self, req: &[u8]) -> Vec<u8> {
+        #[cfg(feature = "threads")]
+        if let Some(sab) = &self.shared { return self.raw_shared(sab, req); }
+        let id = self.next_id.replace(self.next_id.get().wrapping_add(1));
+        let (tx, rx) = oneshot::channel();
+        self.waiting.borrow_mut().insert(id, tx);
+        self.post(id, Some(req));
+        rx.await.unwrap_or_default()
+    }
+    /// Blocks this worker until the kernel answers. Long answers arrive in chunks.
+    #[cfg(feature = "threads")]
+    fn raw_shared(&self, sab: &js_sys::SharedArrayBuffer, req: &[u8]) -> Vec<u8> {
+        use js_sys::{Atomics, Int32Array};
+        let head = Int32Array::new_with_byte_offset_and_length(sab, 0, 2);
+        let mut out = vec![];
+        let mut next = Some(req);
+        loop {
+            Atomics::store(&head, 0, 0).expect("shared header");
+            self.post(0, next.take());
+            Atomics::wait(&head, 0, 0).expect("a worker may block");
+            if head.get_index(0) == 2 { self.stop(); }
+            let total = head.get_index(1) as usize;
+            let n = (total - out.len()).min(usi::SHARED_CHUNK as usize);
+            out.extend(Uint8Array::new_with_byte_offset_and_length(sab, usi::SHARED_HEADER, n as u32).to_vec());
+            if out.len() >= total { return out; }
+        }
+    }
+    /// Leaves the program by throwing, so that the browser can free this worker at once. A worker that stays
+    /// blocked is freed only after a delay of seconds.
+    #[cfg(feature = "threads")]
+    fn stop(&self) -> ! { self.ended.set(true); wasm_bindgen::throw_str("process ended") }
+    /// Reports the end of the process. The kernel never answers; it ends this worker.
+    pub async fn exit(&self, code: i32, error: Option<String>) {
+        let req = Req::Exit { code, error };
+        #[cfg(feature = "threads")]
+        if self.shared.is_some() { self.post(0, Some(&usi::encode(&req))); self.stop(); }
+        self.sys(req).await.ok();
+    }
+    pub async fn sys(&self, req: Req) -> Reply { usi::decode::<Reply>(&self.raw(&usi::encode(&req)).await)? }
+}
+
+#[wasm_bindgen]
+pub struct Process { core: Rc<Core>, _on_message: Closure<dyn Fn(MessageEvent)> }
+
+/// Runs a future as far as it goes. Finished: its number. Otherwise: a promise, which JSPI waits for.
+fn drive(mut f: Pin<Box<dyn Future<Output = i32>>>) -> JsValue {
+    match f.as_mut().poll(&mut Context::from_waker(noop_waker_ref())) {
+        Poll::Ready(v) => v.into(),
+        Poll::Pending => future_to_promise(async move { Ok(f.await.into()) }).into(),
+    }
+}
+
+#[wasm_bindgen]
+impl Process {
+    #[wasm_bindgen(constructor)]
+    pub fn new(init: &[u8], port: MessagePort, shared: JsValue) -> Result<Process, JsError> {
+        #[cfg(not(feature = "threads"))]
+        let _ = shared;
+        let core = Rc::new(Core { init: usi::decode(init).map_err(|e| JsError::new(&e.to_string()))?, memory: Memory::default(), reply: RefCell::default(), listings: RefCell::default(), synced: RefCell::default(), ended: Cell::default(), port,
+            #[cfg(feature = "threads")] shared: shared.dyn_into().ok(), next_id: Cell::new(1), waiting: RefCell::default() });
+        let c = core.clone();
+        let on_message = Closure::<dyn Fn(MessageEvent)>::new(move |e: MessageEvent| {
+            let a: Array = e.data().unchecked_into();
+            let id = a.get(0).as_f64().unwrap_or_default() as u32;
+            if let Some(tx) = c.waiting.borrow_mut().remove(&id) { tx.send(a.get(1).unchecked_into::<Uint8Array>().to_vec()).ok(); }
+        });
+        core.port.set_onmessage(Some(on_message.as_ref().unchecked_ref()));
+        Ok(Process { core, _on_message: on_message })
+    }
+    pub fn import_id(&self, module: &str, name: &str) -> i32 { wasi::import_id(module, name) }
+    pub fn call(&self, id: u32, args: Vec<JsValue>) -> JsValue {
+        let args = args.iter().map(|a| a.as_f64().map(|f| f as i64).or_else(|| a.dyn_ref::<BigInt>().and_then(|b| i64::try_from(b.clone()).ok())).unwrap_or_default()).collect();
+        drive(wasi::dispatch(self.core.clone(), id, args))
+    }
+    pub fn set_memory(&self, m: WebAssembly::Memory) { self.core.memory.set(m); }
+    pub fn thread(&self) -> Option<Vec<i32>> { self.core.init.thread.map(|(tid, arg)| vec![tid as i32, arg]) }
+    /// The program returned normally.
+    pub fn finished(&self) {
+        let (core, thread) = (self.core.clone(), self.core.init.thread.is_some());
+        drive(Box::pin(async move { if thread { core.sys(Req::ThreadDone).await.ok(); } else { core.exit(0, None).await; } 0 }));
+    }
+    /// The program trapped or could not start. Says so on its error stream, like a native crash.
+    pub fn crashed(&self, why: String) {
+        let core = self.core.clone();
+        if core.ended.get() { return; }
+        drive(Box::pin(async move {
+            let name = core.init.argv.first().cloned().unwrap_or_default();
+            core.sys(Req::Write { fd: 2, data: format!("{name}: {why}\n").into_bytes(), at: None }).await.ok();
+            core.exit(134, Some(why)).await;
+            0
+        }));
+    }
+}
+
+pub(crate) fn unit(r: Reply) -> Result<(), usi::Error> { match r? { Val::Unit | Val::Num(_) => Ok(()), _ => Err(usi::Code::EIO.into()) } }

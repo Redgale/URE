@@ -1,0 +1,38 @@
+//! Messages between the desktop (page) and the kernel worker. Both ends come from the same file, so no versioning is needed.
+use serde::{Deserialize, Serialize};
+use usi::{ExitStatus, Grant, Pid, ProcInfo, Reply, Req, SpawnArgs};
+
+#[derive(Debug, Serialize, Deserialize)]
+pub enum ToKernel {
+    /// Attachment: the folder's handle, or nothing for a temporary in-memory root.
+    Inspect,
+    /// Opens the inspected root, installing or upgrading first when needed. Attachment: the system image.
+    Open,
+    Call(Req),
+    /// Changes another process's permissions. Only the desktop can ask for this.
+    SetGrants(Pid, Vec<Grant>),
+    TermOpen { term: u32, cols: u16, rows: u16, args: SpawnArgs },
+    TermInput { term: u32, data: Vec<u8> },
+    TermResize { term: u32, cols: u16, rows: u16 },
+    TermAck { term: u32, bytes: u32 },
+    TermClose { term: u32 },
+}
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub enum RootState { Empty, Foreign { files: usize }, Ready { version: String }, Incomplete, Newer { format: u32 }, Damaged }
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Opened { pub upgraded: bool, pub restored: Vec<String>, pub conflicts: Vec<(String, String)>, /** Why crash protection is off, if it is. */ pub no_journal: Option<String> }
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct UnsavedInfo { pub files: usize, pub bytes: u64, pub blocked: Option<String> }
+
+#[derive(Debug, Serialize, Deserialize)]
+pub enum FromKernel {
+    Inspected { id: u32, result: usi::Result<RootState> },
+    Opened { id: u32, result: usi::Result<Opened> },
+    Reply { id: u32, reply: Reply },
+    TermOutput { term: u32, #[serde(with = "serde_bytes")] data: Vec<u8> },
+    TermExited { term: u32, status: ExitStatus },
+    Processes(Vec<ProcInfo>),
+    Unsaved(UnsavedInfo),
+    /// Something went wrong that no call is waiting for.
+    Problem(String),
+}

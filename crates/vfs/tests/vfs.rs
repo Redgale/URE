@@ -1,0 +1,90 @@
+use std::{cell::Cell, rc::Rc, time::Duration};
+use usi::{Code, Error, NodeKind, OpenFlags, Result};
+use vfs::{Backend, BackendStat, Blob, Clock, MemoryBackend, MemoryJournal, NodeRef, Options, Vfs, path};
+
+struct TokioClock;
+impl Clock for TokioClock {
+    fn now_ms(&self) -> f64 { std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs_f64() * 1000.0 }
+    fn after(&self, ms: f64, f: futures::future::LocalBoxFuture<'static, ()>) { tokio::task::spawn_local(async move { tokio::time::sleep(Duration::from_secs_f64(ms / 1000.0)).await; f.await }); }
+}
+/// The memory backend plus the failures a real folder can produce.
+#[derive(Default)]
+struct Disk { mem: MemoryBackend, revoked: Cell<bool>, full: Cell<bool>, slow: Cell<bool>, no_move: Cell<bool>, writes: Cell<u32> }
+impl Disk {
+    fn check(&self) -> Result<()> { if self.revoked.get() { Err(Error::new(Code::EACCES, "the browser no longer has permission")) } else { Ok(()) } }
+    async fn text(&self, p: &str) -> String { String::from_utf8(self.mem.read(p).await.unwrap().read(0, 1 << 20).await.unwrap()).unwrap() }
+}
+#[async_trait::async_trait(?Send)]
+impl Backend for Disk {
+    async fn stat(&self, p: &str) -> Result<BackendStat> { self.check()?; self.mem.stat(p).await }
+    async fn list(&self, p: &str) -> Result<Vec<(String, NodeKind)>> { self.check()?; self.mem.list(p).await }
+    async fn read(&self, p: &str) -> Result<Rc<dyn Blob>> { self.check()?; self.mem.read(p).await }
+    async fn create_file(&self, p: &str) -> Result<BackendStat> { self.check()?; self.mem.create_file(p).await }
+    async fn write(&self, p: &str, d: &[u8]) -> Result<BackendStat> {
+        self.check()?; if self.full.get() { return Err(Code::ENOSPC.into()); }
+        if self.slow.get() { tokio::time::sleep(Duration::from_millis(10)).await; }
+        self.writes.set(self.writes.get() + 1); self.mem.write(p, d).await
+    }
+    async fn mkdir(&self, p: &str) -> Result<()> { self.check()?; self.mem.mkdir(p).await }
+    async fn remove(&self, p: &str) -> Result<()> { self.check()?; self.mem.remove(p).await?; if self.slow.get() { tokio::time::sleep(Duration::from_millis(5)).await; } Ok(()) }
+    async fn move_file(&self, a: &str, b: &str) -> Result<bool> { self.check()?; if self.no_move.get() { return Ok(false); } self.mem.move_file(a, b).await }
+}
+
+const R: OpenFlags = OpenFlags { read: true, write: false, append: false, nonblock: false, create: false, exclusive: false, truncate: false, directory: false, rights: (0, 0) };
+const W: OpenFlags = OpenFlags { write: true, create: true, ..R };
+async fn put(v: &Vfs, p: &str, s: &str) { let f = v.open(p, OpenFlags { truncate: true, ..W }).await.unwrap(); v.write(&f, Some(0), s.as_bytes()).await.unwrap(); v.release(f); }
+async fn read(v: &Vfs, f: &NodeRef) -> Vec<u8> { v.read(f, 0, 1 << 20).await.unwrap() }
+async fn get(v: &Vfs, p: &str) -> String { let f = v.open(p, R).await.unwrap(); let r = String::from_utf8(read(v, &f).await).unwrap(); v.release(f); r }
+async fn boot(d: &Rc<Disk>, j: &Rc<MemoryJournal>, delay: f64) -> (Vfs, vfs::RecoveryReport) {
+    let v = Vfs::new(d.clone(), j.clone(), Rc::new(TokioClock), Options { flush_delay_ms: delay, on_unsaved: None }); let r = v.recover().await.unwrap(); (v, r)
+}
+const NEVER: f64 = 1e9;
+macro_rules! t { ($(#[$m:meta])* $name:ident, |$d:ident, $j:ident| $body:block) => { $(#[$m])* #[tokio::test(flavor = "current_thread")] async fn $name() {
+    tokio::task::LocalSet::new().run_until(async { let ($d, $j) = (Rc::new(Disk::default()), Rc::new(MemoryJournal::default())); $body }).await } } }
+macro_rules! err { ($e:expr, $c:ident) => { assert_eq!($e.await.map(|_| ()).unwrap_err().code, Code::$c, "{}", stringify!($e)) } }
+
+#[test] fn paths() {
+    assert_eq!(path::normalize("/a//b/./c/../d/").unwrap(), "/a/b/d"); assert_eq!(path::normalize("/../../x").unwrap(), "/x");
+    assert_eq!(path::resolve("/home/user", "../a").unwrap(), "/home/a"); assert_eq!(path::resolve("/home", "/b").unwrap(), "/b"); assert!(path::normalize("/a\0").is_err());
+    assert!(path::within("/a/b", "/a") && path::within("/a", "/a") && path::within("/a", "/") && !path::within("/ab", "/a"));
+    assert_eq!(path::beneath("/", "a/../../b").unwrap(), "/b");
+    assert_eq!(path::beneath("/d", "a/../b").unwrap(), "/d/b"); for p in ["..", "a/../../d", "/a", "a/../../d/b"] { assert_eq!(path::beneath("/d", p).unwrap_err().code, Code::ENOTCAPABLE, "{p}"); }
+}
+t!(create_read_list_stat_before_any_flush, |d, j| { let (v, _) = boot(&d, &j, NEVER).await; v.mkdir("/d").await.unwrap(); put(&v, "/d/a", "hello").await;
+    assert_eq!(get(&v, "/d/a").await, "hello"); let l = v.readdir("/d").await.unwrap(); assert_eq!((l.len(), l[0].name.as_str(), l[0].kind), (1, "a", NodeKind::File));
+    let s = v.stat("/d/a").await.unwrap(); assert_eq!((s.size, s.ino), (5, l[0].ino)); assert_eq!(v.stat("/d").await.unwrap().kind, NodeKind::Dir); });
+t!(sparse_writes_and_truncate, |d, j| { let (v, _) = boot(&d, &j, NEVER).await; let f = v.open("/a", W).await.unwrap(); v.write(&f, Some(3), b"xy").await.unwrap(); v.write(&f, Some(0), b"Z").await.unwrap();
+    assert_eq!(read(&v, &f).await, b"Z\0\0xy"); v.truncate(&f, 1).await.unwrap(); v.truncate(&f, 3).await.unwrap(); assert_eq!(read(&v, &f).await, b"Z\0\0"); v.write(&f, None, b"!").await.unwrap(); assert_eq!(read(&v, &f).await, b"Z\0\0!"); });
+t!(posix_errors, |d, j| { let (v, _) = boot(&d, &j, NEVER).await; v.mkdir("/d").await.unwrap(); put(&v, "/f", "1").await; put(&v, "/d/x", "1").await;
+    err!(v.open("/no", R), ENOENT); err!(v.open("/no/f", W), ENOENT); err!(v.open("/f", OpenFlags { exclusive: true, ..W }), EEXIST); err!(v.open("/d", W), EISDIR); err!(v.stat("/f/x"), ENOTDIR); err!(v.readdir("/f"), ENOTDIR);
+    err!(v.mkdir("/d"), EEXIST); err!(v.mkdir("/f"), EEXIST); err!(v.rmdir("/d"), ENOTEMPTY); err!(v.rmdir("/f"), ENOTDIR); err!(v.unlink("/d"), EISDIR); err!(v.unlink("/no"), ENOENT); err!(v.rmdir("/"), EBUSY);
+    err!(v.rename("/d", "/d/in"), EINVAL); err!(v.rename("/f", "/d"), EISDIR); err!(v.rename("/d", "/f"), ENOTDIR); });
+t!(rename_unsaved_replace_and_trees, |d, j| { for no_move in [false, true] { let d = Rc::new(Disk::default()); d.no_move.set(no_move); let (v, _) = boot(&d, &j, NEVER).await;
+    put(&v, "/a", "new").await; put(&v, "/b", "old").await; v.rename("/a", "/b").await.unwrap(); assert_eq!(get(&v, "/b").await, "new"); err!(v.stat("/a"), ENOENT); v.rename("/b", "/b").await.unwrap(); assert_eq!(get(&v, "/b").await, "new");
+    v.mkdir("/t").await.unwrap(); v.mkdir("/t/s").await.unwrap(); put(&v, "/t/s/f", "deep").await; v.sync().await.unwrap(); v.rename("/t", "/u").await.unwrap(); assert_eq!(get(&v, "/u/s/f").await, "deep"); err!(v.stat("/t"), ENOENT); } let _ = d; });
+t!(unlinked_file_stays_usable_and_dead, |d, j| { let (v, _) = boot(&d, &j, NEVER).await; let f = v.open("/a", W).await.unwrap(); v.write(&f, Some(0), b"x").await.unwrap(); v.unlink("/a").await.unwrap(); v.write(&f, None, b"y").await.unwrap();
+    assert_eq!(read(&v, &f).await, b"xy"); v.release(f); v.sync().await.unwrap(); err!(v.stat("/a"), ENOENT); });
+t!(open_file_follows_rename, |d, j| { let (v, _) = boot(&d, &j, NEVER).await; let f = v.open("/a", W).await.unwrap(); v.write(&f, None, b"1").await.unwrap(); v.rename("/a", "/b").await.unwrap(); v.write(&f, None, b"2").await.unwrap(); v.release(f); v.sync().await.unwrap(); assert_eq!(d.text("/b").await, "12"); });
+t!(sync_commits_and_clears_journal, |d, j| { let (v, _) = boot(&d, &j, NEVER).await; put(&v, "/a", "data").await; assert_eq!(d.text("/a").await, ""); assert_eq!(v.unsaved().files, 1); v.sync().await.unwrap();
+    assert_eq!(d.text("/a").await, "data"); assert_eq!((v.unsaved().files, v.unsaved().blocked, j.len()), (0, None, 0)); });
+t!(crash_before_flush_loses_nothing, |d, j| { let (a, _) = boot(&d, &j, NEVER).await; put(&a, "/a", "one").await; a.sync().await.unwrap(); put(&a, "/a", "two!").await; put(&a, "/b", "bee").await; a.rename("/b", "/c").await.unwrap();
+    let (_, r) = boot(&d, &j, NEVER).await; assert_eq!(r.restored, ["/a", "/c"]); assert!(r.conflicts.is_empty()); assert_eq!((d.text("/a").await.as_str(), d.text("/c").await.as_str()), ("two!", "bee")); err!(d.stat("/b"), ENOENT); });
+t!(damaged_record_stops_replay_safely, |d, j| { let (a, _) = boot(&d, &j, NEVER).await; put(&a, "/z", "first").await; let n = j.len(); put(&a, "/y", "second").await; j.corrupt(n); boot(&d, &j, NEVER).await; assert_eq!(d.text("/z").await, "first"); });
+t!(commit_then_crash_is_not_a_conflict, |d, j| { let (a, _) = boot(&d, &j, NEVER).await; put(&a, "/a", "v1").await; j.keep.set(true); a.sync().await.unwrap(); j.drop_last(); j.keep.set(false); let (_, r) = boot(&d, &j, NEVER).await; assert!(r.conflicts.is_empty(), "{r:?}"); assert_eq!(d.text("/a").await, "v1"); });
+t!(external_edit_across_crash_keeps_both, |d, j| { let (a, _) = boot(&d, &j, NEVER).await; put(&a, "/a", "base").await; a.sync().await.unwrap(); put(&a, "/a", "mine").await; d.mem.write("/a", b"theirs").await.unwrap();
+    let (b, r) = boot(&d, &j, NEVER).await; assert_eq!(r.conflicts.len(), 1); assert_eq!(d.text("/a").await, "theirs"); assert_eq!(get(&b, &r.conflicts[0].1).await, "mine"); });
+t!(external_edit_while_running_keeps_both, |d, j| { let (v, _) = boot(&d, &j, NEVER).await; put(&v, "/a", "base").await; v.sync().await.unwrap(); put(&v, "/a", "mine").await; d.mem.write("/a", b"theirs").await.unwrap(); v.sync().await.unwrap(); assert_eq!(d.text("/a").await, "mine");
+    let l = v.readdir("/.ure/recovered").await.unwrap(); assert_eq!(l.len(), 1); assert_eq!(get(&v, &format!("/.ure/recovered/{}", l[0].name)).await, "theirs"); });
+t!(external_edit_of_clean_file_is_seen, |d, j| { let (v, _) = boot(&d, &j, NEVER).await; put(&v, "/a", "base").await; v.sync().await.unwrap(); d.mem.write("/a", b"changed").await.unwrap(); assert_eq!(get(&v, "/a").await, "changed"); });
+t!(revoked_permission_keeps_data, |d, j| { let (v, _) = boot(&d, &j, NEVER).await; put(&v, "/a", "keep").await; d.revoked.set(true); err!(v.sync(), EACCES); assert_eq!(v.unsaved().files, 1); assert!(v.unsaved().blocked.unwrap().contains("permission"));
+    d.revoked.set(false); v.sync().await.unwrap(); assert_eq!(d.text("/a").await, "keep"); assert_eq!(v.unsaved().blocked, None); });
+t!(full_disk_keeps_data, |d, j| { let (v, _) = boot(&d, &j, NEVER).await; put(&v, "/a", "keep").await; d.full.set(true); err!(v.sync(), ENOSPC); d.full.set(false); v.sync().await.unwrap(); assert_eq!(d.text("/a").await, "keep"); });
+t!(close_schedules_a_save, |d, j| { let (v, _) = boot(&d, &j, 5.0).await; put(&v, "/a", "auto").await; tokio::time::sleep(Duration::from_millis(60)).await; assert_eq!(d.text("/a").await, "auto"); assert_eq!(d.writes.get(), 1); });
+t!(write_during_commit_is_kept, |d, j| { let (v, _) = boot(&d, &j, NEVER).await; d.slow.set(true); let f = v.open("/a", W).await.unwrap(); v.write(&f, None, b"1").await.unwrap();
+    let (a, b) = futures::join!(v.sync(), async { tokio::time::sleep(Duration::from_millis(3)).await; v.write(&f, None, b"2").await }); a.unwrap(); b.unwrap(); assert_eq!(v.unsaved().files, 1); v.sync().await.unwrap(); assert_eq!(d.text("/a").await, "12"); });
+t!(flush_racing_with_unlink_or_rename_does_not_resurrect, |d, j| { let _ = &d; for op in ["unlink", "rename"] { let d = Rc::new(Disk::default()); d.slow.set(true); let (v, _) = boot(&d, &j, NEVER).await; put(&v, "/a", "x").await;
+    let (a, b) = futures::join!(async { if op == "unlink" { v.unlink("/a").await } else { v.rename("/a", "/b").await } }, async { tokio::time::sleep(Duration::from_millis(2)).await; v.sync().await }); a.unwrap(); b.unwrap(); v.sync().await.unwrap();
+    let l: Vec<_> = d.list("/").await.unwrap().into_iter().map(|e| e.0).collect(); assert_eq!(l, if op == "unlink" { vec![] } else { vec!["b".to_string()] }, "{op}"); } });
+t!(set_time_survives_commit, |d, j| { let (v, _) = boot(&d, &j, NEVER).await; put(&v, "/a", "x").await; v.set_time("/a", 5000.0).await.unwrap(); assert_eq!(v.stat("/a").await.unwrap().mtime_ms, 5000.0); v.sync().await.unwrap(); assert_eq!(v.stat("/a").await.unwrap().mtime_ms, 5000.0); put(&v, "/a", "y").await; assert_ne!(v.stat("/a").await.unwrap().mtime_ms, 5000.0); });
+t!(large_files_are_read_in_windows, |d, j| { let big: Vec<u8> = (0..9usize << 20).map(|i| (i / 1000) as u8).collect(); d.mem.write("/big", &big).await.unwrap(); let (v, _) = boot(&d, &j, NEVER).await; let f = v.open("/big", R).await.unwrap();
+    for at in [0usize, 10, (1 << 20) - 5, 5 << 20, (9 << 20) - 3] { assert_eq!(v.read(&f, at as u64, 100).await.unwrap(), big[at..(at + 100).min(big.len())]); } });

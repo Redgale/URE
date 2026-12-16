@@ -1,0 +1,23 @@
+[package]
+name = "kernel"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "URE kernel: processes, descriptors, pipes, terminals and permissions"
+
+[dependencies]
+usi.workspace = true
+vfs.workspace = true
+async-trait.workspace = true
+futures.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2 = "0.10"
+unicode-width = "0.2"
+
+[dev-dependencies]
+tokio.workspace = true
+
+[lints]
+workspace = true

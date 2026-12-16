@@ -1,0 +1,14 @@
+[package]
+name = "sh"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "The URE shell"
+
+[dependencies]
+ure-sys.workspace = true
+unicode-width = "0.2"
+
+[lints]
+workspace = true

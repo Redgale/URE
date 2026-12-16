@@ -1,0 +1,60 @@
+//! Settings: where files are, what this browser can do, appearance, licences.
+use super::{Desktop, Root, Theme, editor};
+use crate::{archive, dom::{self, Build, button, el}, js};
+use std::rc::Rc;
+use usi::Req;
+use wasm_bindgen::JsCast;
+use wasm_bindgen_futures::{JsFuture, spawn_local};
+use web_sys::{Event, HtmlElement, HtmlInputElement, HtmlSelectElement};
+
+/// Browser features that URE uses, and what they decide.
+pub fn capabilities() -> Vec<(&'static str, bool, &'static str)> {
+    let has = |k: &str| !js::global(k).is_undefined();
+    vec![
+        ("Folder access", has("showDirectoryPicker"), "keeping files in a folder you choose"),
+        ("Suspending WebAssembly (JSPI)", js::jspi(), "running programs in the single-threaded build"),
+        ("Shared memory", js::isolated(), "faster system calls and threads, in the multithreaded build"),
+        ("IndexedDB", has("indexedDB"), "restoring unsaved changes after a crash"),
+    ]
+}
+pub fn capability_list() -> HtmlElement {
+    let l = el("ul", "capabilities");
+    for (name, ok, why) in capabilities() { l.append_child(&el("li", if ok { "yes" } else { "no" }).text(&format!("{name}: {}. Used for {why}.", if ok { "available" } else { "not available" }))).ok(); }
+    l
+}
+pub fn open(d: &Rc<Desktop>) {
+    let win = d.wm.open("settings", "Settings", (540.0, 520.0));
+    let section = |title: &str, parts: &[&HtmlElement]| el("section", "").with(&[&el("h2", "").text(title)]).with(parts);
+    let place = match &d.root { Root::Folder(h) => format!("Your files are in the folder “{}” on this computer.", h.name()), Root::Private => "Your files are in this browser’s private storage for this site. Clearing site data deletes them, so export a copy regularly.".into(), Root::Memory => "Your files are only in memory. They are lost when this page closes, unless you export them.".into() };
+    let (sync, export, import) = (button("", "Save everything now"), button("", "Export as ZIP"), button("", "Import a ZIP"));
+    let theme: HtmlSelectElement = el("select", "").attr("aria-label", "Theme").unchecked_into();
+    for (t, name) in [(Theme::System, "Same as the system"), (Theme::Light, "Light"), (Theme::Dark, "Dark")] { let o = el("option", "").attr("value", name).text(name); if d.theme() == t { o.set_attribute("selected", "").ok(); } theme.append_child(&o).ok(); }
+    let licences = button("", "Show licences");
+    let build = if cfg!(feature = "threads") { "multithreaded" } else { "single-threaded" };
+    let keys = el("ul", "").with(&[("Alt+Shift+← / →", "fill the left or right half"), ("Alt+Shift+↑", "maximize or restore"), ("Alt+Shift+↓", "minimize"), ("Alt+Shift+N / P", "next or previous window"), ("Alt+Shift+W", "close")].map(|(k, t)| el("li", "").with(&[&el("kbd", "").text(k), &el("span", "").text(&format!(" {t}"))])).each_ref().map(|e| e as &HtmlElement));
+    win.body.class_list().add_1("settings").ok();
+    win.body.clone().with(&[
+        &section("Files", &[&el("p", "").text(&place), &el("div", "toolbar").with(&[&sync, &export, &import])]),
+        &section("Appearance", &[&el("label", "field").with(&[&el("span", "").text("Theme"), &theme])]),
+        &section("Window shortcuts", &[&keys]),
+        &section("This browser", &[&capability_list()]),
+        &section("About", &[&el("p", "").text(&format!("URE {} ({build} build). Everything runs on this computer; URE never contacts a server. URE itself is open source, under the MIT or Apache 2.0 licence.", env!("CARGO_PKG_VERSION"))), &licences]),
+    ]);
+    win.focus_on(theme.unchecked_ref());
+    { let d = d.clone(); let t = theme.clone(); win.scope.on(&theme, "change", move |_: Event| d.set_theme([Theme::System, Theme::Light, Theme::Dark][t.selected_index().clamp(0, 2) as usize], true)); }
+    { let d = d.clone(); win.scope.click(&licences, move || editor::open(&d, "/system/share/licenses/THIRD_PARTY.txt")); }
+    { let d = d.clone(); win.scope.click(&sync, move || { let d = d.clone(); spawn_local(async move { match d.client.call(Req::Sync { fd: None }).await { Ok(_) => d.notify("Everything is saved.", false), Err(e) => d.notify(&format!("Saving failed: {e}"), true) } }) }); }
+    { let d = d.clone(); win.scope.click(&export, move || { let d = d.clone(); spawn_local(async move { match archive::export(&d.client, "/").await { Ok(b) => dom::download("ure.zip", &b), Err(e) => d.notify(&format!("Export failed: {e}"), true) } }) }); }
+    { let d = d.clone(); win.scope.click(&import, move || {
+        let i: HtmlInputElement = el("input", "").attr("type", "file").attr("accept", ".zip").unchecked_into();
+        let (d, j) = (d.clone(), i.clone());
+        let f = wasm_bindgen::prelude::Closure::once_into_js(move || spawn_local(async move {
+            let Some(file) = j.files().and_then(|l| l.get(0)) else { return };
+            if !dom::confirm("Import this ZIP?", "Files with the same names will be replaced.", "Import").await { return; }
+            let r = async { let b = JsFuture::from(file.array_buffer()).await.map_err(js::io_error)?; archive::import(&d.client, js_sys::Uint8Array::new(&b).to_vec(), "/").await }.await;
+            match r { Ok(n) => d.notify(&format!("Imported {n} files."), false), Err(e) => d.notify(&format!("Import failed: {e}"), true) }
+        }));
+        i.set_onchange(Some(f.unchecked_ref()));
+        i.click();
+    }); }
+}

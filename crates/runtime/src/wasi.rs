@@ -1,0 +1,238 @@
+//! WASI Preview 1 (and WASI threads, and URE's own `ure_v0`) as a thin layer over USI.
+use crate::{Core, unit};
+use usi::{RIGHT_READ, RIGHT_WRITE};
+use std::{future::Future, pin::Pin, rc::Rc};
+use usi::{At, Code, Error, Fd, FdInfo, FdKind, NodeKind, OpenFlags, Req, Result, Val, Want, Whence};
+use wasm_bindgen::{JsCast, JsValue, prelude::wasm_bindgen};
+
+const P1: &str = "wasi_snapshot_preview1";
+/// Set on stored rights to tell "the program set them" from "use the defaults".
+const RIGHTS_SET: u64 = 1 << 63;
+const RIGHT_SEEK: u64 = 1 << 2;
+const RIGHT_TELL: u64 = 1 << 5;
+/// DSYNC, RSYNC and SYNC: every write waits until it has reached the folder.
+const SYNC: u32 = 2 | 8 | 16;
+const RIGHTS_FILE: u64 = 0x820_01ff | 1 << 27;
+const RIGHTS_DIR: u64 = 0xfff_fe00 & !(1 << 22) | 0x18;
+const RIGHTS_ALL: u64 = (1 << 30) - 1;
+
+pub struct Dirent { name: String, kind: u8, ino: u64 }
+
+macro_rules! imports { ($($id:literal $module:ident $name:literal)*) => {
+    pub fn import_id(module: &str, name: &str) -> i32 { match (module, name) { $((m, $name) if imports!(@m $module m) => $id,)* _ => -1 } }
+}; (@m p1 $m:ident) => { $m == P1 }; (@m wasi $m:ident) => { $m == "wasi" && cfg!(feature = "threads") }; (@m ure $m:ident) => { $m == "ure_v0" }; }
+imports! {
+    0 p1 "args_get" 1 p1 "args_sizes_get" 2 p1 "environ_get" 3 p1 "environ_sizes_get" 4 p1 "clock_res_get" 5 p1 "clock_time_get"
+    6 p1 "fd_advise" 7 p1 "fd_allocate" 8 p1 "fd_close" 9 p1 "fd_datasync" 10 p1 "fd_fdstat_get" 11 p1 "fd_fdstat_set_flags" 12 p1 "fd_fdstat_set_rights"
+    13 p1 "fd_filestat_get" 14 p1 "fd_filestat_set_size" 15 p1 "fd_filestat_set_times" 16 p1 "fd_pread" 17 p1 "fd_prestat_get" 18 p1 "fd_prestat_dir_name"
+    19 p1 "fd_pwrite" 20 p1 "fd_read" 21 p1 "fd_readdir" 22 p1 "fd_renumber" 23 p1 "fd_seek" 24 p1 "fd_sync" 25 p1 "fd_tell" 26 p1 "fd_write"
+    27 p1 "path_create_directory" 28 p1 "path_filestat_get" 29 p1 "path_filestat_set_times" 30 p1 "path_link" 31 p1 "path_open" 32 p1 "path_readlink"
+    33 p1 "path_remove_directory" 34 p1 "path_rename" 35 p1 "path_symlink" 36 p1 "path_unlink_file" 37 p1 "poll_oneoff" 38 p1 "proc_exit" 39 p1 "proc_raise"
+    40 p1 "random_get" 41 p1 "sched_yield" 42 p1 "sock_accept" 43 p1 "sock_recv" 44 p1 "sock_send" 45 p1 "sock_shutdown"
+    50 wasi "thread-spawn" 60 ure "call" 61 ure "reply"
+}
+
+#[wasm_bindgen]
+extern "C" {
+    #[wasm_bindgen(js_namespace = performance, js_name = now)]
+    fn performance_now() -> f64;
+}
+fn monotonic_ns() -> u64 { (performance_now() * 1e6) as u64 }
+fn realtime_ns() -> u64 { (js_sys::Date::now() * 1e6) as u64 }
+
+/// Everything returns a WASI errno, except the non-WASI imports, which return their own number.
+pub fn dispatch(c: Rc<Core>, id: u32, a: Vec<i64>) -> Pin<Box<dyn Future<Output = i32>>> {
+    Box::pin(async move {
+        match id {
+            50 => return match c.sys(Req::ThreadSpawn { arg: u(&a, 0) as i32 }).await.and_then(Val::num) { Ok(tid) => tid as i32, Err(e) => -(e.code as i32) },
+            60 => { let Ok(req) = c.memory.get(u(&a, 0), u(&a, 1)) else { return -1 }; let r = c.raw(&req).await; let n = r.len() as i32; *c.reply.borrow_mut() = r; return n; }
+            61 => { let r = std::mem::take(&mut *c.reply.borrow_mut()); return c.memory.put(u(&a, 0), &r).map_or(-1, |_| 0); }
+            _ => {}
+        }
+        wasi(&c, id, &a).await.map_or_else(|e| e.code as i32, |_| 0)
+    })
+}
+fn u(a: &[i64], i: usize) -> u32 { a.get(i).copied().unwrap_or_default() as u32 }
+
+impl Core {
+    async fn info(&self, fd: Fd) -> Result<FdInfo> { self.sys(Req::FdInfo { fd }).await?.fd_info() }
+    fn forget(&self, fd: Fd) { self.listings.borrow_mut().remove(&fd); self.synced.borrow_mut().remove(&fd); }
+    fn at(&self, dir: Fd, ptr: u32, len: u32) -> Result<At> { let path = self.memory.text(ptr, len)?; if path.is_empty() { return Err(Code::ENOENT.into()); } Ok(At { dir: Some(dir), path }) }
+    fn strings(&self, items: &[String], mut table: u32, mut buf: u32) -> Result<()> {
+        for s in items { self.memory.put_u32(table, buf)?; self.memory.put(buf, s.as_bytes())?; self.memory.put(buf + s.len() as u32, &[0])?; table += 4; buf += s.len() as u32 + 1; }
+        Ok(())
+    }
+    fn env(&self) -> Vec<String> { self.init.env.iter().map(|(k, v)| format!("{k}={v}")).collect() }
+    /// Scatter list as (pointer, length), and its total length.
+    fn iovs(&self, ptr: u32, n: u32) -> Result<(Vec<(u32, u32)>, u64)> {
+        if n > 1024 { return Err(Code::EINVAL.into()); }
+        let v = (0..n).map(|i| Ok((self.memory.u32(ptr + i * 8)?, self.memory.u32(ptr + i * 8 + 4)?))).collect::<Result<Vec<_>>>()?;
+        let total = v.iter().map(|(_, l)| *l as u64).sum();
+        Ok((v, total))
+    }
+    async fn read_into(&self, fd: Fd, iovs: (u32, u32), at: Option<u64>, out: u32) -> Result<()> {
+        let (v, total) = self.iovs(iovs.0, iovs.1)?;
+        let data = self.sys(Req::Read { fd, len: total.min(usi::MAX_IO as u64) as u32, at }).await?.data()?;
+        let mut rest = &data[..];
+        for (p, l) in v { let n = rest.len().min(l as usize); self.memory.put(p, &rest[..n])?; rest = &rest[n..]; }
+        self.memory.put_u32(out, data.len() as u32)
+    }
+    async fn write_from(&self, fd: Fd, iovs: (u32, u32), at: Option<u64>, out: u32) -> Result<()> {
+        let mut data = vec![];
+        for (p, l) in self.iovs(iovs.0, iovs.1)?.0 { let n = (usi::MAX_IO - data.len()).min(l as usize); data.extend(self.memory.get(p, n as u32)?); }
+        let n = self.sys(Req::Write { fd, data, at }).await?.num()?;
+        if self.synced.borrow().contains_key(&fd) { self.sys(Req::Sync { fd: Some(fd) }).await?; }
+        self.memory.put_u32(out, n as u32)
+    }
+    fn put_filestat(&self, ptr: u32, kind: u8, ino: u64, size: u64, mtime_ms: f64) -> Result<()> {
+        let mut b = [0u8; 64];
+        let t = ((mtime_ms * 1e6) as u64).to_le_bytes();
+        b[0] = 1; b[8..16].copy_from_slice(&ino.to_le_bytes()); b[16] = kind; b[24] = 1; b[32..40].copy_from_slice(&size.to_le_bytes());
+        for o in [40, 48, 56] { b[o..o + 8].copy_from_slice(&t); }
+        self.memory.put(ptr, &b)
+    }
+    /// The browser stores only modification times, so access times are accepted and ignored.
+    async fn set_times(&self, at: At, mtim: u64, flags: u32) -> Result<()> {
+        if flags & 3 == 3 || flags & 12 == 12 { return Err(Code::EINVAL.into()); }
+        let ms = if flags & 8 != 0 { js_sys::Date::now() } else { mtim as f64 / 1e6 };
+        if flags & 12 == 0 { return unit(self.sys(Req::Stat { at }).await.map(|_| Val::Unit)); }
+        unit(self.sys(Req::SetTime { at, mtime_ms: ms }).await)
+    }
+    async fn listing(&self, fd: Fd, cookie: u64) -> Result<Rc<Vec<Dirent>>> {
+        if cookie != 0 && let Some(l) = self.listings.borrow().get(&fd) { return Ok(l.clone()); }
+        let entries = self.sys(Req::Readdir { fd }).await?.entries()?;
+        let own = self.info(fd).await?.ino;
+        let dots = [".", ".."].map(|n| Dirent { name: n.into(), kind: 3, ino: own });
+        let l = Rc::new(dots.into_iter().chain(entries.into_iter().map(|e| Dirent { name: e.name, kind: node_type(e.kind), ino: e.ino })).collect::<Vec<_>>());
+        self.listings.borrow_mut().insert(fd, l.clone());
+        Ok(l)
+    }
+    async fn poll(&self, subs: u32, out: u32, n: u32, count: u32) -> Result<()> {
+        if n == 0 { return Err(Code::EINVAL.into()); }
+        struct Sub { user: [u8; 8], tag: u8, deadline_ms: f64, fd: Fd }
+        let now = performance_now();
+        let mut v = vec![];
+        for i in 0..n {
+            let b = self.memory.get(subs + i * 48, 48)?;
+            let int = |o: usize| u64::from_le_bytes(b[o..o + 8].try_into().unwrap_or_default());
+            let (id, ns) = (int(16) as u32, int(24));
+            if b[8] > 2 || (b[8] == 0 && id > 1) { return Err(Code::EINVAL.into()); }
+            let wait = if b[40] & 1 == 0 { ns } else { ns.saturating_sub(if id == 0 { realtime_ns() } else { monotonic_ns() }) };
+            v.push(Sub { user: b[..8].try_into().unwrap_or_default(), tag: b[8], deadline_ms: now + wait as f64 / 1e6, fd: id });
+        }
+        let soonest = v.iter().filter(|s| s.tag == 0).map(|s| s.deadline_ms).fold(f64::INFINITY, f64::min);
+        let mut events = 0;
+        let mut event = |s: &Sub, code: u16, bytes: u64, hangup: bool| { let mut b = [0u8; 32]; b[..8].copy_from_slice(&s.user); b[8..10].copy_from_slice(&code.to_le_bytes()); b[10] = s.tag; b[16..24].copy_from_slice(&bytes.to_le_bytes()); b[24] = hangup as u8; events += 1; self.memory.put(out + (events - 1) * 32, &b) };
+        let mut files = vec![];
+        for s in v.iter().filter(|s| s.tag != 0) { match self.info(s.fd).await { Ok(i) => files.push((s, i)), Err(e) => event(s, e.code as u16, 0, false)? } }
+        if files.len() as u32 + v.iter().filter(|s| s.tag == 0).count() as u32 == n {
+            let timeout_ms = soonest.is_finite().then(|| (soonest - performance_now()).max(0.0));
+            let want = files.iter().map(|(s, _)| (s.fd, if s.tag == 1 { Want::Read } else { Want::Write })).collect();
+            for i in self.sys(Req::Poll { subs: want, timeout_ms }).await?.ready()? { let (s, info) = &files[i as usize]; let bytes = if s.tag == 1 { info.size } else { 0 }; event(s, 0, bytes, false)?; }
+            let now = performance_now() + 0.001;
+            for s in v.iter().filter(|s| s.tag == 0 && s.deadline_ms <= now) { event(s, 0, 0, false)?; }
+            if events == 0 && let Some(s) = v.iter().find(|s| s.tag == 0 && s.deadline_ms == soonest) { let mut b = [0u8; 32]; b[..8].copy_from_slice(&s.user); self.memory.put(out, &b)?; events = 1; }
+        }
+        self.memory.put_u32(count, events)
+    }
+}
+fn node_type(k: NodeKind) -> u8 { match k { NodeKind::Dir => 3, NodeKind::File => 4 } }
+fn fd_type(k: FdKind) -> u8 { match k { FdKind::Dir => 3, FdKind::File => 4, FdKind::Tty | FdKind::Null => 2, FdKind::Pipe => 0 } }
+fn rights(i: &FdInfo) -> (u64, u64) {
+    if i.rights.0 & RIGHTS_SET != 0 { return (i.rights.0 & !RIGHTS_SET, i.rights.1); }
+    if i.kind == FdKind::Dir { return (RIGHTS_DIR, RIGHTS_ALL); }
+    let mut r = RIGHTS_FILE;
+    if !i.flags.read { r &= !RIGHT_READ; }
+    if !i.flags.write { r &= !RIGHT_WRITE; }
+    if matches!(i.kind, FdKind::Tty | FdKind::Pipe) { r &= !(RIGHT_SEEK | RIGHT_TELL); }
+    (r, 0)
+}
+
+async fn wasi(c: &Rc<Core>, id: u32, a: &[i64]) -> Result<()> {
+    let (m, fd) = (&c.memory, u(a, 0));
+    let long = |i: usize| a.get(i).copied().unwrap_or_default() as u64;
+    let sizes = |s: &[String]| { m.put_u32(u(a, 0), s.len() as u32)?; m.put_u32(u(a, 1), s.iter().map(|s| s.len() as u32 + 1).sum()) };
+    let offset = |v: u64| if v > i64::MAX as u64 { Err(Error::from(Code::EINVAL)) } else { Ok(Some(v)) };
+    match id {
+        0 => c.strings(&c.init.argv, u(a, 0), u(a, 1)),
+        1 => sizes(&c.init.argv),
+        2 => c.strings(&c.env(), u(a, 0), u(a, 1)),
+        3 => sizes(&c.env()),
+        4 => match u(a, 0) { 0 => m.put_u64(u(a, 1), 1_000_000), 1 => m.put_u64(u(a, 1), 5_000), _ => Err(Code::EINVAL.into()) },
+        5 => match u(a, 0) { 0 => m.put_u64(u(a, 2), realtime_ns()), 1..=3 => m.put_u64(u(a, 2), monotonic_ns()), _ => Err(Code::EINVAL.into()) },
+        6 => { if u(a, 3) > 5 { return Err(Code::EINVAL.into()); } match c.info(fd).await?.kind { FdKind::File => Ok(()), FdKind::Dir => Err(Code::EBADF.into()), _ => Err(Code::ESPIPE.into()) } }
+        7 => Err(if c.info(fd).await?.kind == FdKind::Dir { Code::EBADF } else { Code::ENOTSUP }.into()),
+        8 => { c.forget(fd); unit(c.sys(Req::Close { fd }).await) }
+        9 | 24 => unit(c.sys(Req::Sync { fd: Some(fd) }).await),
+        10 => {
+            let i = c.info(fd).await?;
+            let mut b = [0u8; 24];
+            let (base, inheriting) = rights(&i);
+            b[0] = fd_type(i.kind); b[2] = i.flags.append as u8 | (i.flags.nonblock as u8) << 2 | c.synced.borrow().get(&fd).copied().unwrap_or_default();
+            b[8..16].copy_from_slice(&base.to_le_bytes()); b[16..24].copy_from_slice(&inheriting.to_le_bytes());
+            m.put(u(a, 1), &b)
+        }
+        11 => { let f = u(a, 1); if f & !5 != 0 { return Err(Code::ENOTSUP.into()); } unit(c.sys(Req::SetFdFlags { fd, append: f & 1 != 0, nonblock: f & 4 != 0 }).await) }
+        12 => {
+            let (now, (base, inheriting)) = (rights(&c.info(fd).await?), (long(1), long(2)));
+            if base & !now.0 != 0 || inheriting & !now.1 != 0 { return Err(Code::ENOTCAPABLE.into()); }
+            unit(c.sys(Req::SetRights { fd, rights: (base | RIGHTS_SET, inheriting) }).await)
+        }
+        13 => { let i = c.info(fd).await?; c.put_filestat(u(a, 1), fd_type(i.kind), i.ino, if i.kind == FdKind::File { i.size } else { 0 }, i.mtime_ms) }
+        14 => unit(c.sys(Req::Truncate { fd, size: offset(long(1))?.unwrap_or_default() }).await),
+        15 => c.set_times(At { dir: Some(fd), path: String::new() }, long(2), u(a, 3)).await,
+        16 => c.read_into(fd, (u(a, 1), u(a, 2)), offset(long(3))?, u(a, 4)).await,
+        17 => { let name = c.info(fd).await?.preopen.ok_or(Code::EBADF)?; m.put_u32(u(a, 1), 0)?; m.put_u32(u(a, 1) + 4, name.len() as u32) }
+        18 => { let name = c.info(fd).await?.preopen.ok_or(Code::EBADF)?; if (u(a, 2) as usize) < name.len() { return Err(Code::ENAMETOOLONG.into()); } m.put(u(a, 1), name.as_bytes()) }
+        19 => c.write_from(fd, (u(a, 1), u(a, 2)), offset(long(3))?, u(a, 4)).await,
+        20 => c.read_into(fd, (u(a, 1), u(a, 2)), None, u(a, 3)).await,
+        21 => {
+            let (buf, cap, cookie) = (u(a, 1), u(a, 2), long(3));
+            let mut out = vec![];
+            for (i, e) in c.listing(fd, cookie).await?.iter().enumerate().skip(cookie as usize) {
+                if out.len() >= cap as usize { break; }
+                out.extend((i as u64 + 1).to_le_bytes()); out.extend(e.ino.to_le_bytes()); out.extend((e.name.len() as u32).to_le_bytes()); out.extend([e.kind, 0, 0, 0]); out.extend(e.name.as_bytes());
+            }
+            out.truncate(cap as usize);
+            m.put(buf, &out)?; m.put_u32(u(a, 4), out.len() as u32)
+        }
+        22 => { c.forget(u(a, 1)); let moved = c.synced.borrow_mut().remove(&fd); if let Some(s) = moved { c.synced.borrow_mut().insert(u(a, 1), s); } unit(c.sys(Req::Renumber { from: fd, to: u(a, 1) }).await) }
+        23 => { let whence = match u(a, 2) { 0 => Whence::Set, 1 => Whence::Cur, 2 => Whence::End, _ => return Err(Code::EINVAL.into()) }; let n = c.sys(Req::Seek { fd, offset: a.get(1).copied().unwrap_or_default(), whence }).await?.num()?; m.put_u64(u(a, 3), n) }
+        25 => { let n = c.sys(Req::Seek { fd, offset: 0, whence: Whence::Cur }).await?.num()?; m.put_u64(u(a, 1), n) }
+        26 => c.write_from(fd, (u(a, 1), u(a, 2)), None, u(a, 3)).await,
+        27 => unit(c.sys(Req::Mkdir { at: c.at(fd, u(a, 1), u(a, 2))? }).await),
+        28 => { let s = c.sys(Req::Stat { at: c.at(fd, u(a, 2), u(a, 3))? }).await?.stat()?; c.put_filestat(u(a, 4), node_type(s.kind), s.ino, s.size, s.mtime_ms) }
+        29 => c.set_times(c.at(fd, u(a, 2), u(a, 3))?, long(5), u(a, 6)).await,
+        30 | 35 => Err(Error::new(Code::ENOTSUP, "the browser's file access has no links")),
+        31 => {
+            let (at, oflags, base, fdflags) = (c.at(fd, u(a, 2), u(a, 3))?, u(a, 4), long(5), u(a, 7));
+            let directory = oflags & 2 != 0;
+            if directory && oflags & 1 != 0 { return Err(Code::EINVAL.into()); }
+            if directory && base & RIGHT_WRITE != 0 { return Err(Code::EISDIR.into()); }
+            let flags = OpenFlags { read: base & RIGHT_READ != 0, write: base & RIGHT_WRITE != 0, append: fdflags & 1 != 0, nonblock: fdflags & 4 != 0, create: oflags & 1 != 0, directory, exclusive: oflags & 4 != 0, truncate: oflags & 8 != 0, rights: (0, 0) };
+            let n = c.sys(Req::Open { at, flags }).await?.num()?;
+            c.forget(n as Fd);
+            if fdflags & SYNC != 0 { c.synced.borrow_mut().insert(n as Fd, (fdflags & SYNC) as u8); }
+            m.put_u32(u(a, 8), n as u32)
+        }
+        // Nothing is ever a symbolic link here.
+        32 => { c.sys(Req::Stat { at: c.at(fd, u(a, 1), u(a, 2))? }).await?; Err(Code::EINVAL.into()) }
+        33 => unit(c.sys(Req::Rmdir { at: c.at(fd, u(a, 1), u(a, 2))? }).await),
+        34 => unit(c.sys(Req::Rename { from: c.at(fd, u(a, 1), u(a, 2))?, to: c.at(u(a, 3), u(a, 4), u(a, 5))? }).await),
+        36 => unit(c.sys(Req::Unlink { at: c.at(fd, u(a, 1), u(a, 2))? }).await),
+        37 => c.poll(u(a, 0), u(a, 1), u(a, 2), u(a, 3)).await,
+        // The kernel ends this worker, so control must never return to the program.
+        38 => { c.exit(u(a, 0) as i32, None).await; std::future::pending().await }
+        39 => Err(Code::ENOTSUP.into()),
+        40 => {
+            let (ptr, len) = (u(a, 0), u(a, 1));
+            m.get(ptr, 0)?;
+            let crypto = js_sys::global().unchecked_into::<web_sys::WorkerGlobalScope>().crypto().map_err(|_: JsValue| Code::ENOTSUP)?;
+            for o in (0..len).step_by(65536) { let mut b = vec![0u8; (len - o).min(65536) as usize]; crypto.get_random_values_with_u8_array(&mut b).map_err(|_| Code::EIO)?; m.put(ptr + o, &b)?; }
+            Ok(())
+        }
+        41 => Ok(()),
+        42..=45 => { c.info(fd).await?; Err(Code::ENOTSOCK.into()) }
+        _ => Err(Code::ENOSYS.into()),
+    }
+}
