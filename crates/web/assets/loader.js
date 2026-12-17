@@ -18,12 +18,13 @@
     const webJs = text('web-js'), payload = document.getElementById('packages'), b64 = payload.textContent;
     const place = `const bytes = ${bytes}; onmessage = async e => { try { wasm_bindgen.initSync({ module: e.data.web }); await wasm_bindgen.place_packages(e.data.folder, bytes(e.data.b64), (done, total) => postMessage(done / total)); postMessage('done'); } catch (x) { postMessage({ error: String(x?.message ?? x) }); } };`;
     const packages = { id: payload.dataset.id, bytes: () => bytes(b64), place: (folder, say) => {
-      const w = new Worker(script(webJs, place), { name: 'URE setup' });
+      // Firefox ends a worker that only waits for storage, if nothing refers to it.
+      const w = window.setupWorker = new Worker(script(webJs, place), { name: 'URE setup' });
       return new Promise((ok, fail) => {
         w.onmessage = ({ data }) => typeof data === 'number' ? say(data) : data.error ? fail(new Error(data.error)) : ok();
         w.onerror = e => fail(new Error(e.message || 'the worker could not start'));
         w.postMessage({ web, folder, b64 });
-      }).finally(() => w.terminate());
+      }).finally(() => { w.terminate(); delete window.setupWorker; });
     } };
     wasm_bindgen.initSync({ module: web });
     for (const s of document.querySelectorAll('script')) s.remove();

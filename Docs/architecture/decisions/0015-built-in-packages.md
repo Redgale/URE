@@ -15,6 +15,8 @@ Status: accepted, 2026-12-16. Changes ADR 0006 for these three.
 
 **The price.** The HTML file grew from 5.5 to 34 MB, and a new folder starts with 107 MB. A temporary system holds them in memory.
 
+**Since then.** Bash, Toybox (ADR 0016) and Python (ADR 0017) joined. The file is 50 MB, a new folder starts with 160 MB in about 2,400 files, and the first start takes 10 seconds.
+
 **Licence.** GNU make is under the GPL. It is a separate program that URE carries and does not link to, and its package contains its source.
 
 **Alternatives.** Unpacking in the background (commands would be missing for the first seconds); one archive file in the folder, read on demand (faster to set up, but headers would not be files that editors and other programs can open).

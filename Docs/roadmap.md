@@ -8,7 +8,8 @@ Phases follow the master guide (sections 60 onwards).
 | 1-4 | First vertical slice: boot, root folder, VFS, processes, desktop | [Done 2026-12-15](plans/2026-12-15-first-vertical-slice.md), with the gaps below |
 | 5 | Packages, C/C++, make, shell language, program windows, JS/TS, Rust | [Done 2026-12-16](plans/2026-12-16-phase-5-toolchains.md); Rust is experimental |
 | 5½ | Desktop from files, shortcuts, C/C++/make/JS in the HTML file, Bash | [Done 2026-12-16](plans/2026-12-16-desktop-and-bash.md) |
-| 6 | Python and pip | Next |
+| 6 | Python and pip | [Done 2026-12-17](plans/2026-12-17-python.md), from files: there is no network |
+| 6½ | Threads for C and Python | Next |
 | 7-8 | JVM, then a real Java desktop application | Planned; needs a JVM licensing decision |
 | 9-11 | More ecosystems, `.urepkg`, hardening | Planned |
 
@@ -23,4 +24,4 @@ Phases follow the master guide (sections 60 onwards).
 1. **JVM**: CheerpJ is proprietary. Its terms and self-hosting need checking before any dependency.
 2. **rustc in the browser**: works, but relies on one person's build of a two-year-old version ([ADR 0012](architecture/decisions/0012-rust-compiler.md)).
 3. **Address space**: about 60 simultaneous programs per tab in Chrome. Parallel builds must limit themselves.
-4. **Registry CORS**: must be measured per registry. The file's security policy also forbids all network access today, so networking needs its own decision.
+4. **Registry CORS**: PyPI allows requests from pages; others must be measured. The file's security policy also forbids all network access today, so networking needs its own decision.
