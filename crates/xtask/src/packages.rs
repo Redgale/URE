@@ -3,7 +3,7 @@ use crate::{Res, image::guest, root, run};
 use pkg::Manifest;
 use std::{fs, io::Write, path::{Path, PathBuf}, process::Command};
 
-struct Source { url: &'static str, sha256: &'static str }
+pub struct Source { pub url: &'static str, pub sha256: &'static str }
 /// Clang, LLD and the LLVM tools as one WASI program, with Clang's own headers.
 const CLANG: Source = Source { url: "https://registry.npmjs.org/@yowasp/clang/-/clang-22.0.0-git20695-13.tgz", sha256: "1fb5582be2ef27b0d2452ea5972b59bbc64b6cbbf99c33c4ac3510c60f3f56d6" };
 /// The C and C++ libraries. Exceptions need the same LLVM release as the compiler: sdk 33 is the one with LLVM 22.
@@ -17,14 +17,20 @@ const MAKE: Source = Source { url: "https://ftp.gnu.org/gnu/make/make-4.4.1.tar.
 const RUSTC: Source = Source { url: "https://github.com/oligamiq/rust_wasm/releases/download/v3.0.0-release/rustc_unwind_opt.wasm.tar.gz", sha256: "874588dc64af5e3d4805603d141d1dd2a7ffc24c9f22726fe731b7cf754e3bfb" };
 const RUST_STD: Source = Source { url: "https://github.com/oligamiq/rust_wasm/releases/download/v3.0.0-release/wasm32-wasip1.tar.gz", sha256: "c821557a915c62d523cdf70372ec5fc37b305ed8c12c5bdd0d9ad318598b010d" };
 
-/// Downloads once, checks the hash, and unpacks into target/downloads.
-fn fetch(s: &Source) -> Res<PathBuf> {
+/// Downloads once into target/downloads and checks the hash.
+pub fn download(url: &str, sha256: &str) -> Res<PathBuf> {
     let dir = root().join("target/downloads");
-    let (file, out) = (dir.join(s.sha256), dir.join(format!("{}.d", s.sha256)));
-    if out.exists() { return Ok(out); }
+    let file = dir.join(sha256);
     fs::create_dir_all(&dir)?;
-    if !file.exists() { println!("downloading {}", s.url); let part = file.with_extension("part"); run(Command::new("curl").args(["--fail", "--location", "--silent", "--show-error", "--output"]).arg(&part).arg(s.url))?; fs::rename(part, &file)?; }
-    if pkg::hash(&fs::read(&file)?) != s.sha256 { fs::remove_file(&file)?; return Err(format!("{} does not have the expected hash", s.url).into()); }
+    if !file.exists() { println!("downloading {url}"); let part = file.with_extension("part"); run(Command::new("curl").args(["--fail", "--location", "--silent", "--show-error", "--output"]).arg(&part).arg(url))?; fs::rename(part, &file)?; }
+    if pkg::hash(&fs::read(&file)?) != sha256 { fs::remove_file(&file)?; return Err(format!("{url} does not have the expected hash").into()); }
+    Ok(file)
+}
+/// Downloads an archive and unpacks it next to itself.
+pub fn fetch(s: &Source) -> Res<PathBuf> {
+    let out = root().join("target/downloads").join(format!("{}.d", s.sha256));
+    if out.exists() { return Ok(out); }
+    let file = download(s.url, s.sha256)?;
     let part = out.with_extension("unpacking");
     fs::remove_dir_all(&part).ok(); fs::create_dir_all(&part)?;
     run(Command::new("tar").arg("xzf").arg(&file).arg("-C").arg(&part))?;
@@ -33,28 +39,29 @@ fn fetch(s: &Source) -> Res<PathBuf> {
 }
 
 /// Rust brings the linker for WebAssembly that Clang looks for.
-fn linker() -> Res<PathBuf> {
+pub fn linker() -> Res<PathBuf> {
     let out = Command::new(std::env::var("RUSTC").unwrap_or("rustc".into())).args(["--print", "sysroot"]).output()?;
     let lib = Path::new(String::from_utf8(out.stdout)?.trim()).join("lib/rustlib");
     for e in fs::read_dir(&lib)? { let p = e?.path().join("bin/gcc-ld"); if p.join("wasm-ld").exists() { return Ok(p); } }
     Err(format!("no wasm-ld in {}", lib.display()).into())
 }
 /// What building C for URE on this machine takes, in the layout the package gives it as well.
-struct Sdk { headers: [PathBuf; 2], libraries: PathBuf, builtins: PathBuf, ours: PathBuf }
+pub struct Sdk { pub headers: [PathBuf; 2], pub libraries: PathBuf, pub builtins: PathBuf, pub ours: PathBuf }
 fn sdk() -> Res<Sdk> {
     let (sysroot, builtins) = (only_entry(&fetch(&SYSROOT)?)?, only_entry(&fetch(&BUILTINS)?)?);
     let (headers, dir) = ([root().join("sdk/libc/include"), sysroot.join("include/wasm32-wasip1")], root().join("target/system"));
     let ours = dir.join("libure.a");
     crate::image::start_object()?;
     let sdk = Sdk { headers, libraries: sysroot.join("lib/wasm32-wasip1"), builtins: builtins.join("wasm32-unknown-wasip1/libclang_rt.builtins.a"), ours };
-    let parts = ["process", "start", "environment"].map(|n| (root().join(format!("sdk/libc/{n}.c")), dir.join(format!("{n}.o"))));
-    for (source, object) in &parts { run(sdk.clang().args(["-Wall", "-Werror", "-c"]).arg(source).arg("-o").arg(object))?; }
+    let parts = ["process", "signal", "terminal", "files", "start", "environment"].map(|n| (root().join(format!("sdk/libc/{n}.c")), dir.join(format!("{n}.o"))));
+    for (source, object) in &parts { run(sdk.clang().args(["-Wall", "-Werror", "-D_GNU_SOURCE", "-mllvm", "-wasm-enable-sjlj", "-mexception-handling", "-c"]).arg(source).arg("-o").arg(object))?; }
     fs::remove_file(&sdk.ours).ok();
     run(Command::new("llvm-ar").arg("rcs").arg(&sdk.ours).args(parts.iter().map(|p| &p.1)))?;
     Ok(sdk)
 }
 
 impl Sdk {
+    pub fn get() -> Res<Sdk> { sdk() }
     fn clang(&self) -> Command {
         let mut c = Command::new("clang");
         c.args(["--target=wasm32-wasip1", "-O2", "-D_WASI_EMULATED_SIGNAL", "-D_WASI_EMULATED_PROCESS_CLOCKS", "-nostdlibinc"]);
@@ -67,7 +74,7 @@ impl Sdk {
     }
 }
 
-type Files = Vec<(String, Vec<u8>)>;
+pub type Files = Vec<(String, Vec<u8>)>;
 /// Adds a directory's files under `to`, as far as `want` accepts their relative paths.
 fn add(files: &mut Files, from: &Path, to: &str, want: &dyn Fn(&str) -> bool) -> Res {
     let mut todo = vec![String::new()];
@@ -80,13 +87,13 @@ fn add(files: &mut Files, from: &Path, to: &str, want: &dyn Fn(&str) -> bool) ->
     }
     Ok(())
 }
-fn only_entry(dir: &Path) -> Res<PathBuf> { Ok(fs::read_dir(dir)?.next().ok_or("empty archive")??.path()) }
-fn applet(target: &str) -> Vec<u8> { format!("#!ure-applet {target}\n").into_bytes() }
+pub fn only_entry(dir: &Path) -> Res<PathBuf> { Ok(fs::read_dir(dir)?.next().ok_or("empty archive")??.path()) }
+pub fn applet(target: &str) -> Vec<u8> { format!("#!ure-applet {target}\n").into_bytes() }
 
 /// The packages that every HTML file contains: their id, and all of them compressed.
 pub fn builtin() -> Res<(String, Vec<u8>)> {
     let sdk = sdk()?;
-    let stream = kernel::builtin::pack(vec![clang(&sdk)?, make(&sdk)?, js(&sdk)?])?;
+    let stream = kernel::builtin::pack(vec![clang(&sdk)?, make(&sdk)?, js(&sdk)?, crate::unix::bash()?, crate::unix::toybox()?])?;
     let id = kernel::builtin::id(&stream);
     // Compressing takes most of a minute, so the result is kept.
     let dir = root().join("target/builtin");

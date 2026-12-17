@@ -3,6 +3,7 @@
 
 mod backend;
 mod journal;
+pub mod names;
 pub mod path;
 
 pub use backend::{Backend, BackendStat, Blob, MemoryBackend};
@@ -291,9 +292,9 @@ impl Inner {
         match (src.kind, dst) {
             (NodeKind::File, Some(NodeKind::Dir)) => err(Code::EISDIR, to),
             (NodeKind::Dir, Some(NodeKind::File)) => err(Code::ENOTDIR, to),
-            (NodeKind::File, _) => self.move_file(from, to).await,
             (NodeKind::Dir, Some(_)) if !self.backend.list(to).await?.is_empty() => err(Code::ENOTEMPTY, to),
             (NodeKind::Dir, d) => self.move_tree(from.into(), to.into(), d.is_some()).await,
+            _ => self.move_file(from, to).await,
         }
     }
     /// The browser cannot move directories, so files move one by one. An interruption leaves each file in one place or the other.
@@ -403,7 +404,8 @@ impl Inner {
         let st = self.backend.write(&path, &data).await?;
         let mut s = node.st.borrow_mut();
         s.base = Base::of(&st);
-        if let Some(t) = s.set_time { self.set_times.borrow_mut().insert(path, (t, st.mtime_ms)); }
+        // Programs like make compare times, so a file is as old as its contents, not as its place on disk.
+        if s.generation == generation { self.set_times.borrow_mut().insert(path, (s.set_time.unwrap_or(s.mtime_ms), st.mtime_ms)); }
         if s.generation == generation { s.dirty = false; s.mtime_ms = st.mtime_ms; self.log(Rec::End { id }); } else { drop(s); self.schedule(self.options.flush_delay_ms); }
         Ok(())
     }

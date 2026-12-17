@@ -13,10 +13,10 @@ for (const build of ['st', 'mt']) describe(`built in, ${build}`, { timeout: 3000
     const folder = tempFolder(), user = (...p) => path.join(folder, 'home/user', ...p), t = Date.now(); let b = await boot({ build, folder, packages: true });
     try {
       const { page } = b; console.log(`${build}: first start: ${Date.now() - t} ms`); await terminal(page);
-      assert.match(await sh(page, 'pkg list'), /^clang +22\S* .*\njs +\S+ .*\nmake +4\.4\.1 .*$/);
+      assert.match(await sh(page, 'pkg list'), /^bash +5\.3\.20 .*\nclang +22\S* .*\njs +\S+ .*\nmake +4\.4\.1 .*\ntoybox +0\.8\.15 .*$/);
       for (const [n, s] of Object.entries(PROJECT)) fs.writeFileSync(user(n), s);
       assert.match(await sh(page, 'make && ./hello', 60000), /\nbuilt here$/); assert.equal(await sh(page, `js -e 'console.log([1, 2].map(x => x * 2))'`), '[ 2, 4 ]');
-      assert.equal(await sh(page, 'pkg check', 60000), 'clang: ok\njs: ok\nmake: ok');
+      assert.equal(await sh(page, 'pkg check', 60000), 'bash: ok\nclang: ok\njs: ok\nmake: ok\ntoybox: ok');
       assert.match(await sh(page, 'pkg remove js; echo mine > /usr/bin/make'), /Removed js/); await until(() => !fs.existsSync(path.join(folder, 'usr/bin/js')) && fs.readFileSync(path.join(folder, 'usr/bin/make'), 'utf8') === 'mine\n', 'the removal on disk');
       const again = async () => { await page.waitForTimeout(600); const t = Date.now(); await page.reload(); await page.waitForSelector('.taskbar', { timeout: 60000 }); const took = Date.now() - t; await terminal(page); return took; };
       const took = await again(); console.log(`${build}: later start: ${took} ms`); assert.ok(took < 4000, `starting again took ${took} ms`); assert.match(await sh(page, 'js; cat /usr/bin/make'), /js: .*not found\nmine/);

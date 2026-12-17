@@ -4,7 +4,7 @@ use async_trait::async_trait;
 use js_sys::{Array, Uint8Array};
 use std::{cell::RefCell, collections::HashMap, rc::Rc};
 use usi::{Code, Error, NodeKind, Result};
-use vfs::{Backend, BackendStat, Blob, path::{basename, dirname}};
+use vfs::{Backend, BackendStat, Blob, names::{on_disk, shown}, path::{basename, dirname}};
 use wasm_bindgen::{JsCast, JsValue};
 use wasm_bindgen_futures::JsFuture;
 
@@ -56,16 +56,18 @@ impl HandleBackend {
         for part in path.split('/').filter(|s| !s.is_empty()) {
             p = format!("{p}/{part}");
             let hit = self.dirs.borrow().get(&p).cloned();
-            at = match hit { Some(h) => h, None => { let h: DirHandle = at.dir(part, &JsValue::UNDEFINED).await.map_err(|e| translate(e, &p, Code::ENOTDIR))?.unchecked_into(); self.dirs.borrow_mut().insert(p.clone(), h.clone()); h } };
+            at = match hit { Some(h) => h, None => { let h: DirHandle = at.dir(&on_disk(part), &JsValue::UNDEFINED).await.map_err(|e| translate(e, &p, Code::ENOTDIR))?.unchecked_into(); self.dirs.borrow_mut().insert(p.clone(), h.clone()); h } };
         }
         Ok(at)
     }
     /// The containing directory. Cached handles go stale when folders are changed outside URE, so a miss is retried afresh.
     async fn file(&self, path: &str, create: bool) -> Result<FileHandle> {
         let options = if create { js::create() } else { JsValue::UNDEFINED };
+        // A name that the browser refuses cannot exist.
+        let absent = |e: Error| if e.code == Code::EINVAL && !create { Error::new(Code::ENOENT, path) } else { e };
         for attempt in 0.. {
             let cached = !self.dirs.borrow().is_empty();
-            let r = match self.dir(dirname(path)).await { Ok(d) => d.file(basename(path), &options).await.map_err(|e| translate(e, path, Code::EISDIR)), Err(e) => Err(e) };
+            let r = match self.dir(dirname(path)).await { Ok(d) => d.file(&on_disk(basename(path)), &options).await.map_err(|e| absent(translate(e, path, Code::EISDIR))), Err(e) => Err(absent(e)) };
             match r { Ok(h) => return Ok(h.unchecked_into()), Err(e) if e.code == Code::ENOENT && cached && attempt == 0 => self.dirs.borrow_mut().clear(), Err(e) => return Err(e) }
         }
         unreachable!()
@@ -83,7 +85,7 @@ impl HandleBackend {
             let name = pair.get(0).as_string().unwrap_or_default();
             // Chrome's own swap files for writes in progress.
             if file && name.ends_with(".crswap") { continue; }
-            out.push((name, if file { NodeKind::File } else { NodeKind::Dir }));
+            out.push((shown(&name), if file { NodeKind::File } else { NodeKind::Dir }));
         }
     }
 }
@@ -123,11 +125,11 @@ impl Backend for HandleBackend {
     }
     async fn mkdir(&self, path: &str) -> Result<()> {
         match self.stat(path).await { Ok(_) => return Err(Error::new(Code::EEXIST, path)), Err(e) if e.code != Code::ENOENT => return Err(e), _ => {} }
-        self.dir(dirname(path)).await?.dir(basename(path), &js::create()).await.map_err(|e| translate(e, path, Code::ENOTDIR))?;
+        self.dir(dirname(path)).await?.dir(&on_disk(basename(path)), &js::create()).await.map_err(|e| translate(e, path, Code::ENOTDIR))?;
         Ok(())
     }
     async fn remove(&self, path: &str) -> Result<()> {
-        self.dir(dirname(path)).await?.remove_entry(basename(path)).await.map_err(|e| translate(e, path, Code::ENOTDIR))?;
+        self.dir(dirname(path)).await?.remove_entry(&on_disk(basename(path))).await.map_err(|e| translate(e, path, Code::ENOTDIR))?;
         self.dirs.borrow_mut().retain(|k, _| !vfs::path::within(k, path));
         self.seen.borrow_mut().remove(path);
         Ok(())
@@ -138,6 +140,6 @@ impl Backend for HandleBackend {
         let dir = self.dir(dirname(to)).await?;
         if js::get(&h, "move").is_undefined() { return Ok(false); }
         // Any refusal falls back to copying; the source is still in place.
-        Ok(h.move_to(&dir, basename(to)).await.is_ok())
+        Ok(h.move_to(&dir, &on_disk(basename(to))).await.is_ok())
     }
 }

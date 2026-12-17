@@ -3,7 +3,12 @@ use sh::shell::Shell;
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     let mut sh = Shell::new(vec!["sh".into()], std::env::vars());
-    let mut rest = &args[1..];
+    // `ps` and `confine` are also programs, for other shells.
+    if let Some(own @ ("ps" | "confine")) = args.first().and_then(|a| a.rsplit('/').next()) {
+        let line: Vec<String> = [own.to_string()].into_iter().chain(args[1..].iter().cloned()).collect();
+        std::process::exit(sh::builtins::run(&mut sh, &line));
+    }
+    let mut rest = args.get(1..).unwrap_or_default();
     // Options of `set` can come first, as in `sh -e script`.
     while let Some(o) = rest.first().filter(|o| o.len() > 1 && o.starts_with(['-', '+']) && !o.starts_with("--") && !o.contains('c')) {
         let n = if o.ends_with('o') { 2 } else { 1 };

@@ -3,6 +3,7 @@
 mod calls;
 mod exec;
 mod pipe;
+mod process;
 pub mod builtin;
 pub mod root;
 mod tty;
@@ -13,7 +14,7 @@ pub use exec::{ModuleInfo, inspect};
 pub use pipe::Pipe;
 pub use tty::Tty;
 
-use std::{any::Any, cell::{Cell, RefCell}, collections::{BTreeMap, HashMap}, rc::{Rc, Weak}};
+use std::{any::Any, cell::{Cell, RefCell}, collections::{BTreeMap, BTreeSet, HashMap}, rc::{Rc, Weak}};
 use usi::{Access, Code, Error, ExitStatus, Fd, FdFlags, Grant, Pid, ProcInfo, ProcessInit, Reply, Req, Result, Signal, SpawnArgs, Val, WindowEvent};
 use vfs::{Clock, NodeRef, Vfs, path};
 use wait::Waiters;
@@ -25,7 +26,9 @@ pub type Module = Rc<dyn Any>;
 pub trait Host {
     async fn compile(&self, wasm: Vec<u8>) -> Result<Module>;
     /// Starts a worker that runs the module's `_start` and sends system calls back as `init.pid`.
-    fn start(&self, init: ProcessInit, module: &Module) -> Result<Box<dyn Worker>>;
+    /// `image` is the memory of a forked process, as the program's worker sent it.
+    fn start(&self, init: ProcessInit, module: &Module, image: Option<Box<dyn Any>>) -> Result<Box<dyn Worker>>;
+    fn random(&self, bytes: &mut [u8]);
     fn threads(&self) -> bool;
     /// The process table changed.
     fn changed(&self);
@@ -39,20 +42,23 @@ pub trait Worker {
     fn terminate(&self);
 }
 
+/// Ended processes that the process list still shows, and those kept for a parent that has not asked yet.
 const EXITED_KEPT: usize = 100;
+const UNASKED_KEPT: usize = 10_000;
 
 /// What an open descriptor refers to. Shared by every descriptor inherited or duplicated from it.
 struct Desc { file: File, pos: Cell<u64>, flags: Cell<FdFlags>, rights: Cell<(u64, u64)>, vfs: Vfs }
-enum File { Node(NodeRef), Dir { path: String, preopen: Option<String> }, PipeRead(Rc<Pipe>), PipeWrite(Rc<Pipe>), Tty(Rc<Tty>), Null, Window(Rc<Window>) }
+enum File { Node(NodeRef), Dir { path: String, preopen: Option<String> }, PipeRead(Rc<Pipe>), PipeWrite(Rc<Pipe>), Tty(Rc<Tty>), Null, Zero, Random, Window(Rc<Window>) }
 impl Drop for Desc {
     fn drop(&mut self) { match &self.file { File::Node(n) => self.vfs.release(n.clone()), File::PipeRead(p) => p.close_reader(), File::PipeWrite(p) => p.close_writer(), _ => {} } }
 }
 
 struct Proc {
     pid: Pid, ppid: Pid, /** The process at the top of this terminal or launch. */ session: Pid,
-    argv: Vec<String>, env: Vec<(String, String)>, cwd: RefCell<String>, grants: RefCell<Vec<Grant>>,
-    fds: RefCell<BTreeMap<Fd, Rc<Desc>>>, status: RefCell<Option<ExitStatus>>, changed: Waiters,
+    argv: RefCell<Vec<String>>, env: RefCell<Vec<(String, String)>>, cwd: RefCell<String>, grants: RefCell<Vec<Grant>>,
+    fds: RefCell<BTreeMap<Fd, Rc<Desc>>>, close_on_exec: RefCell<BTreeSet<Fd>>, program: RefCell<Option<(Module, Rc<ModuleInfo>)>>, status: RefCell<Option<ExitStatus>>, changed: Waiters,
     worker: RefCell<Option<Box<dyn Worker>>>, threads: Cell<u32>, next_thread: Cell<u32>,
+    group: Cell<Pid>, max_fds: Cell<u32>, terminal: RefCell<Option<Rc<Tty>>>, signals: process::Signals, /** Set while stopped. */ stopped: Cell<Option<Signal>>, /** Stopped or continued, and the parent has not been told. */ news: Cell<Option<Option<Signal>>>, /** The parent has been told how it ended. */ reaped: Cell<bool>,
     started_ms: f64, ended_ms: Cell<Option<f64>>, syscalls: Cell<u64>, memory_bytes: Cell<u64>,
 }
 impl Proc {
@@ -64,7 +70,7 @@ impl Proc {
     }
     fn check(&self, p: &str, write: bool) -> Result<()> { if self.allowed(p, write) { Ok(()) } else { Err(Error::new(Code::EACCES, p)) } }
     fn info(&self) -> ProcInfo {
-        ProcInfo { pid: self.pid, ppid: self.ppid, argv: self.argv.clone(), cwd: self.cwd.borrow().clone(), status: self.status.borrow().clone(), started_ms: self.started_ms, ended_ms: self.ended_ms.get(), syscalls: self.syscalls.get(),
+        ProcInfo { pid: self.pid, ppid: self.ppid, argv: self.argv.borrow().clone(), cwd: self.cwd.borrow().clone(), status: self.status.borrow().clone(), started_ms: self.started_ms, ended_ms: self.ended_ms.get(), syscalls: self.syscalls.get(),
             memory_bytes: self.memory_bytes.get(), threads: self.threads.get(), open_fds: self.fds.borrow().len() as u32, grants: self.grants.borrow().clone() }
     }
 }
@@ -83,7 +89,7 @@ impl Kernel {
     fn proc(&self, pid: Pid) -> Option<Rc<Proc>> { self.procs.borrow().get(&pid).cloned() }
     fn add(&self, ppid: Pid, session: Option<Pid>, argv: Vec<String>, env: Vec<(String, String)>, cwd: String, grants: Vec<Grant>) -> Rc<Proc> {
         let pid = self.next_pid.replace(self.next_pid.get() + 1);
-        let p = Rc::new(Proc { pid, ppid, session: session.unwrap_or(pid), argv, env, cwd: RefCell::new(cwd), grants: RefCell::new(grants), fds: RefCell::default(), status: RefCell::default(), changed: Waiters::default(), worker: RefCell::default(), threads: Cell::new(1), next_thread: Cell::new(1),
+        let p = Rc::new(Proc { pid, ppid, session: session.unwrap_or(pid), argv: RefCell::new(argv), env: RefCell::new(env), cwd: RefCell::new(cwd), grants: RefCell::new(grants), fds: RefCell::default(), close_on_exec: RefCell::default(), program: RefCell::default(), group: Cell::new(pid), max_fds: Cell::new(calls::MAX_FDS), terminal: RefCell::default(), signals: process::Signals::default(), stopped: Cell::default(), news: Cell::default(), reaped: Cell::default(), status: RefCell::default(), changed: Waiters::default(), worker: RefCell::default(), threads: Cell::new(1), next_thread: Cell::new(1),
             started_ms: self.clock.now_ms(), ended_ms: Cell::default(), syscalls: Cell::default(), memory_bytes: Cell::default() });
         self.procs.borrow_mut().insert(pid, p.clone());
         p
@@ -112,7 +118,6 @@ impl Kernel {
         for p in self.procs.borrow().values() { if pids.contains(&p.pid) || found.iter().any(|f| f.pid == p.ppid) { found.push(p.clone()); } }
         found
     }
-    fn signal(&self, p: &Proc, s: Signal) { self.finish(p, ExitStatus { code: 128 + s.number(), signal: Some(s), error: None }); }
     fn finish(&self, p: &Proc, status: ExitStatus) {
         if !p.alive() { return; }
         if let Some(w) = p.worker.take() { w.terminate(); }
@@ -121,10 +126,14 @@ impl Kernel {
         // Closing descriptors wakes others (pipes), so nothing may be borrowed here.
         let fds = std::mem::take(&mut *p.fds.borrow_mut());
         drop(fds);
+        drop(p.terminal.take()); drop(p.program.take());
         p.changed.wake();
+        self.tell_parent(p);
         let mut procs = self.procs.borrow_mut();
-        let exited: Vec<Pid> = procs.values().filter(|p| !p.alive()).map(|p| p.pid).collect();
-        for pid in exited.iter().take(exited.len().saturating_sub(EXITED_KEPT)) { procs.remove(pid); }
+        // A parent may still ask how its child ended.
+        let (asked, unasked): (Vec<_>, Vec<_>) = procs.values().filter(|p| !p.alive()).partition(|p| p.reaped.get() || procs.get(&p.ppid).is_none_or(|q| !q.alive() || q.ppid == 0));
+        let old: Vec<Pid> = [(asked, EXITED_KEPT), (unasked, UNASKED_KEPT)].iter().flat_map(|(v, keep)| v.iter().take(v.len().saturating_sub(*keep)).map(|p| p.pid).collect::<Vec<_>>()).collect();
+        for pid in old { procs.remove(&pid); }
         drop(procs);
         self.host.changed();
     }
@@ -133,6 +142,8 @@ impl Kernel {
     pub fn open_terminal(&self, size: (u16, u16), on_output: Box<dyn Fn(&[u8])>) -> Terminal {
         let k = self.me.clone();
         let tty = Tty::new(size, on_output, Box::new(move |pids| { let Some(k) = k.upgrade() else { return }; for p in k.with_descendants(pids) { k.signal(&p, Signal::Int); } }));
+        let k = self.me.clone();
+        tty.on_signal(Box::new(move |_, group, s| k.upgrade().is_some_and(|k| k.signal_group(group, s))));
         Terminal { tty, kernel: self.me.clone(), sessions: RefCell::default() }
     }
 
@@ -147,7 +158,10 @@ impl Kernel {
     pub async fn call_with(&self, pid: Pid, req: Req, attached: Option<Box<dyn Any>>) -> Reply {
         let p = self.proc(pid).filter(|p| p.alive()).ok_or(Code::ESRCH)?;
         p.syscalls.set(p.syscalls.get() + 1);
-        self.dispatch(&p, req, attached).await
+        self.while_stopped(&p).await;
+        let r = self.dispatch(&p, req, attached).await;
+        self.while_stopped(&p).await;
+        r
     }
 }
 
@@ -160,6 +174,7 @@ impl Terminal {
         let flags = FdFlags { read: true, write: true, ..FdFlags::default() };
         let d = Rc::new(Desc { file: File::Tty(self.tty.clone()), pos: Cell::default(), flags: Cell::new(flags), rights: Cell::default(), vfs: k.vfs.clone() });
         let pid = k.spawn(&root, args, Some([d.clone(), d.clone(), d])).await?;
+        if let Some(p) = k.proc(pid).filter(|p| p.alive()) { *p.terminal.borrow_mut() = Some(self.tty.clone()); self.tty.set_group(pid); }
         self.sessions.borrow_mut().push(pid);
         Ok(pid)
     }

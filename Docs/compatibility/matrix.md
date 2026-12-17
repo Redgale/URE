@@ -8,10 +8,12 @@ Version 0.2.0, 2026-12-16. Levels are those of the master guide, 7.8: 0 unsuppor
 | WASI Preview 1 command modules | 4 | WebAssembly/wasi-testsuite `de056c6`: **62 of 72 pass** in each build | See below |
 | WASI threads | 1 in `ure-mt.html`, 0 in `ure.html` | One hand-written test program | No conformance suite run |
 | uutils coreutils 0.9.0 (74 commands) | 3 | About ten commands in the browser tests; upstream's own test suite was not run | No modes, owners or links, so `chmod`, `chown` and `ln -s` are absent or fail. `date` and `ls` use today's UTC offset for all dates |
-| URE shell | 3 | Scripts in `tests/shell` print the same as in `bash --posix` | POSIX shell language without `[[ ]]`, arrays, descriptors above 2 and traps other than `EXIT`. More in [ADR 0009](../architecture/decisions/0009-shell-without-fork.md) |
+| URE's small shell (`/system/bin/sh`) | 3 | Scripts in `tests/shell` print the same as in `bash --posix` | POSIX shell language without `[[ ]]`, arrays, descriptors above 2 and traps other than `EXIT`. More in [ADR 0009](../architecture/decisions/0009-shell-without-fork.md) |
+| GNU Bash 5.3.20 | 3 | Its own test suite: **70 of 86 tests pass** in each build (`node tests/bash/run.mjs`) | No stored permissions, links, named pipes, other locales or loadable builtins. More in [ADR 0016](../architecture/decisions/0016-bash-fork-and-signals.md) |
+| Toybox 0.8.15 (grep, sed, awk, find, xargs, tar, gzip, diff, patch, vi and others) | 2 | About 15 commands in Bash's tests and URE's; upstream's tests were not run | Fewer options than the GNU tools. `diff` prints the unified format. `awk`, `diff` and `vi` are unfinished according to their authors |
 | WebAssembly components (WASI 0.2+) | 0 | Prototype only | Refused with an explanation |
 | Native programs (ELF, PE, Mach-O) | 0, by design | | Refused with an explanation |
-| C and C++: Clang 22.1.6, wasi-libc, libc++ | 3 | Multi-file C and C++ projects, exceptions, `setjmp`, `posix_spawn`, pipes; two programs print the same as on Linux | No `fork`, threads or shared libraries; signal handlers run only for signals a program raises itself. Slow: about 18 s for C++ with many headers; `clang -E -o FILE` can take over a minute. More in [ADR 0007](../architecture/decisions/0007-c-and-cpp.md) and [0010](../architecture/decisions/0010-processes-for-c-and-make.md) |
+| C and C++: Clang 22.1.6, wasi-libc, libc++ | 3 | Multi-file C and C++ projects, exceptions, `setjmp`, `posix_spawn`, pipes; two programs print the same as on Linux | No `fork`, threads or shared libraries. Signal handlers run during system calls. Slow: about 18 s for C++ with many headers; `clang -E -o FILE` can take over a minute. More in [ADR 0007](../architecture/decisions/0007-c-and-cpp.md) and [0010](../architecture/decisions/0010-processes-for-c-and-make.md) |
 | GNU make 4.4.1 | 3 | One Makefile project prints the same as on Linux; upstream's tests were not run | `-j` and `--output-sync`: see [ADR 0010](../architecture/decisions/0010-processes-for-c-and-make.md) |
 | JavaScript and TypeScript (`js`) | 2 | Six programs in `tests/js` print the same as in Node 26 | Part of Node's API: no network, streams, `zlib`, workers or native addons. Types are not checked. Number loops are about 25 times slower than in Node. More in [ADR 0011](../architecture/decisions/0011-javascript-in-quickjs.md) |
 | Rust 1.83 (`rustc`) | 1 in `ure-mt.html`, 0 in `ure.html` | Programs, a library, tests, errors | Optional third-party build. No cargo, no procedural macros. More in [ADR 0012](../architecture/decisions/0012-rust-compiler.md) |
@@ -44,6 +46,6 @@ Chrome tests use a real folder and the released files. The native folder *picker
 - Modification times set by programs (`touch -d`) last for the session.
 - Unsaved changes are restored after a crash only in the same browser profile and from the same address.
 - A folder can be open in one tab at a time. A second browser, or the same folder opened from both a file and a server, is not detected; do not do this.
-- Missing tools that build scripts expect: `grep`, `sed`, `awk`, `find`, `tar`, `patch`.
+- Names that browsers refuse (`a:b`, `what?`, `aux.c`, names ending in a dot) are stored with other characters in their place, as Cygwin and WSL do. Programs see the real names; other software sees the replacements.
 - Locking the keyboard in full screen works only in Chromium browsers. Elsewhere URE says so and only fills the screen.
 - The desktop's own apps are trusted code. Programs are limited by the permissions shown in System Monitor.

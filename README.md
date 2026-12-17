@@ -14,10 +14,10 @@ In Firefox, which cannot open folders, URE keeps files in the browser's storage 
 
 The button next to **URE** on the taskbar turns on full screen. In Chrome and Edge it also locks the keyboard, so keys such as Ctrl+W, Ctrl+T and Alt+Tab go to URE; hold Esc to leave.
 
-Try in the terminal: `help`, `ls /system/bin`, `seq 1 1000 | sort -rn | head`, or copy a `wasm32-wasip1` program into the folder and run it.
+Try in the terminal: `help`, `ls /usr/bin /system/bin`, `seq 1 1000 | sort -rn | head`, or copy a `wasm32-wasip1` program into the folder and run it.
 
 ## What to expect
-URE has a desktop with files and shortcuts, a file manager, a text editor, an image viewer, a System Monitor and Settings. Its terminal has a POSIX-style shell, 74 standard commands (uutils coreutils), and these languages:
+URE has a desktop with files and shortcuts, a file manager, a text editor, an image viewer, a System Monitor and Settings. Its terminal runs GNU Bash with job control, 74 standard commands (uutils coreutils), about 65 more tools such as `grep`, `sed`, `awk`, `find`, `tar` and `vi` (Toybox), and these languages:
 
 | Language | Commands | Try |
 |---|---|---|
@@ -26,15 +26,15 @@ URE has a desktop with files and shortcuts, a file manager, a text editor, an im
 | JavaScript and TypeScript, with a part of Node's API | `js` | `js app.ts` |
 | Rust, experimental. Not inside the HTML file: copy `rust.urepkg` (59 MB) into the folder and double-click it. Needs `ure-mt.html` | `rustc` | `rustc -O main.rs && ./main` |
 
-The first start in a new folder takes some seconds longer, because it unpacks the compilers there (107 MB).
+The first start in a new folder takes some seconds longer, because it unpacks the compilers there (120 MB).
 
 There is **no network, Python, Java, npm, pip or cargo yet**; see the [roadmap](Docs/roadmap.md). Exact status and limits are in the [compatibility matrix](Docs/compatibility/matrix.md).
 
 ## Build and test
-Needs Rust (tested with 1.100) with the targets `wasm32-unknown-unknown` and `wasm32-wasip1`, `clang`, `llvm-ar`, `curl` and `patch`. Tests also need Node 22.12+ and Chrome.
+Needs Rust (tested with 1.100) with the targets `wasm32-unknown-unknown` and `wasm32-wasip1`, `clang`, `llvm-ar`, `gcc`, `make`, `curl` and `patch`. Tests also need Node 22.12+ and Chrome.
 
 ```sh
-cargo xtask build              # dist/ure.html and dist/ure-mt.html, 34 MB each (downloads about 155 MB once)
+cargo xtask build              # dist/ure.html and dist/ure-mt.html, 37 MB each (downloads about 270 MB once; needs Linux on x86-64)
 cargo xtask packages rust      # dist/rust.urepkg, see ADR 0012
 cargo xtask serve              # http://127.0.0.1:8787
 cargo test                     # native tests

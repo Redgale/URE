@@ -1,6 +1,6 @@
 # ADR 0009: Our own POSIX shell, without `fork`
 
-Status: accepted, 2026-12-16.
+Status: replaced by [ADR 0016](0016-bash-fork-and-signals.md) for the terminal and `/bin/sh`; accepted, 2026-12-16.
 
 **Problem.** Scripts and build tools expect `sh`. Existing shells (dash, bash, BusyBox) are built around `fork`, which copies a running process. WebAssembly offers no way to do that.
 

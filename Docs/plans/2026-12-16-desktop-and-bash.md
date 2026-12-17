@@ -31,7 +31,7 @@ shell scripts run normally. And: use whatever is most efficient, Rust or not.
 - [x] 6. Properties window; making and editing shortcuts; choosing what opens a file type; icons.
 - [x] 7. Programs menu from `.desktop` files, with search and "Add to desktop". Image viewer.
 - [x] 8. Clang, make and js in the HTML file.
-- [ ] 9. Kernel: `fork`, `exec`, inherited descriptors, process groups, signals with handlers.
-- [ ] 10. Bash as a program and as the terminal's shell; its own test suite as the yardstick.
-- [ ] 11. Text tools that scripts need: grep, sed, awk, find, xargs, tar, gzip, diff, patch.
-- [ ] 12. Whole suite, documentation, notices.
+- [x] 9. Kernel: `fork`, `exec`, inherited descriptors, process groups, signals with handlers.
+- [x] 10. Bash as a program and as the terminal's shell; its own test suite as the yardstick.
+- [x] 11. Text tools that scripts need: grep, sed, awk, find, xargs, tar, gzip, diff, patch.
+- [x] 12. Whole suite, documentation, notices.

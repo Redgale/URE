@@ -1,0 +1,12 @@
+# What URE's terminal can do, for programs that look here.
+xterm-256color|xterm|URE terminal:\
+	:am:km:mi:ms:xn:\
+	:Co#256:co#80:it#8:li#24:pa#32767:\
+	:AB=\E[48;5;%dm:AF=\E[38;5;%dm:op=\E[39;49m:\
+	:AL=\E[%dL:DC=\E[%dP:DL=\E[%dM:IC=\E[%d@:\
+	:UP=\E[%dA:DO=\E[%dB:RI=\E[%dC:LE=\E[%dD:\
+	:al=\E[L:bl=^G:cd=\E[J:ce=\E[K:cl=\E[H\E[2J:cm=\E[%i%d;%dH:cr=^M:cs=\E[%i%d;%dr:\
+	:dc=\E[P:dl=\E[M:do=^J:ho=\E[H:im=:ei=:ic=\E[@:le=^H:nd=\E[C:nw=^M^J:sf=^J:sr=\EM:ta=^I:up=\E[A:\
+	:mb=\E[5m:md=\E[1m:mh=\E[2m:me=\E[0m:mr=\E[7m:so=\E[7m:se=\E[27m:us=\E[4m:ue=\E[24m:\
+	:ve=\E[?25h:vi=\E[?25l:ti=\E[?1049h:te=\E[?1049l:\
+	:ku=\E[A:kd=\E[B:kr=\E[C:kl=\E[D:kh=\E[H:@7=\E[F:kb=^?:kD=\E[3~:kI=\E[2~:kP=\E[5~:kN=\E[6~:

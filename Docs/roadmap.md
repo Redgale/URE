@@ -7,16 +7,17 @@ Phases follow the master guide (sections 60 onwards).
 | 0 | Audit, prototypes, ADRs | Done 2026-12-15 |
 | 1-4 | First vertical slice: boot, root folder, VFS, processes, desktop | [Done 2026-12-15](plans/2026-12-15-first-vertical-slice.md), with the gaps below |
 | 5 | Packages, C/C++, make, shell language, program windows, JS/TS, Rust | [Done 2026-12-16](plans/2026-12-16-phase-5-toolchains.md); Rust is experimental |
+| 5½ | Desktop from files, shortcuts, C/C++/make/JS in the HTML file, Bash | [Done 2026-12-16](plans/2026-12-16-desktop-and-bash.md) |
 | 6 | Python and pip | Next |
 | 7-8 | JVM, then a real Java desktop application | Planned; needs a JVM licensing decision |
 | 9-11 | More ecosystems, `.urepkg`, hardening | Planned |
 
 ## Gaps to close first
-1. **Text tools**: `grep`, `sed`, `awk`, `find`, `tar`, `patch`. Most build scripts need them.
+1. **Permissions, symbolic links and named pipes.** The browser stores none of them. URE would have to keep them itself, in `/.ure`. They cause most of what still fails in Bash's own test suite.
 2. **A sample project for each language** in the folder, so that a new user has something to run.
 3. **Packages are not signed.** The hash inside a package shows damage, not who made it.
 4. **Permission loss in a real browser** has no automated test, because Chrome offers no way to revoke folder access from a test.
-5. **Windows and macOS** have not been tried: case-insensitive names, forbidden names such as `aux` or `a:b`, Safari.
+5. **Windows and macOS** have not been tried: case-insensitive names, Safari.
 
 ## Highest risks
 1. **JVM**: CheerpJ is proprietary. Its terms and self-hosting need checking before any dependency.

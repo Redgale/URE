@@ -80,9 +80,10 @@ export async function boot(o) {
 export async function terminal(page) { await app(page, 'Terminal'); await until(async () => /\$ $/.test((await screen(page)).trimEnd() + ' '), 'a prompt'); }
 /** Types a command and waits until the prompt is back. Returns only this command's output. */
 export async function sh(page, cmd, ms) {
-  await page.keyboard.type('clear\n'); await until(async () => /^\S+ \$\s*$/.test((await screen(page)).trim()), () => screen(page));
+  // The mark shows that the screen was cleared by this command, and not just empty.
+  await page.keyboard.type('clear; echo @@\n'); await until(async () => /^@@\n\S+ \$\s*$/.test((await screen(page)).trim()), () => screen(page));
   await page.keyboard.type(`${cmd}\n`);
-  const lines = await until(async () => { const l = (await screen(page)).trimEnd().split('\n'); return l.length > 1 && /^\S+ \$\s*$/.test(l.at(-1)) ? l : null; }, async () => `the prompt after ${cmd}:\n${await screen(page)}`, ms);
+  const lines = await until(async () => { const l = (await screen(page)).trimEnd().split('\n'); const n = l[0] === '@@' ? 1 : 0; return l.length > n + 1 && /^\S+ \$\s*$/.test(l.at(-1)) ? l.slice(n) : null; }, async () => `the prompt after ${cmd}:\n${await screen(page)}`, ms);
   return lines.slice(1, -1).join('\n');
 }
 /** An icon on the desktop, or in the front Files window, by its file name. */

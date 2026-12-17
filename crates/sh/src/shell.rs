@@ -440,6 +440,9 @@ impl Shell {
     }
     /// Reads and runs lines until `exit` or Ctrl-D.
     pub fn interactive(&mut self) -> i32 {
+        // Ctrl-C is for the programs in the foreground, which do not inherit this. The shell counts it, see `show_foreground`.
+        let ignored = [Signal::Int, Signal::Quit, Signal::Tstp].iter().fold(0, |m, s| m | s.bit());
+        sys(Req::Signals { set: Some((0, ignored, 0)) }).ok();
         let path = self.history_path();
         if let Ok(fd) = open(&path, OpenFlags { read: true, ..OpenFlags::default() }) { if let Ok(b) = read_to_end(fd) { let all: Vec<String> = String::from_utf8_lossy(&b).lines().map(String::from).collect(); self.history = all[all.len().saturating_sub(1000)..].to_vec(); } close(fd); }
         let mut ed = Editor::new(self.history.clone());

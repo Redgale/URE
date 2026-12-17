@@ -20,10 +20,16 @@ The HTML files also carry three packages, which URE unpacks into the folder. `cl
 
 The package `make` contains [GNU make](https://www.gnu.org/software/make/) 4.4.1, **GPL-3.0-or-later**, linked with wasi-libc. Its complete source, URE's configuration and one-line patch, and the build steps are in the package itself (`/usr/src/make`). It is a separate program: its licence does not extend to URE or to projects built with it.
 
+The package `bash` contains [GNU Bash](https://www.gnu.org/software/bash/) 5.3.20, **GPL-3.0-or-later**, linked with wasi-libc. Its source with the 20 official patches (without manuals, translations, examples and tests), URE's patch and the build steps are in the package itself (`/usr/src/bash`). It is a separate program as well.
+
+The package `toybox` contains [Toybox](https://landley.net/toybox/) 0.8.15, 0BSD, linked with wasi-libc. URE's patch is in `sdk/toybox`.
+
+[Binaryen](https://github.com/WebAssembly/binaryen) 133, Apache-2.0, prepares both for `fork` while building. It is not part of URE.
+
 The package `js` contains [QuickJS-ng](https://github.com/quickjs-ng/quickjs) through [rquickjs](https://github.com/DelSkayn/rquickjs) 0.15.0 (MIT), [oxc](https://github.com/oxc-project/oxc) 0.163.0 with oxc_resolver and oxc_sourcemap (MIT), [url](https://github.com/servo/rust-url) (MIT OR Apache-2.0), and their dependencies. `util.inspect` follows the layout rules of Node.js (MIT). It installs all licence texts in `/usr/share/licenses/js`.
 
 The package `rust.urepkg`, which is made only on request, contains [Rust](https://github.com/rust-lang/rust) 1.83.0-dev with LLVM (MIT OR Apache-2.0, Apache-2.0 WITH LLVM-exception), built by [oligamiq/rust_wasm](https://github.com/oligamiq/rust_wasm). It installs Rust's copyright file and the licences in `/usr/share/licenses/rust`. The texts of the crates inside the compiler are not collected yet, so collect them before giving this package to others.
 
-Everything linked into URE itself uses permissive licences. GNU make is a separate program that the HTML files carry along, together with its source code. `cargo metadata` and the file above are authoritative.
+Everything linked into URE itself uses permissive licences. GNU make and GNU Bash are separate programs that the HTML files carry along, together with their source code. `cargo metadata` and the file above are authoritative.
 
 Not shipped: [wasi-testsuite](https://github.com/WebAssembly/wasi-testsuite) (`tests/conformance`, licence included there), playwright-core (Apache-2.0), wabt (Apache-2.0).
