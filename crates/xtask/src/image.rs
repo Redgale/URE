@@ -43,6 +43,8 @@ pub fn build(version: &str) -> Res<Image> {
         ("/system/share/licenses/URE.txt".into(), format!("URE is licensed under either of the following, at your choice.\n\n{}\n{}\n{}", fs::read_to_string(root().join("LICENSE-MIT"))?, "=".repeat(78), fs::read_to_string(root().join("LICENSE-APACHE"))?).into_bytes()),
         ("/system/share/licenses/THIRD_PARTY.txt".into(), licences()?.into_bytes()),
     ];
+    let shortcuts = root().join("crates/web/assets/applications");
+    for e in fs::read_dir(&shortcuts)? { let e = e?; files.push((format!("/system/share/applications/{}", e.file_name().to_string_lossy()), fs::read(e.path())?)); }
     files.extend(APPLETS.lines().map(|a| (format!("/system/bin/{a}"), b"#!ure-applet /system/lib/coreutils.wasm\n".to_vec())));
     Ok(Image { version: version.into(), files })
 }

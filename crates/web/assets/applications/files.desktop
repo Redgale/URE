@@ -1,0 +1,6 @@
+[Desktop Entry]
+Type=Application
+Name=Files
+Comment=See and arrange your files
+Exec=ure-app:files %f
+Icon=files

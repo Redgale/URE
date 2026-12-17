@@ -22,14 +22,14 @@ shell scripts run normally. And: use whatever is most efficient, Rust or not.
 7. **Rust stays for the desktop** unless measurements in step 1 say otherwise.
 
 ## Steps
-- [ ] 1. Measure Rust/WASM against JavaScript for building lists of elements; ADR.
-- [ ] 2. `crates/shelf` with native tests.
-- [ ] 3. Context menus; the desktop as a folder: icons, double-click, selection, arranging, keyboard.
-- [ ] 4. Files after Dolphin: places, breadcrumbs, icon and detail views, several selected, tabs of history, filter, status
+- [x] 1. Measure Rust/WASM against JavaScript for building lists of elements; ADR.
+- [x] 2. `crates/shelf` with native tests.
+- [x] 3. Context menus; the desktop as a folder: icons, double-click, selection, arranging, keyboard.
+- [x] 4. Files after Dolphin: places, breadcrumbs, icon and detail views, several selected, tabs of history, filter, status
         bar, copy/cut/paste, trash, menus.
-- [ ] 5. Dragging: from the computer (files and folders), between windows and the desktop, onto folders and programs.
-- [ ] 6. Properties window; making and editing shortcuts; choosing what opens a file type; icons.
-- [ ] 7. Programs menu from `.desktop` files, with search and "Add to desktop". Image viewer.
+- [x] 5. Dragging: from the computer (files and folders), between windows and the desktop, onto folders and programs.
+- [x] 6. Properties window; making and editing shortcuts; choosing what opens a file type; icons.
+- [x] 7. Programs menu from `.desktop` files, with search and "Add to desktop". Image viewer.
 - [ ] 8. Clang, make and js in the HTML file.
 - [ ] 9. Kernel: `fork`, `exec`, inherited descriptors, process groups, signals with handlers.
 - [ ] 10. Bash as a program and as the terminal's shell; its own test suite as the yardstick.

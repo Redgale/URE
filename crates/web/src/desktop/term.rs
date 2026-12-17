@@ -1,10 +1,10 @@
 //! Terminal window: a vt100 screen drawn as DOM rows, so text can be selected, copied and read aloud.
-use super::{Desktop, wm::Win};
+use super::{Desktop, files, menu::{self, item, line}, wm::Win};
 use crate::{client::TermEvent, dom::{self, Build, el, style}, js, proto::ToKernel};
 use std::{cell::{Cell, RefCell}, num::NonZeroU16, rc::Rc};
 use usi::SpawnArgs;
 use vt100::{Callbacks, Color, MouseProtocolMode, Parser, Screen};
-use web_sys::{ClipboardEvent, Event, HtmlElement, HtmlTextAreaElement, KeyboardEvent, WheelEvent};
+use web_sys::{ClipboardEvent, Event, HtmlElement, HtmlTextAreaElement, KeyboardEvent, MouseEvent, WheelEvent};
 use wasm_bindgen::{JsCast, prelude::Closure};
 
 const SCROLLBACK: usize = 5000;
@@ -120,6 +120,18 @@ impl Term {
             let lines = (if lines < 0.0 { lines.floor() } else { lines.ceil() }) as i64;
             let (alt, mouse) = { let p = t.parser.borrow(); (p.screen().alternate_screen(), p.screen().mouse_protocol_mode() != MouseProtocolMode::None) };
             if alt && !mouse { t.send(if lines < 0 { b"\x1b[A" as &[u8] } else { b"\x1b[B" }.repeat(lines.unsigned_abs().min(5) as usize).as_slice()) } else { t.scroll(-lines) }
+        });
+        let t = Rc::downgrade(self);
+        s.on(&self.win.body, "contextmenu", move |e: MouseEvent| if let Some(t) = t.upgrade() {
+            e.prevent_default(); e.stop_propagation();
+            let text = dom::window().get_selection().ok().flatten().map(|s| String::from(s.to_string())).unwrap_or_default();
+            let (a, b) = (t.clone(), t.clone());
+            menu::open((e.client_x() as f64, e.client_y() as f64), vec![
+                item("copy", "Copy", "Ctrl+Shift+C", { let t = text.clone(); move || dom::copy_text(&t) }).off(text.is_empty()),
+                item("paste", "Paste", "Ctrl+Shift+V", move || { let t = a.clone(); wasm_bindgen_futures::spawn_local(async move { match dom::paste_text().await { Some(x) => t.paste(&x), None => t.desk.notify("The browser did not allow reading the clipboard. Ctrl+Shift+V works without its permission.", true) } dom::focus(&t.input); }) }),
+                line(),
+                item("files", "Open Files", "", move || files::open(&b.desk, files::HOME)),
+            ]);
         });
         // Clicking types into the terminal, unless the click selected text.
         let t = Rc::downgrade(self);

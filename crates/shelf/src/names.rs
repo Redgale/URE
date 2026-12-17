@@ -1,4 +1,5 @@
 //! Names of files: checking, making free ones, and sorting.
+use serde::{Deserialize, Serialize};
 use std::cmp::Ordering;
 
 pub fn check(name: &str) -> Result<(), &'static str> {
@@ -38,12 +39,12 @@ pub fn natural(a: &str, b: &str) -> Ordering {
 }
 #[derive(Clone, Debug, PartialEq)]
 pub struct Item { pub name: String, pub dir: bool, pub size: u64, pub mtime_ms: f64 }
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub enum SortKey { #[default] Name, Size, Modified, Type }
 /// Folders always come first.
-pub fn sort(items: &mut [Item], key: SortKey, descending: bool) {
-    items.sort_by(|a, b| {
-        let by = match key { SortKey::Name => Ordering::Equal, SortKey::Size => a.size.cmp(&b.size), SortKey::Modified => a.mtime_ms.total_cmp(&b.mtime_ms), SortKey::Type => crate::types::extension(&a.name).to_lowercase().cmp(&crate::types::extension(&b.name).to_lowercase()) }.then_with(|| natural(&a.name, &b.name));
-        b.dir.cmp(&a.dir).then(if descending { by.reverse() } else { by })
-    });
+pub fn compare(a: &Item, b: &Item, key: SortKey, descending: bool) -> Ordering {
+    let ending = |i: &Item| crate::types::extension(&i.name).to_lowercase();
+    let by = match key { SortKey::Name => Ordering::Equal, SortKey::Size => a.size.cmp(&b.size), SortKey::Modified => a.mtime_ms.total_cmp(&b.mtime_ms), SortKey::Type => ending(a).cmp(&ending(b)) }.then_with(|| natural(&a.name, &b.name));
+    b.dir.cmp(&a.dir).then(if descending { by.reverse() } else { by })
 }
+pub fn sort(items: &mut [Item], key: SortKey, descending: bool) { items.sort_by(|a, b| compare(a, b, key, descending)); }

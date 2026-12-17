@@ -12,6 +12,7 @@ function reference(name) {
   const dir = tempFolder(), bin = path.join(dir, 'bin'), work = path.join(dir, 'work'); fs.mkdirSync(bin); fs.mkdirSync(work); fs.writeFileSync(path.join(bin, 'sh'), '#!/bin/bash\nexec /bin/bash --posix "$@"\n', { mode: 0o755 }); fs.copyFileSync(path.join(SCRIPTS, name), path.join(work, name));
   try { const r = spawnSync('/bin/bash', ['--posix', name, 'A', 'B C'], { cwd: work, env: { PATH: `${bin}:/usr/bin`, HOME: '/home/user', LC_ALL: 'C.UTF-8' }, encoding: 'utf8' }); return `${r.stdout}code ${r.status}\n`; } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 }
+const SAFE = fs.readFileSync(new URL('../../crates/web/src/storage.rs', import.meta.url), 'utf8').match(/const MOVABLE: &str = "([^"]+)"/)?.[1];
 for (const build of ['st', 'mt']) describe(`shell language, ${build}`, { timeout: 180000 }, () => {
   let b, folder; const user = (...p) => path.join(folder, 'home/user', ...p);
   before(async () => { folder = tempFolder(); b = await boot({ build, folder, viewport: { width: 1200, height: 800 } }); fs.writeFileSync(user('t'), 'cd "$1"\nsh "$1.sh" A "B C" > ../$1.out 2> ../$1.err\necho "code $?" >> ../$1.out\nsync\necho finished\n'); await terminal(b.page); });
@@ -30,6 +31,13 @@ for (const build of ['st', 'mt']) describe(`shell language, ${build}`, { timeout
   test('Ctrl-C ends loops, with or without a program running', async () => {
     const { page } = b, again = async () => { await page.waitForTimeout(500); await page.keyboard.press('Control+c'); await until(async () => /\$$/.test((await screen(page)).trimEnd()), () => screen(page)); };
     for (const loop of ['while :; do :; done', /* Often presses Ctrl-C just as a program ends. */ ...Array(8).fill('while true; do sleep 0.01; done'), 'f() { f2; }; f2() { while :; do x=$((x+1)); done; }; f', 'yes | while read x; do :; done', 'read x']) { await page.keyboard.type(`clear\n${loop}\n`); await again(); await page.keyboard.type('echo "code $?"\n'); await until(async () => /^code 130$/m.test(await screen(page)), () => screen(page)); }
+  });
+  // Chrome never answers when it is asked to move some kinds of files, so URE copies those. The first list is what URE lets Chrome move.
+  test('files with any ending can be moved', async () => {
+    const { page } = b, all = `${SAFE} desktop sh py jar deb run pl rb rpm class swf csh ksh bash out exe bat js html tar.xz`.split(' ');
+    fs.mkdirSync(user('from')); for (const e of all) fs.writeFileSync(user(`from/f.${e}`), e); fs.writeFileSync(user('from/plain'), 'plain');
+    assert.equal(await sh(page, 'mkdir to; mv from/* to; ls from | wc -l', 60000), '0');
+    assert.equal(fs.readFileSync(user('to/plain'), 'utf8'), 'plain'); for (const e of all) assert.equal(fs.readFileSync(user(`to/f.${e}`), 'utf8'), e);
   });
   test('executable scripts, deep recursion and large output', async () => {
     const { page } = b; fs.writeFileSync(user('hi'), '#!/bin/sh\necho "hi $1 from $0"\n'); fs.writeFileSync(user('env'), '#!/usr/bin/env sh\necho env $#\n'); assert.equal(await sh(page, './hi you; ./env a b'), 'hi you from ./hi\nenv 2');

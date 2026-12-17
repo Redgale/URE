@@ -10,14 +10,25 @@ pub fn body() -> HtmlElement { doc().body().expect("a page has a body") }
 
 pub fn el(tag: &str, class: &str) -> HtmlElement { let e: HtmlElement = doc().create_element(tag).expect("valid tag").unchecked_into(); if !class.is_empty() { e.set_class_name(class); } e }
 pub fn button(class: &str, label: &str) -> HtmlElement { el("button", class).attr("type", "button").text(label) }
-pub fn icon(name: &str) -> HtmlElement {
+pub fn icon(name: &str) -> HtmlElement { let e = el("span", &format!("icon i-{name}")).attr("aria-hidden", "true"); e.set_inner_html(&icon_svg(name)); e }
+/// For lists that are built as one piece of HTML.
+pub fn icon_html(name: &str) -> String { format!("<span class=\"icon i-{name}\" aria-hidden=\"true\">{}</span>", icon_svg(name)) }
+pub fn escape(text: &str) -> String { let mut out = String::with_capacity(text.len()); for c in text.chars() { match c { '<' => out += "&lt;", '>' => out += "&gt;", '&' => out += "&amp;", '"' => out += "&quot;", c => out.push(c) } } out }
+/// Icons that shortcuts may use, in the order the chooser shows them.
+pub const ICONS: [&str; 30] = ["program", "terminal", "files", "folder", "editor", "monitor", "settings", "viewer", "shortcut", "script", "code", "text", "image", "audio", "video", "database", "archive", "package", "star", "heart", "game", "globe", "book", "clock", "tools", "chat", "chart", "music", "home", "trash"];
+fn icon_svg(name: &str) -> String {
     let path = match name {
-        "terminal" => "M4 6l5 5-5 5M11 17h8", "files" => "M3 6h6l2 2h10v11H3z", "editor" => "M6 3h9l4 4v14H6zM9 11h7M9 15h7", "monitor" => "M3 13h4l3-8 4 14 3-6h4", "settings" => "M4 7h9M17 7h3M4 17h3M11 17h9M13 4.5v5M7 14.5v5",
-        "program" => "M3 5h18v14H3zM3 9h18", "menu" => "M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h6v6h-6z", "close" => "M6 6l12 12M18 6L6 18", "min" => "M6 18h12", "max" => "M6 6h12v12H6z", "restore" => "M8 8V5h11v11h-3M5 8h11v11H5z", "folder" => "M3 6h6l2 2h10v11H3z", "file" => "M6 3h9l4 4v14H6z", "expand" => "M4 9V4h5M15 4h5v5M20 15v5h-5M9 20H4v-5", "shrink" => "M9 4v5H4M20 9h-5V4M15 20v-5h5M4 15h5v5", "up" => "M12 19V5M6 11l6-6 6 6", "back" => "M19 12H5M11 6l-6 6 6 6", "refresh" => "M20 12a8 8 0 1 1-2.3-5.7M20 4v4h-4", _ => "",
+        "terminal" => "M3 4.5h18v15H3zM6.5 9l3 3-3 3M12 15h5", "files" => "M3 19V5h6l2 2.5h10V19zM3 11h18", "editor" => "M5 3h10l4 4v14H5zM8.5 11h7M8.5 14.5h7M8.5 18h4", "monitor" => "M3 4.5h18v15H3zM5.5 12.5h3l2-4.5 3 8 2-3.5h3", "settings" => "M4 7h9M17 7h3M4 17h3M11 17h9M15 4.5a2.5 2.5 0 1 0 .01 0M9 14.5a2.5 2.5 0 1 0 .01 0",
+        "link" => "M8 16l8-8M9 8h7v7", "program" => "M3 5h18v14H3zM3 9h18M6 7h.01M8.5 7h.01", "folder" => "M3 19V5h6l2 2.5h10V19z", "file" => "M6 3h8.5L19 7.5V21H6zM14 3v5h5", "text" => "M6 3h8.5L19 7.5V21H6zM14 3v5h5M9 12h7M9 15h7M9 18h4", "code" => "M6 3h8.5L19 7.5V21H6zM14 3v5h5M10.5 12L8.5 14.5l2 2.5M14.5 12l2 2.5-2 2.5",
+        "script" => "M6 3h8.5L19 7.5V21H6zM14 3v5h5M9 12l2.5 2.5L9 17M13 17h3", "image" | "viewer" => "M3 5h18v14H3zM3 16l5-5 4 4 3-3 6 5M15.5 9a1.3 1.3 0 1 0 .01 0", "audio" | "music" => "M9 18V6l10-2v12M6.5 15.5a2.5 2.5 0 1 0 .01 0M16.5 13.5a2.5 2.5 0 1 0 .01 0", "video" => "M3 5h18v14H3zM10 9l5 3-5 3z",
+        "archive" => "M4 8h16v12H4zM3 4h18v4H3zM10 12h4", "package" => "M4 7.5L12 3l8 4.5v9L12 21l-8-4.5zM4 7.5l8 4.5 8-4.5M12 12v9", "database" => "M4 6c0-4 16-4 16 0v12c0 4-16 4-16 0zM4 6c0 4 16 4 16 0M4 12c0 4 16 4 16 0", "shortcut" => "M5 4h14v16H5zM9.5 14.5l5-5M10.5 9.5h4v4",
+        "star" => "M12 3l2.7 5.7 6.3.8-4.6 4.3 1.2 6.2-5.6-3.1L6.4 20l1.2-6.2L3 9.5l6.3-.8z", "heart" => "M12 20C2 13 3 5 8 5c2.5 0 4 2.5 4 2.5S13.5 5 16 5c5 0 6 8-4 15z", "game" => "M7 7h10c4 0 5 10 2.5 10S17 14 15 14H9c-2 0-2 3-4.5 3S3 7 7 7zM8 9v3M6.5 10.5h3M16 10.5h.01", "globe" => "M12 3a9 9 0 1 0 .01 0M3 12h18M12 3c5 5 5 13 0 18M12 3c-5 5-5 13 0 18",
+        "book" => "M5 4h11a3 3 0 0 1 3 3v13H8a3 3 0 0 1-3-3zM5 17a3 3 0 0 1 3-3h11", "clock" => "M12 3a9 9 0 1 0 .01 0M12 7v5l3.5 2", "tools" => "M14 7a4 4 0 0 1 5-4l-2.5 3 1.5 1.5L21 5a4 4 0 0 1-5 5L8 19a2 2 0 0 1-3-3z", "chat" => "M4 5h16v11h-9l-5 4v-4H4z", "chart" => "M4 4v16h16M8 16v-4M12 16V8M16 16v-6", "home" => "M4 11l8-7 8 7v9H4zM10 20v-6h4v6", "trash" => "M5 7h14l-1 14H6zM3.5 7h17M9 7V4h6v3M10 11v6M14 11v6",
+        "menu" => "M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h6v6h-6z", "close" => "M6 6l12 12M18 6L6 18", "min" => "M6 18h12", "max" => "M6 6h12v12H6z", "restore" => "M8 8V5h11v11h-3M5 8h11v11H5z", "expand" => "M4 9V4h5M15 4h5v5M20 15v5h-5M9 20H4v-5", "shrink" => "M9 4v5H4M20 9h-5V4M15 20v-5h5M4 15h5v5",
+        "up" => "M12 19V5M6 11l6-6 6 6", "back" => "M19 12H5M11 6l-6 6 6 6", "forward" => "M5 12h14M13 6l6 6-6 6", "refresh" => "M20 12a8 8 0 1 1-2.3-5.7M20 4v4h-4", "icons" => "M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h6v6h-6z", "details" => "M4 6h.01M8 6h12M4 12h.01M8 12h12M4 18h.01M8 18h12", "search" => "M10.5 4a6.5 6.5 0 1 0 .01 0M15.5 15.5L20 20", "more" => "M4 6h16M4 12h16M4 18h16",
+        "check" => "M5 12l5 5 9-10", "right" => "M10 7l5 5-5 5", "cut" => "M7 15.5a2.5 2.5 0 1 0 .01 0M17 15.5a2.5 2.5 0 1 0 .01 0M8.5 16L17 4M15.5 16L7 4", "copy" => "M9 9h11v11H9zM5 15H4V4h11v1", "paste" => "M6 5h12v16H6zM9 3h6v4H9z", "rename" => "M4 20l1-4L16 5l3 3L8 19zM14 7l3 3", "new" => "M12 5v14M5 12h14", "info" | "properties" => "M12 3a9 9 0 1 0 .01 0M12 11v6M12 7.5h.01", "export" => "M12 4v11M7 10l5 5 5-5M4 20h16", _ => "",
     };
-    let e = el("span", "icon").attr("aria-hidden", "true");
-    e.set_inner_html(&format!("<svg viewBox=\"0 0 24 24\"><path d=\"{path}\"/></svg>"));
-    e
+    format!("<svg viewBox=\"0 0 24 24\"><path d=\"{path}\"/></svg>")
 }
 pub trait Build: Sized { fn text(self, t: &str) -> Self; fn attr(self, k: &str, v: &str) -> Self; fn with(self, children: &[&HtmlElement]) -> Self; }
 impl Build for HtmlElement {
@@ -52,25 +63,29 @@ impl Scope {
 impl Drop for Scope { fn drop(&mut self) { self.clear(); } }
 
 /// Shows a modal dialog and waits for a button. Returns the button's index, or None for Escape.
-pub async fn dialog(title: &str, content: &[&HtmlElement], buttons: &[&str]) -> Option<usize> {
+pub async fn dialog(title: &str, content: &[&HtmlElement], buttons: &[&str]) -> Option<usize> { dialog_with(title, |_| content.iter().map(|e| (*e).clone()).collect(), buttons).await }
+/// Like `dialog`, for contents that can end it themselves: they get a function that ends it with a number.
+pub async fn dialog_with(title: &str, content: impl FnOnce(std::rc::Rc<dyn Fn(usize)>) -> Vec<HtmlElement>, buttons: &[&str]) -> Option<usize> {
     let d: HtmlDialogElement = el("dialog", "dialog").attr("aria-label", title).unchecked_into();
     let row = el("div", "dialog-buttons");
     let scope = Scope::default();
     let (tx, rx) = futures::channel::oneshot::channel();
     let tx = std::rc::Rc::new(std::cell::Cell::new(Some(tx)));
+    let end: std::rc::Rc<dyn Fn(usize)> = { let tx = tx.clone(); std::rc::Rc::new(move |i| if let Some(tx) = tx.take() { tx.send(Some(i)).ok(); }) };
     for (i, b) in buttons.iter().enumerate() {
         let e = button(if i + 1 == buttons.len() { "primary" } else { "" }, b);
         row.append_child(&e).ok();
-        let tx = tx.clone();
-        scope.click(&e, move || if let Some(tx) = tx.take() { tx.send(Some(i)).ok(); });
+        let end = end.clone();
+        scope.click(&e, move || end(i));
     }
     let last = buttons.len().checked_sub(1);
     { let tx = tx.clone(); scope.on(&d, "cancel", move |_: Event| if let Some(tx) = tx.take() { tx.send(None).ok(); }); }
+    let content = content(end);
     scope.on(&d, "keydown", move |e: web_sys::KeyboardEvent| {
         e.stop_propagation();
         if e.key() == "Enter" && e.target().is_some_and(|t| t.dyn_ref::<HtmlButtonElement>().is_none()) && let Some(tx) = tx.take() { e.prevent_default(); tx.send(last).ok(); }
     });
-    d.clone().unchecked_into::<HtmlElement>().with(&[&el("h2", "").text(title)]).with(content).with(&[&row]);
+    d.clone().unchecked_into::<HtmlElement>().with(&[&el("h2", "").text(title)]).with(&content.iter().collect::<Vec<_>>()).with(&[&row]);
     body().append_child(&d).ok();
     d.show_modal().ok();
     let r = rx.await.ok().flatten();
@@ -98,3 +113,8 @@ pub fn download(name: &str, data: &[u8]) {
     a.set_href(&url); a.set_download(name); a.click();
     js::after(10_000.0, move || { web_sys::Url::revoke_object_url(&url).ok(); });
 }
+/// `YYYY-MM-DDThh:mm:ss` in the user's time zone.
+pub fn local_time(ms: f64) -> String { let d = js_sys::Date::new(&ms.into()); format!("{:04}-{:02}-{:02}T{:02}:{:02}:{:02}", d.get_full_year(), d.get_month() + 1, d.get_date(), d.get_hours(), d.get_minutes(), d.get_seconds()) }
+/// Puts text on the computer's clipboard. Pages opened from a file are not always allowed to; nothing depends on it.
+pub fn copy_text(text: &str) { let c = js::get(&js::global("navigator"), "clipboard"); if !c.is_undefined() { let p = c.unchecked_into::<web_sys::Clipboard>().write_text(text); wasm_bindgen_futures::spawn_local(async move { wasm_bindgen_futures::JsFuture::from(p).await.ok(); }); } }
+pub async fn paste_text() -> Option<String> { let c = js::get(&js::global("navigator"), "clipboard"); if c.is_undefined() { return None; } wasm_bindgen_futures::JsFuture::from(c.unchecked_into::<web_sys::Clipboard>().read_text()).await.ok()?.as_string() }

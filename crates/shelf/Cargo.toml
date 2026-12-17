@@ -6,5 +6,8 @@ license.workspace = true
 publish.workspace = true
 description = "What a desktop knows about files: shortcuts, types, names, places and the trash. No browser and no file access."
 
+[dependencies]
+serde.workspace = true
+
 [lints]
 workspace = true

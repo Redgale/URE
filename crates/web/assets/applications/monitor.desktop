@@ -1,0 +1,6 @@
+[Desktop Entry]
+Type=Application
+Name=System Monitor
+Comment=See and stop running programs
+Exec=ure-app:monitor
+Icon=monitor

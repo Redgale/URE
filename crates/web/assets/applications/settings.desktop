@@ -1,0 +1,6 @@
+[Desktop Entry]
+Type=Application
+Name=Settings
+Comment=Appearance, saving, and what this browser can do
+Exec=ure-app:settings
+Icon=settings

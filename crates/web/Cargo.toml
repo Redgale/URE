@@ -20,6 +20,7 @@ usi.workspace = true
 vfs.workspace = true
 kernel.workspace = true
 pkg.workspace = true
+shelf.workspace = true
 async-trait.workspace = true
 futures.workspace = true
 js-sys.workspace = true
@@ -38,7 +39,7 @@ features = [
   "Document", "DomException", "DomTokenList", "DomRect", "DragEvent", "Element", "Event", "EventTarget", "File", "FileList", "FileSystemDirectoryHandle", "FileSystemFileHandle", "FileSystemGetDirectoryOptions",
   "FileSystemGetFileOptions", "FileSystemHandle", "FileSystemHandleKind", "FileSystemWritableFileStream", "HtmlAnchorElement", "HtmlButtonElement", "HtmlDialogElement", "HtmlDocument", "HtmlElement", "HtmlImageElement", "HtmlSelectElement", "ScrollIntoViewOptions", "ScrollLogicalPosition", "HtmlInputElement", "HtmlTextAreaElement",
   "FocusEvent", "IdbDatabase", "IdbFactory", "IdbKeyRange", "IdbObjectStore", "IdbOpenDbRequest", "IdbRequest", "IdbTransaction", "IdbTransactionMode", "KeyboardEvent", "Location", "MediaQueryList", "MessageChannel",
-  "MessageEvent", "MessagePort", "MouseEvent", "Navigator", "Node", "NodeList", "PointerEvent", "ResizeObserver", "Selection", "StorageManager", "Url", "WheelEvent", "Window", "Worker", "WritableStream",
+  "MessageEvent", "MessagePort", "MouseEvent", "Navigator", "Node", "HtmlCollection", "NodeList", "PointerEvent", "ResizeObserver", "Selection", "StorageManager", "Url", "WheelEvent", "Window", "Worker", "WritableStream",
 ]
 
 [lints]

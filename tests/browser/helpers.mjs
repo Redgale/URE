@@ -52,7 +52,7 @@ export async function launch({ build, dir = path.join(ROOT, 'dist'), folder, pro
 }
 /** Drops a real folder on an element, which gives the page a handle to it like the picker does. */
 export async function dropFolder(page, selector, folder) {
-  const cdp = await page.context().newCDPSession(page), box = await page.locator(selector).boundingBox();
+  const cdp = await page.context().newCDPSession(page), box = await page.locator(selector).boundingBox({ timeout: 3000 });
   const data = { items: [], files: [folder], dragOperationsMask: 1 }, x = box.x + box.width / 2, y = box.y + box.height / 2;
   for (const type of ['dragEnter', 'dragOver', 'drop']) await cdp.send('Input.dispatchDragEvent', { type, x, y, data });
   await cdp.detach();
@@ -64,7 +64,12 @@ export const win = (page, app) => page.locator(`.window[data-app=${app}]`).last(
 export const screen = page => win(page, 'terminal').locator('.term-screen').innerText();
 export const app = async (page, name) => { await page.click('.launcher'); await page.click(`.menu button:has-text("${name}")`); };
 /** Opens a build on a folder, up to the desktop. */
-export async function boot(o) { const b = await launch(o); await b.page.waitForSelector('.boot'); await dropFolder(b.page, '.boot', o.folder); await b.page.waitForSelector('.taskbar'); return b; }
+export async function boot(o) {
+  const b = await launch(o); await b.page.waitForSelector('.boot, .taskbar');
+  // A folder that is remembered from the last time opens by itself.
+  try { await dropFolder(b.page, '.boot', o.folder); } catch (e) { if (!o.profile) throw e; }
+  await b.page.waitForSelector('.taskbar'); return b;
+}
 export async function terminal(page) { await app(page, 'Terminal'); await until(async () => /\$ $/.test((await screen(page)).trimEnd() + ' '), 'a prompt'); }
 /** Types a command and waits until the prompt is back. Returns only this command's output. */
 export async function sh(page, cmd, ms) {
@@ -73,3 +78,20 @@ export async function sh(page, cmd, ms) {
   const lines = await until(async () => { const l = (await screen(page)).trimEnd().split('\n'); return l.length > 1 && /^\S+ \$\s*$/.test(l.at(-1)) ? l : null; }, async () => `the prompt after ${cmd}:\n${await screen(page)}`, ms);
   return lines.slice(1, -1).join('\n');
 }
+/** An icon on the desktop, or in the front Files window, by its file name. */
+export const icon = (page, name) => page.locator(`.desk .item[data-name="${name}"]`);
+export const file = (page, name) => win(page, 'files').locator(`.view .item[data-name="${name}"]`);
+/** Right-clicks something and chooses from the menu; each further label is in a submenu. */
+export async function choose(page, target, ...labels) {
+  if (target) { if (Array.isArray(target)) await page.mouse.click(...target, { button: 'right' }); else await target.click({ button: 'right' }); }
+  for (const l of labels) await page.locator('.context').last().getByRole('menuitem', { name: l, exact: true }).click();
+}
+/** Drops real files from outside the browser at a point. */
+export async function dropFiles(page, files, x, y) {
+  const cdp = await page.context().newCDPSession(page), data = { items: [], files, dragOperationsMask: 1 };
+  for (const type of ['dragEnter', 'dragOver', 'drop']) await cdp.send('Input.dispatchDragEvent', { type, x, y, data });
+  await cdp.detach();
+}
+export const middle = async l => { const b = await l.boundingBox(); return [b.x + b.width / 2, b.y + b.height / 2]; };
+/** Opens a folder in a new Files window. */
+export async function files(page, dir) { await app(page, 'Files'); const w = win(page, 'files'); await w.waitFor(); await page.keyboard.press('Control+l'); await page.keyboard.press('Control+a'); await page.keyboard.type(`${dir}\n`); await w.locator(`.view[data-path="${dir}"]`).waitFor(); return w; }

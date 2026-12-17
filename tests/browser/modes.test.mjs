@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { describe, test } from 'node:test';
 import wabt from 'wabt';
-import { ROOT, app, boot, dropFolder, launch, sh, tempFolder, terminal, until, win } from './helpers.mjs';
+import { ROOT, app, boot, dropFolder, file, launch, sh, tempFolder, terminal, until, win } from './helpers.mjs';
 
 const wat = async (src, features = {}) => Buffer.from((await wabt()).parseWat('t.wat', src, features).toBinary({}).buffer);
 const PRINT = `(func $print (param $at i32) (param $len i32) (i32.store (i32.const 0) (local.get $at)) (i32.store (i32.const 4) (local.get $len)) (drop (call $write (i32.const 1) (i32.const 0) (i32.const 1) (i32.const 8))))`;
@@ -20,7 +20,7 @@ for (const build of ['st', 'mt']) describe(`programs and permissions, ${build}`,
   test('a program built elsewhere runs from Files; a native one is refused with the reason', () => on({ build }, async ({ page }, folder) => {
     fs.writeFileSync(path.join(folder, 'home/user/hello.wasm'), await wat(`(module ${WRITE} (memory (export "memory") 1) (data (i32.const 64) "hello from wasm\\n") ${PRINT} (func (export "_start") (call $print (i32.const 64) (i32.const 16))))`));
     fs.copyFileSync('/bin/true', path.join(folder, 'home/user/native'));
-    await app(page, 'Files'); await win(page, 'files').locator('.file:has-text("hello.wasm")').dblclick();
+    await app(page, 'Files'); await file(page, 'hello.wasm').dblclick();
     await page.locator('.term-screen:has-text("hello from wasm")').waitFor(); await page.locator('.term-screen:has-text("The program ended with code 0")').waitFor();
     await page.keyboard.press('Enter'); await terminal(page);
     assert.match((await sh(page, './native')).replaceAll('\n', ''), /native machine code; URE never emulates CPUs/);

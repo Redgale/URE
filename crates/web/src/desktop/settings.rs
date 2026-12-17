@@ -51,7 +51,7 @@ pub fn open(d: &Rc<Desktop>) {
         let f = wasm_bindgen::prelude::Closure::once_into_js(move || spawn_local(async move {
             let Some(file) = j.files().and_then(|l| l.get(0)) else { return };
             if !dom::confirm("Import this ZIP?", "Files with the same names will be replaced.", "Import").await { return; }
-            let r = async { let b = JsFuture::from(file.array_buffer()).await.map_err(js::io_error)?; archive::import(&d.client, js_sys::Uint8Array::new(&b).to_vec(), "/").await }.await;
+            let r = async { let b = JsFuture::from(file.array_buffer()).await.map_err(js::io_error)?; archive::import(&d.client, js_sys::Uint8Array::new(&b).to_vec(), "/", false).await }.await;
             match r { Ok(n) => d.notify(&format!("Imported {n} files."), false), Err(e) => d.notify(&format!("Import failed: {e}"), true) }
         }));
         i.set_onchange(Some(f.unchecked_ref()));

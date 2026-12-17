@@ -25,12 +25,12 @@ for (const build of ['st', 'mt']) describe(`full screen, ${build}`, { timeout: 6
     assert.equal(await sh(page, 'echo and here'), 'and here');
   }));
   test('browser shortcuts are held back only in full screen, and editing keys never are', () => on({ build }, async ({ page }) => {
-    await app(page, 'Files'); await win(page, 'files').locator('.address').click();
+    await app(page, 'Files'); await win(page, 'files').locator('.crumbs').click({ position: { x: 300, y: 15 } });
     await page.evaluate(() => { globalThis.seen = {}; addEventListener('keydown', e => { seen[`${e.ctrlKey ? 'Control+' : ''}${e.altKey ? 'Alt+' : ''}${e.key}`] = e.defaultPrevented; }); });
     const press = async keys => { await page.evaluate(() => { seen = {}; }); for (const k of keys) await page.keyboard.press(k); return page.evaluate(() => seen); };
     const keys = ['Control+p', 'Control+j', 'F3', 'Control+a', 'Control+c', 'x'];
     const free = await press(keys); for (const k of keys) assert.equal(free[k], false, `${k} outside full screen`);
-    await page.click('.fullscreen'); await until(() => full(page), 'full screen'); await win(page, 'files').locator('.address').click();
+    await page.click('.fullscreen'); await until(() => full(page), 'full screen'); await win(page, 'files').locator('.crumbs').click({ position: { x: 300, y: 15 } });
     const held = await press(keys); for (const k of keys) assert.equal(held[k], ['Control+p', 'Control+j', 'F3'].includes(k), `${k} in full screen`);
   }));
   test('a browser that cannot lock the keyboard says so', () => on({ build, init: () => { delete Navigator.prototype.keyboard; } }, async ({ page }) => {

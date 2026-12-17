@@ -59,6 +59,11 @@ t!(posix_errors, |d, j| { let (v, _) = boot(&d, &j, NEVER).await; v.mkdir("/d").
     err!(v.open("/no", R), ENOENT); err!(v.open("/no/f", W), ENOENT); err!(v.open("/f", OpenFlags { exclusive: true, ..W }), EEXIST); err!(v.open("/d", W), EISDIR); err!(v.stat("/f/x"), ENOTDIR); err!(v.readdir("/f"), ENOTDIR);
     err!(v.mkdir("/d"), EEXIST); err!(v.mkdir("/f"), EEXIST); err!(v.rmdir("/d"), ENOTEMPTY); err!(v.rmdir("/f"), ENOTDIR); err!(v.unlink("/d"), EISDIR); err!(v.unlink("/no"), ENOENT); err!(v.rmdir("/"), EBUSY);
     err!(v.rename("/d", "/d/in"), EINVAL); err!(v.rename("/f", "/d"), EISDIR); err!(v.rename("/d", "/f"), ENOTDIR); });
+t!(moving_keeps_the_time, |_d, j| { for no_move in [false, true] { let d = Rc::new(Disk::default()); d.no_move.set(no_move); let (v, _) = boot(&d, &j, NEVER).await;
+    d.mem.write("/a", b"x").await.unwrap(); let was = v.stat("/a").await.unwrap().mtime_ms; tokio::time::sleep(Duration::from_millis(20)).await;
+    v.rename("/a", "/b").await.unwrap(); assert_eq!(v.stat("/b").await.unwrap().mtime_ms, was);
+    v.set_time("/b", 5000.0).await.unwrap(); v.rename("/b", "/c").await.unwrap(); assert_eq!(v.stat("/c").await.unwrap().mtime_ms, 5000.0);
+} });
 t!(rename_unsaved_replace_and_trees, |d, j| { for no_move in [false, true] { let d = Rc::new(Disk::default()); d.no_move.set(no_move); let (v, _) = boot(&d, &j, NEVER).await;
     put(&v, "/a", "new").await; put(&v, "/b", "old").await; v.rename("/a", "/b").await.unwrap(); assert_eq!(get(&v, "/b").await, "new"); err!(v.stat("/a"), ENOENT); v.rename("/b", "/b").await.unwrap(); assert_eq!(get(&v, "/b").await, "new");
     v.mkdir("/t").await.unwrap(); v.mkdir("/t/s").await.unwrap(); put(&v, "/t/s/f", "deep").await; v.sync().await.unwrap(); v.rename("/t", "/u").await.unwrap(); assert_eq!(get(&v, "/u/s/f").await, "deep"); err!(v.stat("/t"), ENOENT); } let _ = d; });

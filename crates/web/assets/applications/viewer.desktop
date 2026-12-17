@@ -1,0 +1,6 @@
+[Desktop Entry]
+Type=Application
+Name=Image Viewer
+Comment=Look at pictures
+Exec=ure-app:viewer %f
+Icon=viewer

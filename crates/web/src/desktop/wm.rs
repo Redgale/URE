@@ -1,8 +1,9 @@
 //! Window manager: windows, focus, stacking, moving, resizing, snapping and the taskbar buttons.
+use super::menu::{self, item, line};
 use crate::dom::{self, Build, Scope, button, el, icon, set_class, style};
 use serde::{Deserialize, Serialize};
 use std::{cell::{Cell, RefCell}, collections::BTreeMap, rc::{Rc, Weak}};
-use web_sys::{Event, HtmlElement, KeyboardEvent, PointerEvent};
+use web_sys::{Event, HtmlElement, KeyboardEvent, MouseEvent, PointerEvent};
 
 const MIN_W: f64 = 260.0;
 const MIN_H: f64 = 140.0;
@@ -99,6 +100,9 @@ impl Wm {
         on(&win.task, |w| if w.is_active() { w.minimize() } else { w.show() });
         { let w = Rc::downgrade(&win); win.scope.on(&win.root, "pointerdown", move |_: PointerEvent| if let Some(w) = w.upgrade() { if w.is_active() { w.keep_focus() } else { w.raise() } }); }
         { let w = Rc::downgrade(&win); win.scope.on(&bar, "dblclick", move |_: Event| if let Some(w) = w.upgrade() { w.set_mode(if w.mode.get() == Mode::Normal { Mode::Maximized } else { Mode::Normal }) }); }
+        for e in [&bar, &win.task] { let w = Rc::downgrade(&win); win.scope.on(e, "contextmenu", move |e: MouseEvent| if let Some(w) = w.upgrade() { e.prevent_default(); e.stop_propagation(); w.menu((e.client_x() as f64, e.client_y() as f64)); }); }
+        // Holding something over a window's button brings the window to the front, so that it can be dropped in it.
+        { let w = Rc::downgrade(&win); win.scope.on(&win.task, "dragenter", move |_: Event| if let Some(w) = w.upgrade() { w.show(); }); }
         win.draggable(&bar, (0, 0));
         for (class, edge) in [("n", (0, -1)), ("s", (0, 1)), ("w", (-1, 0)), ("e", (1, 0)), ("nw", (-1, -1)), ("ne", (1, -1)), ("sw", (-1, 1)), ("se", (1, 1))] { let g = el("div", &format!("grip {class}")); win.root.append_child(&g).ok(); win.draggable(&g, edge); }
         win.place();
@@ -124,6 +128,16 @@ impl Win {
     pub fn keep<T: 'static>(&self, v: T) { self.on_close(move || drop(v)); }
     /// Shown, in a tab that is itself visible.
     pub fn visible(&self) -> bool { !self.minimized.get() && !dom::doc().hidden() }
+    pub fn is_open(&self) -> bool { self.root.is_connected() }
+    fn menu(self: &Rc<Self>, at: (f64, f64)) {
+        let act = |f: fn(&Win)| { let w = Rc::downgrade(self); move || if let Some(w) = w.upgrade() { f(&w) } };
+        menu::open(at, vec![
+            if self.minimized.get() { item("up", "Show", "", act(|w| w.show())) } else { item("min", "Minimize", "Alt+Shift+↓", act(|w| w.minimize())) },
+            item("max", if self.mode.get() == Mode::Maximized { "Restore" } else { "Maximize" }, "Alt+Shift+↑", act(|w| { w.show(); w.set_mode(if w.mode.get() == Mode::Maximized { Mode::Normal } else { Mode::Maximized }) })),
+            item("back", "Left half", "Alt+Shift+←", act(|w| { w.show(); w.set_mode(Mode::Left) })), item("forward", "Right half", "Alt+Shift+→", act(|w| { w.show(); w.set_mode(Mode::Right) })),
+            line(), item("close", "Close", "Alt+Shift+W", act(|w| w.close())),
+        ]);
+    }
     fn is_active(&self) -> bool { self.wm.upgrade().and_then(|w| w.active()).is_some_and(|a| a.id == self.id) }
 
     fn place(&self) {

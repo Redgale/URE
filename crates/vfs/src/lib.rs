@@ -316,6 +316,7 @@ impl Inner {
         let _a = match &node { Some(n) => Some(n.busy.lock().await), None => None };
         let _b = match &replaced { Some(n) => Some(n.busy.lock().await), None => None };
         let dirty = node.as_ref().filter(|n| n.st.borrow().dirty);
+        let mut time = None;
         if let Some(n) = dirty {
             let base = Base::of(&self.backend.create_file(to).await?);
             if let Some(r) = &replaced { self.detach(r); }
@@ -331,6 +332,7 @@ impl Inner {
             self.journal.settle().await;
             self.backend.remove(from).await?;
         } else {
+            let was = self.stat(from).await?.mtime_ms;
             if !self.backend.move_file(from, to).await? {
                 let (s, blob) = self.backend.open(from).await?;
                 let data = blob.read(0, s.size).await?;
@@ -338,11 +340,14 @@ impl Inner {
                 self.backend.remove(from).await?;
             }
             if let Some(r) = &replaced { self.detach(r); }
-            if let Some(n) = &node { let base = Base::of(&self.backend.stat(to).await?); let mut s = n.st.borrow_mut(); s.base = base; s.path = Some(to.into()); }
+            let now = self.backend.stat(to).await?;
+            if now.mtime_ms != was { time = Some((was, now.mtime_ms)); }
+            if let Some(n) = &node { let base = Base::of(&now); let mut s = n.st.borrow_mut(); s.base = base; s.mtime_ms = now.mtime_ms; s.path = Some(to.into()); }
         }
         if let Some(n) = &node { let mut m = self.nodes.borrow_mut(); m.remove(from); m.insert(to.into(), n.clone()); }
         self.move_ino(from, to);
         let mut t = self.set_times.borrow_mut(); t.remove(from); t.remove(to);
+        if let Some(time) = time { t.insert(to.into(), time); }
         Ok(())
     }
 

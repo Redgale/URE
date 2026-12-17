@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=Trash
+Comment=Deleted files
+Exec=ure-app:trash
+Icon=trash
+NoDisplay=true

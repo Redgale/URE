@@ -1,27 +1,40 @@
 //! The desktop: boot screen, window manager, taskbar and built-in apps. Everything it does goes through the kernel.
 mod boot;
+mod desk;
+mod drop;
 mod editor;
+mod filemenu;
 mod files;
 mod fullscreen;
+mod info;
+mod launch;
+mod menu;
 mod monitor;
+mod ops;
 mod program;
+mod properties;
 mod settings;
+mod start;
 mod term;
+mod view;
+mod viewer;
 mod wm;
 
 use crate::{client::Client, dom::{self, Build, Scope, button, el, icon, set_class}, js, proto::Opened};
 use serde::{Deserialize, Serialize};
-use std::{cell::RefCell, rc::Rc};
+use std::{cell::{OnceCell, RefCell}, collections::BTreeMap, rc::{Rc, Weak}};
 use usi::{Code, Error, ExitStatus, Fd, Grant, Req, Result, SpawnArgs, Val};
 use wasm_bindgen::{JsCast, JsValue, prelude::*};
 use wasm_bindgen_futures::spawn_local;
-use web_sys::{Event, HtmlElement, KeyboardEvent};
+use web_sys::{Element, Event, HtmlElement, MouseEvent};
 use wm::{Positions, Wm};
 
 const CONFIG: &str = "/home/user/.config/ure/desktop.json";
+/// Where programs are found by name.
+pub const PATH: &str = "/usr/bin:/system/bin";
 /// What programs started by the user may reach: everything readable, and their usual places writable.
 pub fn shell_grants() -> Vec<Grant> { [Grant::ro("/")].into_iter().chain(["/home", "/tmp", "/usr", "/opt", "/apps", "/var"].map(Grant::rw)).collect() }
-pub fn shell_env() -> Vec<(String, String)> { [("HOME", "/home/user"), ("USER", "user"), ("PATH", "/usr/bin:/system/bin"), ("TERM", "xterm-256color"), ("LANG", "C.UTF-8"), ("TMPDIR", "/tmp"), ("TZ", &time_zone(js_sys::Date::new_0().get_timezone_offset() as i32))].map(|(k, v)| (k.into(), v.into())).into() }
+pub fn shell_env() -> Vec<(String, String)> { [("HOME", "/home/user"), ("USER", "user"), ("PATH", PATH), ("TERM", "xterm-256color"), ("LANG", "C.UTF-8"), ("TMPDIR", "/tmp"), ("TZ", &time_zone(js_sys::Date::new_0().get_timezone_offset() as i32))].map(|(k, v)| (k.into(), v.into())).into() }
 /// Minutes behind UTC as a POSIX time zone, for programs without a time zone database. It is today's offset, so daylight
 /// saving is not applied to other dates.
 fn time_zone(behind: i32) -> String { let (h, m) = (behind.abs() / 60, behind.abs() % 60); format!("<{}{h:02}{m:02}>{}{h}:{m:02}", if behind > 0 { '-' } else { '+' }, if behind < 0 { "-" } else { "" }) }
@@ -31,11 +44,24 @@ fn time_zone(behind: i32) -> String { let (h, m) = (behind.abs() / 60, behind.ab
 pub enum Theme { #[default] System, Light, Dark }
 #[derive(Default, Serialize, Deserialize)]
 #[serde(default)]
-struct Config { theme: Theme, windows: Positions }
+struct Config {
+    theme: Theme, windows: Positions,
+    /// Places of the desktop's icons.
+    icons: shelf::grid::Places,
+    /// The first shortcuts were put on the desktop. Whoever deletes them does not get them back.
+    seeded: bool,
+    /// Programs the user chose, by ending (`.txt`) or type.
+    open_with: BTreeMap<String, String>,
+    files: files::Look,
+    /// Folders added to the places in Files.
+    places: Vec<String>,
+}
 
 /// Where this session's files live.
 pub enum Root { Folder(js::DirHandle), /** The browser's private storage for this site. */ Private, Memory }
-pub struct Desktop { pub client: Rc<Client>, pub wm: Rc<Wm>, pub root: Root, config: RefCell<Config>, toasts: HtmlElement, banner: HtmlElement, scope: Scope }
+pub struct Desktop { pub client: Rc<Client>, pub wm: Rc<Wm>, pub root: Root, config: RefCell<Config>, toasts: HtmlElement, banner: HtmlElement, scope: Scope,
+    desk: OnceCell<Rc<desk::Desk>>, known: info::Cache, clip: ops::Clip, dragging: RefCell<Option<drop::Drag>>, on_files: RefCell<Vec<Weak<dyn Fn()>>>,
+}
 /// A repeating timer. Stops when dropped.
 pub struct Timer(JsValue, #[allow(dead_code)] Closure<dyn FnMut()>);
 impl Drop for Timer { fn drop(&mut self) { js::clear_interval(&self.0); } }
@@ -47,42 +73,26 @@ impl Desktop {
     async fn start(client: Rc<Client>, root: Root, opened: Opened) {
         let config: Config = match client.read_file(CONFIG).await { Ok(b) => serde_json::from_slice(&b).unwrap_or_default(), Err(_) => Config::default() };
         let (area, tasks, toasts, banner) = (el("main", "area"), el("div", "tasks"), el("div", "toasts").attr("role", "status"), el("div", "banner").attr("role", "alert").attr("hidden", ""));
-        let launcher = button("launcher", "").attr("aria-haspopup", "menu").attr("aria-expanded", "false").with(&[&icon("menu"), &el("span", "").text("URE")]);
-        let menu = el("div", "menu").attr("role", "menu").attr("aria-label", "Programs").attr("hidden", "");
         let (saving, clock) = (el("span", "saving").attr("role", "status"), el("span", "clock"));
-        let bar = el("nav", "taskbar").attr("aria-label", "Taskbar").with(&[&launcher, &tasks, &saving, &clock]);
+        let wm = Wm::new(area.clone(), tasks.clone());
+        *wm.positions.borrow_mut() = config.windows.clone();
+        let d = Rc::new(Desktop { client, wm, root, config: RefCell::new(config), toasts, banner, scope: Scope::default(), desk: OnceCell::new(), known: Default::default(), clip: Default::default(), dragging: Default::default(), on_files: Default::default() });
+        d.set_theme(d.config.borrow().theme, false);
+        let (launcher, menu) = start::new(&d);
+        let bar = el("nav", "taskbar").attr("aria-label", "Taskbar").with(&[&launcher, &fullscreen::button(&d), &tasks, &saving, &clock]);
         let body = dom::body();
         dom::empty(&body);
-        body.with(&[&banner, &area, &menu, &toasts, &bar]);
-        let wm = Wm::new(area.clone(), tasks);
-        *wm.positions.borrow_mut() = config.windows.clone();
-        let d = Rc::new(Desktop { client, wm, root, config: RefCell::new(config), toasts, banner, scope: Scope::default() });
-        d.set_theme(d.config.borrow().theme, false);
-        launcher.insert_adjacent_element("afterend", &fullscreen::button(&d)).ok();
+        body.with(&[&d.banner, &area, &menu, &d.toasts, &bar]);
         { let w = Rc::downgrade(&d); *d.wm.on_moved.borrow_mut() = Some(Box::new(move || if let Some(d) = w.upgrade() { d.config.borrow_mut().windows = d.wm.positions.borrow().clone(); d.save_config(); })); }
-
-        type App = (&'static str, &'static str, fn(&Rc<Desktop>));
-        let apps: [App; 4] = [("terminal", "Terminal", |d| term::open(d, "/home/user", None)), ("files", "Files", |d| files::open(d, "/home/user")), ("monitor", "System Monitor", monitor::open), ("settings", "Settings", settings::open)];
-        let shortcuts = el("div", "shortcuts");
-        area.append_child(&shortcuts).ok();
-        let show_menu = { let (m, l) = (menu.clone(), launcher.clone()); move |on: bool| { if on { m.remove_attribute("hidden").ok(); if let Some(f) = m.first_element_child() { dom::focus(f.unchecked_ref()); } } else { m.set_attribute("hidden", "").ok(); } l.set_attribute("aria-expanded", if on { "true" } else { "false" }).ok(); } };
-        for (id, name, open) in apps {
-            let (item, short) = (button("", "").attr("role", "menuitem").with(&[&icon(id), &el("span", "").text(name)]), button("shortcut", "").with(&[&icon(id), &el("span", "").text(name)]));
-            { let (d2, s) = (d.clone(), show_menu.clone()); d.scope.click(&item, move || { s(false); open(&d2) }); }
-            { let d2 = d.clone(); d.scope.click(&short, move || open(&d2)); }
-            menu.append_child(&item).ok(); shortcuts.append_child(&short).ok();
-        }
-        { let (m, s) = (menu.clone(), show_menu.clone()); d.scope.click(&launcher, move || s(m.has_attribute("hidden"))); }
-        { let (m, s, l) = (menu.clone(), show_menu.clone(), launcher.clone()); d.scope.on(&dom::window(), "pointerdown", move |e: Event| { let t: Option<web_sys::Node> = e.target().and_then(|t| t.dyn_into().ok()); if !m.contains(t.as_ref()) && !l.contains(t.as_ref()) { s(false); } }); }
-        { let (m, s, l) = (menu.clone(), show_menu, launcher); d.scope.on(&menu, "keydown", move |e: KeyboardEvent| {
-            let at = dom::doc().active_element();
-            let next = match e.key().as_str() { "Escape" => { s(false); dom::focus(&l); None } "ArrowDown" => at.and_then(|a| a.next_element_sibling()).or(m.first_element_child()), "ArrowUp" => at.and_then(|a| a.previous_element_sibling()).or(m.last_element_child()), _ => return };
-            e.prevent_default();
-            if let Some(n) = next { dom::focus(n.unchecked_ref()); }
-        }); }
-
-        // A folder dropped outside a window must not make the browser leave this page.
-        for name in ["dragover", "drop"] { d.scope.on(&dom::window(), name, |e: Event| e.prevent_default()); }
+        let desk = desk::Desk::new(&d);
+        area.prepend_with_node_1(&desk.view.root).ok();
+        d.desk.set(desk.clone()).ok();
+        desk.start().await;
+        { let k = desk.clone(); std::mem::forget(d.every(2500.0, move || if !dom::doc().hidden() { k.reload() })); }
+        std::mem::forget(d.on_files(move || desk.reload()));
+        drop::listen(&d);
+        // The browser's own menu is only useful where text can be edited.
+        d.scope.on(&dom::window(), "contextmenu", |e: MouseEvent| if e.target().and_then(|t| t.dyn_into::<Element>().ok()).is_none_or(|t| t.closest("input, textarea, .selectable").ok().flatten().is_none()) { e.prevent_default() });
         { let d2 = d.clone(); d.scope.on(&dom::window(), "beforeunload", move |e: Event| if matches!(d2.root, Root::Memory) || d2.client.unsaved.borrow().files > 0 { e.prevent_default(); }); }
         let tick = { let c = clock; move || { let t: String = js_sys::Date::new_0().to_locale_time_string_with_options("default", &js::object(&[("hour", "2-digit".into()), ("minute", "2-digit".into())])).into(); c.set_text_content(Some(&t)); } };
         tick();
@@ -117,6 +127,10 @@ impl Desktop {
             match d.client.call(Req::Sync { fd: None }).await { Ok(_) => d.notify("Everything is saved.", false), Err(e) => d.notify(&format!("Still not saved: {e}"), true) }
         }); });
     }
+    fn desk(&self) -> Rc<desk::Desk> { self.desk.get().expect("set while starting").clone() }
+    /// Calls `f` when URE itself has changed files, for as long as the result is kept.
+    fn on_files(&self, f: impl Fn() + 'static) -> Rc<dyn Fn()> { let f: Rc<dyn Fn()> = Rc::new(f); self.on_files.borrow_mut().push(Rc::downgrade(&f)); f }
+    fn files_changed(&self) { let l: Vec<_> = { let mut l = self.on_files.borrow_mut(); l.retain(|f| f.strong_count() > 0); l.iter().filter_map(Weak::upgrade).collect() }; for f in l { f() } }
     pub fn every(&self, ms: f64, f: impl FnMut() + 'static) -> Timer { let c = Closure::<dyn FnMut()>::new(f); Timer(js::set_interval(c.as_ref().unchecked_ref(), ms), c) }
     pub fn notify(&self, text: &str, important: bool) {
         let close = el("button", "control").attr("type", "button").attr("aria-label", "Dismiss").with(&[&icon("close")]);
@@ -138,11 +152,11 @@ impl Desktop {
         spawn_local(async move { c.write_file(CONFIG, &json).await.ok(); });
     }
     /// Runs a program without a terminal. Returns its status and error output.
-    async fn run(&self, argv: Vec<String>, grants: Vec<Grant>) -> Result<(ExitStatus, String)> {
+    async fn run(&self, argv: Vec<String>, grants: Vec<Grant>, cwd: &str) -> Result<(ExitStatus, String)> {
         let c = &self.client;
         let null: Fd = c.open("/dev/null", usi::OpenFlags { read: true, write: true, ..Default::default() }).await?;
         let Val::Fds(r, w) = c.call(Req::Pipe).await? else { return Err(Error::from(Code::EIO)) };
-        let pid = c.call(Req::Spawn(SpawnArgs { argv, env: Some(shell_env()), cwd: Some("/".into()), stdio: Some([null, null, w]), grants: Some(grants), preopens: None })).await;
+        let pid = c.call(Req::Spawn(SpawnArgs { argv, env: Some(shell_env()), cwd: Some(cwd.into()), stdio: Some([null, null, w]), grants: Some(grants), preopens: None })).await;
         for fd in [null, w] { c.call(Req::Close { fd }).await.ok(); }
         let mut out = vec![];
         let status = async {

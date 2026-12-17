@@ -24,6 +24,10 @@ pub struct HandleBackend { root: DirHandle, dirs: RefCell<HashMap<String, DirHan
 /// How long a directory that was just seen is believed to still exist. Programs look at the directories above a file
 /// again and again, and every look is a round trip to the browser.
 const BELIEVED_MS: f64 = 1000.0;
+/// Endings Chrome moves without a question. For those it thinks of as dangerous (`.py`, `.sh`, `.desktop` and many more) it wants to
+/// ask the person, and where it cannot, `move()` never answers. Everything that is not listed here is copied and then removed.
+const MOVABLE: &str = "txt md c h cc cpp cxx hpp hh hxx o a d tmp s i inc in rs rlib rmeta toml lock json css csv tsv log conf cfg ini yml yaml xml mk cmake wasm urepkg trashinfo db sqlite sqlite3 png jpg jpeg gif webp bmp ico mp3 ogg wav flac mp4 webm zip gz tar bz2 xz 7z zst pdf bin dat iso";
+fn movable(path: &str) -> bool { match basename(path).rsplit_once('.') { None => true, Some((_, end)) => MOVABLE.split(' ').any(|m| m.eq_ignore_ascii_case(end)) } }
 fn stat_of(f: &web_sys::File) -> BackendStat { BackendStat { kind: NodeKind::File, size: f.size() as u64, mtime_ms: f.last_modified() } }
 const DIR: BackendStat = BackendStat { kind: NodeKind::Dir, size: 0, mtime_ms: 0.0 };
 
@@ -117,6 +121,7 @@ impl Backend for HandleBackend {
         Ok(())
     }
     async fn move_file(&self, from: &str, to: &str) -> Result<bool> {
+        if !movable(from) || !movable(to) { return Ok(false); }
         let h = self.file(from, false).await?;
         let dir = self.dir(dirname(to)).await?;
         if js::get(&h, "move").is_undefined() { return Ok(false); }

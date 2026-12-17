@@ -16,7 +16,7 @@ codes! {
     ENOEXEC = 45, "cannot execute"; ENOMEM = 48, "out of memory"; ENOSPC = 51, "storage is full"; ENOSYS = 52, "not implemented";
     ENOTDIR = 54, "not a directory"; ENOTEMPTY = 55, "directory not empty"; ENOTSOCK = 57, "not a socket"; ENOTSUP = 58, "not supported"; ENOTTY = 59, "not a terminal";
     EPERM = 63, "operation not permitted"; EPIPE = 64, "broken pipe"; ESPIPE = 70, "illegal seek"; ESRCH = 71, "no such process";
-    ENOTCAPABLE = 76, "outside the granted directory";
+    ENOTCAPABLE = 76, "outside the granted directory"; ECANCELED = 11, "cancelled";
 }
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]

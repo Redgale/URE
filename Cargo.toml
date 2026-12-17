@@ -16,6 +16,7 @@ publish = false
 usi = { path = "crates/usi" }
 vfs = { path = "crates/vfs" }
 pkg = { path = "crates/pkg" }
+shelf = { path = "crates/shelf" }
 kernel = { path = "crates/kernel" }
 ure-sys = { path = "crates/ure-sys" }
 async-trait = "0.1"

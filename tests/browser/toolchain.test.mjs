@@ -4,7 +4,7 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { after, afterEach, before, describe, test } from 'node:test';
-import { ROOT, app, boot, screen, sh, tempFolder, terminal, until, win } from './helpers.mjs';
+import { ROOT, app, boot, file, screen, sh, tempFolder, terminal, until, win } from './helpers.mjs';
 
 const C = {
   'stack.h': '#pragma once\n#include <stddef.h>\ntypedef struct { double v[64]; size_t n; } stack;\nint push(stack *, double);\nint pop(stack *, double *);\n',
@@ -70,7 +70,7 @@ for (const build of ['st', 'mt']) describe(`C and C++, ${build}`, { timeout: 400
   before(async () => {
     folder = tempFolder(); b = await boot({ build, folder, viewport: { width: 1500, height: 900 } }); const { page } = b;
     fs.copyFileSync(path.join(ROOT, 'dist/clang.urepkg'), disk('home/user/clang.urepkg'));
-    await app(page, 'Files'); await win(page, 'files').locator('.file:has-text("clang.urepkg")').dblclick();
+    await app(page, 'Files'); await file(page, 'clang.urepkg').dblclick();
     const d = page.locator('dialog'); await d.waitFor(); assert.match(await d.innerText(), /C and C\+\+ compiler \(Clang, LLD\).*22\.1\.6.*Apache-2\.0 WITH LLVM-exception/s);
     await d.locator('button:has-text("Install")').click();
     await timed('installing', () => page.locator('.term-screen:has-text("Installed clang 22.1.6")').waitFor({ timeout: 180000 }));

@@ -1690,6 +1690,9 @@ dependencies = [
 [[package]]
 name = "shelf"
 version = "0.2.0"
+dependencies = [
+ "serde",
+]
 
 [[package]]
 name = "shlex"
@@ -2166,6 +2169,7 @@ dependencies = [
  "serde",
  "serde_bytes",
  "serde_json",
+ "shelf",
  "usi",
  "vfs",
  "vt100",

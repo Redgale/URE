@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { after, afterEach, before, describe, test } from 'node:test';
-import { app, boot, screen, sh, tempFolder, terminal, until, win } from './helpers.mjs';
+import { app, boot, choose, file, screen, sh, tempFolder, terminal, until, win } from './helpers.mjs';
 
 for (const build of ['st', 'mt']) describe(`desktop, ${build}`, { timeout: 180000 }, () => {
   let b, folder;
@@ -63,14 +63,14 @@ for (const build of ['st', 'mt']) describe(`desktop, ${build}`, { timeout: 18000
     const { page } = b;
     fs.writeFileSync(disk('home/user/outside.txt'), 'from outside');
     assert.equal(await sh(page, 'cat outside.txt; echo'), 'from outside');
-    await app(page, 'Files'); await win(page, 'files').locator('.file:has-text("outside.txt")').waitFor();
+    await app(page, 'Files'); await file(page, 'outside.txt').waitFor();
     fs.rmSync(disk('home/user/outside.txt'));
-    await until(async () => (await win(page, 'files').locator('.file:has-text("outside.txt")').count()) === 0, 'the file to disappear');
+    await until(async () => (await file(page, 'outside.txt').count()) === 0, 'the file to disappear');
   });
   test('Files creates, renames and deletes, and the editor saves to disk', async () => {
     const { page } = b, f = win(page, 'files'), dialog = page.locator('dialog');
-    await f.locator('button:has-text("New file")').click(); await dialog.locator('input').fill('note.txt'); await dialog.locator('button:has-text("Create")').click();
-    await f.locator('.file:has-text("note.txt")').dblclick();
+    await f.locator('.view').click({ button: 'right', position: { x: 300, y: 330 } }); await choose(page, null, 'Create new', 'Text file…'); await dialog.locator('input').fill('note.txt'); await dialog.locator('.primary').click();
+    await file(page, 'note.txt').dblclick();
     await win(page, 'editor').locator('textarea').fill('Grüße ✓\n'); await page.keyboard.press('Control+s');
     await until(() => fs.existsSync(disk('home/user/note.txt')) && read('home/user/note.txt') === 'Grüße ✓\n', 'the note on disk');
     fs.writeFileSync(disk('home/user/note.txt'), 'changed elsewhere'); fs.utimesSync(disk('home/user/note.txt'), new Date(), new Date(Date.now() + 5000));
@@ -78,10 +78,10 @@ for (const build of ['st', 'mt']) describe(`desktop, ${build}`, { timeout: 18000
     await dialog.locator('h2:has-text("Overwrite?")').waitFor(); await dialog.locator('button:has-text("Cancel")').click();
     assert.equal(read('home/user/note.txt'), 'changed elsewhere');
     await win(page, 'editor').locator('.close').click(); await dialog.locator('button:has-text("Discard")').click();
-    await f.locator('.file:has-text("note.txt")').click(); await f.locator('button:has-text("Rename")').click(); await dialog.locator('input').fill('renamed.txt'); await dialog.locator('button.primary').click();
+    await file(page, 'note.txt').click(); await page.keyboard.press('F2'); await f.locator('input.rename').fill('renamed.txt'); await page.keyboard.press('Enter');
     await until(() => fs.existsSync(disk('home/user/renamed.txt')) && !fs.existsSync(disk('home/user/note.txt')), 'the rename on disk');
     fs.mkdirSync(disk('home/user/old/deep'), { recursive: true }); fs.writeFileSync(disk('home/user/old/deep/x'), 'x');
-    await f.locator('.file:has-text("old")').click(); await f.locator('button:has-text("Delete")').click(); await dialog.locator('button.primary').click();
+    await file(page, 'old').click(); await page.keyboard.press('Shift+Delete'); await dialog.locator('button.primary').click();
     await until(() => !fs.existsSync(disk('home/user/old')), 'the folder to be deleted from disk');
     await f.locator('.close').click();
   });
@@ -101,9 +101,9 @@ for (const build of ['st', 'mt']) describe(`desktop, ${build}`, { timeout: 18000
   });
   test('clicking a field in a background window puts the keyboard there', async () => {
     const { page } = b; await app(page, 'Files'); await win(page, 'terminal').locator('.titlebar').click(); await page.waitForTimeout(50);
-    await win(page, 'files').locator('.address').click(); await page.waitForTimeout(50);
+    await win(page, 'files').locator('.crumbs').click({ position: { x: 300, y: 15 } }); await page.waitForTimeout(50);
     assert.equal(await page.evaluate(() => document.activeElement.className), 'address');
-    await page.keyboard.press('Control+a'); await page.keyboard.type('/system/bin\n'); await win(page, 'files').locator('.file:has-text("coreutils"), .file:has-text("b2sum")').first().waitFor();
+    await page.keyboard.press('Control+a'); await page.keyboard.type('/system/bin\n'); await file(page, 'b2sum').waitFor();
     await win(page, 'files').locator('.close').click(); assert.equal(await sh(page, 'echo typed at once'), 'typed at once');
   });
   test('a write-protected folder is reported, and nothing is lost once it works again', async () => {
