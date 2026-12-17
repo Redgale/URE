@@ -17,7 +17,7 @@ const PIPE_SIZE: usize = 64 << 10;
 /// How programs learn where they start. They get exactly the environment they were given, except that those of earlier versions also find $PWD.
 pub(super) fn working_directory(env: &mut Vec<(String, String)>, cwd: &str, info: &ModuleInfo) {
     let had_pwd = env.iter().any(|(k, _)| k == "PWD");
-    env.retain(|(k, _)| k != "PWD");
+    env.retain(|(k, _)| k != "PWD" && k != "URE_CWD");
     if had_pwd || info.enters_cwd && !info.hides_cwd { env.push(("PWD".into(), cwd.into())); }
     if info.hides_cwd { env.push(("URE_CWD".into(), cwd.into())); }
 }

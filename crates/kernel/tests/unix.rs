@@ -79,3 +79,5 @@ t!(spawning_passes_on_open_files_as_exec_does, |t| { t.file("/tmp/f", b"abcdef")
 // Event loops rely on it: what does not fit is for later, and a short message goes whole or not at all.
 t!(writing_to_a_full_pipe_without_waiting, |t| { let (r, w) = t.pipe().await; t.c(Req::SetFdFlags { fd: w, append: false, nonblock: true }).await.unwrap(); let write = async |n: usize| t.c(Req::Write { fd: w, data: vec![b'x'; n], at: None }).await.and_then(Val::num);
     assert_eq!(write(1 << 20).await.unwrap(), 64 << 10); err!(write(1), EAGAIN); assert_eq!(t.read(r, 100, None).await.unwrap().len(), 100); err!(write(101), EAGAIN); assert_eq!(write(60).await.unwrap(), 60); assert_eq!(write(5000).await.unwrap(), 40); });
+t!(only_the_start_code_learns_the_folder_from_a_variable, |t| { let mut aware = WASM.to_vec(); aware.extend([0, 9, 7]); aware.extend(b"ure.cwd3"); t.file("/bin/aware", &aware).await;
+    t.spawn(&["/bin/aware"], |s| { s.env = Some(vec![("URE_CWD".into(), "/stale".into())]); s.cwd = Some("/tmp".into()); }).await.unwrap(); assert_eq!(t.h.started.borrow()[0].env, [("URE_CWD".to_string(), "/tmp".to_string())]); });

@@ -11,7 +11,7 @@ The built HTML files contain the complete licence texts of every linked package.
 | [postcard](https://github.com/jamesmunns/postcard), [serde](https://serde.rs) | 1 | MIT OR Apache-2.0 | Messages and settings |
 | Rust standard library, [wasi-libc](https://github.com/WebAssembly/wasi-libc) | | MIT OR Apache-2.0 (with LLVM exception for wasi-libc) | Linked into programs |
 
-The HTML files also carry three packages, which URE unpacks into the folder. `clang` contains these, and installs their licences in `/usr/share/licenses/clang`:
+The HTML files also carry six packages, which URE unpacks into the folder. `clang` contains these, and installs their licences in `/usr/share/licenses/clang`:
 
 | Software | Version | Licence |
 |---|---|---|
@@ -24,12 +24,25 @@ The package `bash` contains [GNU Bash](https://www.gnu.org/software/bash/) 5.3.2
 
 The package `toybox` contains [Toybox](https://landley.net/toybox/) 0.8.15, 0BSD, linked with wasi-libc. URE's patch is in `sdk/toybox`.
 
-[Binaryen](https://github.com/WebAssembly/binaryen) 133, Apache-2.0, prepares both for `fork` while building. It is not part of URE.
+[Binaryen](https://github.com/WebAssembly/binaryen) 133, Apache-2.0, prepares both for `fork` while building, and optimises Python. It is not part of URE.
 
 The package `js` contains [QuickJS-ng](https://github.com/quickjs-ng/quickjs) through [rquickjs](https://github.com/DelSkayn/rquickjs) 0.15.0 (MIT), [oxc](https://github.com/oxc-project/oxc) 0.163.0 with oxc_resolver and oxc_sourcemap (MIT), [url](https://github.com/servo/rust-url) (MIT OR Apache-2.0), and their dependencies. `util.inspect` follows the layout rules of Node.js (MIT). It installs all licence texts in `/usr/share/licenses/js`.
 
+The package `python` contains these. Their licences are in `/usr/share/licenses/python`, and those of pip and the wheels inside them:
+
+| Software | Version | Licence |
+|---|---|---|
+| [CPython](https://www.python.org) with URE's patch (`sdk/python/ure.patch`), and the software it incorporates (expat, HACL*, mimalloc and others, see `incorporated-software.rst`) | 3.15.3 | PSF-2.0 and others |
+| [pip](https://pip.pypa.io) with URE's patch (`sdk/python/pip.patch`), and its vendored packages | 26.3 | MIT and others |
+| [zlib](https://zlib.net) / [bzip2](https://sourceware.org/bzip2/) / [liblzma](https://tukaani.org/xz/) | 1.4 / 1.0.8 / 5.8.5 | Zlib / bzip2-1.0.6 / 0BSD |
+| [SQLite](https://www.sqlite.org) | 3.55.0 | Public domain |
+| setuptools 84.2.1, wheel 0.48.0, hatchling 1.33.0, pluggy 1.7.0, poetry-core 2.5.0, editables 0.6, pytest 9.2.0, iniconfig 2.3.1 | | MIT |
+| packaging 26.4 / flit-core 4.2.0 / pathspec 1.1.1 / trove-classifiers 2026.9.21.13 / Pygments 2.21.0 | | Apache-2.0 OR BSD-2-Clause / BSD-3-Clause / MPL-2.0 / Apache-2.0 / BSD-2-Clause |
+
+setuptools brings its own copies of other packages, with their licences. One of them, autocommand, is under the LGPL-3.0; it is there as Python source and can be replaced.
+
 The package `rust.urepkg`, which is made only on request, contains [Rust](https://github.com/rust-lang/rust) 1.83.0-dev with LLVM (MIT OR Apache-2.0, Apache-2.0 WITH LLVM-exception), built by [oligamiq/rust_wasm](https://github.com/oligamiq/rust_wasm). It installs Rust's copyright file and the licences in `/usr/share/licenses/rust`. The texts of the crates inside the compiler are not collected yet, so collect them before giving this package to others.
 
-Everything linked into URE itself uses permissive licences. GNU make and GNU Bash are separate programs that the HTML files carry along, together with their source code. `cargo metadata` and the file above are authoritative.
+Everything linked into URE itself uses permissive licences. GNU make, GNU Bash and Python are separate programs that the HTML files carry along, together with their source code. `cargo metadata` and the file above are authoritative.
 
 Not shipped: [wasi-testsuite](https://github.com/WebAssembly/wasi-testsuite) (`tests/conformance`, licence included there), playwright-core (Apache-2.0), wabt (Apache-2.0).
