@@ -18,7 +18,6 @@ inventory = "inventory.cli:main"
 [tool.setuptools]
 package-dir = { "" = "src" }
 packages = ["inventory"]
-ext-modules = [{ name = "inventory._weigh", sources = ["src/inventory/_weigh.c"] }]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

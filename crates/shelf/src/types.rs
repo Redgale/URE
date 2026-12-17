@@ -6,6 +6,12 @@ const fn t(mime: &'static str, label: &'static str, icon: &'static str, text: bo
 
 pub const FOLDER: FileType = t("inode/directory", "Folder", "folder", false);
 const PROGRAM: FileType = t("application/wasm", "Program (WebAssembly)", "program", false);
+impl FileType {
+    /// Whether it can be started: by itself, or as the source code of a language that runs without compiling.
+    pub fn runs(&self) -> bool { matches!(self.icon, "program" | "script") || self.interpreter().is_some() }
+    /// The program that runs such source code.
+    pub fn interpreter(&self) -> Option<&'static str> { match self.mime { "text/x-python" => Some("/usr/bin/python3"), "text/javascript" | "text/x-typescript" => Some("/usr/bin/js"), _ => None } }
+}
 const SCRIPT: FileType = t("text/x-shellscript", "Script", "script", true);
 const PLAIN: FileType = t("text/plain", "Text", "text", true);
 const UNKNOWN: FileType = t("application/octet-stream", "Unknown file", "file", false);

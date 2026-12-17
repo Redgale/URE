@@ -45,6 +45,7 @@ fn types_come_from_the_ending_and_then_from_the_contents() {
     assert_eq!(of("sqlite3", b"\0asm\x01\0\0\0").icon, "program"); assert_eq!(of("run", b"#!/bin/bash\n").icon, "script");
     assert_eq!(of("photo", b"\x89PNG\r\n\x1a\n").mime, "image/png"); assert_eq!(of("readme", b"hello").mime, "text/plain"); assert_eq!(of("data", b"a\0b").mime, "application/octet-stream");
     assert_eq!(of("My App.desktop", b"").icon, "shortcut");
+    assert!(of("tool.py", b"").runs() && of("a.mjs", b"").runs() && of("run", b"#!/bin/sh\n").runs() && !of("a.c", b"").runs()); assert_eq!((of("a.py", b"").interpreter(), of("run", b"#!/bin/sh\n").interpreter()), (Some("/usr/bin/python3"), None));
     // What is inside decides whether something is a program, whatever it is called.
     assert_eq!(of("tool.txt", b"\0asm\x01\0\0\0").icon, "program"); assert!(of("a.txt", b"").text && !of("a.png", b"").text);
     assert_eq!((types::extension("a.tar.gz"), types::extension(".bashrc"), types::extension("x."), types::extension("Makefile")), ("gz", "", "", ""));

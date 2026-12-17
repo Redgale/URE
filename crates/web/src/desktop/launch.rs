@@ -56,7 +56,11 @@ pub async fn open_path(d: &Rc<Desktop>, path: &str) {
 }
 /// Starts a shortcut or a program with files.
 pub async fn run_with(d: &Rc<Desktop>, path: &str, files: Vec<String>) {
-    if !path.ends_with(".desktop") { let mut argv = vec![path.to_string()]; argv.extend(files); return term::open(d, dirname(path), Some(argv)); }
+    if !path.ends_with(".desktop") {
+        let mut argv: Vec<String> = info::type_of(d, path).await.interpreter().map(Into::into).into_iter().collect();
+        argv.push(path.into()); argv.extend(files);
+        return term::open(d, dirname(path), Some(argv));
+    }
     match read_entry(d, path).await { Ok(e) => run(d, &e, path, files).await, Err(e) => d.notify(&format!("The shortcut “{}” does not work: {e}.", basename(path)), true) }
 }
 pub async fn run(d: &Rc<Desktop>, e: &Entry, location: &str, files: Vec<String>) {
@@ -113,8 +117,8 @@ pub async fn entry_for(d: &Desktop, path: &str) -> Entry {
     let name = basename(path);
     let t = if ops::stat(d, path).await.is_some_and(|s| s.kind == usi::NodeKind::Dir) { types::FOLDER } else { info::type_of(d, path).await };
     let mut e;
-    if matches!(t.icon, "program" | "script") {
-        e = Entry::new(&name[..shelf::names::stem(name)], &quote(path));
+    if t.runs() {
+        e = Entry::new(&name[..shelf::names::stem(name)], &t.interpreter().into_iter().chain([path]).map(quote).collect::<Vec<_>>().join(" "));
         e.set("Path", Some(dirname(path)));
         e.set("Terminal", Some("true"));
     } else { e = Entry::new(name, &format!("{BUILT_IN}{} {}", if t.icon == "folder" { "files" } else { "open" }, quote(path))); }
