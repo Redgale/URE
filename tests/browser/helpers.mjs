@@ -28,7 +28,14 @@ export async function serve(dir, port = 0) {
  * Opens a build in Chrome. The single-threaded build is opened from disk and the multithreaded one from a server,
  * as a user would. `folder` is granted in advance in the browser profile, since tests cannot use the native picker.
  */
-export async function launch({ build, dir = path.join(ROOT, 'dist'), folder, profile, port, init, http: overHttp = false, viewport = { width: 1280, height: 800 }, headless = true, env }) {
+/** dist/ without the built-in packages, which take seconds to unpack. Tests that use them ask for `packages: true`. */
+let light;
+const without = () => light ??= (() => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ure-light-')); process.on('exit', () => fs.rmSync(dir, { recursive: true, force: true }));
+  for (const f of Object.values(BUILDS)) fs.writeFileSync(path.join(dir, f), fs.readFileSync(path.join(ROOT, 'dist', f), 'utf8').replace(/(<script [^>]*id="packages" data-id=")[^"]+(">)[^<]+/, '$1$2'));
+  return dir;
+})();
+export async function launch({ build, packages = false, dir = packages ? path.join(ROOT, 'dist') : without(), folder, profile, port, init, http: overHttp = false, viewport = { width: 1280, height: 800 }, headless = true, env }) {
   const server = build === 'mt' || overHttp ? await serve(dir, port) : null;
   const url = server ? `${server.origin}/${BUILDS[build]}` : pathToFileURL(path.join(dir, BUILDS.st)).href;
   const user = profile ?? fs.mkdtempSync(path.join(os.tmpdir(), 'ure-profile-'));

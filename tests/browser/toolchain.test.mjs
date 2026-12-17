@@ -1,4 +1,4 @@
-// C and C++ inside URE: the package is installed through Files, then used from the terminal. Needs `cargo xtask build` and `cargo xtask packages`.
+// C and C++ inside URE: the compilers that come with it, used from the terminal. Needs `cargo xtask build`.
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -68,19 +68,13 @@ for (const build of ['st', 'mt']) describe(`C and C++, ${build}`, { timeout: 400
   const disk = (...p) => path.join(folder, ...p), put = (files, dir) => { fs.mkdirSync(disk('home/user', dir), { recursive: true }); for (const [n, s] of Object.entries(files)) fs.writeFileSync(disk('home/user', dir, n), s); };
   const timed = async (what, f) => { const t = Date.now(), r = await f(); console.log(`${build}: ${what}: ${Date.now() - t} ms`); return r; };
   before(async () => {
-    folder = tempFolder(); b = await boot({ build, folder, viewport: { width: 1500, height: 900 } }); const { page } = b;
-    fs.copyFileSync(path.join(ROOT, 'dist/clang.urepkg'), disk('home/user/clang.urepkg'));
-    await app(page, 'Files'); await file(page, 'clang.urepkg').dblclick();
-    const d = page.locator('dialog'); await d.waitFor(); assert.match(await d.innerText(), /C and C\+\+ compiler \(Clang, LLD\).*22\.1\.6.*Apache-2\.0 WITH LLVM-exception/s);
-    await d.locator('button:has-text("Install")').click();
-    await timed('installing', () => page.locator('.term-screen:has-text("Installed clang 22.1.6")').waitFor({ timeout: 180000 }));
-    await page.keyboard.press('Enter'); await win(page, 'files').locator('.close').click(); await terminal(page); await page.keyboard.press('Alt+Shift+ArrowUp');
-    await until(() => fs.existsSync(disk('var/packages/clang.json')) && JSON.parse(fs.readFileSync(disk('var/packages/clang.json'), 'utf8')).complete, 'the package record', 60000);
+    folder = tempFolder(); b = await boot({ build, folder, packages: true, viewport: { width: 1500, height: 900 } }); const { page } = b;
+    await terminal(page); await page.keyboard.press('Alt+Shift+ArrowUp');
   });
   after(async () => { await b?.close(); fs.rmSync(folder, { recursive: true, force: true }); });
   afterEach(() => assert.deepEqual(b.errors.splice(0), [], 'the page reported no errors'));
 
-  test('the installed package is complete', async () => { assert.equal(await sh(b.page, 'pkg check; clang --version | head -n 1 | cut -d " " -f 1-3', 60000), 'clang: ok\nclang version 22.1.6'); });
+  test('the installed package is complete', async () => { assert.equal(await sh(b.page, 'pkg check; clang --version | head -n 1 | cut -d " " -f 1-3', 60000), 'clang: ok\njs: ok\nmake: ok\nclang version 22.1.6'); });
   test('a C project with a static library builds, runs, and reads the keyboard', async () => {
     const { page } = b; put(C, 'rpn'); fs.mkdirSync(disk('home/user/rpn/log'));
     await timed('C project', async () => assert.equal(await sh(page, 'cd rpn; clang -Wall -Werror -O2 -c stack.c && ar rcs libstack.a stack.o && clang -Wall -Werror -O2 rpn.c -L. -lstack -lm -o rpn; echo "built $?"', 60000), 'built 0'));
@@ -117,7 +111,7 @@ for (const build of ['st', 'mt']) describe(`C and C++, ${build}`, { timeout: 400
   test('GNU make does the same as on Linux, and builds C projects', async () => {
     const { page } = b, dir = tempFolder(), project = path.join(ROOT, 'tests/fixtures/make'), plain = s => s.replace(/directory '.*?\/make/g, "directory 'make").replace(/time \d+ s/g, 'time N s');
     assert.match(execFileSync('make', ['--version'], { encoding: 'utf8' }), /^GNU Make 4\.4\.1\n/, 'the reference is the same version'); fs.cpSync(project, path.join(dir, 'make'), { recursive: true }); const want = execFileSync('/bin/bash', ['--posix', 'run.sh'], { cwd: path.join(dir, 'make'), encoding: 'utf8', env: { PATH: '/usr/bin', HOME: '/' } }); fs.rmSync(dir, { recursive: true });
-    fs.copyFileSync(path.join(ROOT, 'dist/make.urepkg'), disk('home/user/make.urepkg')); assert.match(await sh(page, 'pkg install make.urepkg', 60000), /^Installed make 4\.4\.1/m); fs.cpSync(project, disk('home/user/make'), { recursive: true });
+    fs.cpSync(project, disk('home/user/make'), { recursive: true });
     assert.equal(await sh(page, 'cd make; sh run.sh > log; cd ..; sync; echo ready', 120000), 'ready'); assert.equal(plain(fs.readFileSync(disk('home/user/make/log'), 'utf8')), plain(want));
     put({ ...C, 'Makefile': 'CFLAGS = -O2 -Wall\nrpn: rpn.o stack.o\nrpn.o stack.o: stack.h\n' }, 'built'); assert.equal(await sh(page, 'cd built; make LDLIBS=-lm; mkdir -p log; echo 2 3 + | ./rpn; make; touch stack.c; sleep 0.1; make -j2 | head -n 1; cd ..', 120000), 'cc -O2 -Wall   -c -o rpn.o rpn.c\ncc -O2 -Wall   -c -o stack.o stack.c\ncc   rpn.o stack.o  -lm -o rpn\n5\nmake: \'rpn\' is up to date.\ncc -O2 -Wall   -c -o stack.o stack.c');
   });
@@ -128,6 +122,6 @@ for (const build of ['st', 'mt']) describe(`C and C++, ${build}`, { timeout: 400
     await page.keyboard.press('2'); await page.mouse.click(at.x + 300, at.y + 300); await until(async () => (await px(300, 300)) === '229,99,80,255', () => px(300, 300)); await w.locator('.close').click(); await w.waitFor({ state: 'detached' }); await until(async () => (await screen(page)).includes('480 by 320'), () => screen(page));
   });
   test('removing the package leaves the projects', async () => {
-    assert.match(await sh(b.page, 'pkg remove make clang; pkg list; ls rpn/rpn', 60000), /^Removed make\.\nRemoved clang\.\nNo packages are installed\.\nrpn\/rpn$/); await until(() => !fs.existsSync(disk('usr/lib/llvm')), 'the files to be gone from disk', 30000); assert.ok(fs.existsSync(disk('usr/bin')));
+    assert.match(await sh(b.page, 'pkg remove make clang js; pkg list; ls rpn/rpn', 60000), /^Removed make\.\nRemoved clang\.\nRemoved js\.\nNo packages are installed\.\nrpn\/rpn$/); await until(() => !fs.existsSync(disk('usr/lib/llvm')), 'the files to be gone from disk', 30000); assert.ok(fs.existsSync(disk('usr/bin')));
   });
 });

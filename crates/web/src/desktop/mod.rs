@@ -67,7 +67,7 @@ pub struct Timer(JsValue, #[allow(dead_code)] Closure<dyn FnMut()>);
 impl Drop for Timer { fn drop(&mut self) { js::clear_interval(&self.0); } }
 
 #[wasm_bindgen]
-pub fn start_desktop(worker: web_sys::Worker, image: JsValue) { let c = Client::new(worker); spawn_local(boot::run(c, image)); }
+pub fn start_desktop(worker: web_sys::Worker, image: JsValue, packages: JsValue) { let c = Client::new(worker); spawn_local(boot::run(c, image, packages)); }
 
 impl Desktop {
     async fn start(client: Rc<Client>, root: Root, opened: Opened) {
@@ -107,6 +107,7 @@ impl Desktop {
         if o.upgraded { self.notify("The system files in this folder were updated to this version.", false); }
         if !o.restored.is_empty() { self.notify(&format!("URE closed before everything was saved. Restored: {}.", o.restored.join(", ")), false); }
         for (path, copy) in &o.conflicts { self.notify(&format!("{path} was changed outside URE while it had unsaved changes. The outside version was kept, and yours is in {copy}."), true); }
+        if let Some(e) = o.no_packages { self.notify(&format!("C, C++, make and JavaScript could not be set up: {e}. URE tries again at the next start."), true); }
         if let Some(e) = o.no_journal { self.notify(&format!("Changes are not protected if the browser crashes: {e}"), true); }
         if !js::jspi() && !(cfg!(feature = "threads") && js::isolated()) { self.notify(boot::NO_PROGRAMS, true); }
     }

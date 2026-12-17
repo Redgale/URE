@@ -17,23 +17,24 @@ The button next to **URE** on the taskbar turns on full screen. In Chrome and Ed
 Try in the terminal: `help`, `ls /system/bin`, `seq 1 1000 | sort -rn | head`, or copy a `wasm32-wasip1` program into the folder and run it.
 
 ## What to expect
-URE has a terminal with a POSIX-style shell, 74 standard commands (uutils coreutils), Files, a text editor, a System Monitor and Settings. Languages come as packages. Copy a package into the folder and double-click it in Files, or run `pkg install FILE`:
+URE has a desktop with files and shortcuts, a file manager, a text editor, an image viewer, a System Monitor and Settings. Its terminal has a POSIX-style shell, 74 standard commands (uutils coreutils), and these languages:
 
-| Package | Gives you | Try |
+| Language | Commands | Try |
 |---|---|---|
-| `clang.urepkg` (29 MB) | C and C++: `cc`, `c++`, `ar`, `nm`… | `cc /usr/share/ure/examples/paint.c -o paint && ./paint` |
-| `make.urepkg` (2.5 MB) | GNU make | `make` |
-| `js.urepkg` (1.6 MB) | JavaScript and TypeScript, with a part of Node's API | `js`, `js app.ts` |
-| `rust.urepkg` (59 MB), experimental | `rustc`. Needs `ure-mt.html` and the package `clang` | `rustc -O main.rs && ./main` |
+| C and C++ (Clang 22) | `cc`, `c++`, `ar`, `nm`… | `cc /usr/share/ure/examples/paint.c -o paint && ./paint` |
+| GNU make | `make` | `make` |
+| JavaScript and TypeScript, with a part of Node's API | `js` | `js app.ts` |
+| Rust, experimental. Not inside the HTML file: copy `rust.urepkg` (59 MB) into the folder and double-click it. Needs `ure-mt.html` | `rustc` | `rustc -O main.rs && ./main` |
+
+The first start in a new folder takes some seconds longer, because it unpacks the compilers there (107 MB).
 
 There is **no network, Python, Java, npm, pip or cargo yet**; see the [roadmap](Docs/roadmap.md). Exact status and limits are in the [compatibility matrix](Docs/compatibility/matrix.md).
 
 ## Build and test
-Needs Rust (tested with 1.100) with the targets `wasm32-unknown-unknown` and `wasm32-wasip1`, and `clang`. Packages also need `llvm-ar`, `curl` and `patch`. Tests also need Node 22.12+ and Chrome.
+Needs Rust (tested with 1.100) with the targets `wasm32-unknown-unknown` and `wasm32-wasip1`, `clang`, `llvm-ar`, `curl` and `patch`. Tests also need Node 22.12+ and Chrome.
 
 ```sh
-cargo xtask build              # dist/ure.html and dist/ure-mt.html
-cargo xtask packages           # dist/clang.urepkg, make.urepkg, js.urepkg (downloads about 155 MB once)
+cargo xtask build              # dist/ure.html and dist/ure-mt.html, 34 MB each (downloads about 155 MB once)
 cargo xtask packages rust      # dist/rust.urepkg, see ADR 0012
 cargo xtask serve              # http://127.0.0.1:8787
 cargo test                     # native tests

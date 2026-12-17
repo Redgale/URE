@@ -31,10 +31,12 @@ pub fn open(d: &Rc<Desktop>) {
     for (t, name) in [(Theme::System, "Same as the system"), (Theme::Light, "Light"), (Theme::Dark, "Dark")] { let o = el("option", "").attr("value", name).text(name); if d.theme() == t { o.set_attribute("selected", "").ok(); } theme.append_child(&o).ok(); }
     let licences = button("", "Show licences");
     let build = if cfg!(feature = "threads") { "multithreaded" } else { "single-threaded" };
+    let back = button("", "Put back at the next start");
     let keys = el("ul", "").with(&[("Alt+Shift+← / →", "fill the left or right half"), ("Alt+Shift+↑", "maximize or restore"), ("Alt+Shift+↓", "minimize"), ("Alt+Shift+N / P", "next or previous window"), ("Alt+Shift+W", "close"), ("Hold Esc", "leave full screen, where every other key belongs to URE")].map(|(k, t)| el("li", "").with(&[&el("kbd", "").text(k), &el("span", "").text(&format!(" {t}"))])).each_ref().map(|e| e as &HtmlElement));
     win.body.class_list().add_1("settings").ok();
     win.body.clone().with(&[
         &section("Files", &[&el("p", "").text(&place), &el("div", "toolbar").with(&[&sync, &export, &import])]),
+        &section("Built-in programs", &[&el("p", "").text("C, C++, make and JavaScript come with URE, and the terminal’s pkg command can remove them. URE can put them back as they were."), &el("div", "toolbar").with(&[&back])]),
         &section("Appearance", &[&el("label", "field").with(&[&el("span", "").text("Theme"), &theme])]),
         &section("Shortcuts", &[&keys]),
         &section("This browser", &[&capability_list()]),
@@ -44,6 +46,8 @@ pub fn open(d: &Rc<Desktop>) {
     { let d = d.clone(); let t = theme.clone(); win.scope.on(&theme, "change", move |_: Event| d.set_theme([Theme::System, Theme::Light, Theme::Dark][t.selected_index().clamp(0, 2) as usize], true)); }
     { let d = d.clone(); win.scope.click(&licences, move || editor::open(&d, "/system/share/licenses/THIRD_PARTY.txt")); }
     { let d = d.clone(); win.scope.click(&sync, move || { let d = d.clone(); spawn_local(async move { match d.client.call(Req::Sync { fd: None }).await { Ok(_) => d.notify("Everything is saved.", false), Err(e) => d.notify(&format!("Saving failed: {e}"), true) } }) }); }
+    if matches!(d.root, Root::Memory) { back.set_attribute("disabled", "").ok(); }
+    { let d = d.clone(); win.scope.click(&back, move || { let d = d.clone(); spawn_local(async move { match d.client.call(Req::Unlink { at: kernel::builtin::STATE.into() }).await { Ok(_) => d.notify("Reload this page to put them back.", false), Err(e) if e.code == usi::Code::ENOENT => d.notify("Reload this page to put them back.", false), Err(e) => d.notify(&e.to_string(), true) } }) }); }
     { let d = d.clone(); win.scope.click(&export, move || { let d = d.clone(); spawn_local(async move { match archive::export(&d.client, "/").await { Ok(b) => dom::download("ure.zip", &b), Err(e) => d.notify(&format!("Export failed: {e}"), true) } }) }); }
     { let d = d.clone(); win.scope.click(&import, move || {
         let i: HtmlInputElement = el("input", "").attr("type", "file").attr("accept", ".zip").unchecked_into();

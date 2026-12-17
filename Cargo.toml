@@ -30,6 +30,7 @@ wasm-bindgen = "=0.2.130"
 wasm-bindgen-futures = "0.4"
 js-sys = "0.3"
 web-sys = "0.3"
+lzma-rust2 = { version = "0.26", default-features = false, features = ["std", "xz"] }
 zip = { version = "9", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 
 [profile.release]
@@ -38,6 +39,15 @@ lto = true
 codegen-units = 1
 panic = "abort"
 strip = "debuginfo"
+
+# `cargo xtask` compresses and hashes a lot.
+[profile.dev.package.lzma-rust2]
+opt-level = 3
+[profile.dev.package.sha2]
+opt-level = 3
+
+[profile.release.package.lzma-rust2]
+opt-level = 3
 
 [profile.release.package.kernel]
 opt-level = 2

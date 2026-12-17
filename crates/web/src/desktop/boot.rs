@@ -1,6 +1,6 @@
 //! Start screen: choosing, creating and reopening the URE folder.
 use super::{Desktop, Root, settings};
-use crate::{client::Client, dom::{self, Build, Scope, button, el, set_class}, idb, js::{self, DirHandle}, proto::RootState};
+use crate::{builtin, client::Client, dom::{self, Build, Scope, button, el, set_class}, idb, js::{self, DirHandle}, proto::RootState};
 use futures::{StreamExt, channel::mpsc};
 use std::rc::Rc;
 use wasm_bindgen::{JsCast, JsValue};
@@ -18,7 +18,7 @@ impl Screen {
     fn busy(&self, on: bool) { for b in &self.buttons { if on { b.set_attribute("disabled", "").ok(); } else { b.remove_attribute("disabled").ok(); } } }
 }
 
-pub async fn run(client: Rc<Client>, image: JsValue) {
+pub async fn run(client: Rc<Client>, image: JsValue, packages: JsValue) {
     let known: Option<DirHandle> = idb::load_setting("folder").await.ok().filter(|v| v.is_object()).map(|v| v.unchecked_into());
     let picker = !js::global("showDirectoryPicker").is_undefined();
     let private = !js::get(&js::get(&js::global("navigator"), "storage"), "getDirectory").is_undefined() && js::global("isSecureContext").is_truthy() && js::get(&js::global("location"), "protocol").as_string().as_deref() != Some("file:");
@@ -53,12 +53,12 @@ pub async fn run(client: Rc<Client>, image: JsValue) {
         spawn_local(async move { if let Ok(h) = JsFuture::from(p.unchecked_into::<js_sys::Promise>()).await && js::get(&h, "kind").as_string().as_deref() == Some("directory") { tx.unbounded_send(Choice::Folder(h.unchecked_into())).ok(); } });
     }); }
 
-    let s = Screen { status, buttons };
+    let s = Rc::new(Screen { status, buttons });
     if !js::jspi() && !(cfg!(feature = "threads") && js::isolated()) { s.say(NO_PROGRAMS, true); }
     loop {
         let choice = match first.take() { Some(c) => c, None => match rx.next().await { Some(c) => c, None => return } };
         s.busy(true);
-        match open(&client, &image, choice, &s).await {
+        match open(&client, &image, &packages, choice, &s).await {
             Ok(Some((root, opened))) => { scope.clear(); Desktop::start(client, root, opened).await; return; }
             Ok(None) => s.say("", false),
             Err(e) => s.say(&e, true),
@@ -67,7 +67,7 @@ pub async fn run(client: Rc<Client>, image: JsValue) {
     }
 }
 /// None when the user changed their mind.
-async fn open(client: &Rc<Client>, image: &JsValue, choice: Choice, s: &Screen) -> Result<Option<(Root, crate::proto::Opened)>, String> {
+async fn open(client: &Rc<Client>, image: &JsValue, packages: &JsValue, choice: Choice, s: &Rc<Screen>) -> Result<Option<(Root, crate::proto::Opened)>, String> {
     let text = |e: JsValue| js::describe(&e);
     let (root, handle): (Root, JsValue) = match choice {
         Choice::Memory => (Root::Memory, JsValue::UNDEFINED),
@@ -87,7 +87,9 @@ async fn open(client: &Rc<Client>, image: &JsValue, choice: Choice, s: &Screen) 
         RootState::Damaged => if !dom::confirm("Repair this folder?", &format!("{name} has URE’s files, but its description (.ure/install.json) cannot be read. Repairing writes the system files again and leaves your own files as they are."), "Repair").await { return Ok(None); },
     }
     s.say("Opening…", false);
-    let opened = client.open_root(image).await.map_err(|e| format!("{name} could not be opened: {e}"))?;
+    let mut opened = client.open_root(image).await.map_err(|e| format!("{name} could not be opened: {e}"))?;
+    let shown = s.clone();
+    opened.no_packages = builtin::ensure(client, &handle, packages, move |percent| shown.say(&format!("Setting up C, C++, make and JavaScript: {percent}%"), false)).await.err();
     if let Root::Folder(h) = &root { idb::save_setting("folder", h).await.ok(); }
     Ok(Some((root, opened)))
 }

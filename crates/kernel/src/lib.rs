@@ -3,6 +3,7 @@
 mod calls;
 mod exec;
 mod pipe;
+pub mod builtin;
 pub mod root;
 mod tty;
 mod wait;

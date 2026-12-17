@@ -8,6 +8,8 @@ pub enum ToKernel {
     Inspect,
     /// Opens the inspected root, installing or upgrading first when needed. Attachment: the system image.
     Open,
+    /// Puts the built-in packages into a temporary root. Attachment: the packages.
+    Place,
     Call(Req),
     /// Changes another process's permissions. Only the desktop can ask for this.
     SetGrants(Pid, Vec<Grant>),
@@ -23,7 +25,7 @@ pub enum ToKernel {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum RootState { Empty, Foreign { files: usize }, Ready { version: String }, Incomplete, Newer { format: u32 }, Damaged }
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-pub struct Opened { pub upgraded: bool, pub restored: Vec<String>, pub conflicts: Vec<(String, String)>, /** Why crash protection is off, if it is. */ pub no_journal: Option<String> }
+pub struct Opened { pub upgraded: bool, pub restored: Vec<String>, pub conflicts: Vec<(String, String)>, /** Why crash protection is off, if it is. */ pub no_journal: Option<String>, /** Why the built-in packages are missing, if they are. */ pub no_packages: Option<String> }
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct UnsavedInfo { pub files: usize, pub bytes: u64, pub blocked: Option<String> }
 

@@ -41,6 +41,16 @@ extern "C" {
     #[wasm_bindgen(method, catch)]
     pub async fn abort(this: &Writable) -> Result<JsValue, JsValue>;
 
+    #[wasm_bindgen(method, catch, js_name = createSyncAccessHandle)]
+    pub async fn create_sync_access_handle(this: &FileHandle) -> Result<JsValue, JsValue>;
+    pub type SyncFile;
+    #[wasm_bindgen(method, catch, js_name = write)]
+    pub fn write_sync(this: &SyncFile, data: &[u8]) -> Result<f64, JsValue>;
+    #[wasm_bindgen(method, catch, js_name = truncate)]
+    pub fn truncate(this: &SyncFile, size: f64) -> Result<(), JsValue>;
+    #[wasm_bindgen(method, js_name = close)]
+    pub fn close_sync(this: &SyncFile);
+
     #[wasm_bindgen(catch, js_name = showDirectoryPicker)]
     pub async fn show_directory_picker(options: &JsValue) -> Result<JsValue, JsValue>;
 

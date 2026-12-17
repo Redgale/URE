@@ -1,6 +1,6 @@
 //! `cargo xtask build` makes dist/ure.html and dist/ure-mt.html. `cargo xtask serve` serves dist/ with the isolation
-//! headers that the multithreaded build needs. `cargo xtask packages` makes the optional packages in dist/,
-//! and `cargo xtask packages rust` the experimental one for Rust.
+//! headers that the multithreaded build needs. `cargo xtask packages rust` makes the experimental
+//! package for Rust in dist/.
 mod image;
 mod packages;
 mod serve;
@@ -23,7 +23,7 @@ fn main() {
         Some("build") => build(args.iter().any(|a| a == "--testing")),
         Some("packages") => packages::build(args.get(1).map(String::as_str)),
         Some("serve") => serve::serve(args.get(1).and_then(|p| p.parse().ok()).unwrap_or(8787)),
-        _ => Err("usage: cargo xtask build [--testing] | packages [rust] | serve [port]".into()),
+        _ => Err("usage: cargo xtask build [--testing] | packages rust | serve [port]".into()),
     };
     if let Err(e) = r { eprintln!("error: {e}"); std::process::exit(1); }
 }
@@ -31,6 +31,9 @@ fn main() {
 /// Testing builds export extra functions for the conformance suite, and go to target/testing instead of dist.
 fn build(testing: bool) -> Res {
     let image = pack(&usi::encode(&image::build(VERSION)?))?;
+    // The conformance suite does without them.
+    let (id, packages) = if testing { Default::default() } else { packages::builtin()? };
+    let packages = BASE64_STANDARD.encode(packages);
     let out = root().join(if testing { "target/testing" } else { "dist" });
     fs::create_dir_all(&out)?;
     for (name, threads) in [("ure.html", false), ("ure-mt.html", true)] {
@@ -42,8 +45,8 @@ fn build(testing: bool) -> Res {
         let mut page = fs::read_to_string(assets.join("page.html"))?;
         let process_js = runtime_js + &fs::read_to_string(root().join("crates/runtime/src/prelude.js"))?;
         let mut loader = fs::read_to_string(assets.join("loader.js"))?;
-        if testing { loader = loader.replace("wasm_bindgen.start_desktop(worker, image)", "globalThis.ureTest = handle => wasm_bindgen.TestKit.start(worker, image, handle)"); }
-        for (key, value) in [("style", fs::read_to_string(assets.join("style.css"))?), ("loader", loader), ("web-js", web_js), ("process-js", process_js), ("web-wasm", pack(&web)?), ("runtime-wasm", pack(&runtime)?), ("system-image", image.clone())] {
+        if testing { loader = loader.replace("wasm_bindgen.start_desktop(worker, image, packages)", "globalThis.ureTest = handle => wasm_bindgen.TestKit.start(worker, image, handle)"); }
+        for (key, value) in [("style", fs::read_to_string(assets.join("style.css"))?), ("loader", loader), ("web-js", web_js), ("process-js", process_js), ("web-wasm", pack(&web)?), ("runtime-wasm", pack(&runtime)?), ("system-image", image.clone()), ("packages-id", id.clone()), ("packages", packages.clone())] {
             // The HTML parser would end the element here.
             if value.contains("</script") || value.contains("<!--") { return Err(format!("{key} cannot be embedded in HTML").into()); }
             page = page.replacen(&format!("{{{{{key}}}}}"), &value, 1);

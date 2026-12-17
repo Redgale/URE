@@ -214,6 +214,7 @@ async fn handle(s: Shared, id: u32, m: ToKernel, attached: JsValue) {
     match m {
         ToKernel::Inspect => send(&FromKernel::Inspected { id, result: inspect(&s, attached).await }),
         ToKernel::Open => send(&FromKernel::Opened { id, result: open(&s, attached).await }),
+        ToKernel::Place => { let b = s.backend.borrow().clone(); let reply = match b { Some((b, _)) => crate::builtin::unpack(&*b, &attached.unchecked_into::<Uint8Array>().to_vec(), &|_, _| {}).await.map(|_| usi::Val::Unit), None => Err(Code::EINVAL.into()) }; send(&FromKernel::Reply { id, reply }); }
         ToKernel::Call(req) => { let reply = match s.kernel() { Ok(k) => k.call(s.desktop.get(), req).await, Err(e) => Err(e) }; send(&FromKernel::Reply { id, reply }); }
         ToKernel::SetGrants(pid, g) => { let reply = s.kernel().and_then(|k| k.set_grants(pid, g)).map(|_| usi::Val::Unit); send(&FromKernel::Reply { id, reply }); }
         ToKernel::TermOpen { term, cols, rows, args } => if let Err(e) = term_open(&s, term, (cols, rows), args).await { send(&FromKernel::TermExited { term, status: ExitStatus { code: 127, signal: None, error: Some(e.to_string()) } }); },

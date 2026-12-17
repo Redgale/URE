@@ -4,6 +4,8 @@ Status: accepted, 2026-12-16.
 
 **Problem.** A C++ toolchain is 110 MB, 29 MB compressed. Embedding it would make everybody load it each time URE opens, and Python, Java and others follow. URE itself has to stay one HTML file, and the page may not use the network.
 
+**Update, 2026-12-16.** Clang, make and JavaScript have moved into the HTML file (ADR 0015). The format and `pkg` are unchanged.
+
 **Decision.** Toolchains are separate, optional files. `cargo xtask packages` makes them in `dist/`. The user drops one into Files and double-clicks it, or runs `pkg install FILE`. It ends up in the URE folder and is needed only once.
 
 - A `.urepkg` is a ZIP file: `manifest.json` (format, name, version, licence, SHA-256 of each file) and the files below `files/`. The format lives in `crates/pkg`, which the build tool, the desktop and the `pkg` command share.

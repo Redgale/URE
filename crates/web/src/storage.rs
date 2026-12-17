@@ -1,5 +1,5 @@
 //! Storage behind a directory handle: the user's folder, or the browser's private file system.
-use crate::js::{self, DirHandle, FileHandle, Writable};
+use crate::js::{self, DirHandle, FileHandle, SyncFile, Writable};
 use async_trait::async_trait;
 use js_sys::{Array, Uint8Array};
 use std::{cell::RefCell, collections::HashMap, rc::Rc};
@@ -20,7 +20,11 @@ impl Blob for FileBlob {
     }
 }
 
-pub struct HandleBackend { root: DirHandle, dirs: RefCell<HashMap<String, DirHandle>>, seen: RefCell<HashMap<String, f64>> }
+pub struct HandleBackend {
+    /// Writes files in place instead of replacing them in one step. Only the browser's own storage can do this, only in a worker, and
+    /// in Firefox it is many times faster. For files that can simply be written again after an interruption.
+    pub in_place: bool,
+    root: DirHandle, dirs: RefCell<HashMap<String, DirHandle>>, seen: RefCell<HashMap<String, f64>> }
 /// How long a directory that was just seen is believed to still exist. Programs look at the directories above a file
 /// again and again, and every look is a round trip to the browser.
 const BELIEVED_MS: f64 = 1000.0;
@@ -45,7 +49,7 @@ fn translate(e: JsValue, path: &str, mismatch: Code) -> Error {
     }
 }
 impl HandleBackend {
-    pub fn new(root: DirHandle) -> Self { HandleBackend { root, dirs: RefCell::default(), seen: RefCell::default() } }
+    pub fn new(root: DirHandle) -> Self { HandleBackend { in_place: false, root, dirs: RefCell::default(), seen: RefCell::default() } }
     async fn dir(&self, path: &str) -> Result<DirHandle> {
         let mut at = self.root.clone();
         let mut p = String::new();
@@ -103,6 +107,14 @@ impl Backend for HandleBackend {
     async fn write(&self, path: &str, data: &[u8]) -> Result<BackendStat> {
         let h = self.file(path, true).await?;
         let fail = |e| translate(e, path, Code::EISDIR);
+        if self.in_place {
+            let f = h.create_sync_access_handle().await.map_err(fail)?.unchecked_into::<SyncFile>();
+            let r = f.truncate(0.0).and_then(|_| f.write_sync(data));
+            f.close_sync();
+            let n = r.map_err(fail)?;
+            if n as usize != data.len() { return Err(Error::new(Code::ENOSPC, path)); }
+            return self.stat_file(&h, path).await;
+        }
         let w: Writable = h.create_writable().await.map_err(fail)?.unchecked_into();
         if let Err(e) = w.write(&Uint8Array::from(data)).await { w.abort().await.ok(); return Err(fail(e)); }
         // The file is replaced in one step here.

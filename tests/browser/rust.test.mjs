@@ -32,8 +32,8 @@ describe('Rust, mt', { timeout: 400000, skip: have ? false : 'dist/rust.urepkg w
   // Long output wraps on the screen, so it goes through a file.
   const run = async c => { fs.writeFileSync(user('run.sh'), `${c}\n`); const end = await sh(b.page, 'sh ../run.sh > ../log 2>&1; echo $?; sync', 120000); return `${fs.readFileSync(user('log'), 'utf8')}${end}`; };
   before(async () => {
-    folder = tempFolder(); b = await boot({ build: 'mt', folder, viewport: { width: 1200, height: 800 } }); await terminal(b.page); fs.mkdirSync(user('w')); for (const [n, t] of Object.entries(FILES)) fs.writeFileSync(user('w', n), t);
-    for (const p of ['clang', 'rust']) { fs.copyFileSync(path.join(ROOT, `dist/${p}.urepkg`), user(`${p}.urepkg`)); assert.match(await sh(b.page, `pkg install ${p}.urepkg`, 120000), new RegExp(`^Installed ${p} `, 'm')); } await sh(b.page, 'cd w');
+    folder = tempFolder(); b = await boot({ build: 'mt', folder, packages: true, viewport: { width: 1200, height: 800 } }); await terminal(b.page); fs.mkdirSync(user('w')); for (const [n, t] of Object.entries(FILES)) fs.writeFileSync(user('w', n), t);
+    for (const p of ['rust']) { fs.copyFileSync(path.join(ROOT, `dist/${p}.urepkg`), user(`${p}.urepkg`)); assert.match(await sh(b.page, `pkg install ${p}.urepkg`, 120000), new RegExp(`^Installed ${p} `, 'm')); } await sh(b.page, 'cd w');
   });
   after(async () => { await b?.close(); fs.rmSync(folder, { recursive: true, force: true }); });
   afterEach(() => assert.deepEqual(b.errors.splice(0), [], 'the page reported no errors'));

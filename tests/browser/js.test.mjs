@@ -1,4 +1,4 @@
-// JavaScript and TypeScript in URE: the programs in tests/js must print the same as in the Node that runs this test. Needs `cargo xtask packages`.
+// JavaScript and TypeScript in URE: the programs in tests/js must print the same as in the Node that runs this test. Needs `cargo xtask build`.
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -9,7 +9,7 @@ import { ROOT, boot, screen, sh, tempFolder, terminal, until } from './helpers.m
 const PROGRAMS = path.join(ROOT, 'tests/js');
 for (const build of ['st', 'mt']) describe(`JavaScript, ${build}`, { timeout: 240000 }, () => {
   let b, folder; const user = (...p) => path.join(folder, 'home/user', ...p);
-  before(async () => { folder = tempFolder(); b = await boot({ build, folder, viewport: { width: 1200, height: 800 } }); await terminal(b.page); fs.copyFileSync(path.join(ROOT, 'dist/js.urepkg'), user('js.urepkg')); fs.cpSync(PROGRAMS, user('js'), { recursive: true }); assert.match(await sh(b.page, 'pkg install js.urepkg', 60000), /^Installed js /m); });
+  before(async () => { folder = tempFolder(); b = await boot({ build, folder, packages: true, viewport: { width: 1200, height: 800 } }); await terminal(b.page); fs.cpSync(PROGRAMS, user('js'), { recursive: true }); });
   after(async () => { await b?.close(); fs.rmSync(folder, { recursive: true, force: true }); });
   afterEach(() => assert.deepEqual(b.errors.splice(0), [], 'the page reported no errors'));
 

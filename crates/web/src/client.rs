@@ -59,6 +59,7 @@ impl Client {
     }
     pub async fn inspect(&self, handle: &JsValue) -> Result<RootState> { match self.request(&ToKernel::Inspect, handle).await? { FromKernel::Inspected { result, .. } => result, _ => Err(Code::EIO.into()) } }
     pub async fn open_root(&self, image: &JsValue) -> Result<Opened> { match self.request(&ToKernel::Open, image).await? { FromKernel::Opened { result, .. } => result, _ => Err(Code::EIO.into()) } }
+    pub async fn place_packages(&self, data: &JsValue) -> Result<()> { match self.request(&ToKernel::Place, data).await? { FromKernel::Reply { reply, .. } => reply.map(|_| ()), _ => Err(Code::EIO.into()) } }
     async fn reply(&self, m: ToKernel) -> Reply { match self.request(&m, &JsValue::UNDEFINED).await? { FromKernel::Reply { reply, .. } => reply, _ => Err(Code::EIO.into()) } }
     pub async fn call(&self, req: Req) -> Reply { self.reply(ToKernel::Call(req)).await }
     pub async fn set_grants(&self, pid: usi::Pid, g: Vec<usi::Grant>) -> Reply { self.reply(ToKernel::SetGrants(pid, g)).await }

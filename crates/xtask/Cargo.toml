@@ -13,6 +13,7 @@ usi.workspace = true
 serde_json.workspace = true
 base64 = "0.22"
 flate2 = "1"
+lzma-rust2 = { workspace = true, features = ["encoder"] }
 wasm-bindgen-cli-support = "=0.2.130"
 
 [lints]

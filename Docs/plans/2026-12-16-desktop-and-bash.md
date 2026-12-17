@@ -30,7 +30,7 @@ shell scripts run normally. And: use whatever is most efficient, Rust or not.
 - [x] 5. Dragging: from the computer (files and folders), between windows and the desktop, onto folders and programs.
 - [x] 6. Properties window; making and editing shortcuts; choosing what opens a file type; icons.
 - [x] 7. Programs menu from `.desktop` files, with search and "Add to desktop". Image viewer.
-- [ ] 8. Clang, make and js in the HTML file.
+- [x] 8. Clang, make and js in the HTML file.
 - [ ] 9. Kernel: `fork`, `exec`, inherited descriptors, process groups, signals with handlers.
 - [ ] 10. Bash as a program and as the terminal's shell; its own test suite as the yardstick.
 - [ ] 11. Text tools that scripts need: grep, sed, awk, find, xargs, tar, gzip, diff, patch.

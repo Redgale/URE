@@ -24,11 +24,11 @@ pub enum Root { Empty, /** Has other contents and is not a URE folder. */ Foreig
 #[derive(Serialize, Deserialize)]
 struct Install { format: u32, id: String, version: String, /** False while installing or upgrading. */ complete: bool, created_ms: f64, /** SHA-256 of each system file as installed. */ system: BTreeMap<String, String> }
 
-fn hash(b: &[u8]) -> String { Sha256::digest(b).iter().map(|b| format!("{b:02x}")).collect() }
-async fn read(b: &dyn Backend, p: &str) -> Result<Option<Vec<u8>>> {
+pub(crate) fn hash(b: &[u8]) -> String { Sha256::digest(b).iter().map(|b| format!("{b:02x}")).collect() }
+pub(crate) async fn read(b: &dyn Backend, p: &str) -> Result<Option<Vec<u8>>> {
     match b.open(p).await { Ok((s, f)) => Ok(Some(f.read(0, s.size).await?)), Err(e) if matches!(e.code, Code::ENOENT | Code::ENOTDIR) => Ok(None), Err(e) => Err(e) }
 }
-async fn mkdirp(b: &dyn Backend, dir: &str) -> Result<()> {
+pub(crate) async fn mkdirp(b: &dyn Backend, dir: &str) -> Result<()> {
     let mut p = String::new();
     for part in dir.split('/').filter(|s| !s.is_empty()) { p = format!("{p}/{part}"); match b.mkdir(&p).await { Err(e) if e.code != Code::EEXIST => return Err(e), _ => {} } }
     Ok(())

@@ -1,7 +1,7 @@
-//! Optional packages (dist/*.urepkg), made from upstream releases that are pinned by hash.
+//! Packages, inside the HTML files and as dist/*.urepkg, made from upstream releases that are pinned by hash.
 use crate::{Res, image::guest, root, run};
 use pkg::Manifest;
-use std::{fs, path::{Path, PathBuf}, process::Command};
+use std::{fs, io::Write, path::{Path, PathBuf}, process::Command};
 
 struct Source { url: &'static str, sha256: &'static str }
 /// Clang, LLD and the LLVM tools as one WASI program, with Clang's own headers.
@@ -83,11 +83,26 @@ fn add(files: &mut Files, from: &Path, to: &str, want: &dyn Fn(&str) -> bool) ->
 fn only_entry(dir: &Path) -> Res<PathBuf> { Ok(fs::read_dir(dir)?.next().ok_or("empty archive")??.path()) }
 fn applet(target: &str) -> Vec<u8> { format!("#!ure-applet {target}\n").into_bytes() }
 
-/// Rust is only made on request: nobody here has rebuilt its compiler from source (ADR 0012).
-pub fn build(only: Option<&str>) -> Res {
-    match only { None => {} Some("rust") => return save(rust()?), Some(p) => return Err(format!("no such package: {p}. Without a name, all but rust are made.").into()) }
-    let sdk = sdk()?; save(make(&sdk)?)?; save(js(&sdk)?)?; save(clang(&sdk)?)
+/// The packages that every HTML file contains: their id, and all of them compressed.
+pub fn builtin() -> Res<(String, Vec<u8>)> {
+    let sdk = sdk()?;
+    let stream = kernel::builtin::pack(vec![clang(&sdk)?, make(&sdk)?, js(&sdk)?])?;
+    let id = kernel::builtin::id(&stream);
+    // Compressing takes most of a minute, so the result is kept.
+    let dir = root().join("target/builtin");
+    let at = dir.join(format!("{id}.xz"));
+    if let Ok(b) = fs::read(&at) { return Ok((id, b)); }
+    println!("compressing the built-in packages ({:.0} MB)", stream.len() as f64 / 1e6);
+    let mut z = lzma_rust2::XzWriter::new(vec![], lzma_rust2::XzOptions::with_preset(9))?;
+    z.write_all(&stream)?;
+    let b = z.finish()?;
+    fs::remove_dir_all(&dir).ok(); fs::create_dir_all(&dir)?;
+    fs::write(&at, &b)?;
+    Ok((id, b))
 }
+
+/// Rust is only made on request: nobody here has rebuilt its compiler from source (ADR 0012).
+pub fn build(name: Option<&str>) -> Res { match name { Some("rust") => save(rust()?), _ => Err("the only package outside the HTML files is rust: cargo xtask packages rust".into()) } }
 fn save((m, files): (Manifest, Files)) -> Res {
     let out = root().join("dist").join(format!("{}.urepkg", m.name));
     let b = pkg::pack(m, files)?;
