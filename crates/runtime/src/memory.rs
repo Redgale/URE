@@ -22,5 +22,5 @@ impl Memory {
     pub fn u32(&self, ptr: u32) -> Result<u32> { let mut b = [0; 4]; self.range(ptr, 4)?.copy_to(&mut b); Ok(u32::from_le_bytes(b)) }
     pub fn put_u32(&self, ptr: u32, v: u32) -> Result<()> { self.put(ptr, &v.to_le_bytes()) }
     pub fn put_u64(&self, ptr: u32, v: u64) -> Result<()> { self.put(ptr, &v.to_le_bytes()) }
-    pub fn text(&self, ptr: u32, len: u32) -> Result<String> { String::from_utf8(self.get(ptr, len)?).map_err(|_| usi::Error::new(Code::EINVAL, "path is not UTF-8")) }
+    pub fn text(&self, ptr: u32, len: u32) -> Result<String> { Ok(usi::text_of(&self.get(ptr, len)?)) }
 }

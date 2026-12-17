@@ -18,7 +18,7 @@ pub fn identify(path: &str, head: &[u8]) -> Result<Program> {
 }
 
 #[derive(Debug, Default, PartialEq)]
-pub struct ModuleInfo { /** Imported shared memory limits, in pages: the program uses threads. */ pub shared_memory: Option<(u32, u32)>, /** Enters $PWD by itself (tools/ure-start.c). */ pub enters_cwd: bool }
+pub struct ModuleInfo { /** Imported shared memory limits, in pages: the program uses threads. */ pub shared_memory: Option<(u32, u32)>, /** Enters $PWD by itself (tools/ure-start.c). */ pub enters_cwd: bool, /** Looks for its directories at `usi::PREOPENS`. */ pub high_preopens: bool }
 
 struct Reader<'a>(&'a [u8]);
 impl<'a> Reader<'a> {
@@ -36,7 +36,7 @@ pub fn inspect(wasm: &[u8]) -> ModuleInfo {
         loop {
             let (id, len) = (r.byte()?, r.leb()? as usize);
             let mut s = Reader(r.take(len)?);
-            match id { 0 if s.name() == Some(b"ure.cwd") => info.enters_cwd = true, 2 => info.shared_memory = shared_memory(s), _ => {} }
+            match id { 0 if s.name() == Some(b"ure.cwd") => { info.enters_cwd = true; info.high_preopens = s.0.starts_with(b"2"); } 2 => info.shared_memory = shared_memory(s), _ => {} }
         }
     };
     sections();

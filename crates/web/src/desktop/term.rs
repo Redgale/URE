@@ -1,11 +1,12 @@
 //! Terminal window: a vt100 screen drawn as DOM rows, so text can be selected, copied and read aloud.
-use super::{Desktop, files, menu::{self, item, line}, wm::Win};
+use super::{Desktop, files, ops, menu::{self, item, line}, wm::Win};
 use crate::{client::TermEvent, dom::{self, Build, el, style}, js, proto::ToKernel};
 use std::{cell::{Cell, RefCell}, num::NonZeroU16, rc::Rc};
 use usi::SpawnArgs;
 use vt100::{Callbacks, Color, MouseProtocolMode, Parser, Screen};
 use web_sys::{ClipboardEvent, Event, HtmlElement, HtmlTextAreaElement, KeyboardEvent, MouseEvent, WheelEvent};
 use wasm_bindgen::{JsCast, prelude::Closure};
+use wasm_bindgen_futures::spawn_local;
 
 const SCROLLBACK: usize = 5000;
 const PALETTE: [&str; 16] = ["#1d2530", "#e5636e", "#6fc28b", "#dcb267", "#6ba6ee", "#b98ae0", "#57bdc4", "#c8d0da", "#627082", "#f28a92", "#93dba9", "#efcb8b", "#94c0f7", "#d0abee", "#83d8dd", "#f3f6fa"];
@@ -59,6 +60,8 @@ struct Term {
     cell: Cell<(f64, f64)>, painting: Cell<bool>, size: Cell<(u16, u16)>,
     /// Shows the result of a single program instead of closing with it.
     keep_open: bool,
+    /// Typed before the program was started.
+    early: RefCell<Vec<u8>>,
 }
 
 /// Opens a terminal running the shell, or the given program.
@@ -70,14 +73,23 @@ pub fn open(desk: &Rc<Desktop>, cwd: &str, program: Option<Vec<String>>) {
     let (screen, cursor) = (el("div", "term-screen").attr("role", "log"), el("div", "term-cursor"));
     win.body.class_list().add_1("term").ok();
     win.body.clone().with(&[&screen, &cursor, &input, &probe]);
-    let t = Rc::new(Term { desk: desk.clone(), win: win.clone(), parser: RefCell::new(Parser::new_with_callbacks(nz(24), nz(80), SCROLLBACK, Events::default())), id: Cell::new(0), ended: Cell::default(), screen, input, probe, rows: RefCell::default(), cursor, cell: Cell::new((8.0, 17.0)), painting: Cell::default(), size: Cell::new((80, 24)), keep_open });
+    let t = Rc::new(Term { desk: desk.clone(), win: win.clone(), parser: RefCell::new(Parser::new_with_callbacks(nz(24), nz(80), SCROLLBACK, Events::default())), id: Cell::new(0), ended: Cell::default(), screen, input, probe, rows: RefCell::default(), cursor, cell: Cell::new((8.0, 17.0)), painting: Cell::default(), size: Cell::new((80, 24)), keep_open, early: RefCell::default() });
     t.measure();
     t.listen();
     win.focus_on(&t.input);
-    let args = SpawnArgs { argv: program.unwrap_or(vec!["/system/bin/sh".into()]), env: Some(super::shell_env()), cwd: Some(cwd.into()), grants: Some(super::shell_grants()), ..SpawnArgs::default() };
-    let (cols, rows) = t.size.get();
-    let weak = Rc::downgrade(&t);
-    t.id.set(desk.client.term_open(cols, rows, args, move |e| if let Some(t) = weak.upgrade() { t.event(e) }));
+    let (cwd, starting) = (cwd.to_string(), t.clone());
+    spawn_local(async move {
+        let t = starting;
+        // Until the built-in packages are in place there is only the small shell.
+        let argv = match program { Some(p) => p, None if ops::exists(&t.desk, "/usr/bin/bash").await => vec!["bash".into()], None => vec!["/system/bin/sh".into()] };
+        if !t.win.is_open() { return; }
+        let args = SpawnArgs { argv, env: Some(super::shell_env()), cwd: Some(cwd), grants: Some(super::shell_grants()), ..SpawnArgs::default() };
+        let (cols, rows) = t.size.get();
+        let weak = Rc::downgrade(&t);
+        t.id.set(t.desk.client.term_open(cols, rows, args, move |e| if let Some(t) = weak.upgrade() { t.event(e) }));
+        let typed = t.early.take();
+        t.send(&typed);
+    });
     let keep = t.clone();
     win.on_close(move || { keep.desk.client.term_close(keep.id.get()); });
 }
@@ -85,6 +97,7 @@ pub fn open(desk: &Rc<Desktop>, cwd: &str, program: Option<Vec<String>>) {
 impl Term {
     fn send(&self, data: &[u8]) {
         if self.ended.get() || data.is_empty() { return; }
+        if self.id.get() == 0 { self.early.borrow_mut().extend(data); return; }
         self.parser.borrow_mut().screen_mut().set_scrollback(0);
         self.desk.client.tell(ToKernel::TermInput { term: self.id.get(), data: data.into() });
     }

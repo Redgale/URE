@@ -30,13 +30,15 @@ impl Pipe {
         self.changed.wake();
         out
     }
-    pub async fn write(&self, mut data: &[u8]) -> Result<()> {
+    pub async fn write(&self, data: &[u8]) -> Result<()> { self.write_counting(data, &Cell::default()).await }
+    /// `done` tells how much was written, also when this is abandoned half-way.
+    pub async fn write_counting(&self, mut data: &[u8], done: &Cell<usize>) -> Result<()> {
         while !data.is_empty() {
             self.changed.until(|| self.writable().then_some(())).await;
             if !self.reader.get() { return Err(Code::EPIPE.into()); }
             let mut b = self.buf.borrow_mut();
             let n = data.len().min(self.capacity - b.len());
-            b.extend(&data[..n]); data = &data[n..];
+            b.extend(&data[..n]); data = &data[n..]; done.set(done.get() + n);
             drop(b);
             self.changed.wake();
         }

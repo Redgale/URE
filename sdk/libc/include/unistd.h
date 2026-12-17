@@ -9,18 +9,54 @@
 extern "C" {
 #endif
 int pipe(int [2]);
+int pipe2(int [2], int);
 /* The C library's own versions say that nothing can be started. */
 int access(const char *, int) __asm__("ure_access");
 int faccessat(int, const char *, int, int) __asm__("ure_faccessat");
+int eaccess(const char *, int);
+int euidaccess(const char *, int);
 int dup(int);
 int dup2(int, int);
+int dup3(int, int, int);
+/* Only programs prepared with Binaryen's Asyncify can fork, as /usr/src/bash/build.sh shows. Others get ENOSYS: use posix_spawn. */
+pid_t fork(void);
+pid_t vfork(void);
 int execv(const char *, char *const []);
 int execve(const char *, char *const [], char *const []);
 int execvp(const char *, char *const []);
+int execvpe(const char *, char *const [], char *const []);
+int execl(const char *, const char *, ...);
+int execlp(const char *, const char *, ...);
+int execle(const char *, const char *, ...);
+pid_t getppid(void);
+pid_t getpgrp(void);
+pid_t getpgid(pid_t);
+int setpgid(pid_t, pid_t);
+pid_t setsid(void);
+pid_t getsid(pid_t);
+pid_t tcgetpgrp(int);
+int tcsetpgrp(int, pid_t);
+char *ttyname(int);
+int ttyname_r(int, char *, size_t);
+char *ctermid(char *);
+unsigned alarm(unsigned);
+int pause(void);
+int chown(const char *, uid_t, gid_t);
+int fchown(int, uid_t, gid_t);
+int lchown(const char *, uid_t, gid_t);
+int getgroups(int, gid_t []);
+int getdtablesize(void);
+int fchdir(int);
+void sync(void);
+int fchownat(int, const char *, uid_t, gid_t, int);
 uid_t getuid(void);
 uid_t geteuid(void);
 gid_t getgid(void);
 gid_t getegid(void);
+int setuid(uid_t);
+int seteuid(uid_t);
+int setgid(gid_t);
+int setegid(gid_t);
 char *getlogin(void);
 #ifdef __cplusplus
 }

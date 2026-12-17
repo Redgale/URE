@@ -39,7 +39,13 @@ pub fn build(version: &str) -> Res<Image> {
     let mut files = vec![
         ("/system/bin/sh".into(), guest("sh")?),
         ("/system/bin/pkg".into(), guest("pkg")?),
+        ("/system/bin/ps".into(), b"#!ure-applet /system/bin/sh\n".to_vec()),
+        ("/system/bin/confine".into(), b"#!ure-applet /system/bin/sh\n".to_vec()),
         ("/system/lib/coreutils.wasm".into(), fs::read(coreutils)?),
+        ("/etc/passwd".into(), b"root:x:0:0:root:/:/bin/bash\nuser:x:1000:1000:user:/home/user:/bin/bash\n".to_vec()),
+        ("/etc/bash.bashrc".into(), fs::read(root().join("sdk/bash/bash.bashrc"))?),
+        ("/etc/termcap".into(), fs::read(root().join("sdk/bash/termcap"))?),
+        ("/etc/group".into(), b"root:x:0:\nuser:x:1000:user\n".to_vec()),
         ("/system/share/licenses/URE.txt".into(), format!("URE is licensed under either of the following, at your choice.\n\n{}\n{}\n{}", fs::read_to_string(root().join("LICENSE-MIT"))?, "=".repeat(78), fs::read_to_string(root().join("LICENSE-APACHE"))?).into_bytes()),
         ("/system/share/licenses/THIRD_PARTY.txt".into(), licences()?.into_bytes()),
     ];

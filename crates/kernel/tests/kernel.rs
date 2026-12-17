@@ -1,49 +1,8 @@
-use futures::future::LocalBoxFuture;
-use kernel::{Host, Kernel, Module, Pipe, Terminal, Tty, WindowChange, Worker};
-use std::{any::Any, cell::RefCell, future::Future, rc::Rc, time::Duration};
+mod common;
+use common::*;
+use kernel::{Pipe, Terminal, Tty};
+use std::{cell::RefCell, rc::Rc};
 use usi::*;
-use vfs::{Clock, MemoryBackend, MemoryJournal, Options, Vfs};
-
-struct TokioClock;
-impl Clock for TokioClock {
-    fn now_ms(&self) -> f64 { 1.7e12 }
-    fn after(&self, ms: f64, f: LocalBoxFuture<'static, ()>) { tokio::task::spawn_local(async move { tokio::time::sleep(Duration::from_secs_f64(ms / 1000.0)).await; f.await }); }
-}
-/// Starts nothing: tests act as the process by calling the kernel with its pid.
-#[derive(Default)]
-struct FakeHost { started: RefCell<Vec<ProcessInit>>, stopped: Rc<RefCell<Vec<Pid>>>, threads: bool, windows: RefCell<Vec<(u32, String)>> }
-struct FakeWorker(Pid, Rc<RefCell<Vec<Pid>>>);
-impl Worker for FakeWorker { fn start_thread(&self, _: ProcessInit) -> Result<()> { Ok(()) } fn terminate(&self) { self.1.borrow_mut().push(self.0) } }
-#[async_trait::async_trait(?Send)]
-impl Host for FakeHost {
-    async fn compile(&self, b: Vec<u8>) -> Result<Module> { Ok(Rc::new(b) as Rc<dyn Any>) }
-    fn start(&self, i: ProcessInit, _: &Module) -> Result<Box<dyn Worker>> { let p = i.pid; self.started.borrow_mut().push(i); Ok(Box::new(FakeWorker(p, self.stopped.clone()))) }
-    fn threads(&self) -> bool { self.threads }
-    fn changed(&self) {}
-    fn window(&self, id: u32, c: WindowChange) { self.windows.borrow_mut().push((id, match c { WindowChange::Open { pid, title, width, height } => format!("open {pid} {title} {width}x{height}"), WindowChange::Title(t) => format!("title {t}"), WindowChange::Frame { width, height, pixels } => format!("frame {width}x{height} {}", pixels.downcast_ref::<&str>().unwrap()), WindowChange::Close => "close".into() })); }
-}
-struct T { k: Rc<Kernel>, h: Rc<FakeHost>, d: Pid }
-impl T {
-    async fn new() -> T {
-        let vfs = Vfs::new(Rc::new(MemoryBackend::default()), Rc::new(MemoryJournal::default()), Rc::new(TokioClock), Options { flush_delay_ms: 1e9, on_unsaved: None });
-        let h = Rc::new(FakeHost::default()); let k = Kernel::new(vfs, h.clone(), Rc::new(TokioClock)); let d = k.create_root(vec![Grant::rw("/")]);
-        let t = T { k, h, d }; for p in ["/bin", "/tmp", "/home", "/home/a"] { t.c(Req::Mkdir { at: p.into() }).await.unwrap(); } t.file("/bin/cat", WASM).await; t
-    }
-    async fn c(&self, r: Req) -> Reply { self.k.call(self.d, r).await }
-    async fn fd(&self, pid: Pid, p: &str, f: OpenFlags) -> Result<Fd> { self.k.call(pid, Req::Open { at: p.into(), flags: f }).await?.num().map(|n| n as Fd) }
-    async fn file(&self, p: &str, b: &[u8]) { let fd = self.fd(self.d, p, OpenFlags { truncate: true, ..W }).await.unwrap(); self.c(Req::Write { fd, data: b.to_vec(), at: None }).await.unwrap(); self.c(Req::Close { fd }).await.unwrap(); }
-    async fn spawn(&self, a: &[&str], f: impl FnOnce(&mut SpawnArgs)) -> Result<Pid> { let (r, w) = self.pipe().await; let mut s = SpawnArgs { argv: a.iter().map(|s| s.to_string()).collect(), stdio: Some([r, w, w]), ..Default::default() }; f(&mut s); self.c(Req::Spawn(s)).await?.num().map(|n| n as Pid) }
-    async fn pipe(&self) -> (Fd, Fd) { match self.c(Req::Pipe).await.unwrap() { Val::Fds(a, b) => (a, b), _ => panic!() } }
-    async fn read(&self, fd: Fd, len: u32, at: Option<u64>) -> Result<Vec<u8>> { self.c(Req::Read { fd, len, at }).await?.data() }
-}
-const WASM: &[u8] = b"\0asm\x01\0\0\0";
-const R: OpenFlags = OpenFlags { read: true, write: false, append: false, nonblock: false, create: false, exclusive: false, truncate: false, directory: false, rights: (0, 0) };
-const W: OpenFlags = OpenFlags { write: true, create: true, ..R };
-fn strs(v: &[&str]) -> Vec<String> { v.iter().map(|s| s.to_string()).collect() }
-async fn local<F: Future>(f: F) -> F::Output { tokio::task::LocalSet::new().run_until(async { tokio::time::timeout(Duration::from_secs(5), f).await.expect("test hung") }).await }
-macro_rules! t { ($name:ident, |$t:ident| $b:block) => { #[tokio::test(flavor = "current_thread")] async fn $name() { local(async { let $t = T::new().await; $b }).await } } }
-macro_rules! err { ($e:expr, $c:ident) => { assert_eq!($e.await.map(|_| ()).unwrap_err().code, Code::$c, "{}", stringify!($e)) } }
-async fn blocked<F: Future + Unpin>(f: &mut F) -> bool { tokio::time::timeout(Duration::from_millis(5), f).await.is_err() }
 
 // ---- Pipes and terminals ----
 
@@ -72,9 +31,9 @@ t!(spawn_passes_arguments_environment_and_streams, |t| { t.file("/home/a/f", b""
     assert_eq!(t.k.call(p, Req::Getcwd).await, Ok(Val::Text("/home/a".into()))); assert_eq!(t.k.call(p, Req::Stat { at: "f".into() }).await.unwrap().stat().unwrap().kind, NodeKind::File);
     err!(t.spawn(&["nope"], |_| ()), ENOENT); err!(t.spawn(&["/bin"], |_| ()), EACCES); err!(t.spawn(&[], |_| ()), EINVAL); });
 t!(working_directory_preopens, |t| { t.spawn(&["/bin/cat"], |s| s.cwd = Some("/home".into())).await.unwrap(); let p = t.h.started.borrow()[0].pid; let names = async |pid| { let mut v = vec![]; for fd in 3.. { match t.k.call(pid, Req::FdInfo { fd }).await { Ok(i) => v.push(i.fd_info().unwrap().preopen.unwrap()), Err(_) => break } } v };
-    assert_eq!(names(p).await, ["/bin", "/home", "/tmp", "."], "unaware programs: last entry wins for relative paths"); let mut aware = WASM.to_vec(); aware.extend([0, 9, 7]); aware.extend(b"ure.cwd1"); t.file("/bin/aware", &aware).await; t.spawn(&["/bin/aware"], |_| ()).await.unwrap(); let p = t.h.started.borrow()[1].pid; assert_eq!(names(p).await, ["/"]); });
+    assert_eq!(names(p).await, ["/home", "/tmp", "/usr", "."], "unaware programs: last entry wins for relative paths"); let mut aware = WASM.to_vec(); aware.extend([0, 9, 7]); aware.extend(b"ure.cwd1"); t.file("/bin/aware", &aware).await; t.spawn(&["/bin/aware"], |_| ()).await.unwrap(); let p = t.h.started.borrow()[1].pid; assert_eq!(names(p).await, ["/"]); });
 t!(refuses_foreign_formats_with_a_reason, |t| { for (b, why) in [(&b"\x7fELF\x02\x01"[..], "never emulates"), (b"MZ\x90\0", "never emulates"), (b"\0asm\x0d\0\x01\0", "component"), (b"hello", "not a WebAssembly")] { t.file("/bin/x", b).await; let e = t.spawn(&["/bin/x"], |_| ()).await.unwrap_err(); assert_eq!(e.code, Code::ENOEXEC); assert!(e.detail.contains(why), "{e}"); } });
-t!(applets_and_scripts, |t| { t.file("/bin/kitty", b"#!ure-applet /bin/cat\n").await; t.spawn(&["/bin/kitty", "a"], |_| ()).await.unwrap(); assert_eq!(t.h.started.borrow()[0].argv, strs(&["kitty", "a"])); t.file("/bin/s", b"#!/bin/cat -x\nbody").await; t.spawn(&["/bin/s", "a"], |_| ()).await.unwrap(); assert_eq!(t.h.started.borrow()[1].argv, strs(&["/bin/cat", "-x", "/bin/s", "a"])); t.file("/bin/loop", b"#!/bin/loop\n").await; err!(t.spawn(&["/bin/loop"], |_| ()), ELOOP); });
+t!(applets_and_scripts, |t| { t.file("/bin/kitty", b"#!ure-applet /bin/cat\n").await; t.spawn(&["/bin/kitty", "a"], |_| ()).await.unwrap(); assert_eq!(t.h.started.borrow()[0].argv, strs(&["/bin/kitty", "a"])); t.file("/bin/s", b"#!/bin/cat -x\nbody").await; t.spawn(&["/bin/s", "a"], |_| ()).await.unwrap(); assert_eq!(t.h.started.borrow()[1].argv, strs(&["/bin/cat", "-x", "/bin/s", "a"])); t.file("/bin/loop", b"#!/bin/loop\n").await; err!(t.spawn(&["/bin/loop"], |_| ()), ELOOP); });
 t!(exit_wait_and_kill, |t| { let p = t.spawn(&["/bin/cat"], |_| ()).await.unwrap(); let (a, _) = futures::join!(t.c(Req::Wait { pid: p }), t.k.call(p, Req::Exit { code: 3, error: None })); assert_eq!(a.unwrap().status().unwrap(), ExitStatus { code: 3, signal: None, error: None }); assert_eq!(*t.h.stopped.borrow(), [p]);
     err!(t.k.call(p, Req::Getcwd), ESRCH); let q = t.spawn(&["/bin/cat"], |_| ()).await.unwrap(); let mut r = Box::pin(t.k.call(q, Req::Read { fd: 0, len: 9, at: None })); assert!(blocked(&mut r).await); t.c(Req::Kill { pid: q, signal: Signal::Kill }).await.unwrap(); err!(r, EINTR);
     assert_eq!(t.c(Req::Wait { pid: q }).await.unwrap().status().unwrap(), ExitStatus { code: 137, signal: Some(Signal::Kill), error: None }); err!(t.c(Req::Kill { pid: 999, signal: Signal::Kill }), ESRCH); err!(t.c(Req::Wait { pid: 999 }), ECHILD); });
@@ -165,7 +124,7 @@ t!(a_line_at_a_time_from_files_and_pipes, |t| {
     let mut r = Box::pin(t.read(9)); assert!(blocked(&mut r).await); t.input(b"ab\x03"); assert_eq!(r.await, b""); assert_eq!(t.interrupts(), 1); assert_eq!(*intr.borrow(), [[0; 0]]);
     t.set_foreground(vec![3]); t.input(b"\x03"); assert_eq!(t.interrupts(), 2); let mut r = Box::pin(t.read(9)); assert!(blocked(&mut r).await); }).await }
 t!(scripts_find_their_interpreter_where_ure_keeps_it, |t| {
-    for p in ["/system", "/system/bin", "/usr", "/usr/bin", "/opt"] { t.c(Req::Mkdir { at: p.into() }).await.unwrap(); } t.file("/system/bin/sh", WASM).await; t.file("/opt/tool", WASM).await; let argv = |t: &T| t.h.started.borrow().last().unwrap().argv.clone();
+    for p in ["/system", "/system/bin", "/opt"] { t.c(Req::Mkdir { at: p.into() }).await.unwrap(); } t.file("/system/bin/sh", WASM).await; t.file("/opt/tool", WASM).await; let argv = |t: &T| t.h.started.borrow().last().unwrap().argv.clone();
     t.file("/tmp/a", b"#!/bin/sh -e\n").await; t.spawn(&["/tmp/a", "x"], |_| {}).await.unwrap(); assert_eq!(argv(&t), ["/bin/sh", "-e", "/tmp/a", "x"]); t.spawn(&["./a"], |s| s.cwd = Some("/tmp".into())).await.unwrap(); assert_eq!(argv(&t), ["/bin/sh", "-e", "./a"]);
     t.file("/tmp/b", b"#!/usr/bin/env tool\n").await; t.spawn(&["/tmp/b", "y"], |s| s.env = Some(vec![("PATH".into(), "/opt".into())])).await.unwrap(); assert_eq!(argv(&t), ["tool", "/tmp/b", "y"]);
     t.file("/tmp/c", b"#!/bin/perl\n").await; let e = t.spawn(&["/tmp/c"], |_| {}).await.unwrap_err(); assert_eq!(e.code, Code::ENOENT); assert!(e.detail.contains("/bin/perl"), "{e}");
@@ -186,7 +145,7 @@ t!(waiting_for_whichever_child_ends_first, |t| {
 
 t!(programs_in_bin_are_found_where_ure_keeps_them, |t| {
     // Many programs start "/bin/sh" by that name.
-    for p in ["/system", "/system/bin", "/usr", "/usr/bin", "/opt"] { t.c(Req::Mkdir { at: p.into() }).await.unwrap(); } t.file("/system/bin/sh", WASM).await; t.file("/usr/bin/tool", WASM).await; let argv = |t: &T| t.h.started.borrow().last().unwrap().argv.clone();
+    for p in ["/system", "/system/bin", "/opt"] { t.c(Req::Mkdir { at: p.into() }).await.unwrap(); } t.file("/system/bin/sh", WASM).await; t.file("/usr/bin/tool", WASM).await; let argv = |t: &T| t.h.started.borrow().last().unwrap().argv.clone();
     t.spawn(&["/bin/sh", "-c", "x"], |_| {}).await.unwrap(); assert_eq!(argv(&t), ["/bin/sh", "-c", "x"]); t.spawn(&["/usr/bin/sh"], |_| {}).await.unwrap(); t.spawn(&["/bin/tool"], |_| {}).await.unwrap(); err!(t.spawn(&["/bin/none"], |_| {}), ENOENT); err!(t.spawn(&["/opt/bin/sh"], |_| {}), ENOENT);
-    for p in ["/bin/sh", "/bin/../bin/sh"] { assert_eq!(t.c(Req::Stat { at: p.into() }).await.unwrap().stat().unwrap().kind, NodeKind::File, "programs look before they start it"); } err!(t.c(Req::Stat { at: "/bin/tool".into() }), ENOENT);
+    for p in ["/bin/sh", "/bin/../bin/sh"] { assert_eq!(t.c(Req::Stat { at: p.into() }).await.unwrap().stat().unwrap().kind, NodeKind::File, "programs look before they start it"); } err!(t.c(Req::Stat { at: "/bin/none".into() }), ENOENT);
 });

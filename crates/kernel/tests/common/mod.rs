@@ -1,0 +1,50 @@
+//! A kernel without a browser.
+#![allow(dead_code)]
+use futures::future::LocalBoxFuture;
+use kernel::{Host, Kernel, Module, WindowChange, Worker};
+use std::{any::Any, cell::RefCell, future::Future, rc::Rc, time::Duration};
+use usi::*;
+use vfs::{Clock, MemoryBackend, MemoryJournal, Options, Vfs};
+
+struct TokioClock;
+impl Clock for TokioClock {
+    fn now_ms(&self) -> f64 { 1.7e12 }
+    fn after(&self, ms: f64, f: LocalBoxFuture<'static, ()>) { tokio::task::spawn_local(async move { tokio::time::sleep(Duration::from_secs_f64(ms / 1000.0)).await; f.await }); }
+}
+/// Starts nothing: tests act as the process by calling the kernel with its pid.
+#[derive(Default)]
+pub struct FakeHost { pub started: RefCell<Vec<ProcessInit>>, pub stopped: Rc<RefCell<Vec<Pid>>>, pub threads: bool, pub images: RefCell<Vec<&'static str>>, pub windows: RefCell<Vec<(u32, String)>> }
+struct FakeWorker(Pid, Rc<RefCell<Vec<Pid>>>);
+impl Worker for FakeWorker { fn start_thread(&self, _: ProcessInit) -> Result<()> { Ok(()) } fn terminate(&self) { self.1.borrow_mut().push(self.0) } }
+#[async_trait::async_trait(?Send)]
+impl Host for FakeHost {
+    async fn compile(&self, b: Vec<u8>) -> Result<Module> { Ok(Rc::new(b) as Rc<dyn Any>) }
+    fn random(&self, b: &mut [u8]) { b.fill(4) }
+    fn start(&self, i: ProcessInit, _: &Module, image: Option<Box<dyn Any>>) -> Result<Box<dyn Worker>> { self.images.borrow_mut().extend(image.map(|i| *i.downcast_ref::<&str>().unwrap())); let p = i.pid; self.started.borrow_mut().push(i); Ok(Box::new(FakeWorker(p, self.stopped.clone()))) }
+    fn threads(&self) -> bool { self.threads }
+    fn changed(&self) {}
+    fn window(&self, id: u32, c: WindowChange) { self.windows.borrow_mut().push((id, match c { WindowChange::Open { pid, title, width, height } => format!("open {pid} {title} {width}x{height}"), WindowChange::Title(t) => format!("title {t}"), WindowChange::Frame { width, height, pixels } => format!("frame {width}x{height} {}", pixels.downcast_ref::<&str>().unwrap()), WindowChange::Close => "close".into() })); }
+}
+pub struct T { pub k: Rc<Kernel>, pub h: Rc<FakeHost>, pub d: Pid }
+impl T {
+    pub async fn new() -> T {
+        let vfs = Vfs::new(Rc::new(MemoryBackend::default()), Rc::new(MemoryJournal::default()), Rc::new(TokioClock), Options { flush_delay_ms: 1e9, on_unsaved: None });
+        let h = Rc::new(FakeHost::default()); let k = Kernel::new(vfs, h.clone(), Rc::new(TokioClock)); let d = k.create_root(vec![Grant::rw("/")]);
+        let t = T { k, h, d }; for p in ["/usr", "/usr/bin", "/tmp", "/home", "/home/a"] { t.c(Req::Mkdir { at: p.into() }).await.unwrap(); } t.file("/bin/cat", WASM).await; t
+    }
+    pub async fn c(&self, r: Req) -> Reply { self.k.call(self.d, r).await }
+    pub async fn fd(&self, pid: Pid, p: &str, f: OpenFlags) -> Result<Fd> { self.k.call(pid, Req::Open { at: p.into(), flags: f }).await?.num().map(|n| n as Fd) }
+    pub async fn file(&self, p: &str, b: &[u8]) { let fd = self.fd(self.d, p, OpenFlags { truncate: true, ..W }).await.unwrap(); self.c(Req::Write { fd, data: b.to_vec(), at: None }).await.unwrap(); self.c(Req::Close { fd }).await.unwrap(); }
+    pub async fn spawn(&self, a: &[&str], f: impl FnOnce(&mut SpawnArgs)) -> Result<Pid> { let (r, w) = self.pipe().await; let mut s = SpawnArgs { argv: a.iter().map(|s| s.to_string()).collect(), stdio: Some([r, w, w]), ..Default::default() }; f(&mut s); self.c(Req::Spawn(s)).await?.num().map(|n| n as Pid) }
+    pub async fn pipe(&self) -> (Fd, Fd) { match self.c(Req::Pipe).await.unwrap() { Val::Fds(a, b) => (a, b), _ => panic!() } }
+    pub async fn read(&self, fd: Fd, len: u32, at: Option<u64>) -> Result<Vec<u8>> { self.c(Req::Read { fd, len, at }).await?.data() }
+}
+pub const WASM: &[u8] = b"\0asm\x01\0\0\0";
+pub const R: OpenFlags = OpenFlags { read: true, write: false, append: false, nonblock: false, create: false, exclusive: false, truncate: false, directory: false, rights: (0, 0) };
+pub const W: OpenFlags = OpenFlags { write: true, create: true, ..R };
+pub fn strs(v: &[&str]) -> Vec<String> { v.iter().map(|s| s.to_string()).collect() }
+pub async fn local<F: Future>(f: F) -> F::Output { tokio::task::LocalSet::new().run_until(async { tokio::time::timeout(Duration::from_secs(5), f).await.expect("test hung") }).await }
+#[macro_export] macro_rules! t { ($name:ident, |$t:ident| $b:block) => { #[tokio::test(flavor = "current_thread")] async fn $name() { local(async { let $t = T::new().await; $b }).await } } }
+#[macro_export] macro_rules! err { ($e:expr, $c:ident) => { assert_eq!($e.await.map(|_| ()).unwrap_err().code, Code::$c, "{}", stringify!($e)) } }
+pub async fn blocked<F: Future + Unpin>(f: &mut F) -> bool { tokio::time::timeout(Duration::from_millis(5), f).await.is_err() }
+

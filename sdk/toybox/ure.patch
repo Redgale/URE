@@ -1,0 +1,88 @@
+--- a/lib/portability.c
++++ b/lib/portability.c
+@@ -166,6 +166,8 @@
+ 
+   return mtlist;
+ }
++#elif defined(__wasi__)
++struct mtab_list *xgetmountlist(char *path) { return 0; }
+ #else
+ #error
+ #endif
+@@ -261,6 +263,10 @@
+     }
+   }
+ }
++#elif defined(__wasi__)
++struct xnotify *xnotify_init(int max) { error_exit("no notifications"); }
++int xnotify_add(struct xnotify *not, int fd, char *path) { return -1; }
++int xnotify_wait(struct xnotify *not, char **path) { return -1; }
+ #else
+ #error
+ #endif
+@@ -368,6 +374,7 @@
+ #elif defined(__IsBSD__)
+ #warning no xattr support in BSD
+ // No xattr for bsd
++#elif defined(__wasi__)
+ #else
+ #error
+ #endif
+@@ -523,6 +530,8 @@
+   return dev&0xffffff;
+ #elif defined(__IsBSD__)
+   return minor(dev);
++#elif defined(__wasi__)
++  return dev&0xff;
+ #else
+ #error
+   return dev&0xff;
+@@ -537,6 +546,8 @@
+   return (dev>>24)&0xff;
+ #elif defined(__IsBSD__)
+   return major(dev);
++#elif defined(__wasi__)
++  return dev>>8;
+ #else
+ #error
+   return dev>>8;
+@@ -551,6 +562,8 @@
+   return (minor&0xffffff)|((major&0xff)<<24);
+ #elif defined(__IsBSD__)
+   return makedev(major, minor);
++#elif defined(__wasi__)
++  return major<<8|minor;
+ #else
+ #error
+   return (major<<8)|minor;
+@@ -590,6 +603,8 @@
+     if (nn[i].num == statfs->f_type) s = nn[i].name;
+   if (!s) sprintf(s = libbuf, "0x%x", (unsigned)statfs->f_type);
+   return s;
++#elif defined(__wasi__)
++  return "browser";
+ #else
+ #error
+ #endif
+--- a/toys/posix/env.c
++++ b/toys/posix/env.c
+@@ -34,7 +34,7 @@
+ 
+ void env_main(void)
+ {
+-  char **ev = toys.optargs, **ee = 0, **set QUIET, *path = getenv("PATH");
++  char **ev = toys.optargs, **ee = 0, **set QUIET, *path = getenv("PATH") ? : "/usr/bin:/bin";
+   struct string_list *sl = 0;
+   struct arg_list *u;
+ 
+--- a/toys/posix/sed.c
++++ b/toys/posix/sed.c
+@@ -425,7 +425,7 @@
+         if (x != -1) {
+           toybuf[off++] = '\\';
+           toybuf[off++] = "\\abfrtvn"[x];
+-        } else if (line[i] >= ' ') toybuf[off++] = line[i];
++        } else if (line[i] >= ' ' && line[i] != 127) toybuf[off++] = line[i];
+         else off += sprintf(toybuf+off, "\\%03o", line[i]);
+       }
+       toybuf[off++] = '$';

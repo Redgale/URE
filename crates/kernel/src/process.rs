@@ -1,0 +1,228 @@
+//! What Unix shells need of processes: fork, exec, groups, signals with handlers, stopping, and who owns the terminal.
+use super::*;
+use std::future::poll_fn;
+use std::task::Poll;
+use usi::{Change, Who};
+
+/// Masks with bit n - 1 for signal n.
+#[derive(Default)]
+pub struct Signals { handled: Cell<u64>, ignored: Cell<u64>, blocked: Cell<u64>, pending: Cell<u64>, /** Counts alarms, so that an old one does nothing. */ alarm: Cell<u64>, alarm_at: Cell<Option<f64>> }
+impl Signals {
+    /// The program has a handler to run.
+    pub fn waiting(&self) -> bool { self.due() != 0 }
+    fn due(&self) -> u64 { self.pending.get() & self.handled.get() & !self.blocked.get() }
+    fn set(&self, (handled, ignored, blocked): (u64, u64, u64)) {
+        let never = Signal::Kill.bit() | Signal::Stop.bit();
+        self.handled.set(handled & !never); self.ignored.set(ignored & !handled & !never); self.blocked.set(blocked & !never);
+    }
+}
+fn stops(s: Signal) -> bool { matches!(s, Signal::Stop | Signal::Tstp | Signal::Ttin | Signal::Ttou) }
+fn harmless(s: Signal) -> bool { matches!(s, Signal::Chld | Signal::Cont | Signal::Winch | Signal::Urg) }
+
+impl Kernel {
+    /// Delivers a signal. False when that changed nothing.
+    pub(super) fn signal(&self, p: &Proc, s: Signal) -> bool {
+        if !p.alive() { return false; }
+        let g = &p.signals;
+        if s == Signal::Cont {
+            g.pending.set(g.pending.get() & !(Signal::Stop.bit() | Signal::Tstp.bit() | Signal::Ttin.bit() | Signal::Ttou.bit()));
+            if p.stopped.take().is_some() { p.news.set(Some(None)); p.changed.wake(); self.tell_parent(p); self.host.changed(); }
+        }
+        if g.ignored.get() & s.bit() != 0 { return false; }
+        if (g.handled.get() | g.blocked.get()) & s.bit() != 0 {
+            g.pending.set(g.pending.get() | s.bit());
+            p.changed.wake();
+            return g.waiting();
+        }
+        if harmless(s) { return false; }
+        if stops(s) {
+            if p.stopped.replace(Some(s)).is_none() { p.news.set(Some(Some(s))); p.changed.wake(); self.tell_parent(p); self.host.changed(); }
+        } else { self.finish(p, ExitStatus { code: 128 + s.number(), signal: Some(s), error: None }); }
+        true
+    }
+    fn group(&self, group: Pid) -> Vec<Rc<Proc>> { self.procs.borrow().values().filter(|p| p.alive() && p.ppid != 0 && p.group.get() == group).cloned().collect() }
+    pub(super) fn signal_group(&self, group: Pid, s: Signal) -> bool { let mut any = false; for p in self.group(group) { any |= self.signal(&p, s); } any }
+    /// A child ended, stopped or went on.
+    pub(super) fn tell_parent(&self, p: &Proc) {
+        let Some(parent) = self.proc(p.ppid).filter(|q| q.alive() && q.ppid != 0) else { return };
+        if !p.alive() && parent.signals.ignored.get() & Signal::Chld.bit() != 0 { p.reaped.set(true); }
+        self.signal(&parent, Signal::Chld);
+    }
+    /// A stopped program gets no answers, so it waits at its next system call.
+    pub(super) async fn while_stopped(&self, p: &Proc) { if p.stopped.get().is_some() { p.changed.until(|| (p.stopped.get().is_none() || !p.alive()).then_some(())).await; } }
+    /// There are signals for which the program should run its handlers now.
+    pub fn signals_waiting(&self, pid: Pid) -> bool { self.proc(pid).is_some_and(|p| p.alive() && p.signals.waiting()) }
+
+    pub(super) async fn process_call(&self, p: &Rc<Proc>, req: Req, attached: Option<Box<dyn Any>>) -> Reply {
+        let num = |n: u64| Ok(Val::Num(n));
+        match req {
+            Req::Fork { stack } => self.fork(p, stack, attached.ok_or(Code::EINVAL)?).map(|pid| Val::Num(pid as u64)),
+            Req::Exec { path, argv, env, cwd } => self.exec(p, path, argv, env, cwd).await.map(|_| Val::Unit),
+            Req::CloseOnExec { fd, to } => {
+                p.fd(fd)?;
+                let mut c = p.close_on_exec.borrow_mut();
+                match to { Some(true) => { c.insert(fd); } Some(false) => { c.remove(&fd); } None => {} }
+                num(c.contains(&fd) as u64)
+            }
+            Req::DupAbove { fd, least, cloexec } => {
+                let new = p.add_fd_above(least, p.fd(fd)?)?;
+                if cloexec { p.close_on_exec.borrow_mut().insert(new); }
+                num(new as u64)
+            }
+            Req::Group { pid, to } => {
+                let q = if pid == 0 || pid == p.pid { p.clone() } else { self.proc(pid).filter(|q| q.ppid == p.pid && (q.alive() || !q.reaped.get())).ok_or(Code::ESRCH)? };
+                if let Some(to) = to {
+                    let to = if to == 0 { q.pid } else { to };
+                    // The group's leader may have ended already.
+                    if to != q.pid && !self.procs.borrow().values().any(|o| o.group.get() == to && o.session == q.session && !o.reaped.get()) { return Err(Code::EPERM.into()); }
+                    q.group.set(to);
+                }
+                num(q.group.get() as u64)
+            }
+            Req::KillGroup { group, signal } => {
+                let members: Vec<_> = self.group(if group == 0 { p.group.get() } else { group }).into_iter().filter(|q| p.ppid == 0 || q.session == p.session).collect();
+                if members.is_empty() { return Err(Code::ESRCH.into()); }
+                // The caller last, because it may end itself.
+                if let Some(s) = signal { for q in members.iter().filter(|q| q.pid != p.pid).chain(members.iter().filter(|q| q.pid == p.pid)) { self.signal(q, s); } }
+                Ok(Val::Unit)
+            }
+            Req::Signals { set } => {
+                if let Some(masks) = set {
+                    let g = &p.signals;
+                    g.set(masks);
+                    g.pending.set(g.pending.get() & !g.ignored.get());
+                    // What was held back and has no handler takes effect now.
+                    let now = g.pending.get() & !g.handled.get() & !g.blocked.get();
+                    g.pending.set(g.pending.get() & !now);
+                    for s in (1..=31).filter_map(Signal::from_number).filter(|s| now & s.bit() != 0) { self.signal(p, s); }
+                }
+                num(p.signals.ignored.get())
+            }
+            Req::TakeSignals => { let due = p.signals.due(); p.signals.pending.set(p.signals.pending.get() & !due); num(due) }
+            Req::Alarm { ms } => {
+                let (g, now) = (&p.signals, self.clock.now_ms());
+                let left = g.alarm_at.replace(ms.map(|ms| now + ms)).map_or(0.0, |at| (at - now).max(1.0));
+                let id = g.alarm.get() + 1;
+                g.alarm.set(id);
+                if let Some(ms) = ms {
+                    let (k, p) = (self.me.clone(), Rc::downgrade(p));
+                    self.clock.after(ms.max(0.0), Box::pin(async move { if let (Some(k), Some(p)) = (k.upgrade(), p.upgrade()) && p.signals.alarm.get() == id { p.signals.alarm_at.set(None); k.signal(&p, Signal::Alrm); } }));
+                }
+                num(left as u64)
+            }
+            Req::WaitFor { who, block, stopped, continued, peek } => {
+                let wait = poll_fn(|cx| {
+                    let mut any = false;
+                    for c in self.procs.borrow().values().filter(|c| c.ppid == p.pid && !c.reaped.get()) {
+                        if !match who { Who::Any => true, Who::Pid(q) => c.pid == q, Who::Group(0) => c.group.get() == p.group.get(), Who::Group(g) => c.group.get() == g } { continue; }
+                        any = true;
+                        if let Some(s) = c.status.borrow().clone() { c.reaped.set(!peek); return Poll::Ready(Ok(Some((c.pid, Change::Exited(s))))); }
+                        match c.news.get() {
+                            Some(Some(s)) if stopped => { if !peek { c.news.set(None); } return Poll::Ready(Ok(Some((c.pid, Change::Stopped(s))))); }
+                            Some(None) if continued => { if !peek { c.news.set(None); } return Poll::Ready(Ok(Some((c.pid, Change::Continued)))); }
+                            _ => c.changed.add(cx.waker()),
+                        }
+                    }
+                    if !any { Poll::Ready(Err(Error::from(Code::ECHILD))) } else if !block { Poll::Ready(Ok(None)) } else { Poll::Pending }
+                });
+                self.interruptible(p, wait).await?.map(Val::Change)
+            }
+            Req::TtyGroup { fd, to } => {
+                let t = self.tty(p, fd)?;
+                if let Some(to) = to {
+                    if !self.group(to).iter().any(|q| q.session == p.session) { return Err(Code::EPERM.into()); }
+                    t.set_group(to);
+                }
+                num(t.group() as u64)
+            }
+            Req::TtyMode { fd, to } => { let t = self.tty(p, fd)?; if let Some(m) = to { t.set_mode(m); } Ok(Val::TtyMode(t.mode())) }
+            Req::MaxFds { to } => { let was = p.max_fds.get(); if let Some(n) = to { if n > calls::MAX_FDS { return Err(Code::EPERM.into()); } p.max_fds.set(n); } num(was as u64) }
+            Req::PathOf { fd } => p.resolve(&usi::At { dir: Some(fd), path: String::new() }).map(|w| Val::Text(w.path)),
+            _ => Err(Code::ENOSYS.into()),
+        }
+    }
+
+    fn fork(&self, p: &Rc<Proc>, stack: u32, image: Box<dyn Any>) -> Result<Pid> {
+        if p.threads.get() > 1 { return Err(Error::new(Code::ENOTSUP, "a program with threads cannot fork")); }
+        let (module, info) = p.program.borrow().clone().ok_or(Code::ENOTSUP)?;
+        if info.shared_memory.is_some() { return Err(Error::new(Code::ENOTSUP, "a program with threads cannot fork")); }
+        self.room_for_worker()?;
+        let c = self.add(p.pid, Some(p.session), p.argv.borrow().clone(), p.env.borrow().clone(), p.cwd.borrow().clone(), p.grants.borrow().clone());
+        *c.fds.borrow_mut() = p.fds.borrow().clone();
+        *c.close_on_exec.borrow_mut() = p.close_on_exec.borrow().clone();
+        *c.terminal.borrow_mut() = p.terminal.borrow().clone();
+        c.group.set(p.group.get());
+        c.max_fds.set(p.max_fds.get());
+        c.signals.set((p.signals.handled.get(), p.signals.ignored.get(), p.signals.blocked.get()));
+        self.launch(&c, module, info, Some((stack, image)))?;
+        Ok(c.pid)
+    }
+    async fn exec(&self, p: &Rc<Proc>, path: String, argv: Vec<String>, mut env: Vec<(String, String)>, cwd: String) -> Result<()> {
+        if p.threads.get() > 1 { return Err(Error::new(Code::ENOTSUP, "a program with threads cannot start another in its place")); }
+        let cwd = path::resolve(&p.cwd.borrow(), &cwd)?;
+        let at = self.find_program(p, &if path.contains('/') { path.clone() } else { format!("./{path}") }, &cwd, &env).await?;
+        let argv = if argv.is_empty() { vec![path.clone()] } else { argv };
+        let (at, argv) = self.resolve_program(p, at, argv, &env, Some(path)).await?;
+        let (module, info) = self.module(&at).await?;
+        if info.shared_memory.is_some() && !self.host.threads() { return Err(Error::new(Code::ENOEXEC, format!("{at}: this program uses threads, which need the multithreaded build of URE"))); }
+        calls::working_directory(&mut env, &cwd, &info);
+        let preopens = self.preopens(None, &cwd, &info).await?;
+        // Nothing can fail from here on, except starting the worker.
+        let (worker, closing) = {
+            let (mut fds, cloexec) = (p.fds.borrow_mut(), std::mem::take(&mut *p.close_on_exec.borrow_mut()));
+            let (keep, mut closing): (BTreeMap<_, _>, BTreeMap<_, _>) = std::mem::take(&mut *fds).into_iter().partition(|(fd, d)| !cloexec.contains(fd) && !matches!(d.file, File::Dir { preopen: Some(_), .. }));
+            *fds = keep;
+            for (fd, d) in preopens { if let Some(old) = fds.insert(fd, d) { closing.insert(fd, old); } }
+            (p.worker.take(), closing)
+        };
+        if let Some(w) = worker { w.terminate(); }
+        drop(closing);
+        *p.argv.borrow_mut() = argv; *p.env.borrow_mut() = env; *p.cwd.borrow_mut() = cwd;
+        let g = &p.signals;
+        g.set((0, g.ignored.get(), g.blocked.get()));
+        self.launch(p, module, info, None)
+    }
+    /// Starts a process's worker. `fork` is where a fork continues, and its memory.
+    fn launch(&self, p: &Proc, module: Module, info: Rc<ModuleInfo>, fork: Option<(u32, Box<dyn Any>)>) -> Result<()> {
+        let (stack, image) = fork.unzip();
+        *p.program.borrow_mut() = Some((module.clone(), info.clone()));
+        let init = ProcessInit { pid: p.pid, argv: p.argv.borrow().clone(), env: p.env.borrow().clone(), thread: None, shared_memory: info.shared_memory, fork: stack };
+        match self.host.start(init, &module, image) {
+            Ok(w) => *p.worker.borrow_mut() = Some(w),
+            Err(e) => { if stack.is_some() { p.reaped.set(true); } self.finish(p, ExitStatus { code: 126, signal: None, error: Some(e.to_string()) }); return Err(e); }
+        }
+        self.host.changed();
+        Ok(())
+    }
+
+    /// Only the foreground may read from a terminal; others are stopped until it is their turn.
+    pub(super) async fn read_tty(&self, p: &Proc, t: &Rc<Tty>, len: usize) -> Result<Vec<u8>> {
+        // Programs outside any job control share the terminal.
+        let background = || p.ppid != 0 && t.group() != 0 && t.group() != p.group.get() && p.terminal.borrow().as_ref().is_some_and(|own| Rc::ptr_eq(own, t));
+        let mode = t.mode();
+        let timer = Rc::new(Cell::new(mode.canonical || mode.min > 0 || mode.time > 0));
+        if !mode.canonical && mode.min == 0 && mode.time > 0 {
+            let (t, done) = (t.clone(), timer.clone());
+            self.clock.after(mode.time as f64 * 100.0, Box::pin(async move { done.set(false); t.changed.wake(); }));
+        }
+        loop {
+            self.while_stopped(p).await;
+            if background() {
+                let g = &p.signals;
+                if (g.ignored.get() | g.blocked.get()) & Signal::Ttin.bit() != 0 || !self.signal_group(p.group.get(), Signal::Ttin) { return Err(Code::EIO.into()); }
+                if g.waiting() { return Err(Code::EINTR.into()); }
+                continue;
+            }
+            let got = poll_fn(|cx| {
+                if !p.alive() { return Poll::Ready(Some(Err(Code::EINTR.into()))); }
+                if p.stopped.get().is_some() || background() { return Poll::Ready(None); }
+                if let Some(b) = t.try_read(len) { return Poll::Ready(Some(Ok(b))); }
+                if !timer.get() { return Poll::Ready(Some(Ok(vec![]))); }
+                if p.signals.waiting() { return Poll::Ready(Some(Err(Code::EINTR.into()))); }
+                t.changed.add(cx.waker()); p.changed.add(cx.waker());
+                Poll::Pending
+            }).await;
+            if let Some(r) = got { return r; }
+        }
+    }
+}

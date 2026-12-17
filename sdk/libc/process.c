@@ -1,61 +1,42 @@
-/* The parts of POSIX about processes that wasi-libc leaves out, on top of URE's system calls. Linked as libure.a.
-   There is no fork: a program is started with posix_spawn, popen or system. Of a program's descriptors, only 0, 1 and 2
-   are passed on. */
-#include <errno.h>
+/* Starting programs and waiting for them, on top of URE's system calls. Linked as libure.a. posix_spawn passes on only the descriptors
+   0, 1 and 2; fork and exec pass on all. */
+#include "ure.h"
 #include <fcntl.h>
-#include <pwd.h>
 #include <signal.h>
 #include <spawn.h>
 #include <stdarg.h>
-#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
-#define IMPORT(name) __attribute__((import_module("ure_v0"), import_name(name)))
-IMPORT("spawn") int ure_spawn(const char *argv, size_t argv_length, const char *env, size_t env_length, const char *cwd, size_t cwd_length, const int stdio[3]);
-IMPORT("wait") int ure_wait(const pid_t *pids, size_t count, int block, int *status);
-IMPORT("kill") int ure_kill(pid_t, int);
-IMPORT("getpid") int ure_getpid(void);
-IMPORT("pipe") int ure_pipe(int fds[2]);
-IMPORT("dup") int ure_dup(int fd, int to);
-
 extern char **environ;
-static const char SHELL[] = "/system/bin/sh";
-static int result(int r) { if (r >= 0) return r; errno = -r; return -1; }
+static const char SHELL[] = "/bin/sh";
 
 pid_t getpid(void) { return ure_getpid(); }
-int pipe(int fds[2]) { return result(ure_pipe(fds)); }
-int dup(int fd) { return result(ure_dup(fd, -1)); }
-int dup2(int fd, int to) { if (to < 0) { errno = EBADF; return -1; } return result(ure_dup(fd, to)); }
-int kill(pid_t pid, int s) { return s && pid == getpid() ? raise(s) : result(ure_kill(pid, s)); }
+pid_t getppid(void) { return ure_getppid(); }
+pid_t getpgid(pid_t p) { return result(ure_group(p, UNCHANGED)); }
+pid_t getpgrp(void) { return getpgid(0); }
+int setpgid(pid_t p, pid_t group) { if (p < 0 || group < 0) { errno = EINVAL; return -1; } return result(ure_group(p, group)) < 0 ? -1 : 0; }
+/* A session is everything started from one terminal window, and there is no leaving it. */
+pid_t setsid(void) { errno = EPERM; return -1; }
+pid_t getsid(pid_t p) { return getpgid(p); }
 
-/* ---- Children that nobody has waited for yet ---- */
-static pid_t *children;
-static size_t count, room;
-static int remember(pid_t p) {
-  if (count == room) {
-    pid_t *more = realloc(children, (room + 16) * sizeof *more);
-    if (!more) return ENOMEM;
-    children = more; room += 16;
-  }
-  children[count++] = p;
-  return 0;
-}
-pid_t waitpid(pid_t pid, int *status, int options) {
-  int s = 0;
-  pid_t one = pid, r = ure_wait(pid > 0 ? &one : children, pid > 0 ? 1 : count, !(options & WNOHANG), &s);
-  if (r <= 0) return result(r);
-  size_t i = 0;
-  while (i < count && children[i] != r) i++;
-  if (i == count) { errno = ECHILD; return -1; } /* waited for already */
-  children[i] = children[--count];
-  if (status) *status = s;
+/* The kernel copies this process where the runtime stops it, which writes down the calls it is in. The unused part of the stack
+   has room for that. */
+__attribute__((noinline)) pid_t fork(void) { extern unsigned char __stack_low; uintptr_t low = ((uintptr_t)&__stack_low + 31) & ~(uintptr_t)15; return result(ure_fork(low)); }
+pid_t vfork(void) { return fork(); }
+
+pid_t wait4(pid_t pid, int *status, int options, struct rusage *used) {
+  int s = 0, r = result(ure_wait_for(pid, options, &s));
+  if (r > 0 && status) *status = s;
+  /* Browsers do not tell how long a worker computed. */
+  if (used) memset(used, 0, sizeof *used);
   return r;
 }
+pid_t wait3(int *status, int options, struct rusage *used) { return wait4(-1, status, options, used); }
+pid_t waitpid(pid_t pid, int *status, int options) { return wait4(pid, status, options, NULL); }
 pid_t wait(int *status) { return waitpid(-1, status, 0); }
 
 /* ---- Starting ---- */
@@ -83,7 +64,7 @@ static int start(pid_t *pid, const char *file, char *const argv[], char *const e
   free(args); free(cwd); free(a); free(e);
   if (r < 0) return -r;
   if (pid) *pid = r;
-  return remember(r);
+  return 0;
 }
 static int spawn(pid_t *pid, const char *file, const posix_spawn_file_actions_t *actions, char *const argv[], char *const env[]) {
   int io[3] = {0, 1, 2}, opened[3], n = 0, error = 0;
@@ -127,7 +108,7 @@ static int action(posix_spawn_file_actions_t *a, struct ure_spawn_action x, cons
 int posix_spawn_file_actions_adddup2(posix_spawn_file_actions_t *a, int from, int to) { return action(a, (struct ure_spawn_action){.kind = URE_SPAWN_DUP, .from = from, .to = to}, ""); }
 int posix_spawn_file_actions_addclose(posix_spawn_file_actions_t *a, int fd) { return action(a, (struct ure_spawn_action){.kind = URE_SPAWN_CLOSE, .to = fd}, ""); }
 int posix_spawn_file_actions_addopen(posix_spawn_file_actions_t *restrict a, int fd, const char *restrict path, int flags, mode_t mode) { return action(a, (struct ure_spawn_action){.kind = URE_SPAWN_OPEN, .to = fd, .flags = flags, .mode = mode}, path); }
-/* Attributes are about signals, groups and scheduling, which URE does not have. */
+/* Attributes are accepted and change nothing: a program started this way has no handlers, ignores nothing and is in its parent's group. */
 int posix_spawnattr_init(posix_spawnattr_t *a) { *a = (posix_spawnattr_t){0}; return 0; }
 int posix_spawnattr_destroy(posix_spawnattr_t *a) { (void)a; return 0; }
 int posix_spawnattr_setflags(posix_spawnattr_t *a, short f) { a->flags = f; return 0; }
@@ -135,17 +116,67 @@ int posix_spawnattr_getflags(const posix_spawnattr_t *restrict a, short *restric
 int posix_spawnattr_setsigmask(posix_spawnattr_t *restrict a, const sigset_t *restrict s) { (void)a; (void)s; return 0; }
 int posix_spawnattr_setsigdefault(posix_spawnattr_t *restrict a, const sigset_t *restrict s) { (void)a; (void)s; return 0; }
 
-/* A program cannot replace itself, so this one stays until the other ends, and then ends the same way. */
-static int replace(int error, pid_t pid) {
-  int s;
-  if (error) { errno = error; return -1; }
-  fflush(NULL);
-  while (waitpid(pid, &s, 0) < 0 && errno == EINTR) {}
-  _exit(WIFEXITED(s) ? WEXITSTATUS(s) : 128 + WTERMSIG(s));
+int execve(const char *path, char *const argv[], char *const env[]) {
+  size_t argv_length, env_length;
+  char *a = pack(argv, &argv_length), *e = pack(env, &env_length), *cwd = getcwd(NULL, 0);
+  int r = a && e && cwd ? ure_exec(path, strlen(path), a, argv_length, e, env_length, cwd, strlen(cwd)) : -ENOMEM;
+  free(a); free(e); free(cwd);
+  return result(r);
 }
-int execve(const char *path, char *const argv[], char *const env[]) { pid_t p = 0; int e = posix_spawn(&p, path, NULL, NULL, argv, env); return replace(e, p); }
 int execv(const char *path, char *const argv[]) { return execve(path, argv, environ); }
-int execvp(const char *file, char *const argv[]) { pid_t p = 0; int e = posix_spawnp(&p, file, NULL, NULL, argv, environ); return replace(e, p); }
+/* As POSIX wants it, a text file that names no interpreter goes to the shell. */
+static int try(const char *path, char *const argv[], char *const env[]) {
+  execve(path, argv, env);
+  if (errno != ENOEXEC) return -1;
+  int fd = open(path, O_RDONLY), binary = 1;
+  char head[64];
+  ssize_t length = fd < 0 ? -1 : read(fd, head, sizeof head);
+  if (length >= 0) binary = memchr(head, 0, length) != NULL;
+  close(fd);
+  errno = ENOEXEC;
+  if (binary) return -1;
+  size_t n = 0;
+  while (argv[n]) n++;
+  char *args[n + 3];
+  args[0] = "sh"; args[1] = (char *)path;
+  for (size_t i = 1; i <= n; i++) args[i + 1] = argv[i];
+  if (!n) args[2] = NULL;
+  return execve(SHELL, args, env);
+}
+int execvpe(const char *file, char *const argv[], char *const env[]) {
+  if (!*file) { errno = ENOENT; return -1; }
+  if (strchr(file, '/')) return try(file, argv, env);
+  const char *path = getenv("PATH");
+  int denied = 0;
+  if (!path) path = "/usr/bin:/system/bin";
+  for (const char *p = path, *end;; p = end + 1) {
+    end = strchrnul(p, ':');
+    char full[end - p + strlen(file) + 3];
+    sprintf(full, "%.*s/%s", end == p ? 1 : (int)(end - p), end == p ? "." : p, file);
+    try(full, argv, env);
+    if (errno == EACCES) denied = 1; else if (errno != ENOENT && errno != ENOTDIR) return -1;
+    if (!*end) break;
+  }
+  errno = denied ? EACCES : ENOENT;
+  return -1;
+}
+int execvp(const char *file, char *const argv[]) { return execvpe(file, argv, environ); }
+#define LIST(first, last, call) \
+  va_list list; \
+  size_t n = 1; \
+  va_start(list, first); \
+  while (va_arg(list, char *)) n++; \
+  va_end(list); \
+  char *argv[n + 1]; \
+  argv[0] = (char *)first; \
+  va_start(list, first); \
+  for (size_t i = 1; i <= n; i++) argv[i] = va_arg(list, char *); \
+  last \
+  va_end(list); \
+  return call;
+int execl(const char *path, const char *arg, ...) { LIST(arg, , execv(path, argv)) }
+int execlp(const char *file, const char *arg, ...) { LIST(arg, , execvp(file, argv)) }
+int execle(const char *path, const char *arg, ...) { LIST(arg, char **env = va_arg(list, char **);, execve(path, argv, env)) }
 
 /* ---- Through the shell ---- */
 static int shell(pid_t *pid, const char *command, const posix_spawn_file_actions_t *a) { char *argv[] = {"sh", "-c", (char *)command, NULL}; return posix_spawn(pid, SHELL, a, NULL, argv, environ); }
@@ -183,81 +214,4 @@ int pclose(FILE *f) {
   }
   errno = EBADF;
   return -1;
-}
-
-/* ---- Users and permissions, which a URE folder does not have: one user owns everything ---- */
-uid_t getuid(void) { return 1000; }
-uid_t geteuid(void) { return 1000; }
-gid_t getgid(void) { return 1000; }
-gid_t getegid(void) { return 1000; }
-mode_t umask(mode_t m) { static mode_t now = 022; mode_t old = now; now = m & 0777; return old; }
-/* There are no permission bits: whatever exists can be started, and changing them only checks that the file exists. */
-int libc_access(const char *, int) __asm__("access");
-int libc_faccessat(int, const char *, int, int) __asm__("faccessat");
-int access(const char *path, int m) { return libc_access(path, m & ~X_OK); }
-int faccessat(int dir, const char *path, int m, int flags) { return libc_faccessat(dir, path, m & ~X_OK, flags); }
-int chmod(const char *path, mode_t m) { struct stat s; (void)m; return stat(path, &s); }
-int fchmod(int fd, mode_t m) { struct stat s; (void)m; return fstat(fd, &s); }
-static struct passwd user = {"user", "", 1000, 1000, "", "/home/user", "/system/bin/sh"};
-struct passwd *getpwuid(uid_t u) { char *home = getenv("HOME"); if (home && *home) user.pw_dir = home; return u == user.pw_uid ? &user : NULL; }
-struct passwd *getpwnam(const char *name) { return strcmp(name, user.pw_name) ? NULL : getpwuid(user.pw_uid); }
-char *getlogin(void) { return user.pw_name; }
-
-/* ---- Signals. Handlers run only for signals that a program sends to itself, so blocking is only remembered ---- */
-static int valid(int s) { if (s > 0 && s <= 64) return 1; errno = EINVAL; return 0; }
-int sigemptyset(sigset_t *s) { *s = 0; return 0; }
-int sigfillset(sigset_t *s) { *s = ~0ull; return 0; }
-int sigaddset(sigset_t *s, int n) { if (!valid(n)) return -1; *s |= 1ull << (n - 1); return 0; }
-int sigdelset(sigset_t *s, int n) { if (!valid(n)) return -1; *s &= ~(1ull << (n - 1)); return 0; }
-int sigismember(const sigset_t *s, int n) { return valid(n) ? (*s >> (n - 1)) & 1 : -1; }
-int sigprocmask(int how, const sigset_t *restrict set, sigset_t *restrict old) {
-  static sigset_t now;
-  sigset_t was = now;
-  if (set) switch (how) {
-    case SIG_BLOCK: now |= *set; break;
-    case SIG_UNBLOCK: now &= ~*set; break;
-    case SIG_SETMASK: now = *set; break;
-    default: errno = EINVAL; return -1;
-  }
-  if (old) *old = was;
-  return 0;
-}
-int sigaction(int n, const struct sigaction *restrict set, struct sigaction *restrict old) {
-  if (!valid(n)) return -1;
-  /* There is nothing to tell such a handler. */
-  if (set && set->sa_flags & SA_SIGINFO) { errno = ENOTSUP; return -1; }
-  void (*was)(int) = signal(n, set ? set->sa_handler : SIG_DFL);
-  if (was == SIG_ERR) return -1;
-  if (!set) signal(n, was);
-  if (old) *old = (struct sigaction){.sa_handler = was};
-  return 0;
-}
-
-/* ---- Temporary files ---- */
-static int unique(char *name, int (*make)(const char *)) {
-  static const char letters[] = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
-  size_t n = strlen(name);
-  if (n < 6 || strcmp(name + n - 6, "XXXXXX")) { errno = EINVAL; return -1; }
-  for (int tries = 0; tries < 100; tries++) {
-    for (size_t i = n - 6; i < n; i++) name[i] = letters[arc4random_uniform(sizeof letters - 1)];
-    int r = make(name);
-    if (r >= 0 || errno != EEXIST) return r;
-  }
-  return -1;
-}
-static int make_file(const char *p) { return open(p, O_RDWR | O_CREAT | O_EXCL, 0600); }
-static int make_dir(const char *p) { return mkdir(p, 0700); }
-static int is_free(const char *p) { struct stat s; if (stat(p, &s) == 0) { errno = EEXIST; return -1; } return 0; }
-int mkstemp(char *name) { return unique(name, make_file); }
-char *mkdtemp(char *name) { return unique(name, make_dir) < 0 ? NULL : name; }
-char *mktemp(char *name) { if (unique(name, is_free) < 0) *name = 0; return name; }
-char *tmpnam(char *to) { static char own[L_tmpnam]; char *p = mktemp(strcpy(to ? to : own, "/tmp/tmp.XXXXXX")); return *p ? p : NULL; }
-FILE *tmpfile(void) {
-  char name[] = "/tmp/tmp.XXXXXX";
-  int fd = mkstemp(name);
-  if (fd < 0) return NULL;
-  unlink(name);
-  FILE *f = fdopen(fd, "w+");
-  if (!f) close(fd);
-  return f;
 }

@@ -10,7 +10,7 @@ Status: accepted, 2026-12-16.
 
 **Differences from Linux**
 
-- No `fork`. `exec` starts the program, waits, and ends with its code, so the process number changes.
+- Changed by [ADR 0016](0016-bash-fork-and-signals.md): `exec` now keeps the process number, and signal handlers work. Before: no `fork`. `exec` starts the program, waits, and ends with its code, so the process number changes.
 - Only descriptors 0, 1 and 2 are passed on. `make -j` works, but a `make` inside `make` does not share the number of jobs, and `--output-sync` is off.
 - Signal handlers run only for signals that a program sends to itself. Ctrl-C ends `make` at once, so it does not delete a half-written target.
 - There are no permission bits: `chmod` succeeds without effect, and whatever exists counts as executable.

@@ -57,7 +57,7 @@ for (const build of ['st', 'mt']) describe(`desktop, ${build}`, { timeout: 18000
     assert.match(await sh(b.page, 'confine /home/user/Projects -- cat /home/user/n.txt'), /denied|not permitted|No such file|apabilities/i);
     assert.match(read('system/bin/ls'), /ure-applet/); assert.ok(fs.existsSync(disk('.ure/install.json')));
     // The folder's parent does not exist as far as programs can tell.
-    assert.equal(await sh(b.page, 'ls ../../../../../../ | sort | head -n 2'), 'apps\nhome');
+    assert.equal(await sh(b.page, 'ls ../../../../../../ | sort | head -n 2'), 'apps\netc');
   });
   test('files changed outside are seen by programs and by Files', async () => {
     const { page } = b;

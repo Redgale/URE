@@ -3,6 +3,7 @@
 //! package for Rust in dist/.
 mod image;
 mod packages;
+mod unix;
 mod serve;
 
 use base64::{Engine, prelude::BASE64_STANDARD};

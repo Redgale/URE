@@ -55,15 +55,17 @@ fn serve(state: &Shared, pid: Pid, port: &MessagePort, shared: JsValue) -> Closu
         let _ = &shared;
         let attached = Some(a.get(3)).filter(|v| !v.is_undefined()).map(|v| Box::new(v) as Box<dyn std::any::Any>);
         spawn_local(async move {
-            // A program never continues after exiting, so that call gets no answer.
+            // A program never continues after exiting or giving way to another, so those calls get no answer.
             let exiting = matches!(req, Ok(Req::Exit { .. }));
+            let replacing = matches!(req, Ok(Req::Exec { .. }));
             let reply = match req { Ok(r) => k.call_with(pid, r, attached).await, Err(e) => Err(e) };
-            if exiting { return; }
+            if exiting || (replacing && reply.is_ok()) { return; }
+            let signals = k.signals_waiting(pid);
             let bytes = usi::encode(&reply);
             #[cfg(feature = "threads")]
-            if !shared.is_undefined() { shared_reply(&shared, &rest, Some(bytes)); return; }
+            if !shared.is_undefined() { shared_reply(&shared, &rest, Some((bytes, signals))); return; }
             let b = Uint8Array::from(&bytes[..]);
-            port.post_message_with_transferable(&Array::of2(&id, &b), &Array::of1(&b.buffer())).ok();
+            port.post_message_with_transferable(&Array::of3(&id, &b, &signals.into()), &Array::of1(&b.buffer())).ok();
         });
     })
 }
@@ -72,11 +74,11 @@ fn serve(state: &Shared, pid: Pid, port: &MessagePort, shared: JsValue) -> Closu
 fn wake_to_end(sab: &JsValue) { if !sab.is_undefined() { let head = js_sys::Int32Array::new_with_byte_offset_and_length(sab, 0, 2); js_sys::Atomics::store(&head, 0, 2).ok(); js_sys::Atomics::notify(&head, 0).ok(); } }
 /// Writes the next chunk of a reply into shared memory and wakes the worker. `new` starts a reply; None continues it.
 #[cfg(feature = "threads")]
-fn shared_reply(sab: &JsValue, rest: &RefCell<Vec<u8>>, new: Option<Vec<u8>>) {
+fn shared_reply(sab: &JsValue, rest: &RefCell<Vec<u8>>, new: Option<(Vec<u8>, bool)>) {
     use js_sys::{Atomics, Int32Array};
-    let head = Int32Array::new_with_byte_offset_and_length(sab, 0, 2);
+    let head = Int32Array::new_with_byte_offset_and_length(sab, 0, 3);
     let mut rest = rest.borrow_mut();
-    if let Some(b) = new { head.set_index(1, b.len() as i32); *rest = b; }
+    if let Some((b, signals)) = new { head.set_index(1, b.len() as i32); head.set_index(2, signals as i32); *rest = b; }
     let n = rest.len().min(usi::SHARED_CHUNK as usize);
     Uint8Array::new_with_byte_offset_and_length(sab, usi::SHARED_HEADER, n as u32).copy_from(&rest[..n]);
     rest.drain(..n);
@@ -84,7 +86,7 @@ fn shared_reply(sab: &JsValue, rest: &RefCell<Vec<u8>>, new: Option<Vec<u8>>) {
     Atomics::notify(&head, 0).ok();
 }
 impl BrowserWorker {
-    fn launch(&self, init: &ProcessInit) -> Result<()> {
+    fn launch(&self, init: &ProcessInit, image: Option<Uint8Array>) -> Result<()> {
         let worker = self.state.worker()?;
         let ch = MessageChannel::new().map_err(js::io_error)?;
         #[cfg(feature = "threads")]
@@ -97,14 +99,16 @@ impl BrowserWorker {
         let (state, pid) = (self.state.clone(), self.pid);
         let on_error = Closure::<dyn Fn(web_sys::Event)>::new(move |e: web_sys::Event| { if let Ok(k) = state.kernel() { k.worker_failed(pid, js::get(&e, "message").as_string().unwrap_or("the worker stopped".into())); } });
         worker.set_onerror(Some(on_error.as_ref().unchecked_ref()));
-        let data = js::object(&[("runtime", self.state.runtime.clone()), ("program", self.module.clone()), ("init", Uint8Array::from(&usi::encode(init)[..]).into()), ("port", ch.port2().into()), ("shared", shared.clone()), ("memory", self.memory.clone())]);
-        worker.post_message_with_transfer(&data, &Array::of1(&ch.port2())).map_err(js::io_error)?;
+        let data = js::object(&[("runtime", self.state.runtime.clone()), ("program", self.module.clone()), ("init", Uint8Array::from(&usi::encode(init)[..]).into()), ("port", ch.port2().into()), ("shared", shared.clone()), ("memory", self.memory.clone()), ("image", image.clone().into())]);
+        let moved = Array::of1(&ch.port2());
+        if let Some(i) = &image { moved.push(&i.buffer()); }
+        worker.post_message_with_transfer(&data, &moved).map_err(js::io_error)?;
         self.threads.borrow_mut().push(Thread { worker, port, #[cfg(feature = "threads")] shared, _closures: (on_call, on_error) });
         Ok(())
     }
 }
 impl Worker for BrowserWorker {
-    fn start_thread(&self, init: ProcessInit) -> Result<()> { self.launch(&init) }
+    fn start_thread(&self, init: ProcessInit) -> Result<()> { self.launch(&init, None) }
     fn terminate(&self) {
         let threads = self.threads.take();
         for t in &threads { #[cfg(feature = "threads")] wake_to_end(&t.shared); t.worker.terminate(); t.port.set_onmessage(None); t.port.close(); }
@@ -118,7 +122,8 @@ impl Host for BrowserHost {
         let m = JsFuture::from(WebAssembly::compile(&Uint8Array::from(&wasm[..]))).await.map_err(|e| Error::new(Code::ENOEXEC, js::describe(&e)))?;
         Ok(Rc::new(m))
     }
-    fn start(&self, init: ProcessInit, module: &Module) -> Result<Box<dyn Worker>> {
+    fn random(&self, bytes: &mut [u8]) { if let Ok(c) = scope().unchecked_ref::<web_sys::WorkerGlobalScope>().crypto() { for b in bytes.chunks_mut(65536) { c.get_random_values_with_u8_array(b).ok(); } } }
+    fn start(&self, init: ProcessInit, module: &Module, image: Option<Box<dyn std::any::Any>>) -> Result<Box<dyn Worker>> {
         if !self.0.can_run() { return Err(Error::new(Code::ENOTSUP, "this browser can run programs only in an isolated page or with JSPI, and has neither")); }
         let memory = match init.shared_memory {
             Some((min, max)) => WebAssembly::Memory::new(js::object(&[("initial", min.into()), ("maximum", max.into()), ("shared", true.into())]).unchecked_ref()).map_err(|e| Error::new(Code::ENOMEM, js::describe(&e)))?.into(),
@@ -126,7 +131,9 @@ impl Host for BrowserHost {
         };
         let module = module.downcast_ref::<JsValue>().ok_or(Code::ENOEXEC)?.clone();
         let w = BrowserWorker { state: self.0.clone(), pid: init.pid, module, memory, threads: RefCell::default() };
-        w.launch(&init)?;
+        let image = image.and_then(|i| i.downcast::<JsValue>().ok()).and_then(|i| i.dyn_into::<Uint8Array>().ok());
+        if init.fork.is_some() && image.is_none() { return Err(Code::EINVAL.into()); }
+        w.launch(&init, image)?;
         Ok(Box::new(w))
     }
     fn threads(&self) -> bool { cfg!(feature = "threads") && js::isolated() }

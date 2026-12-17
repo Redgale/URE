@@ -4,11 +4,13 @@
 
 mod abi;
 mod error;
+mod text;
 pub use abi::EVENT_SIZE;
 pub use error::{Code, Error, Result};
+pub use text::{bytes_of, text_of};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
-pub const VERSION: (u16, u16) = (0, 2);
+pub const VERSION: (u16, u16) = (0, 3);
 /// Largest payload of one read or write.
 pub const MAX_IO: usize = 1 << 20;
 /// Largest width and height of a window's picture.
@@ -18,7 +20,7 @@ pub type Fd = u32;
 pub type Pid = u32;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum NodeKind { File, Dir }
+pub enum NodeKind { File, Dir, /** Like `/dev/null`: there is nothing to keep. */ Device }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum FdKind { File, Dir, Pipe, Tty, Null, Window }
 
@@ -57,11 +59,39 @@ impl Grant {
     pub fn rw(path: &str) -> Self { Grant { path: path.into(), access: Access::ReadWrite } }
 }
 
+macro_rules! signals { ($($id:ident = $n:literal $name:literal;)*) => {
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+    pub enum Signal { $($id),* }
+    impl Signal {
+        /// As on Linux.
+        pub const fn number(self) -> i32 { match self { $(Signal::$id => $n),* } }
+        pub fn name(self) -> &'static str { match self { $(Signal::$id => $name),* } }
+        pub fn from_number(n: u32) -> Option<Signal> { match n { $($n => Some(Signal::$id),)* _ => None } }
+        /// The signal's place in a mask.
+        pub const fn bit(self) -> u64 { 1 << (self.number() - 1) }
+    }
+} }
+signals! {
+    Int = 2 "INT"; Term = 15 "TERM"; Kill = 9 "KILL"; Hup = 1 "HUP"; Pipe = 13 "PIPE"; Quit = 3 "QUIT"; Ill = 4 "ILL"; Trap = 5 "TRAP"; Abrt = 6 "ABRT"; Bus = 7 "BUS"; Fpe = 8 "FPE"; Usr1 = 10 "USR1";
+    Segv = 11 "SEGV"; Usr2 = 12 "USR2"; Alrm = 14 "ALRM"; Stkflt = 16 "STKFLT"; Chld = 17 "CHLD"; Cont = 18 "CONT"; Stop = 19 "STOP"; Tstp = 20 "TSTP"; Ttin = 21 "TTIN"; Ttou = 22 "TTOU"; Urg = 23 "URG";
+    Xcpu = 24 "XCPU"; Xfsz = 25 "XFSZ"; Vtalrm = 26 "VTALRM"; Prof = 27 "PROF"; Winch = 28 "WINCH"; Io = 29 "IO"; Pwr = 30 "PWR"; Sys = 31 "SYS";
+}
+/// What happened to a child since its parent last asked.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Change { Exited(ExitStatus), Stopped(Signal), Continued }
+/// The children a parent waits for. Group 0 is the parent's own.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum Signal { Int, Term, Kill, Hup, Pipe }
-impl Signal {
-    pub fn number(self) -> i32 { match self { Signal::Hup => 1, Signal::Int => 2, Signal::Kill => 9, Signal::Pipe => 13, Signal::Term => 15 } }
-    pub fn name(self) -> &'static str { match self { Signal::Hup => "HUP", Signal::Int => "INT", Signal::Kill => "KILL", Signal::Pipe => "PIPE", Signal::Term => "TERM" } }
+pub enum Who { Any, Pid(Pid), Group(Pid) }
+/// How a terminal treats what is typed and printed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TtyMode {
+    pub echo: bool, /** Whole lines, which can be edited. */ pub canonical: bool, /** Ctrl-C, Ctrl-Z and Ctrl-\ send signals. */ pub signals: bool, pub cr_to_nl: bool, /** Line ends are printed as CR LF. */ pub nl_to_crnl: bool,
+    /// Without `canonical`: a read waits for at least this many bytes (only 0 and 1 differ), and for this many tenths of a second when that is 0.
+    pub min: u8, pub time: u8,
+}
+impl TtyMode {
+    pub const COOKED: TtyMode = TtyMode { echo: true, canonical: true, signals: true, cr_to_nl: true, nl_to_crnl: true, min: 1, time: 0 };
+    pub const RAW: TtyMode = TtyMode { echo: false, canonical: false, signals: false, cr_to_nl: false, nl_to_crnl: false, min: 1, time: 0 };
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ExitStatus {
@@ -151,7 +181,36 @@ pub enum Req {
     Dup { fd: Fd, to: Option<Fd> },
     /// The first of these children that has ended. Without `block`, None when there is none yet.
     WaitAny { pids: Vec<Pid>, block: bool },
+    /// A second process that continues from the same point, with the same descriptors. Its memory travels beside the message, so only
+    /// the `fork` import can send this. `stack` is the stack pointer at that point.
+    Fork { stack: u32 },
+    /// Runs another program in this process. Never answers when it succeeds.
+    Exec { path: String, argv: Vec<String>, env: Vec<(String, String)>, cwd: String },
+    CloseOnExec { fd: Fd, to: Option<bool> },
+    /// Another descriptor for the same thing: the lowest free one that is not below `least`.
+    DupAbove { fd: Fd, least: Fd, cloexec: bool },
+    /// Process 0 is the caller. Group 0 is a new one, led by that process. Returns the group.
+    Group { pid: Pid, to: Option<Pid> },
+    /// Group 0 is the caller's own. Without a signal this only checks that the group exists.
+    KillGroup { group: Pid, signal: Option<Signal> },
+    /// Masks of the signals (bit n - 1 for signal n) that this process handles, ignores and holds back. Returns those it ignores.
+    Signals { set: Option<(u64, u64, u64)> },
+    /// Signals that have arrived and that the process handles. They count as handled from now on.
+    TakeSignals,
+    /// Sends ALRM after this time, instead of any earlier alarm. Returns how many milliseconds that one still had.
+    Alarm { ms: Option<f64> },
+    /// The next change of these children. An ended child is reported once, not counting a `peek`. Without `block`, None when there is nothing new.
+    WaitFor { who: Who, block: bool, stopped: bool, continued: bool, peek: bool },
+    /// The group that keys like Ctrl-C reach and that may read from the terminal.
+    TtyGroup { fd: Fd, to: Option<Pid> },
+    TtyMode { fd: Fd, to: Option<TtyMode> },
+    /// Where an open file or directory is now.
+    PathOf { fd: Fd },
+    /// How many descriptors this process and those it starts may have. Returns the present limit.
+    MaxFds { to: Option<u32> },
 }
+/// Where directories are handed to programs that say they look for them here, to keep the first descriptors free.
+pub const PREOPENS: Fd = 1000;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum PointerAction { Move, Down, Up, Leave }
@@ -192,23 +251,26 @@ pub enum Val {
     Size { cols: u16, rows: u16 },
     WindowEvent(Option<WindowEvent>),
     Child(Option<(Pid, ExitStatus)>),
+    Change(Option<(Pid, Change)>),
+    TtyMode(TtyMode),
 }
 pub type Reply = Result<Val>;
 
 /// Values the kernel hands to a new process worker.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct ProcessInit { pub pid: Pid, pub argv: Vec<String>, pub env: Vec<(String, String)>, pub thread: Option<(u32, i32)>, pub shared_memory: Option<(u32, u32)> }
+pub struct ProcessInit { pub pid: Pid, pub argv: Vec<String>, pub env: Vec<(String, String)>, pub thread: Option<(u32, i32)>, pub shared_memory: Option<(u32, u32)>, /** The process continues from a fork, with this stack pointer. */ pub fork: Option<u32> }
 
 /// WASI right bits that the kernel acts on when a program gives them up.
 pub const RIGHT_READ: u64 = 1 << 1;
 pub const RIGHT_WRITE: u64 = 1 << 6;
 
-/// Shared-memory replies: an i32 state (0 waiting, 1 chunk ready, 2 this process is over), an i32 total length, then up to this many bytes.
-pub const SHARED_HEADER: u32 = 8;
+/// Shared-memory replies: an i32 state (0 waiting, 1 chunk ready, 2 this process is over), an i32 total length, an i32 that is 1 while
+/// signals wait for the program, 4 unused bytes, then up to this many bytes.
+pub const SHARED_HEADER: u32 = 16;
 pub const SHARED_CHUNK: u32 = (MAX_IO + (64 << 10)) as u32;
 
 pub fn encode<T: Serialize>(v: &T) -> Vec<u8> { postcard::to_stdvec(v).expect("USI types always encode") }
 pub fn decode<T: DeserializeOwned>(b: &[u8]) -> Result<T> { postcard::from_bytes(b).map_err(|_| Error::new(Code::EINVAL, "malformed message")) }
 
 macro_rules! accessors { ($($name:ident: $variant:ident($v:ident) -> $t:ty;)*) => { impl Val { $(pub fn $name(self) -> Result<$t> { match self { Val::$variant($v) => Ok($v), _ => Err(Error::new(Code::EIO, "unexpected reply")) } })* } } }
-accessors! { num: Num(v) -> u64; data: Data(v) -> Vec<u8>; text: Text(v) -> String; fd_info: FdInfo(v) -> FdInfo; stat: Stat(v) -> Stat; entries: Entries(v) -> Vec<DirEntry>; ready: Ready(v) -> Vec<u32>; status: Status(v) -> ExitStatus; procs: Procs(v) -> Vec<ProcInfo>; window_event: WindowEvent(v) -> Option<WindowEvent>; child: Child(v) -> Option<(Pid, ExitStatus)>; }
+accessors! { num: Num(v) -> u64; data: Data(v) -> Vec<u8>; text: Text(v) -> String; fd_info: FdInfo(v) -> FdInfo; stat: Stat(v) -> Stat; entries: Entries(v) -> Vec<DirEntry>; ready: Ready(v) -> Vec<u32>; status: Status(v) -> ExitStatus; procs: Procs(v) -> Vec<ProcInfo>; window_event: WindowEvent(v) -> Option<WindowEvent>; child: Child(v) -> Option<(Pid, ExitStatus)>; change: Change(v) -> Option<(Pid, Change)>; tty_mode: TtyMode(v) -> TtyMode; }

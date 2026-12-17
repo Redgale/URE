@@ -8,8 +8,7 @@ const LIBRARIES: &str = "/usr/lib/wasm32-wasip1";
 /// As on Linux. LLVM's default for WASM is 64 KB, and overflowing it silently corrupts memory.
 const STACK: &str = "stack-size=8388608";
 
-/// Parts of POSIX that wasi-libc offers only on request, because they are approximations: signal handlers run only for
-/// signals a program raises itself, mmap copies files, and clock() counts elapsed time.
+/// Parts of POSIX that wasi-libc offers only on request, because they are approximations: mmap copies files, and clock() counts elapsed time.
 const EMULATED: [(&str, &str); 3] = [("-D_WASI_EMULATED_SIGNAL", "-lwasi-emulated-signal"), ("-D_WASI_EMULATED_MMAN", "-lwasi-emulated-mman"), ("-D_WASI_EMULATED_PROCESS_CLOCKS", "-lwasi-emulated-process-clocks")];
 
 /// The lines that `-###` prints before the steps, besides warnings.
