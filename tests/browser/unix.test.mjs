@@ -60,10 +60,44 @@ int main(int argc, char **argv) {
 }
 `;
 
+const MORE = String.raw`#include <errno.h>
+#include <fcntl.h>
+#include <signal.h>
+#include <spawn.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/file.h>
+#include <sys/time.h>
+#include <sys/wait.h>
+#include <time.h>
+#include <unistd.h>
+extern char **environ;
+static void nothing(int s) { (void)s; }
+static double now(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return t.tv_sec + t.tv_nsec / 1e9; }
+#define IS(x) do { if (!(x)) { printf("line %d: %s (errno %d)\n", __LINE__, #x, errno); return 1; } } while (0)
+static int run(char *const argv[], posix_spawn_file_actions_t *a) { pid_t p; int s, e = posix_spawn(&p, argv[0], a, 0, argv, environ); if (e) return -e; waitpid(p, &s, 0); return WEXITSTATUS(s); }
+int main(int argc, char **argv) {
+  if (argc > 2 && !strcmp(argv[1], "open")) return fcntl(atoi(argv[2]), F_GETFD) >= 0;
+  if (argc > 1 && !strcmp(argv[1], "lock")) { int f = open("lock", O_RDWR); struct flock l = {.l_type = F_WRLCK, .l_whence = SEEK_SET, .l_start = 5, .l_len = 1}; if (fcntl(f, F_SETLK, &l) == 0) return 1; if (errno != EAGAIN) return 2; IS(!fcntl(f, F_GETLK, &l)); return l.l_type == F_WRLCK && l.l_pid == getppid() && l.l_start == 0 && l.l_len == 10 && flock(f, LOCK_EX | LOCK_NB) < 0 && errno == EWOULDBLOCK ? 3 : 4; }
+  /* Sleeping, undisturbed and not, for a time and until one. */
+  struct sigaction act = {.sa_handler = nothing}; sigaction(SIGALRM, &act, 0); struct itimerval soon = {.it_value.tv_usec = 50000}; struct timespec t = {1, 0}, left; double start = now();
+  IS(!setitimer(ITIMER_REAL, &soon, 0)); IS(nanosleep(&t, &left) < 0 && errno == EINTR); IS(now() - start < .6 && left.tv_sec == 0 && left.tv_nsec > 400000000);
+  start = now(); t = (struct timespec){0, 30000000}; IS(!nanosleep(&t, &left) && now() - start >= .029); clock_gettime(CLOCK_MONOTONIC, &t); t.tv_nsec += 30000000; if (t.tv_nsec >= 1000000000) t.tv_sec++, t.tv_nsec -= 1000000000;
+  start = now(); IS(!clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &t, 0) && now() - start >= .028 && now() - start < .3); t = (struct timespec){0, 1000000000}; IS(nanosleep(&t, 0) < 0 && errno == EINVAL);
+  /* What a program started with posix_spawn finds open. */
+  int p[2], q[2]; char n[12], *ask[] = {argv[0], "open", n, 0}; posix_spawn_file_actions_t a; IS(!pipe(p)); IS(!pipe2(q, O_CLOEXEC));
+  sprintf(n, "%d", p[0]); IS(run(ask, 0) == 1); sprintf(n, "%d", q[0]); IS(run(ask, 0) == 0); posix_spawn_file_actions_init(&a); posix_spawn_file_actions_adddup2(&a, q[0], q[0]); IS(run(ask, &a) == 1); posix_spawn_file_actions_addclosefrom_np(&a, 3); IS(run(ask, &a) == 0);
+  /* Locks, seen from another process. */
+  int f = open("lock", O_RDWR | O_CREAT, 0644); struct flock l = {.l_type = F_WRLCK, .l_whence = SEEK_SET, .l_start = 0, .l_len = 10}; IS(!fcntl(f, F_SETLK, &l)); IS(!flock(f, LOCK_SH)); char *lock[] = {argv[0], "lock", 0}; IS(run(lock, 0) == 3); l.l_type = F_UNLCK; IS(!fcntl(f, F_SETLK, &l)); IS(run(lock, 0) == 1);
+  puts("all right"); return 0;
+}
+`;
 for (const build of ['st', 'mt']) describe(`Unix programs (${build})`, () => {
-  let o, page;
-  before(async () => { const folder = tempFolder(); o = await boot({ build, folder, packages: true }); page = o.page; await terminal(page); fs.writeFileSync(path.join(folder, 'home/user/u.c'), C); assert.equal(await sh(page, 'cc -O1 -Wall u.c -o u', 60000), ''); });
+  let o, page, folder;
+  before(async () => { folder = tempFolder(); o = await boot({ build, folder, packages: true }); page = o.page; await terminal(page); fs.writeFileSync(path.join(folder, 'home/user/u.c'), C); assert.equal(await sh(page, 'cc -O1 -Wall u.c -o u', 60000), ''); });
   after(() => o?.close());
+  test('sleeps, locks and what programs inherit', async () => { fs.writeFileSync(path.join(folder, 'home/user/more.c'), MORE); assert.equal(await sh(page, 'cc more.c -o more && ./more', 30000), 'all right'); });
   test('signals, children, descriptors and exec', async () => assert.equal(await sh(page, './u; echo $?', 30000), 'handed over -1 1\n7'));
   test('a program that computes hears about Ctrl-C', async () => { await page.keyboard.type('./u spin\n'); await until(async () => /^spinning/m.test(await screen(page)), 'it started'); await page.keyboard.press('Control+c'); await until(async () => /stopped spinning/.test(await screen(page)), 'the handler'); });
   test('single keys', async () => { await page.keyboard.type('./u keys\n'); await until(async () => /^press/m.test(await screen(page)), 'it waits'); await page.keyboard.press('k'); await until(async () => /^got k/m.test(await screen(page)), 'the key'); });
