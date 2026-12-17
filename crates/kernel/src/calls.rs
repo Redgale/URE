@@ -60,7 +60,7 @@ impl Proc {
 }
 
 impl Kernel {
-    pub(super) fn desc(&self, file: File, flags: FdFlags, rights: (u64, u64)) -> Rc<Desc> { Rc::new(Desc { file, pos: Cell::new(0), flags: Cell::new(flags), rights: Cell::new(rights), vfs: self.vfs.clone() }) }
+    pub(super) fn desc(&self, file: File, flags: FdFlags, rights: (u64, u64)) -> Rc<Desc> { Rc::new(Desc { file, pos: Cell::new(0), flags: Cell::new(flags), rights: Cell::new(rights), vfs: self.vfs.clone(), locks: self.locks.clone() }) }
     /// Programs and scripts expect the system's programs in `/usr/bin`, where one of the user's own comes first.
     async fn program(&self, path: String) -> String {
         let Some(n) = path.strip_prefix("/usr/bin/") else { return path };
@@ -84,7 +84,7 @@ impl Kernel {
         match req {
             Req::Version => Ok(Val::Version(usi::VERSION.0, usi::VERSION.1)),
             Req::Open { at, flags } => self.open(p, at, flags).await,
-            Req::Close { fd } => { p.close_on_exec.borrow_mut().remove(&fd); let d = p.fds.borrow_mut().remove(&fd); d.map(|_| Val::Unit).ok_or(Code::EBADF.into()) }
+            Req::Close { fd } => { p.close_on_exec.borrow_mut().remove(&fd); let d = p.fds.borrow_mut().remove(&fd).ok_or(Code::EBADF)?; self.closed(p, &d); Ok(Val::Unit) }
             Req::Read { fd, len, at } => self.read(p, fd, (len as usize).min(usi::MAX_IO), at).await.map(Val::Data),
             Req::Write { fd, data, at } => self.write(p, fd, &data, at).await,
             Req::Seek { fd, offset, whence } => {
@@ -101,7 +101,7 @@ impl Kernel {
             Req::Truncate { fd, size } => { let d = p.fd(fd)?; match &d.file { File::Node(n) if d.flags.get().write => unit(v.truncate(n, size).await), _ => Err(Code::EINVAL.into()) } }
             Req::Sync { fd: None } => unit(v.sync().await),
             Req::Sync { fd: Some(fd) } => match &p.fd(fd)?.file { File::Node(n) => unit(v.sync_node(n).await), File::Dir { .. } => Ok(Val::Unit), _ => Err(Code::EINVAL.into()) },
-            Req::Renumber { from, to } => { let d = p.fd(from)?; p.fd(to)?; if from != to { let old = { let mut f = p.fds.borrow_mut(); f.remove(&from); f.insert(to, d) }; let mut c = p.close_on_exec.borrow_mut(); c.remove(&to); if c.remove(&from) { c.insert(to); } drop(c); drop(old); } Ok(Val::Unit) }
+            Req::Renumber { from, to } => { let d = p.fd(from)?; p.fd(to)?; if from != to { let old = { let mut f = p.fds.borrow_mut(); f.remove(&from); f.insert(to, d) }; let mut c = p.close_on_exec.borrow_mut(); c.remove(&to); if c.remove(&from) { c.insert(to); } drop(c); if let Some(o) = old { self.closed(p, &o); } } Ok(Val::Unit) }
             Req::Poll { subs, timeout_ms } => self.poll(p, subs, timeout_ms).await,
             Req::Stat { at } => {
                 let w = self.existing(p, &at).await?;
@@ -132,7 +132,16 @@ impl Kernel {
             }
             Req::Spawn(args) => {
                 let stdio = match args.stdio { Some([a, b, c]) => [p.fd(a)?, p.fd(b)?, p.fd(c)?], None => { let get = |fd| p.fd(fd).unwrap_or_else(|_| self.desc(File::Null, FdFlags { read: true, write: true, ..FdFlags::default() }, (0, 0))); [get(0), get(1), get(2)] } };
-                self.spawn(p, args, Some(stdio)).await.map(|pid| Val::Num(pid as u64))
+                self.spawn(p, args, (0..).zip(stdio).collect()).await.map(|pid| Val::Num(pid as u64))
+            }
+            Req::SpawnWith { args, closed_from, fds } => {
+                let mut child: BTreeMap<Fd, Rc<Desc>> = {
+                    let closed = p.close_on_exec.borrow();
+                    // Directories that a program gets at its start are its own.
+                    p.fds.borrow().iter().filter(|(fd, d)| closed_from.is_none_or(|n| **fd < n) && !closed.contains(fd) && !matches!(d.file, File::Dir { preopen: Some(_), .. })).map(|(fd, d)| (*fd, d.clone())).collect()
+                };
+                for (fd, from) in fds { match from { Some(from) => { child.insert(fd, p.fd(from)?); } None => { child.remove(&fd); } } }
+                self.spawn(p, args, child).await.map(|pid| Val::Num(pid as u64))
             }
             Req::Wait { pid } => {
                 let child = self.proc(pid).filter(|c| c.ppid == p.pid).ok_or(Code::ECHILD)?;
@@ -187,7 +196,7 @@ impl Kernel {
                 if to >= p.max_fds.get() { return Err(Code::EBADF.into()); }
                 if fd != to { p.close_on_exec.borrow_mut().remove(&to); }
                 let old = p.fds.borrow_mut().insert(to, d);
-                drop(old);
+                if let Some(o) = old { self.closed(p, &o); }
                 Ok(Val::Num(to as u64))
             }
             Req::WaitAny { pids, block } => {
@@ -218,9 +227,12 @@ impl Kernel {
                 }
             }
             Req::Fork { .. } | Req::Exec { .. } | Req::CloseOnExec { .. } | Req::DupAbove { .. } | Req::Group { .. } | Req::KillGroup { .. } | Req::Signals { .. } | Req::TakeSignals | Req::Alarm { .. } | Req::WaitFor { .. } | Req::TtyGroup { .. } | Req::TtyMode { .. } | Req::PathOf { .. } | Req::MaxFds { .. } => self.process_call(p, req, attached).await,
+            Req::Lock { fd, kind, start, len, to, block } => self.lock(p, fd, kind, (start, len), to, block).await,
+            Req::LockedBy { fd, kind, start, len, exclusive } => self.locked_by(p, fd, kind, (start, len), exclusive),
             Req::ThreadDone => { p.threads.set(p.threads.get().saturating_sub(1)); Ok(Val::Unit) }
         }
     }
+    fn closed(&self, p: &Proc, d: &Desc) { if let File::Node(n) = &d.file { self.locks.closed(p.pid, n); } }
     pub(super) fn tty(&self, p: &Proc, fd: Fd) -> Result<Rc<Tty>> { match &p.fd(fd)?.file { File::Tty(t) => Ok(t.clone()), _ => Err(Code::ENOTTY.into()) } }
 
     async fn open(&self, p: &Proc, at: At, f: OpenFlags) -> Reply {
@@ -411,7 +423,7 @@ impl Kernel {
         let first = if info.high_preopens { usi::PREOPENS } else { 3 };
         list.into_iter().zip(first..).map(|((name, p), fd)| Ok((fd, self.desc(File::Dir { path: path::normalize(&p)?, preopen: Some(name) }, FdFlags { read: true, ..FdFlags::default() }, (0, 0))))).collect()
     }
-    pub(super) async fn spawn(&self, parent: &Proc, args: SpawnArgs, stdio: Option<[Rc<Desc>; 3]>) -> Result<Pid> {
+    pub(super) async fn spawn(&self, parent: &Proc, args: SpawnArgs, given: BTreeMap<Fd, Rc<Desc>>) -> Result<Pid> {
         let name = args.argv.first().filter(|a| !a.is_empty()).ok_or(Error::new(Code::EINVAL, "no program given"))?.clone();
         let cwd = usr(path::resolve(&parent.cwd.borrow(), args.cwd.as_deref().unwrap_or("."))?);
         let grants = match args.grants {
@@ -436,7 +448,7 @@ impl Kernel {
         *p.program.borrow_mut() = Some((module.clone(), info.clone()));
         {
             let mut fds = p.fds.borrow_mut();
-            for (i, d) in stdio.into_iter().flatten().enumerate() { fds.insert(i as Fd, d); }
+            fds.extend(given);
             fds.extend(preopens);
         }
         match self.host.start(ProcessInit { pid: p.pid, argv, env, thread: None, shared_memory: info.shared_memory, fork: None }, &module, None) {

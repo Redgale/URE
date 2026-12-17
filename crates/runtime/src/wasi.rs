@@ -33,7 +33,7 @@ imports! {
     62 ure "window_open" 63 ure "window_title" 64 ure "window_present" 65 ure "window_event"
     66 ure "spawn" 67 ure "wait" 68 ure "kill" 69 ure "getpid" 70 ure "pipe" 71 ure "dup"
     72 ure "fork" 73 ure "exec" 74 ure "wait_for" 75 ure "close_on_exec" 76 ure "dup_above" 77 ure "group" 78 ure "signals" 79 ure "take_signals" 80 ure "alarm"
-    81 ure "tty_group" 82 ure "tty_mode" 83 ure "tty_size" 84 ure "poll_signals" 85 ure "pause" 86 ure "getppid" 87 ure "sync" 88 ure "fd_path" 89 ure "max_fds"
+    81 ure "tty_group" 82 ure "tty_mode" 83 ure "tty_size" 84 ure "poll_signals" 85 ure "pause" 86 ure "getppid" 87 ure "sync" 88 ure "fd_path" 89 ure "max_fds" 90 ure "lock" 91 ure "locked_by" 92 ure "spawn_with"
 }
 
 #[wasm_bindgen]
@@ -52,7 +52,7 @@ pub fn dispatch(c: Rc<Core>, id: u32, a: Vec<i64>) -> Pin<Box<dyn Future<Output 
             60 => { let Ok(req) = c.memory.get(u(&a, 0), u(&a, 1)) else { return -1 }; let r = c.raw(&req).await; let n = r.len() as i32; *c.reply.borrow_mut() = r; return n; }
             61 => { let r = std::mem::take(&mut *c.reply.borrow_mut()); return c.memory.put(u(&a, 0), &r).map_or(-1, |_| 0); }
             62..=65 => return window(&c, id, &a).await.unwrap_or_else(|e| -(e.code as i32)),
-            66..=89 => return process(&c, id, &a).await.unwrap_or_else(|e| -(e.code as i32)),
+            66..=92 => return process(&c, id, &a).await.unwrap_or_else(|e| -(e.code as i32)),
             _ => {}
         }
         wasi(&c, id, &a).await.map_or_else(|e| e.code as i32, |_| 0)
@@ -88,6 +88,11 @@ async fn process(c: &Core, id: u32, a: &[i64]) -> Result<i32> {
             let stdio = [c.memory.u32(u(a, 6))?, c.memory.u32(u(a, 6) + 4)?, c.memory.u32(u(a, 6) + 8)?];
             let args = usi::SpawnArgs { argv: list(0)?, env: Some(env(2)?), cwd: Some(c.memory.text(u(a, 4), u(a, 5))?), stdio: Some(stdio), ..usi::SpawnArgs::default() };
             Ok(c.sys(Req::Spawn(args)).await?.num()? as i32)
+        }
+        92 => {
+            let args = usi::SpawnArgs { argv: list(0)?, env: Some(env(2)?), cwd: Some(c.memory.text(u(a, 4), u(a, 5))?), ..usi::SpawnArgs::default() };
+            let fds = (0..u(a, 8).min(4096)).map(|i| Ok((c.memory.u32(u(a, 7) + i * 8)?, Some(c.memory.u32(u(a, 7) + i * 8 + 4)?).filter(|f| *f != u32::MAX)))).collect::<Result<_>>()?;
+            number(c, Req::SpawnWith { args, closed_from: option(6), fds }).await
         }
         67 => {
             let pids = (0..u(a, 1).min(4096)).map(|i| c.memory.u32(u(a, 0) + i * 4)).collect::<Result<Vec<_>>>()?;
@@ -133,6 +138,16 @@ async fn process(c: &Core, id: u32, a: &[i64]) -> Result<i32> {
         87 => c.sys(Req::Sync { fd: None }).await.map(|_| 0),
         88 => { let p = c.sys(Req::PathOf { fd: u(a, 0) }).await?.text()?; let p = usi::bytes_of(&p); if p.len() > u(a, 2) as usize { return Err(Code::ENAMETOOLONG.into()); } c.memory.put(u(a, 1), &p)?; Ok(p.len() as i32) }
         89 => number(c, Req::MaxFds { to: option(0) }).await,
+        90 | 91 => {
+            let kind = match u(a, 1) { 0 => usi::LockKind::Process, 1 => usi::LockKind::File, _ => usi::LockKind::Flock };
+            let (fd, start, len) = (u(a, 0), a[2] as u64, a[3] as u64);
+            if id == 90 { return c.sys(Req::Lock { fd, kind, start, len, to: match u(a, 4) { 0 => Some(false), 1 => Some(true), _ => None }, block: u(a, 5) != 0 }).await.map(|_| 0); }
+            let Some(l) = c.sys(Req::LockedBy { fd, kind, start, len, exclusive: u(a, 4) != 0 }).await?.lock()? else { return Ok(0) };
+            let mut b = [l.start.to_le_bytes(), l.len.to_le_bytes()].concat();
+            b.extend((l.exclusive as u32).to_le_bytes());
+            c.memory.put(u(a, 5), &b)?;
+            Ok(l.pid as i32)
+        }
         85 => c.sys(Req::Poll { subs: vec![], timeout_ms: None }).await.map(|_| 0),
         86 => Ok(c.sys(Req::Ps).await?.procs()?.iter().find(|p| p.pid == c.init.pid).map_or(1, |p| p.ppid) as i32),
         70 => { let Val::Fds(r, w) = c.sys(Req::Pipe).await? else { return Err(Code::EIO.into()) }; c.memory.put_u32(u(a, 0), r)?; c.memory.put_u32(u(a, 0) + 4, w)?; Ok(0) }

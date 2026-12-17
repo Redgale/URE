@@ -1,4 +1,4 @@
-use cc::{defaults, link_line, messages, steps};
+use cc::{defaults, link_line, messages, steps, translate};
 use std::process::exit;
 use ure_sys::{ExitStatus, Fd, Pid, Req, SpawnArgs, Val, close, read_to_end, sys, write_all};
 
@@ -18,6 +18,7 @@ fn main() {
     let name = args.first().map_or("clang", |a| a.rsplit('/').next().unwrap_or(a));
     let name = if name.ends_with("++") { "clang++" } else { "clang" }.to_string();
     if !args.is_empty() { args.remove(0); }
+    let args: Vec<String> = args.into_iter().map(translate).collect();
     let columns = match sys(Req::TtySize { fd: 2 }) { Ok(Val::Size { cols, .. }) => Some(cols), _ => None };
     let command = |extra: &[&str]| -> Vec<String> { [name.clone()].into_iter().chain(extra.iter().map(|s| s.to_string())).chain(defaults(&args, columns)).chain(args.iter().cloned()).collect() };
 

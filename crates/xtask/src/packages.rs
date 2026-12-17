@@ -53,10 +53,19 @@ fn sdk() -> Res<Sdk> {
     let ours = dir.join("libure.a");
     crate::image::start_object()?;
     let sdk = Sdk { headers, libraries: sysroot.join("lib/wasm32-wasip1"), builtins: builtins.join("wasm32-unknown-wasip1/libclang_rt.builtins.a"), ours };
-    let parts = ["process", "signal", "terminal", "files", "start", "environment"].map(|n| (root().join(format!("sdk/libc/{n}.c")), dir.join(format!("{n}.o"))));
+    let parts = ["process", "signal", "terminal", "files", "start", "environment", "dl"].map(|n| (root().join(format!("sdk/libc/{n}.c")), dir.join(format!("{n}.o"))));
     for (source, object) in &parts { run(sdk.clang().args(["-Wall", "-Werror", "-D_GNU_SOURCE", "-mllvm", "-wasm-enable-sjlj", "-mexception-handling", "-c"]).arg(source).arg("-o").arg(object))?; }
     fs::remove_file(&sdk.ours).ok();
     run(Command::new("llvm-ar").arg("rcs").arg(&sdk.ours).args(parts.iter().map(|p| &p.1)))?;
+    // A program that may load libraries contains all of libure.a, and must not contain a second main.
+    let main = |p: &&(PathBuf, PathBuf)| p.1.ends_with("environment.o") || p.1.ends_with("start.o");
+    for (name, objects) in [("libure-only.a", parts.iter().filter(|p| !main(p)).collect::<Vec<_>>()), ("liburemain.a", parts.iter().filter(main).collect())] {
+        fs::remove_file(dir.join(name)).ok();
+        run(Command::new("llvm-ar").arg("rcs").arg(dir.join(name)).args(objects.iter().map(|p| &p.1)))?;
+    }
+    // Nor a second choice of how main is called.
+    fs::copy(sdk.libraries.join("libc.a"), dir.join("libc-all.a"))?;
+    run(Command::new("llvm-ar").arg("d").arg(dir.join("libc-all.a")).arg("__main_void.c.obj"))?;
     Ok(sdk)
 }
 
@@ -204,12 +213,14 @@ fn clang(sdk: &Sdk) -> Res<(Manifest, Files)> {
     let (inc, lib) = (sysroot.join("include/wasm32-wasip1"), sysroot.join("lib/wasm32-wasip1"));
     add(&mut f, &inc, "/usr/include/wasm32-wasip1", &|p| !p.starts_with("eh/") && !p.starts_with("noeh/"))?;
     add(&mut f, &inc.join("eh/c++/v1"), "/usr/include/c++/v1", &|p| !p.starts_with("__cxx03/"))?;
-    add(&mut f, &lib, "/usr/lib/wasm32-wasip1", &|p| !p.contains('/') && !p.ends_with(".so"))?;
+    add(&mut f, &lib, "/usr/lib/wasm32-wasip1", &|p| !p.contains('/') && !p.ends_with(".so") && p != "libdl.a")?;
+    // Its functions are in libure.a. The C library's own say that nothing can be loaded.
+    f.push(("/usr/lib/wasm32-wasip1/libdl.a".into(), b"!<arch>\n".to_vec()));
     add(&mut f, &lib.join("eh"), "/usr/lib/wasm32-wasip1", &|p| p.ends_with(".a") && !p.contains('/'))?;
     f.push(("/usr/lib/wasm32-wasip1/ure-start.o".into(), fs::read(crate::image::start_object()?)?));
     f.push(("/usr/include/wasm32-wasip1/ure.h".into(), fs::read(root().join("sdk/c/ure.h"))?));
     f.push(("/usr/share/ure/examples/paint.c".into(), fs::read(root().join("sdk/c/paint.c"))?));
-    f.push(("/usr/lib/wasm32-wasip1/libure.a".into(), fs::read(&sdk.ours)?));
+    for (name, from) in [("libure.a", "libure-only.a"), ("liburemain.a", "liburemain.a"), ("libc-all.a", "libc-all.a")] { f.push((format!("/usr/lib/wasm32-wasip1/{name}"), fs::read(sdk.ours.with_file_name(from))?)); }
     add(&mut f, &sdk.headers[0], "/usr/include/ure", &|_| true)?;
     for n in ["LLVM.txt", "wasi-libc.txt"] { f.push((format!("/usr/share/licenses/clang/{n}"), fs::read(root().join("crates/xtask/licenses").join(n))?)); }
 

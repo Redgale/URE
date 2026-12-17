@@ -98,3 +98,13 @@ t!(opening_asks_storage_once, |d, j| { d.mem.write("/a", b"hi").await.unwrap(); 
     let f = v.open("/a", R).await.unwrap(); assert_eq!(v.stat_open(&f).size, 2); assert_eq!(read(&v, &f).await, b"hi"); assert_eq!(d.asked.get(), 1); });
 t!(an_open_file_reports_the_time_a_program_set, |d, j| { let (v, _) = boot(&d, &j, NEVER).await; put(&v, "/a", "x").await; v.sync().await.unwrap(); let f = v.open("/a", R).await.unwrap();
     v.set_time("/a", 5000.0).await.unwrap(); assert_eq!(v.stat_open(&f).mtime_ms, 5000.0); assert_eq!(v.stat_open(&f), v.stat("/a").await.unwrap()); });
+// Browsers do not say when a folder changed. ZIP files, for one, cannot hold the year 1970.
+t!(folders_have_times, |d, j| { let (v, _) = boot(&d, &j, NEVER).await; let time = async |p: &str| v.stat(p).await.unwrap().mtime_ms;
+    d.mem.mkdir("/old").await.unwrap(); d.mem.write("/old/f", b"x").await.unwrap(); let unknown = time("/old").await; assert!(unknown > 315_532_800_000.0 && unknown < 320_000_000_000.0, "1980, like a disk without times: {unknown}");
+    let start = TokioClock.now_ms() - 1.0; v.mkdir("/new").await.unwrap(); let made = time("/new").await; assert!(made >= start); assert!(time("/").await >= start);
+    v.set_time("/new", 5000.0).await.unwrap(); assert_eq!(time("/new").await, 5000.0);
+    put(&v, "/new/a", "x").await; let t = time("/new").await; assert!(t >= start, "a new file changes its folder"); tokio::time::sleep(Duration::from_millis(3)).await; put(&v, "/new/a", "y").await; assert_eq!(time("/new").await, t, "writing to it does not");
+    v.set_time("/new", 5000.0).await.unwrap(); v.rename("/new/a", "/old/b").await.unwrap(); assert!(time("/new").await >= start && time("/old").await >= start);
+    v.set_time("/old", 5000.0).await.unwrap(); v.unlink("/old/b").await.unwrap(); assert!(time("/old").await >= start);
+    v.mkdir("/new/s").await.unwrap(); v.set_time("/new/s", 6000.0).await.unwrap(); v.set_time("/new", 5000.0).await.unwrap(); v.rename("/new", "/moved").await.unwrap(); assert_eq!((time("/moved").await, time("/moved/s").await), (5000.0, 6000.0));
+    v.rmdir("/moved/s").await.unwrap(); assert!(time("/moved").await >= start); v.mkdir("/moved/s").await.unwrap(); assert!(time("/moved/s").await >= start, "nothing is left of the old one"); });

@@ -47,6 +47,7 @@ int lchown(const char *, uid_t, gid_t);
 int getgroups(int, gid_t []);
 int getdtablesize(void);
 int fchdir(int);
+int lockf(int, int, off_t);
 void sync(void);
 int fchownat(int, const char *, uid_t, gid_t, int);
 uid_t getuid(void);

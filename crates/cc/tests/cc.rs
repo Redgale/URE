@@ -26,6 +26,11 @@ Build config: +assertions
     let own = link_line(v("wasm-ld crt1-command.o -z stack-size=65536 -lc")); assert!(own.iter().position(|a| a == "stack-size=8388608") < own.iter().position(|a| a == "stack-size=65536"), "the user's choice comes last and wins");
     let bare = v("wasm-ld --no-entry a.o -o a.wasm"); assert_eq!(link_line(bare.clone()), bare, "without the C library nothing is added");
 }
+#[test] fn symbols_are_visible_as_on_linux() { assert!(defaults(&v("a.c"), None).contains(&"-fvisibility=default".into())); assert!(!defaults(&v("a.c -fvisibility=hidden"), None).contains(&"-fvisibility=default".into())); }
+#[test] fn shared_libraries_leave_the_c_library_to_the_program() {
+    let l = link_line(v("wasm-ld -m wasm32 -L/x crt1-reactor.o --entry _initialize -shared a.o -lfoo -ldl -lm -lc /usr/lib/builtins.a -o a.so")); assert_eq!(l.join(" "), "wasm-ld --experimental-pic --unresolved-symbols=import-dynamic -m wasm32 -L/x -shared a.o -lfoo /usr/lib/builtins.a -o a.so");
+    let l = link_line(v("wasm-ld crt1-command.o --export-dynamic a.o -lc b.a -o a")).join(" "); assert!(l.contains("--export-all --export-table --growable-table --export=__stack_pointer") && l.contains("--whole-archive -lure") && l.contains("-lc-all --no-whole-archive"), "libraries can ask for any function: {l}");
+}
 #[test] fn tools_are_named_without_their_place() {
     let s = steps(" \"/usr/bin/clang\" \"clang\" \"-cc1\" \"a.c\"\n \"/usr/bin/clang-22\" \"-cc1\" \"b.c\"\n \"/usr/bin/wasm-ld\" \"-lc\"\n").unwrap(); assert_eq!(s, [v("clang -cc1 a.c"), v("clang -cc1 b.c"), v("wasm-ld -lc")]);
 }

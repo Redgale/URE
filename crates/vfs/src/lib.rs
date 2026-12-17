@@ -14,6 +14,8 @@ use journal::{Base, Rec, crc32};
 use std::{cell::{Cell, RefCell}, collections::HashMap, rc::{Rc, Weak}};
 use usi::{Code, DirEntry, Error, NodeKind, OpenFlags, Result, Stat};
 
+/// The time of a folder that nobody knows: the beginning of 1980, as on a FAT disk. ZIP files cannot hold earlier ones.
+const NO_TIME_MS: f64 = 315_619_200_000.0;
 const WHOLE_FILE_MAX: u64 = 8 << 20;
 const WINDOW: u64 = 1 << 20;
 const CLEAN_CACHE_MAX: usize = 64 << 20;
@@ -83,6 +85,8 @@ impl Inner {
         if path == "/" { return 1; }
         *self.inos.borrow_mut().entry(path.into()).or_insert_with(|| { let i = self.next_ino.get(); self.next_ino.set(i + 1); i })
     }
+    /// Notes when a folder changed, which storage does not say.
+    fn changed(&self, folder: &str) { self.set_times.borrow_mut().insert(folder.into(), (self.clock.now_ms(), 0.0)); }
     fn move_ino(&self, from: &str, to: &str) { let i = self.ino(from); let mut m = self.inos.borrow_mut(); m.remove(from); m.insert(to.into(), i); }
     fn node(&self, path: &str) -> Option<NodeRef> { self.nodes.borrow().get(path).cloned() }
     fn log(&self, rec: Rec) { self.journal.append(rec.encode()); }
@@ -133,7 +137,7 @@ impl Inner {
             let (st, blob) = match self.backend.open(path).await {
                 Ok(_) if flags.create && flags.exclusive => return err(Code::EEXIST, path),
                 Err(e) if e.code == Code::EISDIR && flags.create && flags.exclusive => return err(Code::EEXIST, path),
-                Err(e) if e.code == Code::ENOENT && flags.create => { self.backend.create_file(path).await?; self.backend.open(path).await? }
+                Err(e) if e.code == Code::ENOENT && flags.create => { self.backend.create_file(path).await?; self.changed(path::dirname(path)); self.backend.open(path).await? }
                 r => r?,
             };
             let node = self.nodes.borrow_mut().entry(path.into()).or_insert_with(|| Rc::new(Node { ino: self.ino(path), st: RefCell::new(State { path: Some(path.into()), base: Base::none(), ..State::default() }), busy: Mutex::new(()) })).clone();
@@ -230,7 +234,8 @@ impl Inner {
         if let Some(n) = self.node(path) && n.st.borrow().dirty { return Ok(Stat { kind: NodeKind::File, size: n.size(), mtime_ms: n.mtime_ms(), ino: n.ino }); }
         let s = self.backend.stat(path).await?;
         let set = self.set_times.borrow().get(path).filter(|t| t.1 == s.mtime_ms).map(|t| t.0);
-        Ok(Stat { kind: s.kind, size: s.size, mtime_ms: set.unwrap_or(s.mtime_ms), ino: self.ino(path) })
+        let unknown = s.kind == NodeKind::Dir && s.mtime_ms == 0.0;
+        Ok(Stat { kind: s.kind, size: s.size, mtime_ms: set.unwrap_or(if unknown { NO_TIME_MS } else { s.mtime_ms }), ino: self.ino(path) })
     }
     /// Like `stat`, for an open file: needs no question to storage.
     pub fn stat_open(&self, n: &Node) -> Stat {
@@ -242,7 +247,7 @@ impl Inner {
         l.sort_by(|a, b| a.name.cmp(&b.name));
         Ok(l)
     }
-    pub async fn mkdir(&self, path: &str) -> Result<()> { let _g = self.names.lock().await; if path == "/" { return err(Code::EEXIST, path); } self.backend.mkdir(path).await }
+    pub async fn mkdir(&self, path: &str) -> Result<()> { let _g = self.names.lock().await; if path == "/" { return err(Code::EEXIST, path); } self.backend.mkdir(path).await?; self.changed(path); self.changed(path::dirname(path)); Ok(()) }
     pub async fn mkdirp(&self, path: &str) -> Result<()> {
         let mut p = String::new();
         for part in path.split('/').filter(|s| !s.is_empty()) { p = format!("{p}/{part}"); ignore(self.mkdir(&p).await, Code::EEXIST)?; }
@@ -254,7 +259,7 @@ impl Inner {
         if self.backend.stat(path).await?.kind != NodeKind::Dir { return err(Code::ENOTDIR, path); }
         if !self.backend.list(path).await?.is_empty() { return err(Code::ENOTEMPTY, path); }
         self.backend.remove(path).await?;
-        self.inos.borrow_mut().remove(path);
+        self.inos.borrow_mut().remove(path); self.set_times.borrow_mut().remove(path); self.changed(path::dirname(path));
         Ok(())
     }
     pub async fn unlink(&self, path: &str) -> Result<()> {
@@ -265,7 +270,7 @@ impl Inner {
         let _busy = match &node { Some(n) => Some(n.busy.lock().await), None => None };
         self.backend.remove(path).await?;
         if let Some(n) = &node { self.detach(n); }
-        self.inos.borrow_mut().remove(path); self.set_times.borrow_mut().remove(path);
+        self.inos.borrow_mut().remove(path); self.set_times.borrow_mut().remove(path); self.changed(path::dirname(path));
         Ok(())
     }
     fn detach(&self, n: &Node) {
@@ -290,12 +295,14 @@ impl Inner {
         if path::within(to, from) { return err(Code::EINVAL, "cannot move a directory into itself"); }
         let dst = match self.backend.stat(to).await { Ok(s) => Some(s.kind), Err(e) if e.code == Code::ENOENT => None, Err(e) => return Err(e) };
         match (src.kind, dst) {
-            (NodeKind::File, Some(NodeKind::Dir)) => err(Code::EISDIR, to),
-            (NodeKind::Dir, Some(NodeKind::File)) => err(Code::ENOTDIR, to),
-            (NodeKind::Dir, Some(_)) if !self.backend.list(to).await?.is_empty() => err(Code::ENOTEMPTY, to),
-            (NodeKind::Dir, d) => self.move_tree(from.into(), to.into(), d.is_some()).await,
-            _ => self.move_file(from, to).await,
+            (NodeKind::File, Some(NodeKind::Dir)) => return err(Code::EISDIR, to),
+            (NodeKind::Dir, Some(NodeKind::File)) => return err(Code::ENOTDIR, to),
+            (NodeKind::Dir, Some(_)) if !self.backend.list(to).await?.is_empty() => return err(Code::ENOTEMPTY, to),
+            (NodeKind::Dir, d) => self.move_tree(from.into(), to.into(), d.is_some()).await?,
+            _ => self.move_file(from, to).await?,
         }
+        self.changed(path::dirname(from)); self.changed(path::dirname(to));
+        Ok(())
     }
     /// The browser cannot move directories, so files move one by one. An interruption leaves each file in one place or the other.
     fn move_tree(&self, from: String, to: String, exists: bool) -> LocalBoxFuture<'_, Result<()>> {
@@ -307,6 +314,8 @@ impl Inner {
             }
             self.backend.remove(&from).await?;
             self.move_ino(&from, &to);
+            let mut t = self.set_times.borrow_mut();
+            if let Some(time) = t.remove(&from) { t.insert(to, time); }
             Ok(())
         }.boxed_local()
     }

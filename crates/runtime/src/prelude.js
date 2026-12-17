@@ -6,7 +6,7 @@ onmessage = async e => {
   onmessage = null;
   wasm_bindgen.initSync({ module: runtime });
   const proc = new wasm_bindgen.Process(init, port, shared), suspend = !shared, imports = {}, missing = [];
-  let x, forking = 0, forked = 0, handling = 0;
+  let x, dl, forking = 0, forked = 0, handling = 0;
   // Fork: the program's calls return one by one, which Asyncify records at `at`. Then both processes call everything again.
   // Where the program was not built for this (no Asyncify), or a signal handler asks, there is no way back to the same point.
   const fork = at => {
@@ -31,12 +31,14 @@ onmessage = async e => {
     x.__stack_pointer.value = stack;
     x.asyncify_start_rewind(at);
   };
+  const host = (module, name) => {
+    if (module === 'ure_v0' && name.startsWith('dl_')) return (...args) => (dl ??= libraries(x, host))[name](...args);
+    const id = proc.import_id(module, name), f = (...args) => proc.call(id, args);
+    return id < 0 ? null : name === 'fork' ? fork : suspend ? new WebAssembly.Suspending(f) : f;
+  };
   for (const { module, name, kind } of WebAssembly.Module.imports(program)) {
-    const into = imports[module] ??= {}, id = kind === 'function' ? proc.import_id(module, name) : -1;
-    if (kind === 'memory' && memory) into[name] = memory;
-    else if (id < 0) missing.push(`${module}.${name}`);
-    else if (name === 'fork') into[name] = fork;
-    else { const f = (...args) => proc.call(id, args); into[name] = suspend ? new WebAssembly.Suspending(f) : f; }
+    const f = kind === 'function' ? host(module, name) : kind === 'memory' ? memory : null;
+    if (f) (imports[module] ??= {})[name] = f; else missing.push(`${module}.${name}`);
   }
   try {
     if (missing.length) throw new Error(`this program needs functions URE does not provide: ${missing.join(', ')}`);
