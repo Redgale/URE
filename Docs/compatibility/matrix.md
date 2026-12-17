@@ -1,6 +1,6 @@
 # Compatibility matrix
 
-Version 0.2.0, 2026-12-16. Levels are those of the master guide, 7.8: 0 unsupported, 1 experimental, 2 adapted, 3 source compatible, 4 artifact compatible, 5 high-fidelity parity. Both builds were tested and behave the same unless noted.
+Version 0.2.0, 2026-12-17. Levels are those of the master guide, 7.8: 0 unsupported, 1 experimental, 2 adapted, 3 source compatible, 4 artifact compatible, 5 high-fidelity parity. Both builds were tested and behave the same unless noted.
 
 ## Programs
 | What | Level | Tested with | Limits |
@@ -13,12 +13,14 @@ Version 0.2.0, 2026-12-16. Levels are those of the master guide, 7.8: 0 unsuppor
 | Toybox 0.8.15 (grep, sed, awk, find, xargs, tar, gzip, diff, patch, vi and others) | 2 | About 15 commands in Bash's tests and URE's; upstream's tests were not run | Fewer options than the GNU tools. `diff` prints the unified format. `awk`, `diff` and `vi` are unfinished according to their authors |
 | WebAssembly components (WASI 0.2+) | 0 | Prototype only | Refused with an explanation |
 | Native programs (ELF, PE, Mach-O) | 0, by design | | Refused with an explanation |
-| C and C++: Clang 22.1.6, wasi-libc, libc++ | 3 | Multi-file C and C++ projects, exceptions, `setjmp`, `posix_spawn`, pipes; two programs print the same as on Linux | No `fork`, threads or shared libraries. Signal handlers run during system calls. Slow: about 18 s for C++ with many headers; `clang -E -o FILE` can take over a minute. More in [ADR 0007](../architecture/decisions/0007-c-and-cpp.md) and [0010](../architecture/decisions/0010-processes-for-c-and-make.md) |
+| C and C++: Clang 22.1.6, wasi-libc, libc++ | 3 | Multi-file C and C++ projects, exceptions, `setjmp`, `posix_spawn`, pipes; two programs print the same as on Linux | No `fork` or threads. Shared libraries: C with `cc -shared` and `dlopen`, not C++. Signal handlers run during system calls. Slow: about 18 s for C++ with many headers; `clang -E -o FILE` can take over a minute. More in [ADR 0007](../architecture/decisions/0007-c-and-cpp.md) and [0010](../architecture/decisions/0010-processes-for-c-and-make.md) |
 | GNU make 4.4.1 | 3 | One Makefile project prints the same as on Linux; upstream's tests were not run | `-j` and `--output-sync`: see [ADR 0010](../architecture/decisions/0010-processes-for-c-and-make.md) |
 | JavaScript and TypeScript (`js`) | 2 | Six programs in `tests/js` print the same as in Node 26 | Part of Node's API: no network, streams, `zlib`, workers or native addons. Types are not checked. Number loops are about 25 times slower than in Node. More in [ADR 0011](../architecture/decisions/0011-javascript-in-quickjs.md) |
+| Python: CPython 3.15.3 | 3 | Its own test suite (`node tests/python/run.mjs`): **286 of 432 test files pass** in `ure.html` and 287 in `ure-mt.html`; 95 test what URE lacks by design and skip themselves, 8 have nothing to run. The 43 and 42 others mostly need threads, hard links, stored permissions, pseudo-terminals or CPython's C test modules. One program prints the same as on Linux | No threads, and nothing that needs them; no `preexec_fn`, `ctypes`, `multiprocessing`, `ssl`, `curses`, `tkinter` or `_decimal` in C. More in [ADR 0017](../architecture/decisions/0017-python.md) |
+| pip 26.3 | 3 | A project with C code: virtual environment, editable and built installation, its pytest tests; upstream's tests were not run | Installs from files only, as there is no network. Wheels with machine code for other systems, Pyodide's included, are refused with an explanation. Extensions in C++ were not tried |
 | Rust 1.83 (`rustc`) | 1 in `ure-mt.html`, 0 in `ure.html` | Programs, a library, tests, errors | Optional third-party build. No cargo, no procedural macros. More in [ADR 0012](../architecture/decisions/0012-rust-compiler.md) |
 | Program windows (C, C++, Rust) | 1 | Drawing, keyboard, mouse, resize, close | Pictures only: no GPU, menus, clipboard or sound. [ADR 0008](../architecture/decisions/0008-program-windows.md) |
-| Package managers (pip, npm, cargo) | 0 | | `pkg` installs URE's own `.urepkg` files, which are checked for damage but not signed |
+| Package managers (npm, cargo) | 0 | | `pkg` installs URE's own `.urepkg` files, which are checked for damage but not signed |
 | Network | 0 | | The page's security policy forbids it |
 
 ### The ten conformance tests that fail
@@ -34,7 +36,7 @@ Programs not built by URE also treat a relative path that starts with the name o
 | Browser | Files in | `ure.html` from disk | `ure-mt.html` from a server |
 |---|---|---|---|
 | Chrome 158, Linux | Folder you choose | Works | Works |
-| Firefox 161, Linux | Browser storage or memory | Works, memory only | Works, browser storage |
+| Firefox 161, Linux | Browser storage or memory | Works, memory only | Works, browser storage. The first start takes one to two minutes, as Firefox stores 2,400 files slowly |
 | Edge, Opera, Brave, Chrome on Windows and macOS | Folder expected | Not tested | Not tested |
 | Safari, mobile browsers | No folder access | Not tested | Not tested |
 
@@ -43,9 +45,10 @@ Chrome tests use a real folder and the released files. The native folder *picker
 ## Known limits
 - About 60 programs at once (Chrome's address space); URE stops at 56.
 - Files being changed are held in memory, so editing files of several gigabytes will fail.
+- Programs may see what other software changes in the folder up to a second late. Files renamed right after they were written reach the folder a moment later, protected by the journal until then.
 - Modification times set by programs (`touch -d`) last for the session.
 - Unsaved changes are restored after a crash only in the same browser profile and from the same address.
 - A folder can be open in one tab at a time. A second browser, or the same folder opened from both a file and a server, is not detected; do not do this.
-- Names that browsers refuse (`a:b`, `what?`, `aux.c`, names ending in a dot) are stored with other characters in their place, as Cygwin and WSL do. Programs see the real names; other software sees the replacements.
+- Names that browsers refuse (`a:b`, `what?`, `aux.c`, `..x`, names ending in a dot) are stored with other characters in their place, as Cygwin and WSL do. Programs see the real names; other software sees the replacements.
 - Locking the keyboard in full screen works only in Chromium browsers. Elsewhere URE says so and only fills the screen.
 - The desktop's own apps are trusted code. Programs are limited by the permissions shown in System Monitor.

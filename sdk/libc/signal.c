@@ -6,7 +6,9 @@
 #include <stdlib.h>
 #include <sys/time.h>
 #include <sys/wait.h>
+#include <time.h>
 #include <unistd.h>
+#include <wasi/api.h>
 
 enum { LAST = 31 };
 static struct sigaction actions[LAST + 1];
@@ -100,6 +102,25 @@ int sigprocmask(int how, const sigset_t *restrict set, sigset_t *restrict old) {
   return 0;
 }
 int pthread_sigmask(int how, const sigset_t *restrict set, sigset_t *restrict old) { return sigprocmask(how, set, old) < 0 ? errno : 0; }
+/* The C library's cannot be interrupted: it reports an unknown error. */
+int clock_nanosleep(clockid_t clock, int flags, const struct timespec *t, struct timespec *left) {
+  if (t->tv_nsec < 0 || t->tv_nsec >= 1000000000 || t->tv_sec < 0) return EINVAL;
+  __wasi_clockid_t id = clock == CLOCK_REALTIME ? __WASI_CLOCKID_REALTIME : __WASI_CLOCKID_MONOTONIC;
+  __wasi_timestamp_t start, now, time = t->tv_sec * 1000000000ull + t->tv_nsec, end;
+  if (__wasi_clock_time_get(id, 1, &start)) return EINVAL;
+  end = flags & TIMER_ABSTIME ? time : start + time;
+  if (end <= start) return 0;
+  __wasi_subscription_t s = {.u = {.tag = __WASI_EVENTTYPE_CLOCK, .u.clock = {.id = id, .timeout = end - start}}};
+  __wasi_event_t e;
+  size_t n;
+  int error = __wasi_poll_oneoff(&s, &e, 1, &n);
+  if (!error) error = e.error;
+  if (!error) return 0;
+  if (__wasi_clock_time_get(id, 1, &now)) return error;
+  if (left && !(flags & TIMER_ABSTIME)) { uint64_t l = now < end ? end - now : 0; *left = (struct timespec){l / 1000000000, l % 1000000000}; }
+  return error;
+}
+int nanosleep(const struct timespec *t, struct timespec *left) { int e = clock_nanosleep(CLOCK_REALTIME, 0, t, left); if (!e) return 0; errno = e; return -1; }
 int pause(void) { return result(ure_pause()); }
 int sigsuspend(const sigset_t *set) {
   sigset_t was;

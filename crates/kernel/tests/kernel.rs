@@ -149,3 +149,7 @@ t!(programs_in_bin_are_found_where_ure_keeps_them, |t| {
     t.spawn(&["/bin/sh", "-c", "x"], |_| {}).await.unwrap(); assert_eq!(argv(&t), ["/bin/sh", "-c", "x"]); t.spawn(&["/usr/bin/sh"], |_| {}).await.unwrap(); t.spawn(&["/bin/tool"], |_| {}).await.unwrap(); err!(t.spawn(&["/bin/none"], |_| {}), ENOENT); err!(t.spawn(&["/opt/bin/sh"], |_| {}), ENOENT);
     for p in ["/bin/sh", "/bin/../bin/sh"] { assert_eq!(t.c(Req::Stat { at: p.into() }).await.unwrap().stat().unwrap().kind, NodeKind::File, "programs look before they start it"); } err!(t.c(Req::Stat { at: "/bin/none".into() }), ENOENT);
 });
+t!(writing_after_a_second_descriptor_closed_is_kept, |t| { let p = t.spawn(&["/bin/cat"], |_| ()).await.unwrap(); let w = |fd, at: u64, s: &str| t.k.call(p, Req::Write { fd, data: s.into(), at: Some(at) }); let rw = OpenFlags { read: true, write: true, create: true, truncate: true, ..R };
+    let f = t.fd(p, "/tmp/f", rw).await.unwrap(); w(f, 0, "0123456789").await.unwrap();
+    for (at, s) in [(0, "x"), (9, "!")] { let d = t.k.call(p, Req::DupAbove { fd: f, least: 3, cloexec: true }).await.unwrap().num().unwrap() as Fd; w(d, at, s).await.unwrap(); t.k.call(p, Req::Close { fd: d }).await.unwrap(); }
+    t.k.call(p, Req::Exit { code: 0, error: None }).await.ok(); let q = t.spawn(&["/bin/cat"], |_| ()).await.unwrap(); let f = t.fd(q, "/tmp/f", R).await.unwrap(); assert_eq!(t.k.call(q, Req::Read { fd: f, len: 20, at: None }).await.unwrap().data().unwrap(), b"x12345678!"); });

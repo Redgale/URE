@@ -24,17 +24,18 @@ URE has a desktop with files and shortcuts, a file manager, a text editor, an im
 | C and C++ (Clang 22) | `cc`, `c++`, `ar`, `nm`… | `cc /usr/share/ure/examples/paint.c -o paint && ./paint` |
 | GNU make | `make` | `make` |
 | JavaScript and TypeScript, with a part of Node's API | `js` | `js app.ts` |
+| Python 3.15 with pip | `python3`, `pip` | `python3 -m venv v && . v/bin/activate && pip install pytest` |
 | Rust, experimental. Not inside the HTML file: copy `rust.urepkg` (59 MB) into the folder and double-click it. Needs `ure-mt.html` | `rustc` | `rustc -O main.rs && ./main` |
 
-The first start in a new folder takes some seconds longer, because it unpacks the compilers there (120 MB).
+The first start in a new folder takes some seconds longer, because it unpacks the compilers and Python there (160 MB).
 
-There is **no network, Python, Java, npm, pip or cargo yet**; see the [roadmap](Docs/roadmap.md). Exact status and limits are in the [compatibility matrix](Docs/compatibility/matrix.md).
+There is **no network, Java, npm or cargo yet**, so pip installs from files; see the [roadmap](Docs/roadmap.md). Exact status and limits are in the [compatibility matrix](Docs/compatibility/matrix.md).
 
 ## Build and test
 Needs Rust (tested with 1.100) with the targets `wasm32-unknown-unknown` and `wasm32-wasip1`, `clang`, `llvm-ar`, `gcc`, `make`, `curl` and `patch`. Tests also need Node 22.12+ and Chrome.
 
 ```sh
-cargo xtask build              # dist/ure.html and dist/ure-mt.html, 37 MB each (downloads about 270 MB once; needs Linux on x86-64)
+cargo xtask build              # dist/ure.html and dist/ure-mt.html, 50 MB each (downloads about 310 MB once, and builds Python from source in five minutes; needs Linux on x86-64)
 cargo xtask packages rust      # dist/rust.urepkg, see ADR 0012
 cargo xtask serve              # http://127.0.0.1:8787
 cargo test                     # native tests

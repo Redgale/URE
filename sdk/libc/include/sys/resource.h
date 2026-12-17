@@ -20,6 +20,8 @@ struct rlimit { rlim_t rlim_cur, rlim_max; };
 #define RLIMIT_AS 9
 #define RLIM_NLIMITS 16
 /* Limits can be read. Only the size of core files, which nothing writes, and the number of descriptors can be changed: up to 1024, for this program and those it starts. */
+/* Besides the times only ru_maxrss is known. */
+int getrusage(int, struct rusage *) __asm__("ure_getrusage");
 int getrlimit(int, struct rlimit *);
 int setrlimit(int, const struct rlimit *);
 #ifdef __cplusplus

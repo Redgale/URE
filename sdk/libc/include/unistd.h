@@ -13,6 +13,7 @@ int pipe2(int [2], int);
 /* The C library's own versions say that nothing can be started. */
 int access(const char *, int) __asm__("ure_access");
 int faccessat(int, const char *, int, int) __asm__("ure_faccessat");
+long sysconf(int) __asm__("ure_sysconf");
 int eaccess(const char *, int);
 int euidaccess(const char *, int);
 int dup(int);
@@ -47,6 +48,7 @@ int lchown(const char *, uid_t, gid_t);
 int getgroups(int, gid_t []);
 int getdtablesize(void);
 int fchdir(int);
+int lockf(int, int, off_t);
 void sync(void);
 int fchownat(int, const char *, uid_t, gid_t, int);
 uid_t getuid(void);

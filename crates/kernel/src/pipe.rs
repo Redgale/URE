@@ -14,6 +14,8 @@ impl Pipe {
     pub fn is_empty(&self) -> bool { self.len() == 0 }
     /// Waits for data. Empty means end of stream.
     pub async fn read(&self, len: usize) -> Vec<u8> { self.take(|b| len.min(b.len())).await }
+    /// Like `read`, but leaves the data.
+    pub async fn peek(&self, len: usize) -> Vec<u8> { self.changed.until(|| self.readable().then_some(())).await; self.buf.borrow().iter().take(len).copied().collect() }
     /// Waits for a whole line, the end, or `len` bytes.
     pub async fn read_line(&self, len: usize) -> Vec<u8> {
         let mut out = vec![];
@@ -29,6 +31,17 @@ impl Pipe {
         let out: Vec<u8> = { let mut b = self.buf.borrow_mut(); let n = count(&b); b.drain(..n).collect() };
         self.changed.wake();
         out
+    }
+    /// Writes what fits now. Up to 4,096 bytes are never divided.
+    pub fn write_now(&self, data: &[u8]) -> Result<usize> {
+        if !self.reader.get() { return Err(Code::EPIPE.into()); }
+        let mut b = self.buf.borrow_mut();
+        let n = data.len().min(self.capacity - b.len());
+        if n == 0 && !data.is_empty() || n < data.len() && data.len() <= 4096 { return Err(Code::EAGAIN.into()); }
+        b.extend(&data[..n]);
+        drop(b);
+        self.changed.wake();
+        Ok(n)
     }
     pub async fn write(&self, data: &[u8]) -> Result<()> { self.write_counting(data, &Cell::default()).await }
     /// `done` tells how much was written, also when this is abandoned half-way.

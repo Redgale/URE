@@ -74,7 +74,7 @@ for (const build of ['st', 'mt']) describe(`C and C++, ${build}`, { timeout: 400
   after(async () => { await b?.close(); fs.rmSync(folder, { recursive: true, force: true }); });
   afterEach(() => assert.deepEqual(b.errors.splice(0), [], 'the page reported no errors'));
 
-  test('the installed package is complete', async () => { assert.equal(await sh(b.page, 'pkg check; clang --version | head -n 1 | cut -d " " -f 1-3', 60000), 'bash: ok\nclang: ok\njs: ok\nmake: ok\ntoybox: ok\nclang version 22.1.6'); });
+  test('the installed package is complete', async () => { assert.equal(await sh(b.page, 'pkg check; clang --version | head -n 1 | cut -d " " -f 1-3', 60000), 'bash: ok\nclang: ok\njs: ok\nmake: ok\npython: ok\ntoybox: ok\nclang version 22.1.6'); });
   test('a C project with a static library builds, runs, and reads the keyboard', async () => {
     const { page } = b; put(C, 'rpn'); fs.mkdirSync(disk('home/user/rpn/log'));
     await timed('C project', async () => assert.equal(await sh(page, 'cd rpn; clang -Wall -Werror -O2 -c stack.c && ar rcs libstack.a stack.o && clang -Wall -Werror -O2 rpn.c -L. -lstack -lm -o rpn; echo "built $?"', 60000), 'built 0'));
@@ -102,7 +102,7 @@ for (const build of ['st', 'mt']) describe(`C and C++, ${build}`, { timeout: 400
   });
   test('every form of main works, and a missing one is noticed when linking', async () => {
     const { page } = b; put({ 'm0.c': 'int main(void) { return 3; }', 'm2.c': 'int main(int c, char **v) { return c; }', 'm3.c': 'int main(int c, char **v, char **e) { return c + (*e != 0); }', 'none.c': 'int f(void) { return 1; }', 'm2.cc': 'int main(int c, char **v, char **) { return c; }' }, 'mains');
-    assert.equal(await sh(page, 'cd mains; for f in m0.c m2.c m3.c m2.cc; do cc $f -o m && ./m x; echo "$f $?"; done; cc none.c -o none 2>&1 | head -n 1; cd ..', 60000), 'm0.c 3\nm2.c 2\nm3.c 3\nm2.cc 2\nwasm-ld: error: /usr/lib/wasm32-wasip1/libure.a(environment.o): undefined symbol: main');
+    assert.equal(await sh(page, 'cd mains; for f in m0.c m2.c m3.c m2.cc; do cc $f -o m && ./m x; echo "$f $?"; done; cc none.c -o none 2>&1 | head -n 1; cd ..', 60000), 'm0.c 3\nm2.c 2\nm3.c 3\nm2.cc 2\nwasm-ld: error: /usr/lib/wasm32-wasip1/liburemain.a(environment.o): undefined symbol: main');
   });
   for (const name of ['processes', 'posix']) test(`${name}.c does the same as on Linux`, async () => {
     const { page } = b, source = path.join(ROOT, `tests/fixtures/${name}.c`), dir = tempFolder(); execFileSync('cc', ['-o', path.join(dir, 'p'), source]); const want = execFileSync('./p', { cwd: dir, encoding: 'utf8' }); fs.rmSync(dir, { recursive: true });
@@ -122,6 +122,6 @@ for (const build of ['st', 'mt']) describe(`C and C++, ${build}`, { timeout: 400
     await page.keyboard.press('2'); await page.mouse.click(at.x + 300, at.y + 300); await until(async () => (await px(300, 300)) === '229,99,80,255', () => px(300, 300)); await w.locator('.close').click(); await w.waitFor({ state: 'detached' }); await until(async () => (await screen(page)).includes('480 by 320'), () => screen(page));
   });
   test('removing the package leaves the projects', async () => {
-    assert.match(await sh(b.page, 'pkg remove make clang js toybox bash; pkg list; ls rpn/rpn', 60000), /^Removed make\.\nRemoved clang\.\nRemoved js\.\nRemoved toybox\.\nRemoved bash\.\nNo packages are installed\.\nrpn\/rpn$/); await until(() => !fs.existsSync(disk('usr/lib/llvm')), 'the files to be gone from disk', 30000); assert.ok(fs.existsSync(disk('usr/bin')));
+    assert.match(await sh(b.page, 'pkg remove python make clang js toybox bash; pkg list; ls rpn/rpn', 60000), /^Removed python\.\nRemoved make\.\nRemoved clang\.\nRemoved js\.\nRemoved toybox\.\nRemoved bash\.\nNo packages are installed\.\nrpn\/rpn$/); await until(() => !fs.existsSync(disk('usr/lib/llvm')), 'the files to be gone from disk', 30000); assert.ok(fs.existsSync(disk('usr/bin')));
   });
 });

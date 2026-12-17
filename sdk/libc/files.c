@@ -7,18 +7,49 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/file.h>
 #include <sys/resource.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
 int pipe(int fds[2]) { return result(ure_pipe(fds)); }
-int pipe2(int fds[2], int flags) { if (pipe(fds) < 0) return -1; if (flags & O_NONBLOCK) { fcntl(fds[0], F_SETFL, O_NONBLOCK); fcntl(fds[1], F_SETFL, O_NONBLOCK); } return 0; }
+static int keep_private(int fd, int flags) { if (fd >= 0 && flags & O_CLOEXEC) ure_close_on_exec(fd, 1); return fd; }
+int pipe2(int fds[2], int flags) { if (pipe(fds) < 0) return -1; keep_private(fds[0], flags); keep_private(fds[1], flags); if (flags & O_NONBLOCK) { fcntl(fds[0], F_SETFL, O_NONBLOCK); fcntl(fds[1], F_SETFL, O_NONBLOCK); } return 0; }
 int dup(int fd) { return result(ure_dup(fd, -1)); }
 int dup2(int fd, int to) { if (to < 0) { errno = EBADF; return -1; } return result(ure_dup(fd, to)); }
-int dup3(int fd, int to, int flags) { (void)flags; if (fd == to) { errno = EINVAL; return -1; } return dup2(fd, to); }
+int dup3(int fd, int to, int flags) { if (fd == to) { errno = EINVAL; return -1; } return keep_private(dup2(fd, to), flags); }
 int getdtablesize(void) { return ure_max_fds(UNCHANGED); }
 void sync(void) { ure_sync(); }
 int fchdir(int fd) { char path[4096]; int n = result(ure_fd_path(fd, path, sizeof path - 1)); if (n < 0) return -1; path[n] = 0; return chdir(path); }
+/* what: 0 asks, 1 locks, 2 waits and locks */
+static int record_lock(int fd, int what, int whose, struct flock *l) {
+  off_t start = l->l_start, length = l->l_len;
+  if (l->l_whence != SEEK_SET) {
+    struct stat s;
+    off_t from = l->l_whence == SEEK_CUR ? lseek(fd, 0, SEEK_CUR) : fstat(fd, &s) < 0 ? -1 : s.st_size;
+    if (from < 0) return -1;
+    start += from;
+  }
+  if (length < 0) { start += length; length = -length; }
+  if (start < 0) { errno = EINVAL; return -1; }
+  if (what) return result(ure_lock(fd, whose, start, length, l->l_type, what == 2));
+  struct ure_locked found;
+  int by = result(ure_locked_by(fd, whose, start, length, l->l_type == F_WRLCK, &found));
+  if (by < 0) return -1;
+  if (by) *l = (struct flock){found.alone ? F_WRLCK : F_RDLCK, SEEK_SET, found.start, found.length, by}; else l->l_type = F_UNLCK;
+  return 0;
+}
+int flock(int fd, int what) {
+  int kind = what & ~LOCK_NB;
+  if (kind != LOCK_SH && kind != LOCK_EX && kind != LOCK_UN) { errno = EINVAL; return -1; }
+  return result(ure_lock(fd, 2, 0, 0, kind == LOCK_SH ? 0 : kind == LOCK_EX ? 1 : 2, !(what & LOCK_NB)));
+}
+int lockf(int fd, int what, off_t length) {
+  struct flock l = {F_WRLCK, SEEK_CUR, 0, length, 0};
+  if (what == F_TEST) { if (record_lock(fd, 0, 0, &l) < 0) return -1; if (l.l_type == F_UNLCK) return 0; errno = EACCES; return -1; }
+  if (what == F_ULOCK) l.l_type = F_UNLCK; else if (what != F_LOCK && what != F_TLOCK) { errno = EINVAL; return -1; }
+  return record_lock(fd, what == F_LOCK ? 2 : 1, 0, &l);
+}
 int libc_fcntl(int, int, ...) __asm__("fcntl");
 int fcntl(int fd, int what, ...) {
   va_list list;
@@ -26,6 +57,9 @@ int fcntl(int fd, int what, ...) {
   int n = va_arg(list, int);
   va_end(list);
   switch (what) {
+    /* The argument is an address, which is as large as an int. */
+    case F_GETLK: case F_SETLK: case F_SETLKW: return record_lock(fd, what - F_GETLK, 0, (struct flock *)n);
+    case F_OFD_GETLK: case F_OFD_SETLK: case F_OFD_SETLKW: return record_lock(fd, what - F_OFD_GETLK, 1, (struct flock *)n);
     case F_DUPFD: case F_DUPFD_CLOEXEC: if (n < 0) { errno = EINVAL; return -1; } return result(ure_dup_above(fd, n, what == F_DUPFD_CLOEXEC));
     case F_GETFD: return result(ure_close_on_exec(fd, UNCHANGED)) < 0 ? -1 : ure_close_on_exec(fd, UNCHANGED) ? FD_CLOEXEC : 0;
     case F_SETFD: return result(ure_close_on_exec(fd, !!(n & FD_CLOEXEC))) < 0 ? -1 : 0;
@@ -57,8 +91,8 @@ static int complete(int r, struct stat *s) {
 }
 int libc_openat(int, const char *, int, ...) __asm__("openat");
 int libc_open(const char *, int, ...) __asm__("open");
-static int access_mode(int flags) { return flags & O_ACCMODE ? flags : flags | O_RDONLY; }
-int open(const char *path, int flags, ...) { return libc_open(path, access_mode(flags)); }
+static int access_mode(int flags) { flags &= ~O_CLOEXEC; return flags & O_ACCMODE ? flags : flags | O_RDONLY; }
+int open(const char *path, int flags, ...) { return keep_private(libc_open(path, access_mode(flags)), flags); }
 /* WASI keeps a path inside the directory it is relative to. Unix lets it lead anywhere: this gives such a path from the root. */
 static const char *outside(int dir, const char *path, char *full, size_t size) {
   size_t n = strlen(path);
@@ -73,7 +107,7 @@ int openat(int dir, const char *path, int flags, ...) {
   char full[4096];
   const char *from_root = outside(dir, path, full, sizeof full);
   if (from_root && !*from_root && *path) return -1;
-  return from_root ? open(from_root, flags) : libc_openat(dir, path, access_mode(flags));
+  return from_root ? open(from_root, flags) : keep_private(libc_openat(dir, path, access_mode(flags)), flags);
 }
 /* These names stand for descriptors, which can be something else than a file. */
 static int descriptor(const char *path) {
@@ -164,6 +198,13 @@ int daylight;
 void tzset(void) {}
 
 /* ---- Limits ---- */
+int libc_getrusage(int, struct rusage *) __asm__("getrusage");
+int getrusage(int who, struct rusage *u) {
+  memset(u, 0, sizeof *u);
+  if (who == RUSAGE_CHILDREN) return 0;
+  u->ru_maxrss = __builtin_wasm_memory_size(0) * 64;
+  return libc_getrusage(who, u);
+}
 /* Nothing writes core files, so their largest size is only remembered. */
 static struct rlimit core = {RLIM_INFINITY, RLIM_INFINITY};
 int getrlimit(int what, struct rlimit *l) {
@@ -212,3 +253,5 @@ FILE *tmpfile(void) {
   if (!f) close(fd);
   return f;
 }
+long libc_sysconf(int) __asm__("sysconf");
+long sysconf(int what) { return what == _SC_OPEN_MAX ? ure_max_fds(UNCHANGED) : libc_sysconf(what); }

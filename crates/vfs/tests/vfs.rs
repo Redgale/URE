@@ -1,6 +1,6 @@
-use std::{cell::Cell, rc::Rc, time::Duration};
+use std::{cell::{Cell, RefCell}, rc::Rc, time::Duration};
 use usi::{Code, Error, NodeKind, OpenFlags, Result};
-use vfs::{Backend, BackendStat, Blob, Clock, MemoryBackend, MemoryJournal, NodeRef, Options, Vfs, path};
+use vfs::{Backend, BackendStat, Blob, Clock, JournalStore, MemoryBackend, MemoryJournal, NodeRef, Options, Vfs, path};
 
 struct TokioClock;
 impl Clock for TokioClock {
@@ -9,7 +9,7 @@ impl Clock for TokioClock {
 }
 /// The memory backend plus the failures a real folder can produce.
 #[derive(Default)]
-struct Disk { mem: MemoryBackend, revoked: Cell<bool>, full: Cell<bool>, slow: Cell<bool>, no_move: Cell<bool>, writes: Cell<u32>, /** Questions asked; each is a slow round trip in a browser. */ asked: Cell<u32> }
+struct Disk { mem: MemoryBackend, revoked: Cell<bool>, full: Cell<bool>, slow: Cell<bool>, no_move: Cell<bool>, /** What was seen a moment ago: nothing. */ outdated: Cell<bool>, writes: Cell<u32>, /** Questions asked; each is a slow round trip in a browser. */ asked: Cell<u32> }
 impl Disk {
     fn check(&self) -> Result<()> { if self.revoked.get() { Err(Error::new(Code::EACCES, "the browser no longer has permission")) } else { Ok(()) } }
     async fn text(&self, p: &str) -> String { String::from_utf8(self.mem.open(p).await.unwrap().1.read(0, 1 << 20).await.unwrap()).unwrap() }
@@ -18,15 +18,17 @@ impl Disk {
 impl Backend for Disk {
     async fn stat(&self, p: &str) -> Result<BackendStat> { self.check()?; self.asked.set(self.asked.get() + 1); self.mem.stat(p).await }
     async fn list(&self, p: &str) -> Result<Vec<(String, NodeKind)>> { self.check()?; self.mem.list(p).await }
+    async fn glance(&self, p: &str) -> Result<BackendStat> { if self.outdated.get() { return Err(Error::new(Code::ENOENT, p)); } self.stat(p).await }
+    async fn glance_list(&self, p: &str) -> Result<Vec<(String, NodeKind)>> { if self.outdated.get() { return Ok(vec![]); } self.list(p).await }
     async fn open(&self, p: &str) -> Result<(BackendStat, Rc<dyn Blob>)> { self.check()?; self.asked.set(self.asked.get() + 1); self.mem.open(p).await }
-    async fn create_file(&self, p: &str) -> Result<BackendStat> { self.check()?; self.mem.create_file(p).await }
+    async fn create_file(&self, p: &str) -> Result<BackendStat> { self.check()?; self.asked.set(self.asked.get() + 1); self.mem.create_file(p).await }
     async fn write(&self, p: &str, d: &[u8]) -> Result<BackendStat> {
         self.check()?; if self.full.get() { return Err(Code::ENOSPC.into()); }
         if self.slow.get() { tokio::time::sleep(Duration::from_millis(10)).await; }
         self.writes.set(self.writes.get() + 1); self.mem.write(p, d).await
     }
     async fn mkdir(&self, p: &str) -> Result<()> { self.check()?; self.mem.mkdir(p).await }
-    async fn remove(&self, p: &str) -> Result<()> { self.check()?; self.mem.remove(p).await?; if self.slow.get() { tokio::time::sleep(Duration::from_millis(5)).await; } Ok(()) }
+    async fn remove(&self, p: &str) -> Result<()> { self.check()?; self.asked.set(self.asked.get() + 1); self.mem.remove(p).await?; if self.slow.get() { tokio::time::sleep(Duration::from_millis(5)).await; } Ok(()) }
     async fn move_file(&self, a: &str, b: &str) -> Result<bool> { self.check()?; if self.no_move.get() { return Ok(false); } self.mem.move_file(a, b).await }
 }
 
@@ -98,3 +100,44 @@ t!(opening_asks_storage_once, |d, j| { d.mem.write("/a", b"hi").await.unwrap(); 
     let f = v.open("/a", R).await.unwrap(); assert_eq!(v.stat_open(&f).size, 2); assert_eq!(read(&v, &f).await, b"hi"); assert_eq!(d.asked.get(), 1); });
 t!(an_open_file_reports_the_time_a_program_set, |d, j| { let (v, _) = boot(&d, &j, NEVER).await; put(&v, "/a", "x").await; v.sync().await.unwrap(); let f = v.open("/a", R).await.unwrap();
     v.set_time("/a", 5000.0).await.unwrap(); assert_eq!(v.stat_open(&f).mtime_ms, 5000.0); assert_eq!(v.stat_open(&f), v.stat("/a").await.unwrap()); });
+// Browsers do not say when a folder changed. ZIP files, for one, cannot hold the year 1970.
+t!(folders_have_times, |d, j| { let (v, _) = boot(&d, &j, NEVER).await; let time = async |p: &str| v.stat(p).await.unwrap().mtime_ms;
+    d.mem.mkdir("/old").await.unwrap(); d.mem.write("/old/f", b"x").await.unwrap(); let unknown = time("/old").await; assert!(unknown > 315_532_800_000.0 && unknown < 320_000_000_000.0, "1980, like a disk without times: {unknown}");
+    let start = TokioClock.now_ms() - 1.0; v.mkdir("/new").await.unwrap(); let made = time("/new").await; assert!(made >= start); assert!(time("/").await >= start);
+    v.set_time("/new", 5000.0).await.unwrap(); assert_eq!(time("/new").await, 5000.0);
+    put(&v, "/new/a", "x").await; let t = time("/new").await; assert!(t >= start, "a new file changes its folder"); tokio::time::sleep(Duration::from_millis(3)).await; put(&v, "/new/a", "y").await; assert_eq!(time("/new").await, t, "writing to it does not");
+    v.set_time("/new", 5000.0).await.unwrap(); v.rename("/new/a", "/old/b").await.unwrap(); assert!(time("/new").await >= start && time("/old").await >= start);
+    v.set_time("/old", 5000.0).await.unwrap(); v.unlink("/old/b").await.unwrap(); assert!(time("/old").await >= start);
+    v.mkdir("/new/s").await.unwrap(); v.set_time("/new/s", 6000.0).await.unwrap(); v.set_time("/new", 5000.0).await.unwrap(); v.rename("/new", "/moved").await.unwrap(); assert_eq!((time("/moved").await, time("/moved/s").await), (5000.0, 6000.0));
+    v.rmdir("/moved/s").await.unwrap(); assert!(time("/moved").await >= start); v.mkdir("/moved/s").await.unwrap(); assert!(time("/moved/s").await >= start, "nothing is left of the old one"); });
+/// Notes the order in which the journal and the folder are asked to keep or drop something.
+struct Noted<T>(T, Rc<RefCell<Vec<&'static str>>>);
+#[async_trait::async_trait(?Send)]
+impl JournalStore for Noted<MemoryJournal> {
+    fn append(&self, r: Vec<u8>) { self.0.append(r); } async fn settle(&self) { self.1.borrow_mut().push("settle"); } async fn load(&self) -> Result<Vec<Vec<u8>>> { self.0.load().await } fn reset(&self) { self.0.reset(); }
+}
+#[async_trait::async_trait(?Send)]
+impl Backend for Noted<Disk> {
+    async fn stat(&self, p: &str) -> Result<BackendStat> { self.0.stat(p).await } async fn list(&self, p: &str) -> Result<Vec<(String, NodeKind)>> { self.0.list(p).await } async fn open(&self, p: &str) -> Result<(BackendStat, Rc<dyn Blob>)> { self.0.open(p).await }
+    async fn create_file(&self, p: &str) -> Result<BackendStat> { self.0.create_file(p).await } async fn write(&self, p: &str, d: &[u8]) -> Result<BackendStat> { self.1.borrow_mut().push("write"); self.0.write(p, d).await } async fn mkdir(&self, p: &str) -> Result<()> { self.0.mkdir(p).await }
+    async fn remove(&self, p: &str) -> Result<()> { self.1.borrow_mut().push("remove"); self.0.remove(p).await } async fn move_file(&self, _: &str, _: &str) -> Result<bool> { Ok(false) }
+}
+#[tokio::test(flavor = "current_thread")]
+async fn renaming_a_file_that_cannot_be_moved_saves_it_later() { tokio::task::LocalSet::new().run_until(async {
+    let notes = Rc::new(RefCell::new(vec![])); let d = Rc::new(Noted(Disk::default(), notes.clone())); let j = Rc::new(Noted(MemoryJournal::default(), notes.clone())); let v = Vfs::new(d.clone(), j, Rc::new(TokioClock), Options { flush_delay_ms: NEVER, on_unsaved: None });
+    put(&v, "/a.tmp", "new").await; v.rename("/a.tmp", "/a.py").await.unwrap(); assert_eq!(notes.take(), ["remove"], "nothing of it was on disk yet, so there is nothing to wait for"); assert_eq!(get(&v, "/a.py").await, "new");
+    v.sync().await.unwrap(); notes.take(); /* It was written a moment ago, so its program may still be at work on it. */ let time = v.stat("/a.py").await.unwrap().mtime_ms; v.rename("/a.py", "/b.py").await.unwrap(); assert_eq!(notes.take(), ["settle", "remove"], "the journal has it before the old place is gone"); assert_eq!(get(&v, "/b.py").await, "new"); assert_eq!(v.stat("/b.py").await.unwrap().mtime_ms, time); err!(v.stat("/a.py"), ENOENT);
+    d.0.mem.write("/safe.py", b"old").await.unwrap(); notes.take(); v.rename("/safe.py", "/moved.py").await.unwrap(); assert_eq!(notes.take(), ["write", "remove"], "what the folder already had, it has at every moment"); assert_eq!(d.0.text("/moved.py").await, "old");
+    let f = v.open("/b.py", OpenFlags { create: false, ..W }).await.unwrap(); v.rename("/b.py", "/c.py").await.unwrap(); v.write(&f, Some(0), b"N").await.unwrap(); v.release(f); v.sync().await.unwrap(); assert_eq!(get(&v, "/c.py").await, "New"); let (s, b) = d.0.mem.open("/c.py").await.unwrap(); assert_eq!(b.read(0, s.size).await.unwrap(), b"New");
+}).await }
+// Each question is a round trip to the browser.
+t!(creating_and_renaming_ask_little, |d, j| { let (v, _) = boot(&d, &j, NEVER).await; v.mkdir("/d").await.unwrap(); d.asked.set(0); let f = v.open("/d/a.tmp", W).await.unwrap(); assert_eq!(d.asked.get(), 2, "is it there, and create it"); v.write(&f, None, b"x").await.unwrap(); v.release(f); assert_eq!(d.asked.get(), 2);
+    v.rename("/d/a.tmp", "/d/a").await.unwrap(); assert_eq!(d.asked.get(), 4, "create the new one and remove the old one"); assert_eq!(get(&v, "/d/a").await, "x"); err!(v.rename("/d/a", "/d"), EISDIR); assert_eq!(get(&v, "/d/a").await, "x"); err!(v.rename("/d/a", "/no/a"), ENOENT); });
+// Programs that look around may get an answer that is a moment old. Whether something is replaced or removed is never decided by one.
+t!(decisions_need_a_fresh_look, |d, j| { let (v, _) = boot(&d, &j, NEVER).await; v.mkdir("/d").await.unwrap(); for f in ["/f", "/g", "/d/x"] { d.mem.write(f, b"1").await.unwrap(); } d.outdated.set(true);
+    err!(v.look("/f"), ENOENT); assert!(v.look_in("/d").await.unwrap().is_empty()); assert_eq!(v.stat("/f").await.unwrap().size, 1); assert_eq!(v.readdir("/d").await.unwrap().len(), 1);
+    err!(v.open("/f", OpenFlags { exclusive: true, ..W }), EEXIST); assert_eq!(get(&v, "/f").await, "1"); err!(v.mkdir("/d"), EEXIST); err!(v.rmdir("/d"), ENOTEMPTY); err!(v.rename("/f", "/d"), EISDIR); v.mkdir("/e").await.unwrap(); err!(v.rename("/e", "/d"), ENOTEMPTY);
+    v.unlink("/g").await.unwrap(); d.outdated.set(false); err!(v.look("/g"), ENOENT); let f = v.open("/f", OpenFlags { create: false, ..W }).await.unwrap(); v.write(&f, Some(0), b"2").await.unwrap(); assert_eq!(v.look("/f").await.unwrap().ino, f.ino); });
+t!(a_folder_moves_several_files_at_once, |d, j| { let (v, _) = boot(&d, &j, NEVER).await; v.mkdirp("/d/sub").await.unwrap(); for n in 0..40 { d.mem.write(&format!("/d/{}{n}", if n % 2 == 0 { "" } else { "sub/" }), n.to_string().as_bytes()).await.unwrap(); }
+    d.no_move.set(true); d.slow.set(true); let t = std::time::Instant::now(); v.rename("/d", "/e").await.unwrap(); let took = t.elapsed().as_millis(); assert!(took < 300, "one after another they take 600 ms, this took {took}");
+    for n in 0..40 { assert_eq!(d.text(&format!("/e/{}{n}", if n % 2 == 0 { "" } else { "sub/" })).await, n.to_string()); } err!(v.stat("/d"), ENOENT); });

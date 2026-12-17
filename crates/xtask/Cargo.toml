@@ -15,6 +15,12 @@ base64 = "0.22"
 flate2 = "1"
 lzma-rust2 = { workspace = true, features = ["encoder"] }
 wasm-bindgen-cli-support = "=0.2.130"
+wasm-encoder = { version = "0.245", features = ["wasmparser"] }
+wasmparser = "0.245"
+
+[dev-dependencies]
+wasmi = "2"
+wat = "1"
 
 [lints]
 workspace = true

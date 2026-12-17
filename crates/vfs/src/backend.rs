@@ -15,6 +15,10 @@ pub trait Blob { async fn read(&self, start: u64, end: u64) -> Result<Vec<u8>>; 
 pub trait Backend {
     async fn stat(&self, path: &str) -> Result<BackendStat>;
     async fn list(&self, path: &str) -> Result<Vec<(String, NodeKind)>>;
+    /// Like `stat` and `list`, but may tell how it was a moment ago. For programs that look around; whatever replaces or removes something
+    /// has to ask the others.
+    async fn glance(&self, path: &str) -> Result<BackendStat> { self.stat(path).await }
+    async fn glance_list(&self, path: &str) -> Result<Vec<(String, NodeKind)>> { self.list(path).await }
     /// A file's state and contents as of one moment. Fails with EISDIR for a directory.
     async fn open(&self, path: &str) -> Result<(BackendStat, Rc<dyn Blob>)>;
     /// Creates an empty file, or leaves an existing one alone.

@@ -2,7 +2,7 @@
 use crate::js::{self, DirHandle, FileHandle, SyncFile, Writable};
 use async_trait::async_trait;
 use js_sys::{Array, Uint8Array};
-use std::{cell::RefCell, collections::HashMap, rc::Rc};
+use std::{cell::{Cell, RefCell}, collections::HashMap, rc::Rc};
 use usi::{Code, Error, NodeKind, Result};
 use vfs::{Backend, BackendStat, Blob, names::{on_disk, shown}, path::{basename, dirname}};
 use wasm_bindgen::{JsCast, JsValue};
@@ -24,7 +24,9 @@ pub struct HandleBackend {
     /// Writes files in place instead of replacing them in one step. Only the browser's own storage can do this, only in a worker, and
     /// in Firefox it is many times faster. For files that can simply be written again after an interruption.
     pub in_place: bool,
-    root: DirHandle, dirs: RefCell<HashMap<String, DirHandle>>, seen: RefCell<HashMap<String, f64>> }
+    root: DirHandle, dirs: RefCell<HashMap<String, DirHandle>>, seen: RefCell<HashMap<String, f64>>,
+    /// What folders contained a moment ago, and how often that has changed.
+    lists: RefCell<HashMap<String, (f64, Vec<(String, NodeKind)>)>>, changes: Cell<u32>, /** Files that were looked at a moment ago. */ stats: RefCell<HashMap<String, (f64, BackendStat)>>, /** When all directory handles were last thrown away. */ renewed: Cell<f64> }
 /// How long a directory that was just seen is believed to still exist. Programs look at the directories above a file
 /// again and again, and every look is a round trip to the browser.
 const BELIEVED_MS: f64 = 1000.0;
@@ -49,7 +51,18 @@ fn translate(e: JsValue, path: &str, mismatch: Code) -> Error {
     }
 }
 impl HandleBackend {
-    pub fn new(root: DirHandle) -> Self { HandleBackend { in_place: false, root, dirs: RefCell::default(), seen: RefCell::default() } }
+    pub fn new(root: DirHandle) -> Self {
+        HandleBackend { in_place: false, root, dirs: RefCell::default(), seen: RefCell::default(), lists: RefCell::default(), changes: Cell::default(), stats: RefCell::default(), renewed: Cell::default() }
+    }
+    /// An entry of a folder may have appeared or gone. To be called after that, so that no listing from before is kept.
+    fn changed(&self, path: &str) { self.changes.set(self.changes.get().wrapping_add(1)); self.lists.borrow_mut().remove(dirname(path)); self.stats.borrow_mut().remove(path); }
+    /// Remembers how we left a file.
+    fn known(&self, path: &str, s: BackendStat) -> BackendStat {
+        let (now, mut all) = (js_sys::Date::now(), self.stats.borrow_mut());
+        if all.len() > 10_000 { all.retain(|_, (t, _)| now - *t < BELIEVED_MS); }
+        all.insert(path.into(), (now, s));
+        s
+    }
     async fn dir(&self, path: &str) -> Result<DirHandle> {
         let mut at = self.root.clone();
         let mut p = String::new();
@@ -63,12 +76,13 @@ impl HandleBackend {
     /// The containing directory. Cached handles go stale when folders are changed outside URE, so a miss is retried afresh.
     async fn file(&self, path: &str, create: bool) -> Result<FileHandle> {
         let options = if create { js::create() } else { JsValue::UNDEFINED };
+        let now = js_sys::Date::now();
         // A name that the browser refuses cannot exist.
         let absent = |e: Error| if e.code == Code::EINVAL && !create { Error::new(Code::ENOENT, path) } else { e };
         for attempt in 0.. {
-            let cached = !self.dirs.borrow().is_empty();
+            let cached = !self.dirs.borrow().is_empty() && (create || now - self.renewed.get() > BELIEVED_MS);
             let r = match self.dir(dirname(path)).await { Ok(d) => d.file(&on_disk(basename(path)), &options).await.map_err(|e| absent(translate(e, path, Code::EISDIR))), Err(e) => Err(absent(e)) };
-            match r { Ok(h) => return Ok(h.unchecked_into()), Err(e) if e.code == Code::ENOENT && cached && attempt == 0 => self.dirs.borrow_mut().clear(), Err(e) => return Err(e) }
+            match r { Ok(h) => return Ok(h.unchecked_into()), Err(e) if e.code == Code::ENOENT && cached && attempt == 0 => { self.renewed.set(now); self.dirs.borrow_mut().clear(); } Err(e) => return Err(e) }
         }
         unreachable!()
     }
@@ -95,19 +109,37 @@ impl Backend for HandleBackend {
         if path == "/" { return Ok(DIR); }
         let now = js_sys::Date::now();
         if self.seen.borrow().get(path).is_some_and(|t| (0.0..BELIEVED_MS).contains(&(now - t))) { return Ok(DIR); }
-        match self.file(path, false).await { Ok(h) => self.stat_file(&h, path).await, Err(e) if e.code == Code::EISDIR => { self.seen.borrow_mut().insert(path.into(), now); Ok(DIR) } Err(e) => Err(e) }
+        let changes = self.changes.get();
+        match self.file(path, false).await { Ok(h) => { let s = self.stat_file(&h, path).await?; Ok(if self.changes.get() == changes { self.known(path, s) } else { s }) } Err(e) if e.code == Code::EISDIR => { self.seen.borrow_mut().insert(path.into(), now); Ok(DIR) } Err(e) => Err(e) }
     }
     async fn list(&self, path: &str) -> Result<Vec<(String, NodeKind)>> {
-        match self.entries(path).await { Err(e) if e.code == Code::ENOENT && path != "/" => { self.dirs.borrow_mut().clear(); self.entries(path).await } r => r }
+        let (now, changes) = (js_sys::Date::now(), self.changes.get());
+        let l = match self.entries(path).await { Err(e) if e.code == Code::ENOENT && path != "/" => { self.dirs.borrow_mut().clear(); self.entries(path).await } r => r }?;
+        if self.changes.get() == changes { let mut all = self.lists.borrow_mut(); all.retain(|_, (t, _)| now - *t < BELIEVED_MS); all.insert(path.into(), (now, l.clone())); }
+        Ok(l)
+    }
+    async fn glance(&self, path: &str) -> Result<BackendStat> {
+        if path == "/" { return Ok(DIR); }
+        let recent = |t: f64| (0.0..BELIEVED_MS).contains(&(js_sys::Date::now() - t));
+        if let Some((t, s)) = self.stats.borrow().get(path) && recent(*t) { return Ok(*s); }
+        // Programs look for many files that are not there.
+        if let Some((t, l)) = self.lists.borrow().get(dirname(path)) && recent(*t) && !l.iter().any(|(n, _)| n == basename(path)) { return Err(Error::new(Code::ENOENT, path)); }
+        self.stat(path).await
+    }
+    async fn glance_list(&self, path: &str) -> Result<Vec<(String, NodeKind)>> {
+        if let Some((t, l)) = self.lists.borrow().get(path) && (0.0..BELIEVED_MS).contains(&(js_sys::Date::now() - t)) { return Ok(l.clone()); }
+        self.list(path).await
     }
     async fn open(&self, path: &str) -> Result<(BackendStat, Rc<dyn Blob>)> {
         if path == "/" { return Err(Error::new(Code::EISDIR, path)); }
         let f = self.contents(&self.file(path, false).await?, path).await?;
         Ok((stat_of(&f), Rc::new(FileBlob(f, path.into()))))
     }
-    async fn create_file(&self, path: &str) -> Result<BackendStat> { let h = self.file(path, true).await?; self.stat_file(&h, path).await }
+    async fn create_file(&self, path: &str) -> Result<BackendStat> { let h = self.file(path, true).await; self.changed(path); let h = h?; self.stat_file(&h, path).await }
     async fn write(&self, path: &str, data: &[u8]) -> Result<BackendStat> {
         let h = self.file(path, true).await?;
+        self.changes.set(self.changes.get().wrapping_add(1)); self.stats.borrow_mut().remove(path);
+        if self.lists.borrow().get(dirname(path)).is_none_or(|(_, l)| !l.iter().any(|(n, _)| n == basename(path))) { self.changed(path); }
         let fail = |e| translate(e, path, Code::EISDIR);
         if self.in_place {
             let f = h.create_sync_access_handle().await.map_err(fail)?.unchecked_into::<SyncFile>();
@@ -120,16 +152,22 @@ impl Backend for HandleBackend {
         let w: Writable = h.create_writable().await.map_err(fail)?.unchecked_into();
         if let Err(e) = w.write(&Uint8Array::from(data)).await { w.abort().await.ok(); return Err(fail(e)); }
         // The file is replaced in one step here.
-        w.close().await.map_err(fail)?;
-        self.stat_file(&h, path).await
+        let closed = w.close().await;
+        self.changes.set(self.changes.get().wrapping_add(1)); self.stats.borrow_mut().remove(path);
+        closed.map_err(fail)?;
+        Ok(self.known(path, self.stat_file(&h, path).await?))
     }
     async fn mkdir(&self, path: &str) -> Result<()> {
         match self.stat(path).await { Ok(_) => return Err(Error::new(Code::EEXIST, path)), Err(e) if e.code != Code::ENOENT => return Err(e), _ => {} }
-        self.dir(dirname(path)).await?.dir(&on_disk(basename(path)), &js::create()).await.map_err(|e| translate(e, path, Code::ENOTDIR))?;
+        let made = self.dir(dirname(path)).await?.dir(&on_disk(basename(path)), &js::create()).await;
+        self.changed(path);
+        made.map_err(|e| translate(e, path, Code::ENOTDIR))?;
         Ok(())
     }
     async fn remove(&self, path: &str) -> Result<()> {
-        self.dir(dirname(path)).await?.remove_entry(&on_disk(basename(path))).await.map_err(|e| translate(e, path, Code::ENOTDIR))?;
+        let gone = self.dir(dirname(path)).await?.remove_entry(&on_disk(basename(path))).await;
+        self.changed(path);
+        gone.map_err(|e| translate(e, path, Code::ENOTDIR))?;
         self.dirs.borrow_mut().retain(|k, _| !vfs::path::within(k, path));
         self.seen.borrow_mut().remove(path);
         Ok(())
@@ -140,6 +178,8 @@ impl Backend for HandleBackend {
         let dir = self.dir(dirname(to)).await?;
         if js::get(&h, "move").is_undefined() { return Ok(false); }
         // Any refusal falls back to copying; the source is still in place.
-        Ok(h.move_to(&dir, &on_disk(basename(to))).await.is_ok())
+        let moved = h.move_to(&dir, &on_disk(basename(to))).await.is_ok();
+        self.changed(from); self.changed(to);
+        Ok(moved)
     }
 }

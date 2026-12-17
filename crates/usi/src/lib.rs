@@ -22,7 +22,7 @@ pub type Pid = u32;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum NodeKind { File, Dir, /** Like `/dev/null`: there is nothing to keep. */ Device }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum FdKind { File, Dir, Pipe, Tty, Null, Window }
+pub enum FdKind { File, Dir, Pipe, Tty, Null, Window, Socket }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Stat { pub kind: NodeKind, pub size: u64, pub mtime_ms: f64, pub ino: u64 }
@@ -208,7 +208,35 @@ pub enum Req {
     PathOf { fd: Fd },
     /// How many descriptors this process and those it starts may have. Returns the present limit.
     MaxFds { to: Option<u32> },
+    /// Locks a part of a file (`to` true: alone, false: together with others) or unlocks it. A length of 0 reaches to any end.
+    /// Without `block`, EAGAIN when someone else is in the way.
+    Lock { fd: Fd, kind: LockKind, start: u64, len: u64, to: Option<bool>, block: bool },
+    /// The lock that would be in the way.
+    LockedBy { fd: Fd, kind: LockKind, start: u64, len: u64, exclusive: bool },
+    /// Like `Spawn`, but passes on all descriptors below `closed_from` that `exec` would keep. `fds` then says what some of the
+    /// child's descriptors are instead: one of the caller's, or closed.
+    SpawnWith { args: SpawnArgs, closed_from: Option<Fd>, fds: Vec<(Fd, Option<Fd>)> },
+    /// Two connected sockets.
+    SocketPair,
+    /// A socket for connections between programs in URE. Nothing here reaches the network.
+    /// `unnamed` is what it says its name is until it has one.
+    Socket { unnamed: String },
+    /// Gives a socket a name: a path, or for an internet address `host:port`, of which only the port counts. Port 0 picks a free one.
+    Bind { fd: Fd, name: String },
+    Listen { fd: Fd, backlog: u32 },
+    Connect { fd: Fd, name: String },
+    Accept { fd: Fd },
+    /// The name of this end or of the other.
+    SocketName { fd: Fd, peer: bool },
+    Shutdown { fd: Fd, read: bool, write: bool },
+    /// Like `Read`, but the data stays.
+    Peek { fd: Fd, len: u32 },
 }
+/// Whom a lock belongs to: the process, or the open file with all its descriptors. Those of `flock` are a world of their own.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum LockKind { Process, File, Flock }
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LockInfo { pub exclusive: bool, pub start: u64, pub len: u64, pub pid: Pid }
 /// Where directories are handed to programs that say they look for them here, to keep the first descriptors free.
 pub const PREOPENS: Fd = 1000;
 
@@ -253,6 +281,7 @@ pub enum Val {
     Child(Option<(Pid, ExitStatus)>),
     Change(Option<(Pid, Change)>),
     TtyMode(TtyMode),
+    Lock(Option<LockInfo>),
 }
 pub type Reply = Result<Val>;
 
@@ -273,4 +302,4 @@ pub fn encode<T: Serialize>(v: &T) -> Vec<u8> { postcard::to_stdvec(v).expect("U
 pub fn decode<T: DeserializeOwned>(b: &[u8]) -> Result<T> { postcard::from_bytes(b).map_err(|_| Error::new(Code::EINVAL, "malformed message")) }
 
 macro_rules! accessors { ($($name:ident: $variant:ident($v:ident) -> $t:ty;)*) => { impl Val { $(pub fn $name(self) -> Result<$t> { match self { Val::$variant($v) => Ok($v), _ => Err(Error::new(Code::EIO, "unexpected reply")) } })* } } }
-accessors! { num: Num(v) -> u64; data: Data(v) -> Vec<u8>; text: Text(v) -> String; fd_info: FdInfo(v) -> FdInfo; stat: Stat(v) -> Stat; entries: Entries(v) -> Vec<DirEntry>; ready: Ready(v) -> Vec<u32>; status: Status(v) -> ExitStatus; procs: Procs(v) -> Vec<ProcInfo>; window_event: WindowEvent(v) -> Option<WindowEvent>; child: Child(v) -> Option<(Pid, ExitStatus)>; change: Change(v) -> Option<(Pid, Change)>; tty_mode: TtyMode(v) -> TtyMode; }
+accessors! { lock: Lock(v) -> Option<LockInfo>; num: Num(v) -> u64; data: Data(v) -> Vec<u8>; text: Text(v) -> String; fd_info: FdInfo(v) -> FdInfo; stat: Stat(v) -> Stat; entries: Entries(v) -> Vec<DirEntry>; ready: Ready(v) -> Vec<u32>; status: Status(v) -> ExitStatus; procs: Procs(v) -> Vec<ProcInfo>; window_event: WindowEvent(v) -> Option<WindowEvent>; child: Child(v) -> Option<(Pid, ExitStatus)>; change: Change(v) -> Option<(Pid, Change)>; tty_mode: TtyMode(v) -> TtyMode; }

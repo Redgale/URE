@@ -89,7 +89,7 @@ async fn open(client: &Rc<Client>, image: &JsValue, packages: &JsValue, choice: 
     s.say("Opening…", false);
     let mut opened = client.open_root(image).await.map_err(|e| format!("{name} could not be opened: {e}"))?;
     let shown = s.clone();
-    opened.no_packages = builtin::ensure(client, &handle, packages, move |percent| shown.say(&format!("Setting up C, C++, make and JavaScript: {percent}%"), false)).await.err();
+    opened.no_packages = builtin::ensure(client, &handle, packages, move |percent| shown.say(&format!("Setting up the built-in programs: {percent}%"), false)).await.err();
     if let Root::Folder(h) = &root { idb::save_setting("folder", h).await.ok(); }
     Ok(Some((root, opened)))
 }

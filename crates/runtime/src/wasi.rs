@@ -33,7 +33,8 @@ imports! {
     62 ure "window_open" 63 ure "window_title" 64 ure "window_present" 65 ure "window_event"
     66 ure "spawn" 67 ure "wait" 68 ure "kill" 69 ure "getpid" 70 ure "pipe" 71 ure "dup"
     72 ure "fork" 73 ure "exec" 74 ure "wait_for" 75 ure "close_on_exec" 76 ure "dup_above" 77 ure "group" 78 ure "signals" 79 ure "take_signals" 80 ure "alarm"
-    81 ure "tty_group" 82 ure "tty_mode" 83 ure "tty_size" 84 ure "poll_signals" 85 ure "pause" 86 ure "getppid" 87 ure "sync" 88 ure "fd_path" 89 ure "max_fds"
+    81 ure "tty_group" 82 ure "tty_mode" 83 ure "tty_size" 84 ure "poll_signals" 85 ure "pause" 86 ure "getppid" 87 ure "sync" 88 ure "fd_path" 89 ure "max_fds" 90 ure "lock" 91 ure "locked_by" 92 ure "spawn_with"
+    93 ure "socket" 94 ure "bind" 95 ure "listen" 96 ure "connect" 97 ure "accept" 98 ure "socket_name"
 }
 
 #[wasm_bindgen]
@@ -52,7 +53,7 @@ pub fn dispatch(c: Rc<Core>, id: u32, a: Vec<i64>) -> Pin<Box<dyn Future<Output 
             60 => { let Ok(req) = c.memory.get(u(&a, 0), u(&a, 1)) else { return -1 }; let r = c.raw(&req).await; let n = r.len() as i32; *c.reply.borrow_mut() = r; return n; }
             61 => { let r = std::mem::take(&mut *c.reply.borrow_mut()); return c.memory.put(u(&a, 0), &r).map_or(-1, |_| 0); }
             62..=65 => return window(&c, id, &a).await.unwrap_or_else(|e| -(e.code as i32)),
-            66..=89 => return process(&c, id, &a).await.unwrap_or_else(|e| -(e.code as i32)),
+            66..=98 => return process(&c, id, &a).await.unwrap_or_else(|e| -(e.code as i32)),
             _ => {}
         }
         wasi(&c, id, &a).await.map_or_else(|e| e.code as i32, |_| 0)
@@ -88,6 +89,27 @@ async fn process(c: &Core, id: u32, a: &[i64]) -> Result<i32> {
             let stdio = [c.memory.u32(u(a, 6))?, c.memory.u32(u(a, 6) + 4)?, c.memory.u32(u(a, 6) + 8)?];
             let args = usi::SpawnArgs { argv: list(0)?, env: Some(env(2)?), cwd: Some(c.memory.text(u(a, 4), u(a, 5))?), stdio: Some(stdio), ..usi::SpawnArgs::default() };
             Ok(c.sys(Req::Spawn(args)).await?.num()? as i32)
+        }
+        92 => {
+            let args = usi::SpawnArgs { argv: list(0)?, env: Some(env(2)?), cwd: Some(c.memory.text(u(a, 4), u(a, 5))?), ..usi::SpawnArgs::default() };
+            let fds = (0..u(a, 8).min(4096)).map(|i| Ok((c.memory.u32(u(a, 7) + i * 8)?, Some(c.memory.u32(u(a, 7) + i * 8 + 4)?).filter(|f| *f != u32::MAX)))).collect::<Result<_>>()?;
+            number(c, Req::SpawnWith { args, closed_from: option(6), fds }).await
+        }
+        // Without a name, a pair goes to the address that follows.
+        93 => match u(a, 2) {
+            0 => number(c, Req::Socket { unnamed: c.memory.text(u(a, 0), u(a, 1))? }).await,
+            p => { let Val::Fds(x, y) = c.sys(Req::SocketPair).await? else { return Err(Code::EIO.into()) }; c.memory.put_u32(p, x)?; c.memory.put_u32(p + 4, y).map(|_| 0) }
+        },
+        94 => { let name = c.memory.text(u(a, 1), u(a, 2))?; c.sys(Req::Bind { fd: u(a, 0), name }).await.map(|_| 0) }
+        95 => c.sys(Req::Listen { fd: u(a, 0), backlog: u(a, 1) }).await.map(|_| 0),
+        96 => { let name = c.memory.text(u(a, 1), u(a, 2))?; c.sys(Req::Connect { fd: u(a, 0), name }).await.map(|_| 0) }
+        97 => number(c, Req::Accept { fd: u(a, 0) }).await,
+        98 => {
+            let name = c.sys(Req::SocketName { fd: u(a, 0), peer: u(a, 1) != 0 }).await?.text()?;
+            let name = usi::bytes_of(&name);
+            if name.len() > u(a, 3) as usize { return Err(Code::ENAMETOOLONG.into()); }
+            c.memory.put(u(a, 2), &name)?;
+            Ok(name.len() as i32)
         }
         67 => {
             let pids = (0..u(a, 1).min(4096)).map(|i| c.memory.u32(u(a, 0) + i * 4)).collect::<Result<Vec<_>>>()?;
@@ -133,6 +155,16 @@ async fn process(c: &Core, id: u32, a: &[i64]) -> Result<i32> {
         87 => c.sys(Req::Sync { fd: None }).await.map(|_| 0),
         88 => { let p = c.sys(Req::PathOf { fd: u(a, 0) }).await?.text()?; let p = usi::bytes_of(&p); if p.len() > u(a, 2) as usize { return Err(Code::ENAMETOOLONG.into()); } c.memory.put(u(a, 1), &p)?; Ok(p.len() as i32) }
         89 => number(c, Req::MaxFds { to: option(0) }).await,
+        90 | 91 => {
+            let kind = match u(a, 1) { 0 => usi::LockKind::Process, 1 => usi::LockKind::File, _ => usi::LockKind::Flock };
+            let (fd, start, len) = (u(a, 0), a[2] as u64, a[3] as u64);
+            if id == 90 { return c.sys(Req::Lock { fd, kind, start, len, to: match u(a, 4) { 0 => Some(false), 1 => Some(true), _ => None }, block: u(a, 5) != 0 }).await.map(|_| 0); }
+            let Some(l) = c.sys(Req::LockedBy { fd, kind, start, len, exclusive: u(a, 4) != 0 }).await?.lock()? else { return Ok(0) };
+            let mut b = [l.start.to_le_bytes(), l.len.to_le_bytes()].concat();
+            b.extend((l.exclusive as u32).to_le_bytes());
+            c.memory.put(u(a, 5), &b)?;
+            Ok(l.pid as i32)
+        }
         85 => c.sys(Req::Poll { subs: vec![], timeout_ms: None }).await.map(|_| 0),
         86 => Ok(c.sys(Req::Ps).await?.procs()?.iter().find(|p| p.pid == c.init.pid).map_or(1, |p| p.ppid) as i32),
         70 => { let Val::Fds(r, w) = c.sys(Req::Pipe).await? else { return Err(Code::EIO.into()) }; c.memory.put_u32(u(a, 0), r)?; c.memory.put_u32(u(a, 0) + 4, w)?; Ok(0) }
@@ -229,14 +261,14 @@ impl Core {
 }
 const DEVICE: u8 = 255;
 fn node_type(k: NodeKind) -> u8 { match k { NodeKind::Dir => 3, NodeKind::File => 4, NodeKind::Device => DEVICE } }
-fn fd_type(k: FdKind) -> u8 { match k { FdKind::Dir => 3, FdKind::File => 4, FdKind::Tty | FdKind::Null => 2, FdKind::Pipe | FdKind::Window => 0 } }
+fn fd_type(k: FdKind) -> u8 { match k { FdKind::Dir => 3, FdKind::File => 4, FdKind::Tty | FdKind::Null => 2, FdKind::Pipe | FdKind::Window => 0, FdKind::Socket => 6 } }
 fn rights(i: &FdInfo) -> (u64, u64) {
     if i.rights.0 & RIGHTS_SET != 0 { return (i.rights.0 & !RIGHTS_SET, i.rights.1); }
     if i.kind == FdKind::Dir { return (RIGHTS_DIR, RIGHTS_ALL); }
     let mut r = RIGHTS_FILE;
     if !i.flags.read { r &= !RIGHT_READ; }
     if !i.flags.write { r &= !RIGHT_WRITE; }
-    if matches!(i.kind, FdKind::Tty | FdKind::Pipe | FdKind::Window) { r &= !(RIGHT_SEEK | RIGHT_TELL); }
+    if matches!(i.kind, FdKind::Tty | FdKind::Pipe | FdKind::Window | FdKind::Socket) { r &= !(RIGHT_SEEK | RIGHT_TELL); }
     (r, 0)
 }
 
@@ -324,7 +356,22 @@ async fn wasi(c: &Rc<Core>, id: u32, a: &[i64]) -> Result<()> {
             Ok(())
         }
         41 => Ok(()),
-        42..=45 => { c.info(fd).await?; Err(Code::ENOTSOCK.into()) }
+        42..=45 if c.info(fd).await?.kind != FdKind::Socket => Err(Code::ENOTSOCK.into()),
+        42 => {
+            let n = c.sys(Req::Accept { fd }).await?.num()? as Fd;
+            c.forget(n);
+            if u(a, 1) & 4 != 0 { c.sys(Req::SetFdFlags { fd: n, append: false, nonblock: true }).await?; }
+            m.put_u32(u(a, 2), n)
+        }
+        // Peeking needs one place for the data, the first.
+        43 if u(a, 3) & 1 != 0 => {
+            let (at, len) = (m.u32(u(a, 1))?, m.u32(u(a, 1) + 4)?);
+            let b = c.sys(Req::Peek { fd, len }).await?.data()?;
+            m.put(at, &b)?; m.put(u(a, 5), &[0, 0])?; m.put_u32(u(a, 4), b.len() as u32)
+        }
+        43 => { c.read_into(fd, (u(a, 1), u(a, 2)), None, u(a, 4)).await?; m.put(u(a, 5), &[0, 0]) }
+        44 => c.write_from(fd, (u(a, 1), u(a, 2)), None, u(a, 4)).await,
+        45 => unit(c.sys(Req::Shutdown { fd, read: u(a, 1) & 1 != 0, write: u(a, 1) & 2 != 0 }).await),
         _ => Err(Code::ENOSYS.into()),
     }
 }

@@ -30,7 +30,7 @@ fn guess(i: &Item) -> Known {
     let (shortcut, picture) = (ty.icon == "shortcut", ty.icon == "image" && i.size <= SMALL && i.size > 0);
     // Without an ending, only the contents can tell. Files named as programs or scripts are trusted.
     let done = i.dir || !(shortcut || picture || types::extension(&i.name).is_empty());
-    Known { label: i.name.clone(), ty, icon: ty.icon.into(), image: None, shortcut, runs: matches!(ty.icon, "program" | "script" | "shortcut"), done }
+    Known { label: i.name.clone(), ty, icon: ty.icon.into(), image: None, shortcut, runs: shortcut || ty.runs(), done }
 }
 pub async fn head(d: &Desktop, path: &str) -> Result<Vec<u8>> {
     let fd = d.client.open(path, OpenFlags { read: true, ..Default::default() }).await?;
@@ -49,7 +49,7 @@ async fn learn(d: &Desktop, path: &str, i: &Item) -> Known {
         if icon.starts_with('/') { k.image = image(d, &icon).await; }
         k.icon = if dom::ICONS.contains(&icon.as_str()) { icon } else { "program".into() };
     } else if k.ty.icon == "image" { k.image = image(d, path).await; }
-    else { k.ty = types::of(&i.name, &head(d, path).await.unwrap_or_default()); k.icon = k.ty.icon.into(); k.runs = matches!(k.ty.icon, "program" | "script"); }
+    else { k.ty = types::of(&i.name, &head(d, path).await.unwrap_or_default()); k.icon = k.ty.icon.into(); k.runs = k.ty.runs(); }
     k
 }
 async fn image(d: &Desktop, path: &str) -> Option<String> {

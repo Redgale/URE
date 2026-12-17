@@ -13,7 +13,7 @@ fn device(name: &str) -> bool {
 /// The name to give to the browser.
 pub fn on_disk(name: &str) -> String {
     let lower = name.to_ascii_lowercase();
-    let first = device(name) || name.starts_with([' ', '~']) || lower == "desktop.ini";
+    let first = device(name) || name.starts_with([' ', '~']) || name.starts_with("..") || lower == "desktop.ini";
     let last = name.ends_with(['.', ' ']) || lower.ends_with(".lnk") || lower.ends_with(".scf");
     let end = name.chars().count().saturating_sub(1);
     name.chars().enumerate().map(|(i, c)| if refused(c) || c.is_ascii() && (i == 0 && first || i == end && last) { char::from_u32(BASE + c as u32).unwrap_or(c) } else { c }).collect()

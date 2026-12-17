@@ -5,7 +5,8 @@
 #include <sys/types.h>
 #define IMPORT(name) __attribute__((import_module("ure_v0"), import_name(name)))
 #define UNCHANGED (-1)
-IMPORT("spawn") int ure_spawn(const char *argv, size_t argv_length, const char *env, size_t env_length, const char *cwd, size_t cwd_length, const int stdio[3]);
+/* The program gets the descriptors below closed_from that exec would keep, and instead of those in fds[][0] what is in fds[][1]: one of ours, or -1 for none. */
+IMPORT("spawn_with") int ure_spawn_with(const char *argv, size_t argv_length, const char *env, size_t env_length, const char *cwd, size_t cwd_length, int closed_from, const int (*fds)[2], int n);
 IMPORT("kill") int ure_kill(pid_t, int);
 IMPORT("getpid") int ure_getpid(void);
 IMPORT("getppid") int ure_getppid(void);
@@ -26,6 +27,11 @@ IMPORT("tty_group") int ure_tty_group(int fd, pid_t to);
 IMPORT("max_fds") int ure_max_fds(int to);
 IMPORT("sync") int ure_sync(void);
 IMPORT("fd_path") int ure_fd_path(int fd, char *to, size_t size);
+/* Whose: 0 the process's, 1 the open file's, 2 flock. What: 0 shared, 1 alone, 2 none. */
+IMPORT("lock") int ure_lock(int fd, int whose, int64_t start, int64_t length, int what, int wait);
+struct ure_locked { int64_t start, length; int alone; };
+/* Who holds a lock in the way, or 0. */
+IMPORT("locked_by") int ure_locked_by(int fd, int whose, int64_t start, int64_t length, int alone, struct ure_locked *);
 struct ure_tty_mode { uint8_t echo, canonical, signals, cr_to_nl, nl_to_crnl, min, time; };
 IMPORT("tty_mode") int ure_tty_mode(int fd, int set, struct ure_tty_mode *);
 IMPORT("tty_size") int ure_tty_size(int fd, int columns_and_rows[2]);

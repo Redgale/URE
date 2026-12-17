@@ -1,5 +1,4 @@
-/* Starting programs and waiting for them, on top of URE's system calls. Linked as libure.a. posix_spawn passes on only the descriptors
-   0, 1 and 2; fork and exec pass on all. */
+/* Starting programs and waiting for them, on top of URE's system calls. Linked as libure.a. */
 #include "ure.h"
 #include <fcntl.h>
 #include <signal.h>
@@ -50,45 +49,68 @@ static char *pack(char *const list[], size_t *length) {
   return out;
 }
 /* An empty first argument or one that differs from the file cannot be passed on: programs always see their file's name. */
-static int start(pid_t *pid, const char *file, char *const argv[], char *const env[], const int stdio[3]) {
+static int start(pid_t *pid, const char *file, char *const argv[], char *const env[], int closed_from, int (*fds)[2], int n_fds, const char *dir) {
   size_t n = 0, argv_length, env_length;
   while (argv[n]) n++;
-  char **args = malloc((n + 2) * sizeof *args), *cwd = getcwd(NULL, 0), *a = NULL, *e = NULL;
-  int r = -ENOMEM;
+  char **args = malloc((n + 2) * sizeof *args), *cwd = dir ? realpath(dir, NULL) : getcwd(NULL, 0), *full = NULL, *a = NULL, *e = NULL;
+  int r = dir && !cwd ? -errno : -ENOMEM;
+  if (dir && cwd && *file != '/' && (full = malloc(strlen(cwd) + strlen(file) + 2))) stpcpy(stpcpy(stpcpy(full, cwd), "/"), file);
   if (args && cwd) {
-    args[0] = (char *)file; args[1] = NULL;
+    args[0] = full ? full : (char *)file; args[1] = NULL;
     for (size_t i = 1; i < n; i++) { args[i] = argv[i]; args[i + 1] = NULL; }
     a = pack(args, &argv_length); e = pack(env ? env : environ, &env_length);
-    if (a && e) r = ure_spawn(a, argv_length, e, env_length, cwd, strlen(cwd), stdio);
+    if (a && e) r = ure_spawn_with(a, argv_length, e, env_length, cwd, strlen(cwd), closed_from, fds, n_fds);
   }
-  free(args); free(cwd); free(a); free(e);
+  free(args); free(cwd); free(full); free(a); free(e);
   if (r < 0) return -r;
   if (pid) *pid = r;
   return 0;
 }
-static int spawn(pid_t *pid, const char *file, const posix_spawn_file_actions_t *actions, char *const argv[], char *const env[]) {
-  int io[3] = {0, 1, 2}, opened[3], n = 0, error = 0;
+/* What each descriptor of the new program will be: one of ours, or closed. Others stay what they are. */
+struct places { int n, size, (*at)[2]; };
+static int place(struct places *p, int fd, int from) {
+  for (int i = 0; i < p->n; i++) if (p->at[i][0] == fd) { p->at[i][1] = from; return 0; }
+  if (p->n == p->size) { void *more = realloc(p->at, (p->size = p->size * 2 + 8) * sizeof *p->at); if (!more) return ENOMEM; p->at = more; }
+  p->at[p->n][0] = fd; p->at[p->n++][1] = from;
+  return 0;
+}
+static int spawn(pid_t *pid, const char *file, const posix_spawn_file_actions_t *actions, const posix_spawnattr_t *attr, char *const argv[], char *const env[]) {
+  struct places p = {0};
+  int opened = 0, error = 0, closed_from = -1;
+  const char *dir = NULL;
+  size_t count = 0;
+  for (struct ure_spawn_action *a = actions ? actions->first : NULL; a; a = a->next) count += a->kind == URE_SPAWN_OPEN;
+  int files[count + 1];
   for (struct ure_spawn_action *a = actions ? actions->first : NULL; a && !error; a = a->next) {
-    /* Other descriptors are not passed on anyway. */
-    if (a->to < 0 || a->to > 2) { if (a->kind != URE_SPAWN_CLOSE) error = ENOTSUP; continue; }
-    if (a->kind == URE_SPAWN_DUP) io[a->to] = a->from >= 0 && a->from <= 2 ? io[a->from] : a->from;
-    else {
-      int fd = n == 3 ? (errno = EMFILE, -1) : open(a->kind == URE_SPAWN_CLOSE ? "/dev/null" : a->path, a->kind == URE_SPAWN_CLOSE ? O_RDWR : a->flags, a->mode);
-      if (fd < 0) error = errno; else io[a->to] = opened[n++] = fd;
+    if (a->kind == URE_SPAWN_CHDIR) dir = a->path;
+    else if (a->kind == URE_SPAWN_CLOSE) error = place(&p, a->to, -1);
+    else if (a->kind == URE_SPAWN_CLOSE_FROM) {
+      closed_from = closed_from < 0 || a->to < closed_from ? a->to : closed_from;
+      for (int i = 0; i < p.n; i++) if (p.at[i][0] >= a->to) p.at[i][1] = -1;
+    } else if (a->kind == URE_SPAWN_DUP) {
+      int from = closed_from >= 0 && a->from >= closed_from ? -1 : a->from;
+      for (int i = 0; i < p.n; i++) if (p.at[i][0] == a->from) from = p.at[i][1];
+      error = from < 0 ? EBADF : place(&p, a->to, from);
+    } else {
+      int fd = open(a->path, a->flags, a->mode);
+      if (fd < 0) error = errno; else { files[opened++] = fd; fcntl(fd, F_SETFD, FD_CLOEXEC); error = place(&p, a->to, fd); }
     }
   }
-  if (!error) error = start(pid, file, argv, env, io);
-  while (n) close(opened[--n]);
+  pid_t child;
+  if (!error) error = start(&child, file, argv, env, closed_from, p.at, p.n, dir);
+  if (!error && attr && attr->flags & POSIX_SPAWN_SETPGROUP) setpgid(child, attr->group);
+  if (!error && pid) *pid = child;
+  while (opened) close(files[--opened]);
+  free(p.at);
   return error;
 }
-int posix_spawnp(pid_t *restrict pid, const char *restrict file, const posix_spawn_file_actions_t *actions, const posix_spawnattr_t *restrict attr, char *const argv[restrict], char *const env[restrict]) { (void)attr; return spawn(pid, file, actions, argv, env); }
+int posix_spawnp(pid_t *restrict pid, const char *restrict file, const posix_spawn_file_actions_t *actions, const posix_spawnattr_t *restrict attr, char *const argv[restrict], char *const env[restrict]) { return spawn(pid, file, actions, attr, argv, env); }
 int posix_spawn(pid_t *restrict pid, const char *restrict path, const posix_spawn_file_actions_t *actions, const posix_spawnattr_t *restrict attr, char *const argv[restrict], char *const env[restrict]) {
-  (void)attr;
-  if (strchr(path, '/')) return spawn(pid, path, actions, argv, env);
+  if (strchr(path, '/')) return spawn(pid, path, actions, attr, argv, env);
   char *here = malloc(strlen(path) + 3);
   if (!here) return ENOMEM;
   stpcpy(stpcpy(here, "./"), path);
-  int r = spawn(pid, here, actions, argv, env);
+  int r = spawn(pid, here, actions, attr, argv, env);
   free(here);
   return r;
 }
@@ -107,8 +129,12 @@ static int action(posix_spawn_file_actions_t *a, struct ure_spawn_action x, cons
 }
 int posix_spawn_file_actions_adddup2(posix_spawn_file_actions_t *a, int from, int to) { return action(a, (struct ure_spawn_action){.kind = URE_SPAWN_DUP, .from = from, .to = to}, ""); }
 int posix_spawn_file_actions_addclose(posix_spawn_file_actions_t *a, int fd) { return action(a, (struct ure_spawn_action){.kind = URE_SPAWN_CLOSE, .to = fd}, ""); }
+int posix_spawn_file_actions_addclosefrom_np(posix_spawn_file_actions_t *a, int fd) { return action(a, (struct ure_spawn_action){.kind = URE_SPAWN_CLOSE_FROM, .to = fd}, ""); }
 int posix_spawn_file_actions_addopen(posix_spawn_file_actions_t *restrict a, int fd, const char *restrict path, int flags, mode_t mode) { return action(a, (struct ure_spawn_action){.kind = URE_SPAWN_OPEN, .to = fd, .flags = flags, .mode = mode}, path); }
-/* Attributes are accepted and change nothing: a program started this way has no handlers, ignores nothing and is in its parent's group. */
+int posix_spawn_file_actions_addchdir(posix_spawn_file_actions_t *restrict a, const char *restrict path) { return action(a, (struct ure_spawn_action){.kind = URE_SPAWN_CHDIR}, path); }
+/* Of the attributes only the group changes something: a program started this way has no handlers and ignores nothing. */
+int posix_spawnattr_setpgroup(posix_spawnattr_t *a, pid_t g) { a->group = g; return 0; }
+int posix_spawnattr_getpgroup(const posix_spawnattr_t *restrict a, pid_t *restrict g) { *g = a->group; return 0; }
 int posix_spawnattr_init(posix_spawnattr_t *a) { *a = (posix_spawnattr_t){0}; return 0; }
 int posix_spawnattr_destroy(posix_spawnattr_t *a) { (void)a; return 0; }
 int posix_spawnattr_setflags(posix_spawnattr_t *a, short f) { a->flags = f; return 0; }
@@ -196,9 +222,11 @@ FILE *popen(const char *command, const char *mode) {
   if (!s || pipe(fds) < 0) { free(s); return NULL; }
   posix_spawn_file_actions_t a;
   posix_spawn_file_actions_init(&a);
+  posix_spawn_file_actions_addclose(&a, fds[writes]);
   if (!(e = posix_spawn_file_actions_adddup2(&a, fds[!writes], !writes))) e = shell(&s->pid, command, &a);
   posix_spawn_file_actions_destroy(&a);
   close(fds[!writes]);
+  fcntl(fds[writes], F_SETFD, FD_CLOEXEC);
   s->file = e ? NULL : fdopen(fds[writes], writes ? "w" : "r");
   if (!s->file) { close(fds[writes]); free(s); if (e) errno = e; return NULL; }
   s->next = streams; streams = s;

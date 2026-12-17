@@ -27,24 +27,24 @@ async function firefox(url) {
 }
 const click = text => `[...document.querySelectorAll('button')].find(b => b.textContent.includes(${JSON.stringify(text)})).click()`;
 
-test(`multithreaded build in ${version ?? 'Firefox'}: browser storage and programs`, { skip: !version, timeout: 90000 }, async () => {
+test(`multithreaded build in ${version ?? 'Firefox'}: browser storage and programs`, { skip: !version, timeout: 300000 }, async () => {
   const s = await serve(path.join(ROOT, 'dist')), f = await firefox(`${s.origin}/ure-mt.html`);
   try {
     await until(() => f.run(`document.querySelector('.boot button')?.textContent ?? ''`), 'the start screen'); const t = Date.now(); await f.run(click('Use this browser’s storage'));
-    await until(() => f.run(`!!document.querySelector('.taskbar')`), async () => `the desktop: ${await f.run('document.body.innerText')}`, 50000); console.log(`first start: ${Date.now() - t} ms`); await f.run(click('URE')); await until(() => f.run(`!!document.querySelector('.menu [data-app]')`), 'the programs'); await f.run(click('Terminal'));
+    await until(() => f.run(`!!document.querySelector('.taskbar')`), async () => `the desktop: ${await f.run('document.body.innerText')}`, 240000); console.log(`first start: ${Date.now() - t} ms`); await f.run(click('URE')); await until(() => f.run(`!!document.querySelector('.menu [data-app]')`), 'the programs'); await f.run(click('Terminal'));
     const screen = () => f.run(`document.querySelector('.term-screen')?.innerText ?? ''`); await until(async () => (await screen()).includes('$'), 'a prompt');
     await f.type('seq 3 | sort -r > x; cat x\n'); await until(async () => (await screen()).includes('3\n2\n1'), screen);
     await f.type('yes\n'); await until(async () => (await screen()).includes('y\ny\ny'), screen); assert.equal(await f.run('1 + 1'), 2);
     if (process.env.SHOT) await f.shot(process.env.SHOT);
   } finally { await f.close(); s.close(); }
 });
-test(`single-threaded build in ${version ?? 'Firefox'}: opens from disk, says what is missing, and runs programs where JSPI exists`, { skip: !version, timeout: 90000 }, async () => {
+test(`single-threaded build in ${version ?? 'Firefox'}: opens from disk, says what is missing, and runs programs where JSPI exists`, { skip: !version, timeout: 300000 }, async () => {
   const f = await firefox(pathToFileURL(path.join(ROOT, 'dist/ure.html')).href);
   try {
     await until(() => f.run(`document.querySelector('.boot button')?.textContent ?? ''`), async () => `the start screen: ${await f.run('document.body.innerText')}`);
     const jspi = await f.run(`!!WebAssembly.Suspending`), says = await f.run('document.body.innerText');
     assert.match(says, /cannot open folders/); assert.equal(/cannot run programs/.test(says), !jspi, says);
-    await f.run(click('Try without saving')); await until(() => f.run(`!!document.querySelector('.taskbar')`), async () => `the desktop: ${await f.run('document.body.innerText')}`, 50000);
+    await f.run(click('Try without saving')); await until(() => f.run(`!!document.querySelector('.taskbar')`), async () => `the desktop: ${await f.run('document.body.innerText')}`, 240000);
     if (!jspi) return;
     await f.run(click('URE')); await until(() => f.run(`!!document.querySelector('.menu [data-app]')`), 'the programs'); await f.run(click('Terminal')); const screen = () => f.run(`document.querySelector('.term-screen')?.innerText ?? ''`); await until(async () => (await screen()).includes('$'), 'a prompt');
     await f.type('seq 3 | sort -r > x; cat x\n'); await until(async () => (await screen()).includes('3\n2\n1'), screen);

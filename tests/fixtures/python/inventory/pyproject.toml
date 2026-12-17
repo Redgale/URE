@@ -1,0 +1,23 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "inventory"
+version = "0.3.0"
+description = "Keeps parts in a database, with a helper in C"
+requires-python = ">=3.10"
+dependencies = ["greeting>=1"]
+
+[project.optional-dependencies]
+test = ["pytest"]
+
+[project.scripts]
+inventory = "inventory.cli:main"
+
+[tool.setuptools]
+package-dir = { "" = "src" }
+packages = ["inventory"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

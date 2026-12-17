@@ -1,0 +1,410 @@
+--- a/configure
++++ b/configure
+@@ -9958,7 +9958,7 @@
+ 
+ printf "%s\n" "#define _WASI_EMULATED_PROCESS_CLOCKS 1" >>confdefs.h
+ 
+-    LIBS="$LIBS -lwasi-emulated-signal -lwasi-emulated-getpid -lwasi-emulated-process-clocks"
++    LIBS="$LIBS -lwasi-emulated-process-clocks"
+     echo "#define _WASI_EMULATED_SIGNAL 1" >> confdefs.h
+ 
+     if test "x$enable_wasm_pthreads" = xyes
+@@ -32655,15 +32655,11 @@
+     py_cv_module__gdbm=n/a
+     py_cv_module__multiprocessing=n/a
+     py_cv_module__posixshmem=n/a
+-    py_cv_module__posixsubprocess=n/a
+     py_cv_module__scproxy=n/a
+     py_cv_module__tkinter=n/a
+     py_cv_module__interpreters=n/a
+     py_cv_module__interpchannels=n/a
+     py_cv_module__interpqueues=n/a
+-    py_cv_module_grp=n/a
+-    py_cv_module_pwd=n/a
+-    py_cv_module_resource=n/a
+     py_cv_module_syslog=n/a
+     py_cv_module_=n/a
+ 
+@@ -32683,15 +32679,11 @@
+     py_cv_module__gdbm=n/a
+     py_cv_module__multiprocessing=n/a
+     py_cv_module__posixshmem=n/a
+-    py_cv_module__posixsubprocess=n/a
+     py_cv_module__scproxy=n/a
+     py_cv_module__tkinter=n/a
+     py_cv_module__interpreters=n/a
+     py_cv_module__interpchannels=n/a
+     py_cv_module__interpqueues=n/a
+-    py_cv_module_grp=n/a
+-    py_cv_module_pwd=n/a
+-    py_cv_module_resource=n/a
+     py_cv_module_syslog=n/a
+     py_cv_module_=n/a
+ 
+@@ -32702,9 +32694,6 @@
+     py_cv_module__testimportmultiple=n/a
+     py_cv_module__testmultiphase=n/a
+     py_cv_module__testsinglephase=n/a
+-    py_cv_module_fcntl=n/a
+-    py_cv_module_mmap=n/a
+-    py_cv_module_termios=n/a
+     py_cv_module_xxlimited=n/a
+     py_cv_module_xxlimited_35=n/a
+     py_cv_module_xxlimited_3_13=n/a
+--- a/Include/internal/pycore_emscripten_signal.h
++++ b/Include/internal/pycore_emscripten_signal.h
+@@ -20,6 +20,15 @@
+ extern int Py_EMSCRIPTEN_SIGNAL_HANDLING;
+ extern int _Py_emscripten_signal_clock;
+ 
++#elif defined(__wasi__)
++
++// URE delivers signals during system calls. A program that computes has to make one now and then.
++// Most of these calls only count, some look at the clock.
++#include <signal.h>
++static inline void _Py_ure_poll(void) { static unsigned _loops; if (!(++_loops & 15)) { ure_poll_signals(); } }
++#define _Py_CHECK_EMSCRIPTEN_SIGNALS() ure_poll_signals()
++#define _Py_CHECK_EMSCRIPTEN_SIGNALS_PERIODICALLY() _Py_ure_poll()
++
+ #else
+ 
+ #define _Py_CHECK_EMSCRIPTEN_SIGNALS()
+--- a/Lib/ensurepip/__init__.py
++++ b/Lib/ensurepip/__init__.py
+@@ -107,6 +107,62 @@
+     os.environ['PIP_CONFIG_FILE'] = os.devnull
+ 
+ 
++def _unpack_pip(*, altinstall, default_pip):
++    """
++    URE: puts pip in place without running it. Importing pip from its wheel
++    compiles all of it, and then it would do so again for what it installs.
++    Returns whether that was possible.
++    """
++    import base64
++    import hashlib
++    import zipfile
++    from importlib.util import cache_from_source
++
++    site = Path(sysconfig.get_path("purelib"))
++    scripts = Path(sysconfig.get_path("scripts"))
++    if any(site.glob("pip-*.dist-info")) or (site / "pip").exists():
++        return False
++
++    added = {}
++    with _get_pip_whl_path_ctx() as path, zipfile.ZipFile(path) as wheel:
++        for name in wheel.namelist():
++            if name.endswith("/"):
++                continue
++            to = site / name
++            if name.endswith(".pyc"):
++                to = Path(cache_from_source(to.with_suffix(".py")))
++            to.parent.mkdir(parents=True, exist_ok=True)
++            to.write_bytes(wheel.read(name))
++            if name.endswith(".dist-info/RECORD"):
++                record = to
++    version = "{}.{}".format(*sys.version_info)
++    names = [f"pip{version}"]
++    if not altinstall:
++        names.append(f"pip{sys.version_info[0]}")
++    if default_pip:
++        names.append("pip")
++    scripts.mkdir(parents=True, exist_ok=True)
++    for name in names:
++        added[scripts / name] = (
++            f"#!{sys.executable}\n"
++            "import sys\n"
++            "from pip._internal.cli.main import main\n"
++            "if __name__ == '__main__':\n"
++            "    sys.argv[0] = sys.argv[0].removesuffix('.exe')\n"
++            "    sys.exit(main())\n"
++        ).encode()
++    added[record.with_name("INSTALLER")] = b"pip\n"
++    added[record.with_name("REQUESTED")] = b""
++    with record.open("a", encoding="utf-8", newline="") as f:
++        for path, data in added.items():
++            path.write_bytes(data)
++            digest = hashlib.sha256(data).digest()
++            digest = base64.urlsafe_b64encode(digest).decode().rstrip("=")
++            name = os.path.relpath(path, site)
++            f.write(f"{name},sha256={digest},{len(data)}\n")
++    return True
++
++
+ def bootstrap(*, root=None, upgrade=False, user=False,
+               altinstall=False, default_pip=False,
+               verbosity=0):
+@@ -145,6 +201,10 @@
+ 
+     sys.audit("ensurepip.bootstrap", root)
+ 
++    if sys.platform == "wasi" and not (root or user or verbosity):
++        if _unpack_pip(altinstall=altinstall, default_pip=default_pip):
++            return 0
++
+     _disable_pip_configuration_settings()
+ 
+     # By default, installing pip installs all of the
+--- a/Lib/site.py
++++ b/Lib/site.py
+@@ -654,7 +654,7 @@
+         return env_base
+ 
+     # Emscripten, iOS, tvOS, VxWorks, WASI, and watchOS have no home directories
+-    if sys.platform in {"emscripten", "ios", "tvos", "vxworks", "wasi", "watchos"}:
++    if sys.platform in {"emscripten", "ios", "tvos", "vxworks", "watchos"}:
+         return None
+ 
+     def joinuser(*args):
+--- a/Lib/subprocess.py
++++ b/Lib/subprocess.py
+@@ -75,7 +75,7 @@
+     _mswindows = True
+ 
+ # some platforms do not support subprocesses
+-_can_fork_exec = sys.platform not in {"emscripten", "wasi", "ios", "tvos", "watchos"}
++_can_fork_exec = sys.platform not in {"emscripten", "ios", "tvos", "watchos"}
+ 
+ if _mswindows:
+     import _winapi
+--- a/Lib/sysconfig/__init__.py
++++ b/Lib/sysconfig/__init__.py
+@@ -119,7 +119,7 @@
+     # Emscripten, iOS, tvOS, VxWorks, WASI, and watchOS have no home directories.
+     # Use _PYTHON_HOST_PLATFORM to get the correct platform when cross-compiling.
+     system_name = os.environ.get('_PYTHON_HOST_PLATFORM', sys.platform).split('-')[0]
+-    if system_name in {"emscripten", "ios", "tvos", "vxworks", "wasi", "watchos"}:
++    if system_name in {"emscripten", "ios", "tvos", "vxworks", "watchos"}:
+         return None
+ 
+     def joinuser(*args):
+--- a/Lib/venv/__init__.py
++++ b/Lib/venv/__init__.py
+@@ -267,6 +267,11 @@
+         switch to a different set of files instead.)
+         """
+         assert os.name != 'nt'
++        if sys.platform == 'wasi' and os.access(src, os.X_OK):
++            # URE: folders have no links, and a program is large. This line has the system run the original under the new name.
++            with open(dst, 'w') as f:
++                f.write(f'#!ure-applet {os.path.abspath(src)}\n')
++            return
+         force_copy = not self.symlinks
+         if not force_copy:
+             try:
+--- a/Modules/getpath.c
++++ b/Modules/getpath.c
+@@ -220,6 +220,17 @@
+ }
+ 
+ 
++#ifdef __wasi__
++static int
++getpath_executable(const wchar_t *path)
++{
++    char *p = _Py_EncodeLocaleRaw(path, NULL);
++    int r = p && access(p, X_OK) == 0;
++    PyMem_RawFree(p);
++    return r;
++}
++#endif
++
+ static PyObject *
+ getpath_isxfile(PyObject *Py_UNUSED(self), PyObject *args)
+ {
+@@ -243,7 +254,12 @@
+         struct stat st;
+         r = (_Py_wstat(path, &st) == 0) &&
+             S_ISREG(st.st_mode) &&
++#ifdef __wasi__
++            /* URE: what is a program says the file's content, which access() reads. */
++            getpath_executable(path)
++#else
+             (st.st_mode & 0111)
++#endif
+             ? Py_True : Py_False;
+ #endif
+         PyMem_Free((void *)path);
+--- a/Modules/_posixsubprocess.c
++++ b/Modules/_posixsubprocess.c
+@@ -662,6 +662,7 @@
+  * If vfork-unsafe functionality is desired after vfork(), consider using
+  * syscall() to obtain it.
+  */
++#ifndef __wasi__
+ Py_NO_INLINE static void
+ child_exec(char *const exec_array[],
+            char *const argv[],
+@@ -864,6 +865,64 @@
+ }
+ 
+ 
++#endif
++#ifdef __wasi__
++/* URE: starts the program with posix_spawn. Copying the whole interpreter only to replace it would need a Python that can fork. */
++#include <spawn.h>
++#include <sys/stat.h>
++static pid_t
++ure_start(char *const exec_array[], char *const argv[], char *const envp[], const char *cwd, int in, int out, int err, int errpipe, const int *keep, Py_ssize_t n_keep, int own_group, pid_t group)
++{
++    posix_spawn_file_actions_t actions;
++    posix_spawnattr_t attr;
++    struct stat st;
++    int error = 0;
++    const char *what = "";
++    pid_t pid;
++    posix_spawn_file_actions_init(&actions);
++    posix_spawnattr_init(&attr);
++    /* The standard streams come first. One that takes another's place is moved out of the way, so that they can be swapped. */
++    int from[3] = {in, out, err}, moved[3] = {-1, -1, -1};
++    for (int i = 0; i < 3; i++) {
++        if (from[i] < 0) continue;
++        if (from[i] < i) from[i] = moved[i] = fcntl(from[i], F_DUPFD_CLOEXEC, 3);
++        posix_spawn_file_actions_adddup2(&actions, from[i], i);
++    }
++    if (n_keep >= 0) {
++        /* close_fds: the descriptors to keep are sorted. */
++        int next = 3;
++        for (Py_ssize_t i = 0; i < n_keep; i++) {
++            if (keep[i] == errpipe) continue;
++            for (; next < keep[i]; next++) posix_spawn_file_actions_addclose(&actions, next);
++            if (next == keep[i]) posix_spawn_file_actions_adddup2(&actions, next, next), next++;
++        }
++        posix_spawn_file_actions_addclosefrom_np(&actions, next);
++    }
++    if (cwd) {
++        if (stat(cwd, &st) < 0) error = errno; else if (!S_ISDIR(st.st_mode)) error = ENOTDIR;
++        if (error) what = "noexec:chdir";
++        posix_spawn_file_actions_addchdir(&actions, cwd);
++    }
++    if (own_group) { posix_spawnattr_setflags(&attr, POSIX_SPAWN_SETPGROUP); posix_spawnattr_setpgroup(&attr, group); }
++    if (!error) {
++        for (int i = 0; exec_array[i]; i++) {
++            int e = posix_spawn(&pid, exec_array[i], &actions, &attr, argv, envp ? envp : environ);
++            if (!e) { error = 0; break; }
++            if ((e != ENOENT && e != ENOTDIR) || !error) error = e;
++        }
++    }
++    posix_spawn_file_actions_destroy(&actions);
++    for (int i = 0; i < 3; i++) if (moved[i] >= 0) close(moved[i]);
++    if (!error) return pid;
++    /* As a child would report it. Nobody has this pid, so waiting for it fails at once. */
++    char report[64];
++    int n = snprintf(report, sizeof report, "OSError:%X:%s", error, what);
++    (void)!write(errpipe, report, n);
++    return INT_MAX;
++}
++#else
++
++
+ /* The main purpose of this wrapper function is to isolate vfork() from both
+  * subprocess_fork_exec() and child_exec(). A child process created via
+  * vfork() executes on the same stack as the parent process while the latter is
+@@ -960,6 +1019,7 @@
+     _exit(255);
+     return 0;  /* Dead code to avoid a potential compiler warning. */
+ }
++#endif
+ 
+ /*[clinic input]
+ _posixsubprocess.fork_exec as subprocess_fork_exec
+@@ -1051,6 +1111,9 @@
+         return NULL;
+     }
+ 
++#ifdef __wasi__
++    if (preexec_fn != Py_None) { PyErr_SetString(PyExc_NotImplementedError, "URE: preexec_fn needs fork(), which Python does not have here"); return NULL; }
++#endif
+     if (close_fds && errpipe_write < 3) {  /* precondition */
+         PyErr_SetString(PyExc_ValueError, "errpipe_write must be >= 3");
+         return NULL;
+@@ -1235,7 +1298,9 @@
+         preexec_fn_args_tuple = PyTuple_New(0);
+         if (!preexec_fn_args_tuple)
+             goto cleanup;
++#ifndef __wasi__
+         PyOS_BeforeFork();
++#endif
+         need_after_fork = 1;
+     }
+ 
+@@ -1264,6 +1329,10 @@
+     }
+ #endif
+ 
++#ifdef __wasi__
++    /* There is no leaving a session here. A group of its own is what matters for signals. */
++    pid = ure_start(exec_array, argv, envp, cwd, p2cread, c2pwrite, errwrite, errpipe_write, c_fds_to_keep, close_fds ? fds_to_keep_len : -1, call_setsid || pgid_to_set >= 0, call_setsid ? 0 : pgid_to_set);
++#else
+     pid = do_fork_exec(exec_array, argv, envp, cwd,
+                        p2cread, p2cwrite, c2pread, c2pwrite,
+                        errread, errwrite, errpipe_read, errpipe_write,
+@@ -1272,6 +1341,7 @@
+                        uid, child_umask, old_sigmask,
+                        c_fds_to_keep, fds_to_keep_len,
+                        preexec_fn, preexec_fn_args_tuple);
++#endif
+ 
+     /* Parent (original) process */
+     if (pid == (pid_t)-1) {
+@@ -1297,8 +1367,10 @@
+     }
+ #endif
+ 
++#ifndef __wasi__
+     if (need_after_fork)
+         PyOS_AfterFork_Parent();
++#endif
+ 
+ cleanup:
+     if (c_fds_to_keep != NULL) {
+--- a/Parser/parser.c
++++ b/Parser/parser.c
+@@ -10,9 +10,9 @@
+ 
+ #ifdef __wasi__
+ #  ifdef Py_DEBUG
+-#    define MAXSTACK 1000
++#    define MAXSTACK 6000
+ #  else
+-#    define MAXSTACK 4000
++#    define MAXSTACK 6000
+ #  endif
+ #else
+ #  define MAXSTACK 6000
+--- a/Python/ceval.c
++++ b/Python/ceval.c
+@@ -80,6 +80,10 @@
+ #  define Py_C_STACK_SIZE 1600000
+ #elif defined(__hppa__) || defined(__powerpc64__)
+ #  define Py_C_STACK_SIZE 2000000
++#elif defined(__wasi__)
++   // URE: browsers give a program about 1 MB of stack that it cannot see. `cargo xtask` makes every function that can
++   // recurse move the C stack pointer by about its size there, and up to 1200000 nothing runs into the real end.
++#  define Py_C_STACK_SIZE 800000
+ #else
+ #  define Py_C_STACK_SIZE 4000000
+ #endif
+@@ -172,7 +176,7 @@
+     *base = ((uintptr_t)stack_addr) - stack_size;
+ #else
+ #  if (defined(HAVE_PTHREAD_GETATTR_NP) || defined(_Py_HAVE_PTHREAD_ATTR_GET_NP)) \
+-        && !defined(_AIX) && !defined(__NetBSD__)
++        && !defined(_AIX) && !defined(__NetBSD__) && !defined(__wasi__)
+     size_t stack_size, guard_size;
+     void *stack_addr;
+     pthread_attr_t attr;
+--- a/Tools/peg_generator/pegen/c_generator.py
++++ b/Tools/peg_generator/pegen/c_generator.py
+@@ -41,9 +41,9 @@
+ 
+ #ifdef __wasi__
+ #  ifdef Py_DEBUG
+-#    define MAXSTACK 1000
++#    define MAXSTACK 6000
+ #  else
+-#    define MAXSTACK 4000
++#    define MAXSTACK 6000
+ #  endif
+ #else
+ #  define MAXSTACK 6000

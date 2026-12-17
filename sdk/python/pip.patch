@@ -1,0 +1,106 @@
+--- a/pip/_internal/resolution/resolvelib/factory.py
++++ b/pip/_internal/resolution/resolvelib/factory.py
+@@ -44,6 +44,7 @@
+     check_invalid_constraint_type,
+ )
+ from pip._internal.resolution.base import InstallRequirementProvider
++from pip._internal.utils import ure
+ from pip._internal.utils.compatibility_tags import get_supported
+ from pip._internal.utils.hashes import Hashes
+ from pip._internal.utils.packaging import get_requirement, requirement_without_marker
+@@ -138,6 +139,7 @@
+         if wheel.supported(self._finder.target_python.get_unsorted_tags()):
+             return
+         msg = f"{link.filename} is not a supported wheel on this platform."
++        msg += " " + ure.explain_wheel(link.filename)
+         raise UnsupportedWheel(msg)
+ 
+     def _make_extras_candidate(
+@@ -758,6 +760,8 @@
+                 req_disp,
+                 ", ".join(versions) or "none",
+             )
++            if not versions:
++                ure.explain_missing(req.project_name, self._finder.index_urls)
+         if str(req) == "requirements.txt":
+             logger.info(
+                 "HINT: You are attempting to install a package literally "
+--- a/pip/_internal/index/package_finder.py
++++ b/pip/_internal/index/package_finder.py
+@@ -38,6 +38,7 @@
+ from pip._internal.models.target_python import TargetPython
+ from pip._internal.models.wheel import Wheel
+ from pip._internal.req import InstallRequirement
++from pip._internal.utils import ure
+ from pip._internal.utils._log import getLogger
+ from pip._internal.utils.filetypes import WHEEL_EXTENSION
+ from pip._internal.utils.hashes import Hashes
+@@ -811,6 +812,8 @@
+         # Put the link at the end so the reason is more visible and because
+         # the link string is usually very long.
+         logger.debug("Skipping link: %s: %s", detail, link)
++        if result == LinkType.platform_mismatch:
++            ure.foreign[link.filename] = None
+         if result == LinkType.requires_python_mismatch:
+             self._requires_python_skipped.add(detail)
+ 
+--- a/pip/_internal/utils/appdirs.py
++++ b/pip/_internal/utils/appdirs.py
+@@ -49,4 +49,5 @@
+         return [dirval]
+ 
+     # Unix-y system. Look in /etc as well.
+-    return dirval.split(os.pathsep) + ["/etc"]
++    # URE: its defaults come first, so that the other files can change them.
++    return ["/usr/share/pip"] + dirval.split(os.pathsep) + ["/etc"]
+--- a/pip/_internal/cli/index_command.py
++++ b/pip/_internal/cli/index_command.py
+@@ -37,7 +37,7 @@
+     try:
+         import ssl
+     except ImportError:
+-        logger.warning("Disabling truststore since ssl support is missing")
++        logger.debug("Disabling truststore since ssl support is missing")
+         return None
+ 
+     try:
+--- /dev/null
++++ b/pip/_internal/utils/ure.py
+@@ -0,0 +1,37 @@
++"""What pip says in URE, the system this copy belongs to, when a package cannot be had."""
++
++from __future__ import annotations
++
++from pip._internal.utils.logging import getLogger
++
++logger = getLogger(__name__)
++# The wheels that were passed over because they are made for other systems.
++foreign: dict[str, None] = {}
++
++USABLE = (
++    "Wheels have to end in -none-any.whl or -wasi_0_0_0_wasm32.whl. Source archives (.tar.gz) work as well: "
++    "pip compiles the C code in them here."
++)
++
++
++def explain_wheel(filename: str) -> str:
++    """Why a wheel cannot be installed."""
++    system = filename.removesuffix(".whl").rpartition("-")[2]
++    if system in ("any", "wasi_0_0_0_wasm32"):
++        return f"{filename} is for another version of Python."
++    return (
++        f"{filename} contains machine code for another system, which URE cannot run. {USABLE}"
++    )
++
++
++def explain_missing(project: str, index_urls: list[str]) -> None:
++    """Why a package was not found."""
++    for filename in foreign:
++        logger.critical("%s", explain_wheel(filename))
++    if foreign or index_urls:
++        return
++    logger.critical(
++        "URE has no connection to the internet. Download %s and what it needs in the browser, from "
++        "https://pypi.org/project/%s/#files, put the files in one folder, and run: pip install --find-links FOLDER %s. %s",
++        project, project, project, USABLE,
++    )
