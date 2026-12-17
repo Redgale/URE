@@ -53,7 +53,7 @@ fn sdk() -> Res<Sdk> {
     let ours = dir.join("libure.a");
     crate::image::start_object()?;
     let sdk = Sdk { headers, libraries: sysroot.join("lib/wasm32-wasip1"), builtins: builtins.join("wasm32-unknown-wasip1/libclang_rt.builtins.a"), ours };
-    let parts = ["process", "signal", "terminal", "files", "start", "environment", "dl"].map(|n| (root().join(format!("sdk/libc/{n}.c")), dir.join(format!("{n}.o"))));
+    let parts = ["process", "signal", "terminal", "files", "start", "environment", "dl", "memory", "socket"].map(|n| (root().join(format!("sdk/libc/{n}.c")), dir.join(format!("{n}.o"))));
     for (source, object) in &parts { run(sdk.clang().args(["-Wall", "-Werror", "-D_GNU_SOURCE", "-mllvm", "-wasm-enable-sjlj", "-mexception-handling", "-c"]).arg(source).arg("-o").arg(object))?; }
     fs::remove_file(&sdk.ours).ok();
     run(Command::new("llvm-ar").arg("rcs").arg(&sdk.ours).args(parts.iter().map(|p| &p.1)))?;

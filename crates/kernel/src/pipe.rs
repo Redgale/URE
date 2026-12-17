@@ -14,6 +14,8 @@ impl Pipe {
     pub fn is_empty(&self) -> bool { self.len() == 0 }
     /// Waits for data. Empty means end of stream.
     pub async fn read(&self, len: usize) -> Vec<u8> { self.take(|b| len.min(b.len())).await }
+    /// Like `read`, but leaves the data.
+    pub async fn peek(&self, len: usize) -> Vec<u8> { self.changed.until(|| self.readable().then_some(())).await; self.buf.borrow().iter().take(len).copied().collect() }
     /// Waits for a whole line, the end, or `len` bytes.
     pub async fn read_line(&self, len: usize) -> Vec<u8> {
         let mut out = vec![];

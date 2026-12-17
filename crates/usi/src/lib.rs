@@ -22,7 +22,7 @@ pub type Pid = u32;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum NodeKind { File, Dir, /** Like `/dev/null`: there is nothing to keep. */ Device }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum FdKind { File, Dir, Pipe, Tty, Null, Window }
+pub enum FdKind { File, Dir, Pipe, Tty, Null, Window, Socket }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Stat { pub kind: NodeKind, pub size: u64, pub mtime_ms: f64, pub ino: u64 }
@@ -216,6 +216,21 @@ pub enum Req {
     /// Like `Spawn`, but passes on all descriptors below `closed_from` that `exec` would keep. `fds` then says what some of the
     /// child's descriptors are instead: one of the caller's, or closed.
     SpawnWith { args: SpawnArgs, closed_from: Option<Fd>, fds: Vec<(Fd, Option<Fd>)> },
+    /// Two connected sockets.
+    SocketPair,
+    /// A socket for connections between programs in URE. Nothing here reaches the network.
+    /// `unnamed` is what it says its name is until it has one.
+    Socket { unnamed: String },
+    /// Gives a socket a name: a path, or for an internet address `host:port`, of which only the port counts. Port 0 picks a free one.
+    Bind { fd: Fd, name: String },
+    Listen { fd: Fd, backlog: u32 },
+    Connect { fd: Fd, name: String },
+    Accept { fd: Fd },
+    /// The name of this end or of the other.
+    SocketName { fd: Fd, peer: bool },
+    Shutdown { fd: Fd, read: bool, write: bool },
+    /// Like `Read`, but the data stays.
+    Peek { fd: Fd, len: u32 },
 }
 /// Whom a lock belongs to: the process, or the open file with all its descriptors. Those of `flock` are a world of their own.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

@@ -1,6 +1,7 @@
 //! The system calls themselves.
 use super::*;
 use exec::Program;
+use socket::Socket;
 use futures::{FutureExt, pin_mut, select_biased};
 use std::future::{Future, poll_fn};
 use std::task::Poll;
@@ -129,6 +130,24 @@ impl Kernel {
                 let pipe = Pipe::new(PIPE_SIZE);
                 let r = p.add_fd(self.desc(File::PipeRead(pipe.clone()), FdFlags { read: true, ..FdFlags::default() }, (0, 0)))?;
                 Ok(Val::Fds(r, p.add_fd(self.desc(File::PipeWrite(pipe), FdFlags { write: true, ..FdFlags::default() }, (0, 0)))?))
+            }
+            Req::SocketPair => {
+                let (a, b) = Socket::pair(&self.sockets);
+                let a = p.add_fd(self.socket(a))?;
+                Ok(Val::Fds(a, p.add_fd(self.socket(b))?))
+            }
+            Req::Socket { unnamed } => p.add_fd(self.socket(Socket::new(&self.sockets, unnamed))).map(|fd| Val::Num(fd as u64)),
+            Req::Bind { fd, name } => unit(p.socket(fd)?.0.bind(&name)),
+            Req::Listen { fd, backlog } => unit(p.socket(fd)?.0.listen(backlog)),
+            Req::Connect { fd, name } => { let (s, wait) = p.socket(fd)?; unit(self.interruptible(p, s.connect(&name, wait)).await?) }
+            Req::Accept { fd } => { let (s, wait) = p.socket(fd)?; let c = self.interruptible(p, s.accept(wait)).await??; p.add_fd(self.socket(c)).map(|fd| Val::Num(fd as u64)) }
+            Req::SocketName { fd, peer } => p.socket(fd)?.0.name(peer).map(Val::Text),
+            Req::Shutdown { fd, read, write } => unit(p.socket(fd)?.0.shutdown(read, write)),
+            Req::Peek { fd, len } => {
+                let (s, wait) = p.socket(fd)?;
+                let (from, _) = s.pipes()?;
+                if !wait && !from.readable() { return Err(Code::EAGAIN.into()); }
+                self.interruptible(p, from.peek((len as usize).min(usi::MAX_IO))).await.map(Val::Data)
             }
             Req::Spawn(args) => {
                 let stdio = match args.stdio { Some([a, b, c]) => [p.fd(a)?, p.fd(b)?, p.fd(c)?], None => { let get = |fd| p.fd(fd).unwrap_or_else(|_| self.desc(File::Null, FdFlags { read: true, write: true, ..FdFlags::default() }, (0, 0))); [get(0), get(1), get(2)] } };
@@ -275,13 +294,14 @@ impl Kernel {
     async fn read(&self, p: &Proc, fd: Fd, len: usize, at: Option<u64>) -> Result<Vec<u8>> {
         let d = p.fd(fd)?;
         if !matches!(d.file, File::Dir { .. }) && !d.flags.get().read { return Err(Code::EBADF.into()); }
-        if at.is_some() && matches!(d.file, File::PipeRead(_) | File::Tty(_)) { return Err(Code::ESPIPE.into()); }
+        if at.is_some() && matches!(d.file, File::PipeRead(_) | File::Tty(_) | File::Socket(_)) { return Err(Code::ESPIPE.into()); }
         let idle = d.flags.get().nonblock && !self.ready(&d, Want::Read);
         match &d.file {
             File::Node(n) => { let b = self.vfs.read(n, at.unwrap_or(d.pos.get()), len).await?; if at.is_none() { d.pos.set(d.pos.get() + b.len() as u64); } Ok(b) }
             File::Dir { .. } => Err(Code::EISDIR.into()),
             _ if idle => Err(Code::EAGAIN.into()),
             File::PipeRead(pipe) => self.interruptible(p, pipe.read(len)).await,
+            File::Socket(s) => { let (from, _) = s.pipes()?; self.interruptible(p, from.read(len)).await }
             File::Tty(t) => self.read_tty(p, t, len).await,
             File::Null => Ok(vec![]),
             File::Zero => Ok(vec![0; len]),
@@ -299,7 +319,8 @@ impl Kernel {
                 let end = self.vfs.write(n, pos, data).await?;
                 if at.is_none() { d.pos.set(end); }
             }
-            File::PipeWrite(pipe) => {
+            File::PipeWrite(_) | File::Socket(_) => {
+                let pipe = match &d.file { File::PipeWrite(pipe) => pipe.clone(), File::Socket(s) => s.pipes()?.1, _ => unreachable!() };
                 if d.flags.get().nonblock && !pipe.writable() { return Err(Code::EAGAIN.into()); }
                 let done = Cell::new(0);
                 match self.interruptible(p, pipe.write_counting(data, &done)).await {
@@ -316,6 +337,7 @@ impl Kernel {
         }
         Ok(Val::Num(data.len() as u64))
     }
+    fn socket(&self, s: Rc<Socket>) -> Rc<Desc> { self.desc(File::Socket(s), FdFlags { read: true, write: true, ..FdFlags::default() }, (0, 0)) }
     async fn fd_info(&self, p: &Proc, fd: Fd) -> Reply {
         let d = p.fd(fd)?;
         let mut i = FdInfo { kind: FdKind::Null, size: 0, mtime_ms: 0.0, ino: 0, flags: d.flags.get(), rights: d.rights.get(), preopen: None };
@@ -323,6 +345,7 @@ impl Kernel {
             File::Node(n) => { let s = self.vfs.stat_open(n); i.kind = FdKind::File; i.size = s.size; i.mtime_ms = s.mtime_ms; i.ino = s.ino; }
             File::Dir { path, preopen } => { i.kind = FdKind::Dir; i.preopen = preopen.clone(); if let Ok(s) = self.vfs.stat(path).await { i.ino = s.ino; i.mtime_ms = s.mtime_ms; } }
             File::PipeRead(pipe) | File::PipeWrite(pipe) => { i.kind = FdKind::Pipe; i.size = pipe.len() as u64; }
+            File::Socket(_) => i.kind = FdKind::Socket,
             File::Tty(_) => i.kind = FdKind::Tty,
             File::Window(_) => i.kind = FdKind::Window,
             File::Null | File::Zero | File::Random => {}
@@ -331,7 +354,7 @@ impl Kernel {
     }
 
     fn ready(&self, d: &Desc, want: Want) -> bool {
-        match (&d.file, want) { (File::PipeRead(p), Want::Read) => p.readable(), (File::PipeWrite(p), Want::Write) => p.writable(), (File::PipeRead(_), Want::Write) | (File::PipeWrite(_), Want::Read) => false, (File::Tty(t), Want::Read) => t.readable(), (File::Tty(t), Want::Write) => t.writable(), (File::Window(w), Want::Read) => w.readable(), _ => true }
+        match (&d.file, want) { (File::PipeRead(p), Want::Read) => p.readable(), (File::PipeWrite(p), Want::Write) => p.writable(), (File::PipeRead(_), Want::Write) | (File::PipeWrite(_), Want::Read) => false, (File::Tty(t), Want::Read) => t.readable(), (File::Tty(t), Want::Write) => t.writable(), (File::Window(w), Want::Read) => w.readable(), (File::Socket(s), Want::Read) => s.readable(), (File::Socket(s), Want::Write) => s.writable(), _ => true }
     }
     async fn poll(&self, p: &Proc, subs: Vec<(Fd, Want)>, timeout_ms: Option<f64>) -> Reply {
         let subs = subs.into_iter().map(|(fd, w)| Ok((p.fd(fd)?, w))).collect::<Result<Vec<_>>>()?;
@@ -341,7 +364,7 @@ impl Kernel {
             let ready: Vec<u32> = subs.iter().enumerate().filter(|(_, (d, w))| self.ready(d, *w)).map(|(i, _)| i as u32).collect();
             if !ready.is_empty() || timer.0.get() { return Poll::Ready(ready); }
             timer.1.add(cx.waker());
-            for (d, _) in &subs { match &d.file { File::PipeRead(p) | File::PipeWrite(p) => p.changed.add(cx.waker()), File::Tty(t) => t.changed.add(cx.waker()), File::Window(w) => w.changed.add(cx.waker()), _ => {} } }
+            for (d, _) in &subs { match &d.file { File::PipeRead(p) | File::PipeWrite(p) => p.changed.add(cx.waker()), File::Tty(t) => t.changed.add(cx.waker()), File::Window(w) => w.changed.add(cx.waker()), File::Socket(s) => { s.changed.add(cx.waker()); if let Ok((a, b)) = s.pipes() { a.changed.add(cx.waker()); b.changed.add(cx.waker()); } } _ => {} } }
             Poll::Pending
         });
         self.interruptible(p, wait).await.map(Val::Ready)

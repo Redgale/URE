@@ -5,6 +5,7 @@ mod exec;
 mod lock;
 mod pipe;
 mod process;
+mod socket;
 pub mod builtin;
 pub mod root;
 mod tty;
@@ -49,7 +50,7 @@ const UNASKED_KEPT: usize = 10_000;
 
 /// What an open descriptor refers to. Shared by every descriptor inherited or duplicated from it.
 struct Desc { file: File, pos: Cell<u64>, flags: Cell<FdFlags>, rights: Cell<(u64, u64)>, vfs: Vfs, locks: Rc<lock::Locks> }
-enum File { Node(NodeRef), Dir { path: String, preopen: Option<String> }, PipeRead(Rc<Pipe>), PipeWrite(Rc<Pipe>), Tty(Rc<Tty>), Null, Zero, Random, Window(Rc<Window>) }
+enum File { Node(NodeRef), Dir { path: String, preopen: Option<String> }, PipeRead(Rc<Pipe>), PipeWrite(Rc<Pipe>), Tty(Rc<Tty>), Null, Zero, Random, Window(Rc<Window>), Socket(Rc<socket::Socket>) }
 impl Drop for Desc {
     fn drop(&mut self) { self.locks.desc_gone(self); match &self.file { File::Node(n) => self.vfs.release(n.clone()), File::PipeRead(p) => p.close_reader(), File::PipeWrite(p) => p.close_writer(), _ => {} } }
 }
@@ -69,6 +70,8 @@ impl Proc {
         if write && path::within(p, "/.ure") { return false; }
         self.grants.borrow().iter().any(|g| path::within(p, &g.path) && (!write || g.access == Access::ReadWrite))
     }
+    /// A socket, and whether calls on it wait.
+    fn socket(&self, fd: Fd) -> Result<(Rc<socket::Socket>, bool)> { let d = self.fd(fd)?; match &d.file { File::Socket(s) => Ok((s.clone(), !d.flags.get().nonblock)), _ => Err(Code::ENOTSOCK.into()) } }
     fn check(&self, p: &str, write: bool) -> Result<()> { if self.allowed(p, write) { Ok(()) } else { Err(Error::new(Code::EACCES, p)) } }
     fn info(&self) -> ProcInfo {
         ProcInfo { pid: self.pid, ppid: self.ppid, argv: self.argv.borrow().clone(), cwd: self.cwd.borrow().clone(), status: self.status.borrow().clone(), started_ms: self.started_ms, ended_ms: self.ended_ms.get(), syscalls: self.syscalls.get(),
@@ -80,12 +83,12 @@ type Compiled = (f64, u64, Module, Rc<ModuleInfo>);
 pub struct Kernel {
     me: Weak<Kernel>, pub vfs: Vfs, host: Rc<dyn Host>, clock: Rc<dyn Clock>,
     procs: RefCell<BTreeMap<Pid, Rc<Proc>>>, next_pid: Cell<Pid>, modules: RefCell<HashMap<String, Compiled>>,
-    locks: Rc<lock::Locks>, windows: RefCell<BTreeMap<u32, Weak<Window>>>, next_window: Cell<u32>,
+    locks: Rc<lock::Locks>, sockets: Rc<socket::Names>, windows: RefCell<BTreeMap<u32, Weak<Window>>>, next_window: Cell<u32>,
 }
 
 impl Kernel {
     pub fn new(vfs: Vfs, host: Rc<dyn Host>, clock: Rc<dyn Clock>) -> Rc<Kernel> {
-        Rc::new_cyclic(|me| Kernel { me: me.clone(), vfs, host, clock, procs: RefCell::default(), next_pid: Cell::new(1), modules: RefCell::default(), locks: Rc::default(), windows: RefCell::default(), next_window: Cell::new(1) })
+        Rc::new_cyclic(|me| Kernel { me: me.clone(), vfs, host, clock, procs: RefCell::default(), next_pid: Cell::new(1), modules: RefCell::default(), locks: Rc::default(), sockets: Rc::default(), windows: RefCell::default(), next_window: Cell::new(1) })
     }
     fn proc(&self, pid: Pid) -> Option<Rc<Proc>> { self.procs.borrow().get(&pid).cloned() }
     fn add(&self, ppid: Pid, session: Option<Pid>, argv: Vec<String>, env: Vec<(String, String)>, cwd: String, grants: Vec<Grant>) -> Rc<Proc> {

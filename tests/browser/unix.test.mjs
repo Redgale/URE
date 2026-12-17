@@ -93,11 +93,54 @@ int main(int argc, char **argv) {
   puts("all right"); return 0;
 }
 `;
+const LOCAL = String.raw`#include <errno.h>
+#include <fcntl.h>
+#include <netdb.h>
+#include <netinet/in.h>
+#include <poll.h>
+#include <spawn.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/mman.h>
+#include <sys/select.h>
+#include <sys/socket.h>
+#include <sys/un.h>
+#include <sys/wait.h>
+#include <unistd.h>
+extern char **environ;
+#define IS(x) do { if (!(x)) { printf("line %d: %s (errno %d)\n", __LINE__, #x, errno); return 1; } } while (0)
+static int talk(const char *host, const char *port) {
+  struct addrinfo h = {.ai_socktype = SOCK_STREAM}, *a; char b[32] = ""; IS(!getaddrinfo(host, port, &h, &a)); int s = socket(a->ai_family, a->ai_socktype, a->ai_protocol); IS(s >= 0); IS(!connect(s, a->ai_addr, a->ai_addrlen)); freeaddrinfo(a);
+  IS(send(s, "question", 8, 0) == 8); IS(!shutdown(s, SHUT_WR)); IS(recv(s, b, 6, MSG_WAITALL) == 6 && !strcmp(b, "answer") && recv(s, b, 1, 0) == 0); return 7;
+}
+int main(int argc, char **argv) {
+  if (argc > 1) return talk("localhost", argv[1]);
+  char b[64] = ""; int p[2], s, c;
+  IS(!socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, p) && fcntl(p[0], F_GETFD) == FD_CLOEXEC); IS(recv(p[0], b, 9, MSG_DONTWAIT) < 0 && errno == EAGAIN); IS(write(p[1], "to and fro", 10) == 10); IS(recv(p[0], b, 2, MSG_PEEK) == 2 && read(p[0], b, 64) == 10 && !strcmp(b, "to and fro")); close(p[1]); IS(read(p[0], b, 1) == 0); IS(send(p[0], "x", 1, MSG_NOSIGNAL) < 0 && errno == EPIPE);
+  /* A server and a client in two programs. */
+  struct sockaddr_in a = {.sin_family = AF_INET, .sin_addr.s_addr = htonl(INADDR_LOOPBACK)}; socklen_t n = sizeof a; int l = socket(AF_INET, SOCK_STREAM, 0), one = 1; IS(!setsockopt(l, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one)); IS(!bind(l, (void *)&a, n) && !listen(l, 5) && !getsockname(l, (void *)&a, &n) && a.sin_port); sprintf(b, "%d", ntohs(a.sin_port));
+  char *me[] = {argv[0], b, 0}; pid_t pid; IS(!posix_spawn(&pid, argv[0], 0, 0, me, environ)); struct pollfd w = {l, POLLIN, 0}; IS(poll(&w, 1, 5000) == 1 && w.revents == POLLIN); struct sockaddr_in from; n = sizeof from; IS((c = accept(l, (void *)&from, &n)) >= 0 && from.sin_family == AF_INET && from.sin_addr.s_addr == htonl(INADDR_LOOPBACK) && from.sin_port);
+  size_t have = 0; for (ssize_t r; (r = recv(c, b + have, 64 - have, 0)) > 0;) have += r; IS(have == 8 && !memcmp(b, "question", 8)); IS(send(c, "answer", 6, 0) == 6); close(c); IS(waitpid(pid, &s, 0) == pid && WEXITSTATUS(s) == 7);
+  IS(bind(socket(AF_INET, SOCK_STREAM, 0), (void *)&a, sizeof a) < 0 && errno == EADDRINUSE); close(l); IS(connect(socket(AF_INET, SOCK_STREAM, 0), (void *)&a, sizeof a) < 0 && errno == ECONNREFUSED);
+  struct sockaddr_un u = {.sun_family = AF_UNIX, .sun_path = "here.sock"}; l = socket(AF_UNIX, SOCK_STREAM, 0); IS(!bind(l, (void *)&u, sizeof u) && !listen(l, 1) && !access("here.sock", F_OK)); c = socket(AF_UNIX, SOCK_STREAM, 0); IS(!connect(c, (void *)&u, sizeof u)); close(l); close(c); IS(connect(socket(AF_UNIX, SOCK_STREAM, 0), (void *)&u, sizeof u) < 0 && errno == ECONNREFUSED); unlink("here.sock");
+  /* The world outside. */
+  a.sin_addr.s_addr = htonl(0x08080808); IS(connect(socket(AF_INET, SOCK_STREAM, 0), (void *)&a, sizeof a) < 0 && errno == ENETUNREACH); struct addrinfo *i; puts(gai_strerror(getaddrinfo("example.org", "http", 0, &i)));
+  /* Files in memory. */
+  int f = open("mapped", O_RDWR | O_CREAT | O_TRUNC, 0644); IS(write(f, "0123456789", 10) == 10); char *m = mmap(0, 10, PROT_READ | PROT_WRITE, MAP_SHARED, f, 0), *o = mmap(0, 10, PROT_READ | PROT_WRITE, MAP_PRIVATE, f, 0); IS(m != MAP_FAILED && o != MAP_FAILED && !memcmp(m, "0123456789", 11)); m[0] = 'x'; o[1] = 'y'; m[10] = 'z';
+  IS(!msync(m, 10, MS_SYNC) && pread(f, b, 64, 0) == 10 && !memcmp(b, "x123456789", 10)); m[2] = 'w'; close(f); IS(!munmap(m, 10) && !munmap(o, 10)); f = open("mapped", O_RDONLY); IS(read(f, b, 64) == 10 && !memcmp(b, "x1w3456789", 10)); IS(mmap(0, 10, PROT_WRITE, MAP_SHARED, f, 0) == MAP_FAILED && errno == EACCES); m = mmap(0, 100000, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0); IS(m != MAP_FAILED && !m[99999]); m[99999] = 1; m = mremap(m, 100000, 300000, MREMAP_MAYMOVE); IS(m != MAP_FAILED && m[99999] == 1 && !m[299999] && !munmap(m, 300000));
+  f = memfd_create("x", MFD_CLOEXEC); IS(f >= 0 && !ftruncate(f, 5) && lseek(f, 0, SEEK_END) == 5 && fcntl(f, F_GETFD) == FD_CLOEXEC); close(f);
+  f = open("mapped", O_RDWR); m = mmap(0, 10, PROT_READ | PROT_WRITE, MAP_SHARED, f, 0); m[9] = '!'; puts("all right"); return 0;
+}
+`;
 for (const build of ['st', 'mt']) describe(`Unix programs (${build})`, () => {
   let o, page, folder;
   before(async () => { folder = tempFolder(); o = await boot({ build, folder, packages: true }); page = o.page; await terminal(page); fs.writeFileSync(path.join(folder, 'home/user/u.c'), C); assert.equal(await sh(page, 'cc -O1 -Wall u.c -o u', 60000), ''); });
   after(() => o?.close());
   test('sleeps, locks and what programs inherit', async () => { fs.writeFileSync(path.join(folder, 'home/user/more.c'), MORE); assert.equal(await sh(page, 'cc more.c -o more && ./more', 30000), 'all right'); });
+  test('local connections and files in memory', async () => {
+    fs.writeFileSync(path.join(folder, 'home/user/local.c'), LOCAL); assert.equal(await sh(page, 'cc -Wall -D_GNU_SOURCE local.c -o local && ./local && cat mapped && echo', 30000), 'URE has no network, and knows only localhost\nall right\nx1w345678!');
+  });
   test('signals, children, descriptors and exec', async () => assert.equal(await sh(page, './u; echo $?', 30000), 'handed over -1 1\n7'));
   test('a program that computes hears about Ctrl-C', async () => { await page.keyboard.type('./u spin\n'); await until(async () => /^spinning/m.test(await screen(page)), 'it started'); await page.keyboard.press('Control+c'); await until(async () => /stopped spinning/.test(await screen(page)), 'the handler'); });
   test('single keys', async () => { await page.keyboard.type('./u keys\n'); await until(async () => /^press/m.test(await screen(page)), 'it waits'); await page.keyboard.press('k'); await until(async () => /^got k/m.test(await screen(page)), 'the key'); });
