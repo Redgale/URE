@@ -85,7 +85,7 @@ impl Sdk {
 
 pub type Files = Vec<(String, Vec<u8>)>;
 /// Adds a directory's files under `to`, as far as `want` accepts their relative paths.
-fn add(files: &mut Files, from: &Path, to: &str, want: &dyn Fn(&str) -> bool) -> Res {
+pub fn add(files: &mut Files, from: &Path, to: &str, want: &dyn Fn(&str) -> bool) -> Res {
     let mut todo = vec![String::new()];
     while let Some(dir) = todo.pop() {
         for e in fs::read_dir(from.join(&dir))? {
@@ -102,7 +102,7 @@ pub fn applet(target: &str) -> Vec<u8> { format!("#!ure-applet {target}\n").into
 /// The packages that every HTML file contains: their id, and all of them compressed.
 pub fn builtin() -> Res<(String, Vec<u8>)> {
     let sdk = sdk()?;
-    let stream = kernel::builtin::pack(vec![clang(&sdk)?, make(&sdk)?, js(&sdk)?, crate::unix::bash()?, crate::unix::toybox()?])?;
+    let stream = kernel::builtin::pack(vec![clang(&sdk)?, make(&sdk)?, js(&sdk)?, crate::unix::bash()?, crate::unix::toybox()?, crate::python::python()?])?;
     let id = kernel::builtin::id(&stream);
     // Compressing takes most of a minute, so the result is kept.
     let dir = root().join("target/builtin");
@@ -118,7 +118,7 @@ pub fn builtin() -> Res<(String, Vec<u8>)> {
 }
 
 /// Rust is only made on request: nobody here has rebuilt its compiler from source (ADR 0012).
-pub fn build(name: Option<&str>) -> Res { match name { Some("rust") => save(rust()?), _ => Err("the only package outside the HTML files is rust: cargo xtask packages rust".into()) } }
+pub fn build(name: Option<&str>) -> Res { match name { Some("rust") => save(rust()?), Some("python") => save(crate::python::python()?), _ => Err("which package: rust or python?".into()) } }
 fn save((m, files): (Manifest, Files)) -> Res {
     let out = root().join("dist").join(format!("{}.urepkg", m.name));
     let b = pkg::pack(m, files)?;

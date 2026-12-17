@@ -29,10 +29,10 @@ const BASH_PATCHES: [&str; 20] = [
 ];
 /// Grep, sed, awk, find, tar, diff and so on as one program.
 const TOYBOX: Source = Source { url: "https://landley.net/toybox/downloads/toybox-0.8.15.tar.gz", sha256: "44e2bab43dfe2c171743297631ce558c6d9ed38b87a66fd751cef617574b375e" };
-const BINARYEN: Source = Source { url: "https://github.com/WebAssembly/binaryen/releases/download/version_133/binaryen-version_133-x86_64-linux.tar.gz", sha256: "2dc9c7813f5375db93d96ead4b78222fcc3e2677bbb832297af4797782a37489" };
+pub const BINARYEN: Source = Source { url: "https://github.com/WebAssembly/binaryen/releases/download/version_133/binaryen-version_133-x86_64-linux.tar.gz", sha256: "2dc9c7813f5375db93d96ead4b78222fcc3e2677bbb832297af4797782a37489" };
 
 /// Makes one directory from a name, or returns what was made from the same inputs before: these builds take a minute.
-fn kept(name: &str, inputs: &[&[u8]], make: impl FnOnce(&Path) -> Res) -> Res<PathBuf> {
+pub fn kept(name: &str, inputs: &[&[u8]], make: impl FnOnce(&Path) -> Res) -> Res<PathBuf> {
     let key: String = inputs.iter().map(|i| pkg::hash(i)).collect();
     let out = root().join("target/unix").join(format!("{name}-{}", &pkg::hash(key.as_bytes())[..16]));
     if out.exists() { return Ok(out); }
@@ -44,20 +44,20 @@ fn kept(name: &str, inputs: &[&[u8]], make: impl FnOnce(&Path) -> Res) -> Res<Pa
     Ok(out)
 }
 /// Every file below a directory, in a fixed order, as one input.
-fn contents(dir: &Path) -> Res<Vec<u8>> {
+pub fn contents(dir: &Path) -> Res<Vec<u8>> {
     let mut entries: Vec<_> = fs::read_dir(dir)?.collect::<Result<_, _>>()?;
     entries.sort_by_key(|e| e.file_name());
     let mut out = vec![];
     for e in entries { out.extend(e.file_name().as_encoded_bytes()); out.extend(if e.file_type()?.is_dir() { contents(&e.path())? } else { fs::read(e.path())? }); }
     Ok(out)
 }
-fn unpack(s: &Source, to: &Path) -> Res { fetch(s)?; run(Command::new("tar").arg("xzf").arg(root().join("target/downloads").join(s.sha256)).arg("-C").arg(to)) }
+pub fn unpack(s: &Source, to: &Path) -> Res { run(Command::new("tar").arg("xf").arg(crate::packages::download(s.url, s.sha256)?).arg("-C").arg(to)) }
 /// Configure fills in the files that end in `.in`.
 fn keep_templates(dir: &Path) -> Res {
     for e in fs::read_dir(dir)? { let p = e?.path(); if p.is_dir() { keep_templates(&p)?; fs::remove_dir(&p).ok(); } else if p.extension().is_none_or(|e| e != "in") { fs::remove_file(p)?; } }
     Ok(())
 }
-fn patch(dir: &Path, level: &str, file: &Path) -> Res { run(Command::new("patch").args(["--quiet", level, "-d"]).arg(dir).arg("-i").arg(file)) }
+pub fn patch(dir: &Path, level: &str, file: &Path) -> Res { run(Command::new("patch").args(["--quiet", level, "-d"]).arg(dir).arg("-i").arg(file)) }
 /// Lets a program that imports `ure_v0.fork` save its call stack and come back to it.
 fn forkable(program: &Path, out: &Path, more: &[&str]) -> Res {
     let features = ["exception-handling", "bulk-memory", "bulk-memory-opt", "mutable-globals", "sign-ext", "nontrapping-float-to-int", "multivalue", "reference-types"].map(|f| format!("--enable-{f}"));
