@@ -14,6 +14,12 @@ use journal::{Base, Rec, crc32};
 use std::{cell::{Cell, RefCell}, collections::HashMap, rc::{Rc, Weak}};
 use usi::{Code, DirEntry, Error, NodeKind, OpenFlags, Result, Stat};
 
+/// Files up to this size are not copied at once when the browser cannot move them.
+const MOVED_LATER_MAX: u64 = 16 << 20;
+/// How long after its last change a file counts as one that a program is still making.
+const AT_WORK_MS: f64 = 5000.0;
+/// Nor are they when this much waits to be saved already.
+const UNSAVED_MAX: u64 = 256 << 20;
 /// The time of a folder that nobody knows: the beginning of 1980, as on a FAT disk. ZIP files cannot hold earlier ones.
 const NO_TIME_MS: f64 = 315_619_200_000.0;
 const WHOLE_FILE_MAX: u64 = 8 << 20;
@@ -43,7 +49,7 @@ struct State {
     data: Option<Vec<u8>>,
     /// Committed contents not loaded yet. `size` applies while `data` is None.
     blob: Option<Rc<dyn Blob>>, size: u64, window: Option<(u64, Vec<u8>)>,
-    mtime_ms: f64, set_time: Option<f64>, refs: u32, dirty: bool, generation: u64, journal_id: u64,
+    mtime_ms: f64, set_time: Option<f64>, refs: u32, dirty: bool, generation: u64, journal_id: u64, /** When a program last changed it. */ changed_ms: f64,
     /// Backend state these contents started from; detects outside edits.
     base: Base,
 }
@@ -134,17 +140,17 @@ impl Inner {
             if flags.create && flags.exclusive { return err(Code::EEXIST, path); }
             n
         } else {
-            let (st, blob) = match self.backend.open(path).await {
+            let (st, blob) = match self.backend.open(path).await.map(|(s, b)| (s, Some(b))) {
                 Ok(_) if flags.create && flags.exclusive => return err(Code::EEXIST, path),
                 Err(e) if e.code == Code::EISDIR && flags.create && flags.exclusive => return err(Code::EEXIST, path),
-                Err(e) if e.code == Code::ENOENT && flags.create => { self.backend.create_file(path).await?; self.changed(path::dirname(path)); self.backend.open(path).await? }
+                Err(e) if e.code == Code::ENOENT && flags.create => { let st = self.backend.create_file(path).await?; self.changed(path::dirname(path)); if st.size == 0 { (st, None) } else { self.backend.open(path).await.map(|(s, b)| (s, Some(b)))? } }
                 r => r?,
             };
             let node = self.nodes.borrow_mut().entry(path.into()).or_insert_with(|| Rc::new(Node { ino: self.ino(path), st: RefCell::new(State { path: Some(path.into()), base: Base::none(), ..State::default() }), busy: Mutex::new(()) })).clone();
             {
                 // The file may have been written through another descriptor while we waited.
                 let mut s = node.st.borrow_mut();
-                if !s.dirty && !s.base.matches(&st) { s.base = Base::of(&st); s.data = None; s.window = None; s.blob = Some(blob); s.size = st.size; s.mtime_ms = st.mtime_ms; }
+                if !s.dirty && !s.base.matches(&st) { s.base = Base::of(&st); s.data = None; s.window = None; s.blob = blob; s.size = st.size; s.mtime_ms = st.mtime_ms; }
             }
             node
         };
@@ -200,7 +206,7 @@ impl Inner {
             s.journal_id = self.next_journal.replace(self.next_journal.get() + 1);
             if let Some(p) = &s.path { self.log(Rec::Begin { id: s.journal_id, path: p.clone(), base: s.base }); }
         }
-        s.generation += 1; s.mtime_ms = self.clock.now_ms(); s.set_time = None;
+        s.generation += 1; s.mtime_ms = self.clock.now_ms(); s.changed_ms = s.mtime_ms; s.set_time = None;
         let linked = s.path.is_some();
         drop(s);
         if linked { self.schedule(self.options.flush_delay_ms.max(OPEN_FILE_DELAY_MS)); }
@@ -230,9 +236,12 @@ impl Inner {
 
     // ---- Namespace ----
 
-    pub async fn stat(&self, path: &str) -> Result<Stat> {
+    pub async fn stat(&self, path: &str) -> Result<Stat> { self.stat_with(path, true).await }
+    /// Like `stat`, but changes made outside URE may take a moment to show. Much faster for programs that look at the same files repeatedly.
+    pub async fn look(&self, path: &str) -> Result<Stat> { self.stat_with(path, false).await }
+    async fn stat_with(&self, path: &str, fresh: bool) -> Result<Stat> {
         if let Some(n) = self.node(path) && n.st.borrow().dirty { return Ok(Stat { kind: NodeKind::File, size: n.size(), mtime_ms: n.mtime_ms(), ino: n.ino }); }
-        let s = self.backend.stat(path).await?;
+        let s = if fresh { self.backend.stat(path).await? } else { self.backend.glance(path).await? };
         let set = self.set_times.borrow().get(path).filter(|t| t.1 == s.mtime_ms).map(|t| t.0);
         let unknown = s.kind == NodeKind::Dir && s.mtime_ms == 0.0;
         Ok(Stat { kind: s.kind, size: s.size, mtime_ms: set.unwrap_or(if unknown { NO_TIME_MS } else { s.mtime_ms }), ino: self.ino(path) })
@@ -242,10 +251,13 @@ impl Inner {
         let set = { let s = n.st.borrow(); if s.dirty { None } else { s.path.as_ref().and_then(|p| self.set_times.borrow().get(p).filter(|t| t.1 == s.mtime_ms).map(|t| t.0)) } };
         Stat { kind: NodeKind::File, size: n.size(), mtime_ms: set.unwrap_or_else(|| n.mtime_ms()), ino: n.ino }
     }
-    pub async fn readdir(&self, path: &str) -> Result<Vec<DirEntry>> {
-        let mut l: Vec<_> = self.backend.list(path).await?.into_iter().map(|(name, kind)| { let ino = self.ino(&path::join(path, &name)); DirEntry { name, kind, ino } }).collect();
+    pub async fn readdir(&self, path: &str) -> Result<Vec<DirEntry>> { Ok(self.entries(path, self.backend.list(path).await?)) }
+    /// What `look` is to `stat`.
+    pub async fn look_in(&self, path: &str) -> Result<Vec<DirEntry>> { Ok(self.entries(path, self.backend.glance_list(path).await?)) }
+    fn entries(&self, path: &str, names: Vec<(String, NodeKind)>) -> Vec<DirEntry> {
+        let mut l: Vec<_> = names.into_iter().map(|(name, kind)| { let ino = self.ino(&path::join(path, &name)); DirEntry { name, kind, ino } }).collect();
         l.sort_by(|a, b| a.name.cmp(&b.name));
-        Ok(l)
+        l
     }
     pub async fn mkdir(&self, path: &str) -> Result<()> { let _g = self.names.lock().await; if path == "/" { return err(Code::EEXIST, path); } self.backend.mkdir(path).await?; self.changed(path); self.changed(path::dirname(path)); Ok(()) }
     pub async fn mkdirp(&self, path: &str) -> Result<()> {
@@ -289,12 +301,18 @@ impl Inner {
     }
     pub async fn rename(&self, from: &str, to: &str) -> Result<()> {
         let _g = self.names.lock().await;
-        let src = self.backend.stat(from).await?;
+        let unsaved = self.node(from).is_some_and(|n| n.st.borrow().dirty);
+        let src = if unsaved { NodeKind::File } else { self.backend.stat(from).await?.kind };
         if from == to { return Ok(()); }
         if from == "/" || to == "/" { return err(Code::EBUSY, "/"); }
         if path::within(to, from) { return err(Code::EINVAL, "cannot move a directory into itself"); }
+        if unsaved {
+            self.move_file(from, to).await?;
+            self.changed(path::dirname(from)); self.changed(path::dirname(to));
+            return Ok(());
+        }
         let dst = match self.backend.stat(to).await { Ok(s) => Some(s.kind), Err(e) if e.code == Code::ENOENT => None, Err(e) => return Err(e) };
-        match (src.kind, dst) {
+        match (src, dst) {
             (NodeKind::File, Some(NodeKind::Dir)) => return err(Code::EISDIR, to),
             (NodeKind::Dir, Some(NodeKind::File)) => return err(Code::ENOTDIR, to),
             (NodeKind::Dir, Some(_)) if !self.backend.list(to).await?.is_empty() => return err(Code::ENOTEMPTY, to),
@@ -304,14 +322,18 @@ impl Inner {
         self.changed(path::dirname(from)); self.changed(path::dirname(to));
         Ok(())
     }
-    /// The browser cannot move directories, so files move one by one. An interruption leaves each file in one place or the other.
+    /// The browser cannot move directories, so files move one by one, several at a time. An interruption leaves each file in one place or the other.
     fn move_tree(&self, from: String, to: String, exists: bool) -> LocalBoxFuture<'_, Result<()>> {
         async move {
             if !exists { self.backend.mkdir(&to).await?; }
-            for (name, kind) in self.backend.list(&from).await? {
-                let (a, b) = (path::join(&from, &name), path::join(&to, &name));
-                if kind == NodeKind::Dir { self.move_tree(a, b, false).await? } else { self.move_file(&a, &b).await? }
-            }
+            let (dirs, files): (Vec<_>, Vec<_>) = self.backend.list(&from).await?.into_iter().map(|(name, kind)| (path::join(&from, &name), path::join(&to, &name), kind)).partition(|e| e.2 == NodeKind::Dir);
+            // Those that have begun are finished even when one fails.
+            let failed = RefCell::new(Ok(()));
+            stream::iter(files).for_each_concurrent(COMMITS_AT_ONCE, |(a, b, _)| { let failed = &failed; async move {
+                if failed.borrow().is_ok() && let Err(e) = self.move_file(&a, &b).await { *failed.borrow_mut() = Err(e); }
+            } }).await;
+            failed.into_inner()?;
+            for (a, b, _) in dirs { self.move_tree(a, b, false).await?; }
             self.backend.remove(&from).await?;
             self.move_ino(&from, &to);
             let mut t = self.set_times.borrow_mut();
@@ -321,38 +343,64 @@ impl Inner {
     }
     /// At every step the contents exist at the old path, at the new path, or in the journal.
     async fn move_file(&self, from: &str, to: &str) -> Result<()> {
-        let (node, replaced) = (self.node(from), self.node(to));
+        let (mut node, replaced) = (self.node(from), self.node(to));
         for n in [&node, &replaced].into_iter().flatten() { self.load(n).await?; }
-        let _a = match &node { Some(n) => Some(n.busy.lock().await), None => None };
-        let _b = match &replaced { Some(n) => Some(n.busy.lock().await), None => None };
-        let dirty = node.as_ref().filter(|n| n.st.borrow().dirty);
         let mut time = None;
-        if let Some(n) = dirty {
+        if !node.as_ref().is_some_and(|n| n.st.borrow().dirty) {
+            let was = self.stat(from).await?;
+            let open = node.clone();
+            let _a = match &open { Some(n) => Some(n.busy.lock().await), None => None };
+            let _b = match &replaced { Some(n) => Some(n.busy.lock().await), None => None };
+            let mut moved = self.backend.move_file(from, to).await?;
+            // What the folder already has safely is not taken from it, not even for a moment.
+            let at_work = node.as_ref().is_some_and(|n| self.clock.now_ms() - n.st.borrow().changed_ms < AT_WORK_MS);
+            if !moved && (!at_work || was.size > MOVED_LATER_MAX || self.unsaved().bytes > UNSAVED_MAX) {
+                let (s, blob) = self.backend.open(from).await?;
+                let data = blob.read(0, s.size).await?;
+                self.backend.write(to, &data).await?;
+                self.backend.remove(from).await?;
+                moved = true;
+            }
+            if moved {
+                if let Some(r) = &replaced { self.detach(r); }
+                let now = self.backend.stat(to).await?;
+                if now.mtime_ms != was.mtime_ms { time = Some((was.mtime_ms, now.mtime_ms)); }
+                if let Some(n) = &node { let base = Base::of(&now); let mut s = n.st.borrow_mut(); s.base = base; s.mtime_ms = now.mtime_ms; s.path = Some(to.into()); }
+            } else {
+                // Browsers take long to write some kinds of files. This one counts as changed, and is written with the others.
+                let n = match node.take() { Some(n) => n, None => {
+                    let (st, blob) = self.backend.open(from).await?;
+                    let n = Rc::new(Node { ino: self.ino(from), st: RefCell::new(State { path: Some(from.into()), base: Base::of(&st), size: st.size, mtime_ms: st.mtime_ms, blob: Some(blob), ..State::default() }), busy: Mutex::new(()) });
+                    self.nodes.borrow_mut().insert(from.into(), n.clone());
+                    n
+                } };
+                self.load(&n).await?;
+                self.touch(&n);
+                n.st.borrow_mut().set_time = Some(was.mtime_ms);
+                node = Some(n);
+            }
+        }
+        if let Some(n) = node.as_ref().filter(|n| n.st.borrow().dirty) {
+            let _a = n.busy.lock().await;
+            let _b = match &replaced { Some(n) => Some(n.busy.lock().await), None => None };
             let base = Base::of(&self.backend.create_file(to).await?);
             if let Some(r) = &replaced { self.detach(r); }
-            {
+            let only_copy = {
                 let mut s = n.st.borrow_mut();
                 let id = self.next_journal.replace(self.next_journal.get() + 1);
                 self.log(Rec::Begin { id, path: to.into(), base });
                 self.log(Rec::Truncate { id, size: 0 });
                 self.log(Rec::Write { id, at: 0, data: s.data.clone().unwrap_or_default() });
                 self.log(Rec::End { id: s.journal_id });
-                s.base = base; s.journal_id = id; s.path = Some(to.into());
-            }
-            self.journal.settle().await;
+                let only_copy = s.base.holds_data();
+                s.base = base; s.journal_id = id; s.path = Some(to.into()); s.generation += 1;
+                // It may have been saved while we waited.
+                s.dirty = true;
+                only_copy
+            };
+            if only_copy { self.journal.settle().await; }
             self.backend.remove(from).await?;
-        } else {
-            let was = self.stat(from).await?.mtime_ms;
-            if !self.backend.move_file(from, to).await? {
-                let (s, blob) = self.backend.open(from).await?;
-                let data = blob.read(0, s.size).await?;
-                self.backend.write(to, &data).await?;
-                self.backend.remove(from).await?;
-            }
-            if let Some(r) = &replaced { self.detach(r); }
-            let now = self.backend.stat(to).await?;
-            if now.mtime_ms != was { time = Some((was, now.mtime_ms)); }
-            if let Some(n) = &node { let base = Base::of(&now); let mut s = n.st.borrow_mut(); s.base = base; s.mtime_ms = now.mtime_ms; s.path = Some(to.into()); }
+            self.schedule(self.options.flush_delay_ms);
         }
         if let Some(n) = &node { let mut m = self.nodes.borrow_mut(); m.remove(from); m.insert(to.into(), n.clone()); }
         self.move_ino(from, to);

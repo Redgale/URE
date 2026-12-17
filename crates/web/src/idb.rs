@@ -41,17 +41,17 @@ pub async fn save_setting(key: &str, v: &JsValue) -> Result<()> { let db = open(
 
 enum Op { Put(Vec<u8>), Clear }
 /// Journal records keyed by [root id, sequence]. Appends queue up and go out together, one transaction at a time.
-pub struct IdbJournal { me: Weak<IdbJournal>, db: IdbDatabase, root: String, next: Cell<u32>, queue: RefCell<Vec<Op>>, busy: Cell<bool>, waiting: RefCell<Vec<oneshot::Sender<()>>>, on_failure: Box<dyn Fn(String)> }
+pub struct IdbJournal { me: Weak<IdbJournal>, db: IdbDatabase, root: String, next: Cell<u32>, queue: RefCell<Vec<Op>>, busy: Cell<bool>, /** How many records have been queued, and how many are stored. */ queued: Cell<u64>, stored: Cell<u64>, waiting: RefCell<Vec<(u64, oneshot::Sender<()>)>>, on_failure: Box<dyn Fn(String)> }
 impl IdbJournal {
     pub async fn open(root: &str, on_failure: Box<dyn Fn(String)>) -> Result<Rc<IdbJournal>> {
         let db = open().await?;
         let (_tx, s) = begin(&db, JOURNAL, false)?;
         let keys: Array = result(s.get_all_keys_with_key(&Self::range(root)?).map_err(js::io_error)?).await?.unchecked_into();
         let next = keys.iter().last().and_then(|k| k.unchecked_into::<Array>().get(1).as_f64()).map_or(0, |n| n as u32 + 1);
-        Ok(Rc::new_cyclic(|me| IdbJournal { me: me.clone(), db, root: root.into(), next: Cell::new(next), queue: RefCell::default(), busy: Cell::default(), waiting: RefCell::default(), on_failure }))
+        Ok(Rc::new_cyclic(|me| IdbJournal { me: me.clone(), db, root: root.into(), next: Cell::new(next), queue: RefCell::default(), busy: Cell::default(), queued: Cell::default(), stored: Cell::default(), waiting: RefCell::default(), on_failure }))
     }
     fn range(root: &str) -> Result<JsValue> { let k = |n: f64| Array::of2(&root.into(), &n.into()); IdbKeyRange::bound(&k(0.0), &k(f64::MAX)).map(JsValue::from).map_err(js::io_error) }
-    fn push(&self, op: Op) { self.queue.borrow_mut().push(op); self.pump(); }
+    fn push(&self, op: Op) { self.queue.borrow_mut().push(op); self.queued.set(self.queued.get() + 1); self.pump(); }
     fn pump(&self) {
         if self.busy.get() { return; }
         let Some(me) = self.me.upgrade() else { return };
@@ -60,10 +60,13 @@ impl IdbJournal {
             loop {
                 let ops = std::mem::take(&mut *me.queue.borrow_mut());
                 if ops.is_empty() { break; }
+                let n = ops.len() as u64;
                 if let Err(e) = me.write(ops).await { (me.on_failure)(e.to_string()); }
+                me.stored.set(me.stored.get() + n);
+                let done: Vec<_> = me.waiting.borrow_mut().extract_if(.., |w| w.0 <= me.stored.get()).collect();
+                for (_, w) in done { w.send(()).ok(); }
             }
             me.busy.set(false);
-            for w in me.waiting.take() { w.send(()).ok(); }
         });
     }
     async fn write(&self, ops: Vec<Op>) -> Result<()> {
@@ -82,7 +85,7 @@ impl IdbJournal {
 #[async_trait(?Send)]
 impl JournalStore for IdbJournal {
     fn append(&self, record: Vec<u8>) { self.push(Op::Put(record)); }
-    async fn settle(&self) { if self.busy.get() { let (tx, rx) = oneshot::channel(); self.waiting.borrow_mut().push(tx); rx.await.ok(); } }
+    async fn settle(&self) { if self.stored.get() < self.queued.get() { let (tx, rx) = oneshot::channel(); self.waiting.borrow_mut().push((self.queued.get(), tx)); rx.await.ok(); } }
     async fn load(&self) -> Result<Vec<Vec<u8>>> {
         self.settle().await;
         let (_tx, s) = begin(&self.db, JOURNAL, false)?;

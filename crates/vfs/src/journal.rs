@@ -20,6 +20,8 @@ pub struct Base { mtime_ms: f64, size: u64 }
 impl Base {
     pub fn none() -> Base { Base { mtime_ms: -1.0, size: 0 } }
     pub fn of(s: &BackendStat) -> Base { Base { mtime_ms: s.mtime_ms, size: s.size } }
+    /// Whether the folder had anything of the file worth keeping.
+    pub fn holds_data(&self) -> bool { self.size > 0 }
     pub fn matches(&self, s: &BackendStat) -> bool { *self == Base::of(s) }
 }
 #[derive(Serialize, Deserialize)]

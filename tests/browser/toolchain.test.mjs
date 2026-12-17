@@ -102,7 +102,7 @@ for (const build of ['st', 'mt']) describe(`C and C++, ${build}`, { timeout: 400
   });
   test('every form of main works, and a missing one is noticed when linking', async () => {
     const { page } = b; put({ 'm0.c': 'int main(void) { return 3; }', 'm2.c': 'int main(int c, char **v) { return c; }', 'm3.c': 'int main(int c, char **v, char **e) { return c + (*e != 0); }', 'none.c': 'int f(void) { return 1; }', 'm2.cc': 'int main(int c, char **v, char **) { return c; }' }, 'mains');
-    assert.equal(await sh(page, 'cd mains; for f in m0.c m2.c m3.c m2.cc; do cc $f -o m && ./m x; echo "$f $?"; done; cc none.c -o none 2>&1 | head -n 1; cd ..', 60000), 'm0.c 3\nm2.c 2\nm3.c 3\nm2.cc 2\nwasm-ld: error: /usr/lib/wasm32-wasip1/libure.a(environment.o): undefined symbol: main');
+    assert.equal(await sh(page, 'cd mains; for f in m0.c m2.c m3.c m2.cc; do cc $f -o m && ./m x; echo "$f $?"; done; cc none.c -o none 2>&1 | head -n 1; cd ..', 60000), 'm0.c 3\nm2.c 2\nm3.c 3\nm2.cc 2\nwasm-ld: error: /usr/lib/wasm32-wasip1/liburemain.a(environment.o): undefined symbol: main');
   });
   for (const name of ['processes', 'posix']) test(`${name}.c does the same as on Linux`, async () => {
     const { page } = b, source = path.join(ROOT, `tests/fixtures/${name}.c`), dir = tempFolder(); execFileSync('cc', ['-o', path.join(dir, 'p'), source]); const want = execFileSync('./p', { cwd: dir, encoding: 'utf8' }); fs.rmSync(dir, { recursive: true });

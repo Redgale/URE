@@ -109,11 +109,12 @@ impl Kernel {
                 if w.path == "/dev/tty" || device(&w.path).is_some() { return Ok(Val::Stat(usi::Stat { kind: NodeKind::Device, size: 0, mtime_ms: 0.0, ino: u64::MAX })); }
                 if let Some(d) = p.descriptor(&w.path) { let i = self.fd_info(p, d?).await?.fd_info()?; return Ok(Val::Stat(usi::Stat { kind: match i.kind { FdKind::Dir => NodeKind::Dir, FdKind::File => NodeKind::File, _ => NodeKind::Device }, size: i.size, mtime_ms: i.mtime_ms, ino: i.ino })); }
                 p.check(&w.path, false)?;
-                let s = v.stat(&w.path).await?;
+                // The desktop decides by this what to ask the user.
+                let s = if p.ppid == 0 { v.stat(&w.path).await? } else { v.look(&w.path).await? };
                 if w.must_be_dir && s.kind != NodeKind::Dir { return Err(Error::new(Code::ENOTDIR, w.path)); }
                 Ok(Val::Stat(s))
             }
-            Req::Readdir { fd } => match &p.fd(fd)?.file { File::Dir { path, .. } => { p.check(path, false)?; v.readdir(path).await.map(Val::Entries) } _ => Err(Code::ENOTDIR.into()) },
+            Req::Readdir { fd } => match &p.fd(fd)?.file { File::Dir { path, .. } => { p.check(path, false)?; if p.ppid == 0 { v.readdir(path).await } else { v.look_in(path).await }.map(Val::Entries) } _ => Err(Code::ENOTDIR.into()) },
             Req::Mkdir { at } => { let w = p.resolve(&at)?; p.check(&w.path, true)?; unit(v.mkdir(&w.path).await) }
             Req::Rmdir { at } => { let w = p.resolve(&at)?; p.check(&w.path, true)?; unit(v.rmdir(&w.path).await) }
             Req::Unlink { at } => { let w = p.resolve(&at)?; p.check(&w.path, true)?; if w.must_be_dir && v.stat(&w.path).await?.kind != NodeKind::Dir { return Err(Error::new(Code::ENOTDIR, w.path)); } unit(v.unlink(&w.path).await) }
