@@ -80,6 +80,7 @@ static int run(char *const argv[], posix_spawn_file_actions_t *a) { pid_t p; int
 int main(int argc, char **argv) {
   if (argc > 2 && !strcmp(argv[1], "open")) return fcntl(atoi(argv[2]), F_GETFD) >= 0;
   if (argc > 1 && !strcmp(argv[1], "lock")) { int f = open("lock", O_RDWR); struct flock l = {.l_type = F_WRLCK, .l_whence = SEEK_SET, .l_start = 5, .l_len = 1}; if (fcntl(f, F_SETLK, &l) == 0) return 1; if (errno != EAGAIN) return 2; IS(!fcntl(f, F_GETLK, &l)); return l.l_type == F_WRLCK && l.l_pid == getppid() && l.l_start == 0 && l.l_len == 10 && flock(f, LOCK_EX | LOCK_NB) < 0 && errno == EWOULDBLOCK ? 3 : 4; }
+  if (argc > 1 && !strcmp(argv[1], "env")) { char here[99]; return environ[0] ? 1 : strcmp(getcwd(here, 99), argv[2]) ? 2 : 0; }
   /* Sleeping, undisturbed and not, for a time and until one. */
   struct sigaction act = {.sa_handler = nothing}; sigaction(SIGALRM, &act, 0); struct itimerval soon = {.it_value.tv_usec = 50000}; struct timespec t = {1, 0}, left; double start = now();
   IS(!setitimer(ITIMER_REAL, &soon, 0)); IS(nanosleep(&t, &left) < 0 && errno == EINTR); IS(now() - start < .6 && left.tv_sec == 0 && left.tv_nsec > 400000000);
@@ -90,6 +91,8 @@ int main(int argc, char **argv) {
   sprintf(n, "%d", p[0]); IS(run(ask, 0) == 1); sprintf(n, "%d", q[0]); IS(run(ask, 0) == 0); posix_spawn_file_actions_init(&a); posix_spawn_file_actions_adddup2(&a, q[0], q[0]); IS(run(ask, &a) == 1); posix_spawn_file_actions_addclosefrom_np(&a, 3); IS(run(ask, &a) == 0);
   /* Locks, seen from another process. */
   int f = open("lock", O_RDWR | O_CREAT, 0644); struct flock l = {.l_type = F_WRLCK, .l_whence = SEEK_SET, .l_start = 0, .l_len = 10}; IS(!fcntl(f, F_SETLK, &l)); IS(!flock(f, LOCK_SH)); char *lock[] = {argv[0], "lock", 0}; IS(run(lock, 0) == 3); l.l_type = F_UNLCK; IS(!fcntl(f, F_SETLK, &l)); IS(run(lock, 0) == 1);
+  /* A program gets the environment it was given and nothing else, and still starts in the right folder. */
+  char here[99], *empty[] = {0}, **all = environ, *env[] = {argv[0], "env", getcwd(here, 99), 0}; environ = empty; int e = run(env, 0); environ = all; IS(e == 0); IS(sysconf(_SC_OPEN_MAX) == 1024);
   puts("all right"); return 0;
 }
 `;

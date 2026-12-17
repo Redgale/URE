@@ -11,6 +11,8 @@ print(datetime.datetime(2026, 12, 17, 5, tzinfo=datetime.timezone.utc).isoformat
 with tempfile.TemporaryDirectory() as d:
     d = pathlib.Path(d)
     data = "Grüße ✓\n" * 1000
+    for n in ("..x", "..\\y", "a:b?"): (d / n).touch()
+    print(sorted(os.listdir(d))); [(d / n).unlink() for n in os.listdir(d)]
     for opener in (gzip.open, bz2.open, lzma.open):
         with opener(d / "x", "wt", encoding="utf-8") as f: f.write(data)
         with opener(d / "x", "rt", encoding="utf-8") as f: print(opener.__module__, f.read() == data)
@@ -40,6 +42,7 @@ hits = []
 signal.signal(signal.SIGALRM, lambda *a: hits.append(signal.Signals(a[0]).name)); signal.setitimer(signal.ITIMER_REAL, 0.05)
 while not hits: pass
 print(hits)
+r, w = os.pipe2(os.O_NONBLOCK | os.O_CLOEXEC); print(os.write(w, b"x" * 1000000), len(os.read(r, 100000)), os.sysconf("SC_OPEN_MAX") > 255, run([sys.executable, "-c", "import os; print(os.environ.get('PWD'), os.getcwd())"], env={}, cwd="/").stdout)
 a, b = socket.socketpair(); a.sendall(b"hi"); print(select.select([b], [], [], 1)[0] == [b], b.recv(9)); a.close(); print(b.recv(9)); b.close()
 
 

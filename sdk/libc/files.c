@@ -253,3 +253,5 @@ FILE *tmpfile(void) {
   if (!f) close(fd);
   return f;
 }
+long libc_sysconf(int) __asm__("sysconf");
+long sysconf(int what) { return what == _SC_OPEN_MAX ? ure_max_fds(UNCHANGED) : libc_sysconf(what); }

@@ -14,11 +14,12 @@ const MAX_WORKERS: u32 = 56;
 const MAX_WINDOWS: usize = 16;
 const PIPE_SIZE: usize = 64 << 10;
 
-/// Programs that enter $PWD need it; others get exactly the environment they were given.
+/// How programs learn where they start. They get exactly the environment they were given, except that those of earlier versions also find $PWD.
 pub(super) fn working_directory(env: &mut Vec<(String, String)>, cwd: &str, info: &ModuleInfo) {
     let had_pwd = env.iter().any(|(k, _)| k == "PWD");
     env.retain(|(k, _)| k != "PWD");
-    if had_pwd || info.enters_cwd { env.push(("PWD".into(), cwd.into())); }
+    if had_pwd || info.enters_cwd && !info.hides_cwd { env.push(("PWD".into(), cwd.into())); }
+    if info.hides_cwd { env.push(("URE_CWD".into(), cwd.into())); }
 }
 /// As on Linux today, `/bin` is another name for `/usr/bin`.
 fn usr(path: String) -> String { if path == "/bin" || path.starts_with("/bin/") { format!("/usr{path}") } else { path } }
@@ -322,9 +323,11 @@ impl Kernel {
             }
             File::PipeWrite(_) | File::Socket(_) => {
                 let pipe = match &d.file { File::PipeWrite(pipe) => pipe.clone(), File::Socket(s) => s.pipes()?.1, _ => unreachable!() };
-                if d.flags.get().nonblock && !pipe.writable() { return Err(Code::EAGAIN.into()); }
                 let done = Cell::new(0);
-                match self.interruptible(p, pipe.write_counting(data, &done)).await {
+                let written = if d.flags.get().nonblock { Ok(pipe.write_now(data).map(|n| done.set(n))) } else { self.interruptible(p, pipe.write_counting(data, &done)).await };
+                match written {
+                    Ok(Ok(())) if done.get() < data.len() => return Ok(Val::Num(done.get() as u64)),
+                    Ok(Err(e)) if e.code == Code::EAGAIN => return Err(e),
                     Ok(Ok(())) => {}
                     // As on Unix, writing to a pipe nobody reads ends the program quietly (`yes | head`), unless it asked otherwise.
                     Ok(Err(e)) => { if p.ppid != 0 { self.signal(p, Signal::Pipe); } return Err(e); }

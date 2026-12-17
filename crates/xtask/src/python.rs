@@ -142,6 +142,8 @@ fn python_files() -> Res<PathBuf> {
         let licenses = files.join("usr/share/licenses/python");
         fs::create_dir_all(&licenses)?;
         fs::copy(source.join("LICENSE"), licenses.join("LICENSE"))?;
+        // The licences of what CPython itself contains: expat, HACL*, mimalloc and others.
+        fs::copy(source.join("Doc/license.rst"), licenses.join("incorporated-software.rst"))?;
         fs::copy(root().join("crates/xtask/licenses/wasi-libc.txt"), licenses.join("wasi-libc.txt"))?;
         for e in fs::read_dir(libs.join("licenses"))? { let e = e?; fs::copy(e.path(), licenses.join(e.file_name()))?; }
         fs::rename(source.join("Lib/test"), dir.join("test"))?;
