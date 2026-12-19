@@ -8,5 +8,9 @@ Guide phase 7 asks for a declared GUI subset, several Java windows under URE's w
   - A picture is shown while graphics are taken, and once more after the event that drew: Swing's first paints take longer than any fixed time under the interpreter.
 - [x] 3. Input: the pointer (press, release, click, drag, wheel), keys and typed text, focus. Test: a button is clicked and a text field typed into, through the page, and the program prints what it got.
 - [x] 4. Resizing, dialogs, several windows at once, `Canvas` with its own drawing thread. Test: two frames and a modal dialog.
-- [ ] 5. Maven: a sample project built offline, with the plugins in a local repository that the package carries. Test: `mvn -o package` and the jar runs.
+- [x] 5. Maven: a sample project built offline, with the plugins in a local repository that the package carries. Test: `mvn clean install`, its JUnit test, and the jar runs.
+  - The repository is what Maven 3.10.3 downloads for the example on Linux, built by the package build itself and checked against `sdk/maven/repository.txt`, every file with its hash. Maven Central's own SHA-1 files came with it, and all matched.
+  - Surefire's forked JVM needs `java.lang.management`: the JDK keeps `java.management` and HotSpot's `management` feature now.
+  - Java put temporary files in `/var/tmp`, which URE does not have, as URE's `stdio.h` had no `P_tmpdir`; it is `/tmp` now, as in glibc and musl.
+  - `cp -r` from coreutils complained about every directory: Rust's wasi-libc answers `chmod` with ENOSYS, and filetime has no WASI code, so `cp -p` panicked. coreutils is linked with a `chmod` that behaves as URE's C library's, and filetime gets its WASI functions from std.
 - [ ] 6. JNI and the native parts that are missing, in the compatibility matrix; whole suite; merge.
