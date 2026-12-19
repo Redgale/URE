@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { after, afterEach, before, describe, test } from 'node:test';
-import { BUILDS, ROOT, boot, screen, sh, tempFolder, terminal, until } from './helpers.mjs';
+import { BUILDS, ROOT, boot, screen, sh, tempFolder, terminal, until, win } from './helpers.mjs';
 
 const BASICS = `import java.util.*;
 import java.util.concurrent.*;
@@ -144,6 +144,177 @@ const BUSY = `public class Busy {
   }
 }
 `;
+// Java 2D draws in software, the same on every system: so the same pixels as on Linux, except for text.
+const PICTURES = `import java.awt.*;
+import java.awt.geom.*;
+import java.awt.image.*;
+import java.io.File;
+import java.util.zip.CRC32;
+import javax.imageio.ImageIO;
+
+public class Pictures {
+  static long crc(BufferedImage b) {
+    CRC32 c = new CRC32();
+    for (int y = 0; y < b.getHeight(); y++) for (int x = 0; x < b.getWidth(); x++) { int p = b.getRGB(x, y); c.update(new byte[] {(byte) (p >> 16), (byte) (p >> 8), (byte) p}); }
+    return c.getValue();
+  }
+  public static void main(String[] args) throws Exception {
+    BufferedImage b = new BufferedImage(160, 120, BufferedImage.TYPE_INT_RGB);
+    Graphics2D g = b.createGraphics();
+    g.setColor(Color.WHITE); g.fillRect(0, 0, 160, 120);
+    g.setColor(new Color(0x3366cc)); g.fillOval(10, 10, 60, 40); g.drawLine(0, 119, 159, 0);
+    g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
+    g.setColor(new Color(0xcc3333)); g.fill(new RoundRectangle2D.Double(80, 60, 70, 50, 12, 12));
+    g.setStroke(new BasicStroke(3)); g.draw(new Ellipse2D.Double(20, 60, 50, 50));
+    g.setPaint(new GradientPaint(90, 10, Color.YELLOW, 150, 50, Color.GREEN)); g.fillRect(90, 10, 60, 40);
+    System.out.println("shapes " + Long.toHexString(crc(b)));
+    // Text: the pixels depend on the fonts, which differ from one system to another.
+    Font f = new Font(Font.SANS_SERIF, Font.BOLD, 14);
+    BufferedImage t = new BufferedImage(100, 30, BufferedImage.TYPE_INT_RGB);
+    Graphics2D tg = t.createGraphics();
+    tg.setFont(f); tg.drawString("Hello", 5, 20);
+    int lit = 0; for (int y = 0; y < 30; y++) for (int x = 0; x < 100; x++) if (t.getRGB(x, y) != 0xff000000) lit++;
+    FontMetrics m = tg.getFontMetrics();
+    System.out.println("text drawn " + (lit > 50) + ", as wide as " + (m.stringWidth("Hello") > 30) + ", sansserif is " + f.getFontName().startsWith("SansSerif"));
+    File png = new File("pictures.png");
+    ImageIO.write(b, "png", png);
+    BufferedImage back = ImageIO.read(png);
+    System.out.println("png the same " + (crc(back) == crc(b)) + ", jpeg " + ImageIO.write(b, "jpg", new File("pictures.jpg")) + ", formats " + String.join(" ", ImageIO.getWriterFormatNames()).contains("gif"));
+  }
+}
+`;
+// A Swing window, which paints what can be checked pixel by pixel, and says when it closes.
+const SHOWN = `import java.awt.*;
+import java.awt.event.*;
+import javax.swing.*;
+
+public class Shown {
+  public static void main(String[] args) throws Exception {
+    SwingUtilities.invokeAndWait(() -> {
+      JFrame f = new JFrame("Java window");
+      f.setDefaultCloseOperation(WindowConstants.DISPOSE_ON_CLOSE);
+      JComponent c = new JComponent() {
+        boolean told;
+        @Override protected void paintComponent(Graphics g) {
+          g.setColor(new Color(0x3366cc)); g.fillRect(0, 0, getWidth(), getHeight());
+          g.setColor(new Color(0xcc3333)); g.fillRect(20, 20, 100, 50);
+          if (!told) { told = true; System.out.println("painted " + getWidth() + "x" + getHeight()); }
+        }
+      };
+      c.setPreferredSize(new Dimension(320, 200));
+      f.setContentPane(c);
+      f.addWindowListener(new WindowAdapter() {
+        @Override public void windowClosing(WindowEvent e) { System.out.println("closing"); }
+        @Override public void windowClosed(WindowEvent e) { System.out.println("closed"); }
+      });
+      f.pack();
+      f.setVisible(true);
+    });
+  }
+}
+`;
+// Swing's text field, button and mouse events, from the page's pointer and keyboard.
+const INPUT = `import java.awt.*;
+import java.awt.event.*;
+import javax.swing.*;
+
+public class Input {
+  public static void main(String[] args) throws Exception {
+    SwingUtilities.invokeAndWait(() -> {
+      JFrame f = new JFrame("Input");
+      f.setDefaultCloseOperation(WindowConstants.DISPOSE_ON_CLOSE);
+      JPanel p = new JPanel(null) {
+        boolean told;
+        @Override protected void paintComponent(Graphics g) {
+          super.paintComponent(g);
+          if (!told) { told = true; SwingUtilities.invokeLater(() -> System.out.println("ready")); }
+        }
+      };
+      p.setPreferredSize(new Dimension(320, 200));
+      JTextField field = new JTextField();
+      field.setBounds(10, 10, 200, 28);
+      field.addActionListener(e -> System.out.println("typed: " + field.getText()));
+      JButton button = new JButton("Press");
+      button.setBounds(10, 50, 120, 30);
+      button.addActionListener(e -> System.out.println("clicked"));
+      JPanel area = new JPanel();
+      area.setBackground(Color.ORANGE);
+      area.setBounds(10, 90, 300, 100);
+      area.addMouseListener(new MouseAdapter() {
+        @Override public void mouseClicked(MouseEvent e) { if (e.getClickCount() == 2) System.out.println("clicks 2 at " + e.getX() + "," + e.getY()); }
+      });
+      area.addMouseWheelListener(e -> System.out.println("wheel " + (e.getWheelRotation() > 0 ? "down" : "up")));
+      p.add(field); p.add(button); p.add(area);
+      f.setContentPane(p);
+      f.addWindowListener(new WindowAdapter() {
+        @Override public void windowClosing(WindowEvent e) { System.out.println("closing"); }
+      });
+      f.pack();
+      f.setVisible(true);
+    });
+  }
+}
+`;
+// Two frames, a Canvas drawn by its own thread, a modal dialog and resizing.
+const WINDOWS = `import java.awt.*;
+import java.awt.event.*;
+import javax.swing.*;
+
+public class Windows {
+  static JPanel panel(int w, int h) { JPanel p = new JPanel(null); p.setPreferredSize(new Dimension(w, h)); return p; }
+
+  public static void main(String[] args) throws Exception {
+    java.util.concurrent.CountDownLatch painted = new java.util.concurrent.CountDownLatch(1);
+    Canvas canvas = new Canvas() {
+      @Override public void paint(Graphics g) { painted.countDown(); }
+    };
+    SwingUtilities.invokeAndWait(() -> {
+      JFrame first = new JFrame("First");
+      first.setDefaultCloseOperation(WindowConstants.DISPOSE_ON_CLOSE);
+      JPanel p = panel(300, 200);
+      JButton ask = new JButton("Ask");
+      ask.setBounds(10, 10, 100, 30);
+      ask.addActionListener(e -> {
+        System.out.println("asked");
+        JDialog d = new JDialog(first, "Question", true);
+        JPanel q = panel(200, 100);
+        JButton yes = new JButton("Yes");
+        yes.setBounds(10, 10, 100, 30);
+        yes.addActionListener(y -> d.dispose());
+        q.add(yes);
+        d.setContentPane(q);
+        d.pack();
+        d.setVisible(true);
+        System.out.println("answered");
+      });
+      p.add(ask);
+      p.addComponentListener(new ComponentAdapter() {
+        @Override public void componentResized(ComponentEvent e) { if (p.getWidth() != 300) System.out.println("First " + p.getWidth() + "x" + p.getHeight()); }
+      });
+      first.setContentPane(p);
+      first.pack();
+      first.setVisible(true);
+
+      JFrame second = new JFrame("Second");
+      second.setDefaultCloseOperation(WindowConstants.DISPOSE_ON_CLOSE);
+      canvas.setPreferredSize(new Dimension(200, 100));
+      second.add(canvas);
+      second.pack();
+      second.setVisible(true);
+    });
+    // A Canvas drawn by a thread of its own, once it is on the screen.
+    painted.await();
+    for (int i = 0; i < 20; i++) {
+      Graphics g = canvas.getGraphics();
+      g.setColor(i % 2 == 0 ? Color.RED : Color.GREEN);
+      g.fillRect(0, 0, 200, 100);
+      g.dispose();
+      Thread.sleep(20);
+    }
+    System.out.println("drew");
+  }
+}
+`;
 const WAIT = `public class Wait {
   public static void main(String[] args) throws Exception {
     Runtime.getRuntime().addShutdownHook(new Thread(() -> System.out.println("interrupted, hook ran")));
@@ -161,7 +332,7 @@ for (const build of Object.keys(BUILDS)) describe(`Java, ${build}`, { timeout: 9
     folder = tempFolder(); b = await boot({ build, folder, packages: true, viewport: { width: 1200, height: 800 } }); await terminal(b.page);
     fs.copyFileSync(path.join(ROOT, 'dist/java.urepkg'), user('java.urepkg'));
     assert.match(await sh(b.page, 'pkg install java.urepkg', 300000), /^Installed java /m);
-    for (const [n, t] of Object.entries({ 'Basics.java': BASICS, 'Spawn.java': SPAWN, 'Wait.java': WAIT, 'Deeper.java': DEEPER, 'Busy.java': BUSY })) fs.writeFileSync(user(n), t);
+    for (const [n, t] of Object.entries({ 'Basics.java': BASICS, 'Spawn.java': SPAWN, 'Wait.java': WAIT, 'Deeper.java': DEEPER, 'Busy.java': BUSY, 'Pictures.java': PICTURES, 'Shown.java': SHOWN, 'Input.java': INPUT, 'Windows.java': WINDOWS })) fs.writeFileSync(user(n), t);
     for (const [n, t] of Object.entries(PROJECT)) { fs.mkdirSync(path.dirname(user('p', n)), { recursive: true }); fs.writeFileSync(user('p', n), t); }
   });
   after(async () => { await b?.close(); fs.rmSync(folder, { recursive: true, force: true }); });
@@ -206,6 +377,68 @@ for (const build of Object.keys(BUILDS)) describe(`Java, ${build}`, { timeout: 9
   // Threads take turns in URE; one that never waits for anything must still give the others theirs, as Linux would.
   test('a thread that never blocks lets the others run', async () => {
     assert.deepEqual(await run('timeout 120 java Busy.java'), { code: 0, out: 'the busy thread let main run: true\n', err: '' });
+  });
+  test('pictures: Java 2D, fonts and image files', async () => {
+    assert.deepEqual(await run('java Pictures.java'), { code: 0, out: 'shapes cc6e0d55\ntext drawn true, as wide as true, sansserif is true\npng the same true, jpeg true, formats true\n', err: '' });
+  });
+  test('a Swing window is a URE window: it shows what Swing drew, and closing it ends the program', async () => {
+    const { page } = b;
+    await page.keyboard.type('clear; java Shown.java > shown.txt 2>&1; echo "[$?]"\n');
+    const w = win(page, 'program'); await w.waitFor({ timeout: 300000 }); const c = w.locator('canvas');
+    await until(async () => (await c.getAttribute('width')) === '320' && (await c.getAttribute('height')) === '200', async () => [await c.getAttribute('width'), await c.getAttribute('height')], 120000);
+    const px = (x, y) => c.evaluate((c, [x, y]) => [...c.getContext('2d').getImageData(x, y, 1, 1).data].join(), [x, y]);
+    await until(async () => (await px(50, 40)) === '204,51,51,255', () => px(50, 40), 120000);
+    assert.equal(await px(5, 5), '51,102,204,255'); assert.equal(await px(200, 150), '51,102,204,255'); assert.match(await w.textContent(), /Java window/);
+    await w.locator('.close').click(); await w.waitFor({ state: 'detached', timeout: 60000 });
+    await until(async () => /^\[0\]$/m.test(await screen(page)), () => screen(page), 120000);
+    // The folder on disk gets the file a little after the program ends.
+    const shown = () => fs.existsSync(user('shown.txt')) ? fs.readFileSync(user('shown.txt'), 'utf8') : '';
+    await until(() => shown().endsWith('closed\n'), shown, 30000);
+    assert.equal(shown(), 'painted 320x200\nclosing\nclosed\n');
+  });
+  // The program's output goes to a file, which the steps wait on.
+  const said = () => fs.existsSync(user('said.txt')) ? fs.readFileSync(user('said.txt'), 'utf8') : '';
+  const named = t => b.page.locator('.window[data-app=program]', { hasText: t });
+  const px = (w, x, y) => w.locator('canvas').evaluate((c, [x, y]) => [...c.getContext('2d').getImageData(x, y, 1, 1).data].join(), [x, y]);
+  const drag = async (x1, y1, x2, y2) => { const m = b.page.mouse; await m.move(x1, y1); await m.down(); await m.move((x1 + x2) / 2, (y1 + y2) / 2); await m.move(x2, y2); await m.up(); };
+  test('Swing gets the pointer, the keyboard and typed text: a text field, a button, a double click, the wheel, Ctrl+A', async () => {
+    const { page } = b;
+    fs.rmSync(user('said.txt'), { force: true });
+    await page.keyboard.type('clear; java Input.java > said.txt 2>&1; echo "[$?]"\n');
+    await until(() => /ready/.test(said()), said, 300000);
+    const w = named('Input'), at = await w.locator('canvas').boundingBox();
+    const step = async (act, want) => { await act(); await until(() => want.test(said()), said, 60000); };
+    // A click gives the field the keyboard, once the program has handled it.
+    await step(async () => { await page.mouse.click(at.x + 100, at.y + 24); await page.waitForTimeout(1500); await page.keyboard.type('héllo'); await page.keyboard.press('Enter'); }, /typed: héllo/);
+    await step(() => page.mouse.click(at.x + 70, at.y + 65), /clicked/);
+    await step(() => page.mouse.dblclick(at.x + 60, at.y + 140), /clicks 2 at 50,50/);
+    await step(async () => { await page.mouse.move(at.x + 100, at.y + 140); await page.mouse.wheel(0, 120); }, /wheel down/);
+    await step(async () => { await page.mouse.click(at.x + 100, at.y + 24); await page.waitForTimeout(1500); await page.keyboard.press('Control+a'); await page.keyboard.type('x'); await page.keyboard.press('Enter'); }, /typed: x\n/);
+    await step(() => w.locator('.close').click(), /closing/);
+    await until(async () => /^\[0\]$/m.test(await screen(page)), () => screen(page), 120000);
+    assert.equal(said(), 'ready\ntyped: héllo\nclicked\nclicks 2 at 50,50\nwheel down\ntyped: x\nclosing\n');
+  });
+  test('several Java windows: two frames, a Canvas drawn by a thread, a modal dialog, resizing', async () => {
+    const { page } = b;
+    fs.rmSync(user('said.txt'), { force: true });
+    await page.keyboard.type('clear; java Windows.java > said.txt 2>&1; echo "[$?]"\n');
+    await until(() => /drew/.test(said()), said, 300000);
+    const first = named('First'), second = named('Second');
+    await until(async () => (await px(second, 100, 50)) === '0,255,0,255', () => px(second, 100, 50), 30000);
+    const at = await first.locator('canvas').boundingBox();
+    await page.mouse.click(at.x + 60, at.y + 25); const q = named('Question'); await q.waitFor({ timeout: 60000 });
+    await until(() => /asked/.test(said()), said, 30000);
+    // The dialog is modal: its owner does not take this click.
+    await page.mouse.click(at.x + 60, at.y + 25); await page.waitForTimeout(3000);
+    const qa = await q.locator('canvas').boundingBox(); await page.mouse.click(qa.x + 60, qa.y + 25);
+    await q.waitFor({ state: 'detached', timeout: 60000 }); await until(() => /answered/.test(said()), said, 30000);
+    let box = await first.boundingBox(); await drag(box.x + 150, box.y + 15, 400, 200); box = await first.boundingBox();
+    await drag(box.x + box.width - 6, box.y + box.height - 6, box.x + box.width + 44, box.y + box.height + 24);
+    await until(() => /First 350x230/.test(said()), said, 60000);
+    await until(async () => (await first.locator('canvas').getAttribute('width')) === '350', 'the picture to grow', 30000);
+    await first.locator('.close').click(); await second.locator('.close').click();
+    await until(async () => /^\[0\]$/m.test(await screen(page)), () => screen(page), 120000);
+    assert.match(said(), /^drew\nasked\nanswered\n(First \d+x\d+\n)*First 350x230\n$/);
   });
   test('Ctrl-C runs the shutdown hooks and ends it', async () => {
     await b.page.keyboard.type('clear; java Wait.java\n');

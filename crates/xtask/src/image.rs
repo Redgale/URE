@@ -4,6 +4,8 @@ use kernel::root::Image;
 use std::{collections::BTreeMap, fs, path::{Path, PathBuf}, process::Command};
 
 const COREUTILS: &str = "0.9.0";
+/// The version in coreutils' lock file, which tools/filetime-wasm.rs completes for WASI.
+const FILETIME: crate::packages::Source = crate::packages::Source { url: "https://static.crates.io/crates/filetime/filetime-0.2.29.crate", sha256: "5c287a33c7f0a620c38e641e7f60827713987b3c0f26e8ddc9462cc69cf75759" };
 const APPLETS: &str = include_str!("../../../tools/coreutils-applets.txt");
 
 /// Linked into every program URE builds, see tools/ure-start.c.
@@ -30,11 +32,20 @@ pub fn guest_with_c(krate: &str, flags: &str) -> Res<Vec<u8>> {
 }
 
 pub fn build(version: &str) -> Res<Image> {
-    let dir = root().join("target/system");
+    let (modes, times) = (root().join("tools/no-modes.c"), root().join("tools/filetime-wasm.rs"));
+    let dir = root().join("target/system").join(format!("coreutils-{}", &pkg::hash(&[fs::read(&modes)?, fs::read(&times)?].concat())[..12]));
     let coreutils = dir.join("bin/coreutils.wasm");
     if !coreutils.exists() {
-        println!("building coreutils {COREUTILS} (first time only)");
-        wasi(cargo().args(["install", "coreutils", "--version", COREUTILS, "--locked", "--no-default-features", "--features", "feat_wasm", "--root"]).arg(&dir), "target/coreutils-build", "s", "")?;
+        println!("building coreutils {COREUTILS}");
+        fs::create_dir_all(&dir)?;
+        let object = dir.join("no-modes.o");
+        run(Command::new("clang").args(["--target=wasm32-wasip1", "-O2", "-c"]).arg(&modes).arg("-o").arg(&object))?;
+        let wrap = format!("-C link-arg={} -C link-arg=--wrap=chmod -C link-arg=--wrap=fchmod -C link-arg=--wrap=fchmodat", object.display());
+        crate::unix::unpack(&FILETIME, &dir)?;
+        let filetime = dir.join("filetime-0.2.29");
+        fs::copy(&times, filetime.join("src/wasm.rs"))?;
+        let patch = format!("patch.crates-io.filetime.path={:?}", filetime.display().to_string());
+        wasi(cargo().args(["install", "--force", "coreutils", "--version", COREUTILS, "--locked", "--no-default-features", "--features", "feat_wasm", "--config", &patch, "--root"]).arg(&dir), "target/coreutils-build", "s", &wrap)?;
     }
     let mut files = vec![
         ("/system/bin/sh".into(), guest("sh")?),

@@ -10,6 +10,10 @@
 #undef tmpnam
 #undef L_tmpnam
 #define L_tmpnam 20
+/* As in glibc and musl. Without it the JDK puts temporary files in /var/tmp. */
+#ifndef P_tmpdir
+#define P_tmpdir "/tmp"
+#endif
 #ifdef __cplusplus
 extern "C" {
 #endif

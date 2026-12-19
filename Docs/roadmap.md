@@ -10,7 +10,8 @@ Phases follow the master guide (sections 60 onwards).
 | 5½ | Desktop from files, shortcuts, C/C++/make/JS in the HTML file, Bash | [Done 2026-12-16](plans/2026-12-16-desktop-and-bash.md) |
 | 6 | Python and pip | [Done 2026-12-17](plans/2026-12-17-python.md), from files: there is no network |
 | 6½ | Threads for C, C++ and Python | [Done 2026-12-17](plans/2026-12-17-threads.md); they take turns |
-| 7-8 | JVM, then a real Java desktop application | Next; needs a JVM licensing decision |
+| 7 | JVM: OpenJDK 25, AWT and Swing in URE windows, Maven | [Done 2026-12-19](plans/2026-12-19-java.md) ([windows and Maven](plans/2026-12-19-java-windows.md)); interpreted, so slow; no JNI libraries of one's own yet |
+| 8 | A real Java desktop application | Next |
 | 9-11 | More ecosystems, `.urepkg`, hardening | Planned |
 
 ## Gaps to close first

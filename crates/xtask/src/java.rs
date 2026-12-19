@@ -6,14 +6,16 @@ use std::{fs, os::unix::fs::PermissionsExt, path::Path, process::Command};
 /// The tag is the same commit as jdk-25.0.5.1+2, hence build 2.
 const SOURCE: Source = Source { url: "https://github.com/openjdk/jdk25u/archive/refs/tags/jdk-25.0.5.1-ga.tar.gz", sha256: "b4a28f325bc5f38f87c13489a5825613bba78a0e55ebe4202a993e982c62922e" };
 /// The JDK that builds it, and that runs its tools during the build.
-const BOOT: Source = Source { url: "https://github.com/adoptium/temurin25-binaries/releases/download/jdk-25.0.5.1%2B2/OpenJDK25U-jdk_x64_linux_hotspot_25.0.5.1_2.tar.gz", sha256: "760f91b22c3efc9bd1b64ff950598231be82928cc807e30691a0e7a2995a62c0" };
+pub(crate) const BOOT: Source = Source { url: "https://github.com/adoptium/temurin25-binaries/releases/download/jdk-25.0.5.1%2B2/OpenJDK25U-jdk_x64_linux_hotspot_25.0.5.1_2.tar.gz", sha256: "760f91b22c3efc9bd1b64ff950598231be82928cc807e30691a0e7a2995a62c0" };
 pub const HOME: &str = "/usr/lib/jvm/java-25-openjdk";
-/// Modules that need what URE does not have: windows and printing of AWT, agents and debuggers, JFR, smart cards, SCTP, native packaging.
-const LEFT_OUT: &str = "java.desktop java.instrument java.management java.management.rmi java.se jdk.accessibility jdk.attach jdk.crypto.cryptoki jdk.editpad jdk.hotspot.agent jdk.incubator.vector jdk.internal.ed jdk.internal.le jdk.jcmd jdk.jconsole jdk.jdi jdk.jfr jdk.jpackage jdk.jshell jdk.jsobject jdk.jstatd jdk.management jdk.management.agent jdk.management.jfr jdk.net jdk.sctp jdk.security.auth jdk.unsupported.desktop java.smartcardio jdk.jdwp.agent";
+/// Modules that need what URE does not have: agents and debuggers, JFR, assistive technologies, smart cards, SCTP, native packaging.
+const LEFT_OUT: &str = "java.instrument java.management.rmi java.se jdk.accessibility jdk.attach jdk.crypto.cryptoki jdk.editpad jdk.hotspot.agent jdk.incubator.vector jdk.internal.ed jdk.internal.le jdk.jcmd jdk.jconsole jdk.jdi jdk.jfr jdk.jpackage jdk.jshell jdk.jsobject jdk.jstatd jdk.management jdk.management.agent jdk.management.jfr jdk.net jdk.sctp jdk.security.auth java.smartcardio jdk.jdwp.agent";
 /// What is left of the others. Graal and JVMCI are built but need compilers that Zero does not have. Each module's `requires` are among these.
-const KEPT: [&str; 36] = ["java.base", "java.compiler", "java.datatransfer", "java.logging", "java.naming", "java.net.http", "java.prefs", "java.rmi", "java.scripting", "java.security.jgss", "java.security.sasl", "java.sql",
+const KEPT: [&str; 39] = ["java.base", "java.compiler", "java.datatransfer", "java.desktop", "java.logging", "java.management", "java.naming", "java.net.http", "java.prefs", "java.rmi", "java.scripting", "java.security.jgss", "java.security.sasl", "java.sql",
     "java.sql.rowset", "java.transaction.xa", "java.xml", "java.xml.crypto", "jdk.charsets", "jdk.compiler", "jdk.crypto.ec", "jdk.dynalink", "jdk.httpserver", "jdk.internal.jvmstat", "jdk.internal.md", "jdk.internal.opt", "jdk.jartool",
-    "jdk.javadoc", "jdk.jdeps", "jdk.jlink", "jdk.localedata", "jdk.naming.dns", "jdk.naming.rmi", "jdk.nio.mapmode", "jdk.security.jgss", "jdk.unsupported", "jdk.xml.dom", "jdk.zipfs"];
+    "jdk.javadoc", "jdk.jdeps", "jdk.jlink", "jdk.localedata", "jdk.naming.dns", "jdk.naming.rmi", "jdk.nio.mapmode", "jdk.security.jgss", "jdk.unsupported", "jdk.unsupported.desktop", "jdk.xml.dom", "jdk.zipfs"];
+/// Fonts for Java 2D and Swing, as there is no fontconfig to find others.
+const FONTS: Source = Source { url: "https://github.com/dejavu-fonts/dejavu-fonts/releases/download/version_2_37/dejavu-fonts-ttf-2.37.tar.bz2", sha256: "fa9ca4d13871dd122f61258a80d01751d603b4d3ee14095d65453b4e846e17d7" };
 /// The JDK's other commands are its launcher with a main class, from make/modules/*/Launcher.gmk.
 const TOOLS: [(&str, &str, &str); 16] = [
     ("jar", "jdk.jartool/sun.tools.jar.Main", ""), ("jarsigner", "jdk.jartool/sun.security.tools.jarsigner.Main", ""), ("javac", "jdk.compiler/com.sun.tools.javac.Main", "--add-modules ALL-DEFAULT"),
@@ -47,11 +49,11 @@ exec clang++ -Wl,-z,stack-size=8388608 -Wl,--stack-first -Wl,--export=__stack_po
 "#, java_h = java_h.display(), libc_h = libc_h.display(), wasi_h = wasi_h.display(), ld = ld.display(), lib = lib.display(), start = start.display(), ours = ours.display(), rt = sdk.builtins.display(),
             looked_up = LOOKED_UP.replace(',', ",--export=")))?;
     }
-    // libffi is URE's (sdk/libc/ffi.c). The build asks for CUPS and fontconfig even without java.desktop, which would use them.
+    // libffi is URE's (sdk/libc/ffi.c). The build asks for CUPS and fontconfig, which java.desktop does not use in URE.
     for d in ["ffi/include", "ffi/lib", "stubs/include/cups", "stubs/include/fontconfig"] { fs::create_dir_all(dir.join(d))?; }
     fs::copy(root().join("sdk/libc/include/ffi.h"), dir.join("ffi/include/ffi.h"))?;
     fs::copy(ours.join("libffi.a"), dir.join("ffi/lib/libffi.a"))?;
-    for h in ["cups/cups.h", "cups/ppd.h", "fontconfig/fontconfig.h"] { fs::write(dir.join("stubs/include").join(h), "/* Not used: there is no java.desktop. */\n")?; }
+    for h in ["cups/cups.h", "cups/ppd.h", "fontconfig/fontconfig.h"] { fs::write(dir.join("stubs/include").join(h), "/* Not used: java.desktop leaves out its printing and fontconfig in URE. */\n")?; }
     Ok(())
 }
 
@@ -60,12 +62,16 @@ fn java_files() -> Res<std::path::PathBuf> {
     let sdk = Sdk::get()?;
     let ours = root().join("sdk/java");
     let fingerprint = [contents(&root().join("sdk/libc"))?, Command::new("clang").arg("--version").output()?.stdout].concat();
-    kept("java", &[SOURCE.sha256.as_bytes(), BOOT.sha256.as_bytes(), &contents(&ours)?, &fingerprint, include_bytes!("java.rs")], |dir| {
+    kept("java", &[SOURCE.sha256.as_bytes(), BOOT.sha256.as_bytes(), FONTS.sha256.as_bytes(), &contents(&ours)?, &fingerprint, include_bytes!("java.rs")], |dir| {
         let boot = only_entry(&fetch(&BOOT)?)?;
         let (tools, build, jmods, files) = (dir.join("tools"), dir.join("build"), dir.join("jmods"), dir.join("files"));
         unpack(&SOURCE, dir)?;
         let source = only_entry(dir)?;
         for d in [&tools, &build, &jmods] { fs::create_dir(d)?; }
+        // Java windows in URE use OpenJDK's lightweight toolkit, which only macOS builds: ure.patch changes it where it is used.
+        let (mac, unix) = (source.join("src/java.desktop/macosx/classes/sun/lwawt"), source.join("src/java.desktop/unix/classes/sun/lwawt"));
+        fs::create_dir_all(&unix)?;
+        for e in fs::read_dir(&mac)? { let e = e?; if e.file_type()?.is_file() { fs::copy(e.path(), unix.join(e.file_name()))?; } }
         patch(&source, "-p1", &ours.join("ure.patch"))?;
         compilers(&sdk, &tools)?;
 
@@ -76,7 +82,7 @@ fn java_files() -> Res<std::path::PathBuf> {
             "--with-debug-level=release", "--with-native-debug-symbols=none", "--disable-precompiled-headers", "--with-version-pre=", "--with-version-build=2", "--with-version-opt=ure",
             "--with-freetype=bundled", "--with-zlib=bundled", "--with-libjpeg=bundled", "--with-giflib=bundled", "--with-libpng=bundled", "--with-lcms=bundled", "--with-harfbuzz=bundled",
             // Zero interprets; the rest needs code made at run time, or services that are left out.
-            "--with-jvm-features=-cds,-jfr,-jvmti,-services,-management,-epsilongc,-g1gc,-parallelgc,-shenandoahgc,-zgc,-compiler1,-compiler2,-jvmci"])
+            "--with-jvm-features=-cds,-jfr,-jvmti,-services,-epsilongc,-g1gc,-parallelgc,-shenandoahgc,-zgc,-compiler1,-compiler2,-jvmci"])
             .arg(format!("--with-boot-jdk={b}")).arg(format!("--with-build-jdk={b}")).arg(format!("--with-libffi={t}/ffi")).arg(format!("--with-cups={s}")).arg(format!("--with-fontconfig={s}"))
             .arg(format!("CC={t}/cc")).arg(format!("CXX={t}/cxx")).args(["BUILD_CC=clang", "BUILD_CXX=clang++", "AR=llvm-ar", "NM=llvm-nm", "STRIP=llvm-strip", "OBJCOPY=llvm-objcopy", "OBJDUMP=llvm-objdump"]);
         quiet(&mut c, &build)?;
@@ -107,6 +113,16 @@ fn java_files() -> Res<std::path::PathBuf> {
         fs::create_dir_all(home.parent().ok_or("home")?)?;
         run(Command::new(boot.join("bin/jlink")).arg("--module-path").arg(&jmods).args(["--add-modules", &KEPT.join(","), "--output"]).arg(&home))?;
         fs::create_dir_all(home.join("bin"))?;
+        // DejaVu as the logical fonts: Dialog, SansSerif, Serif, Monospaced and DialogInput.
+        let fonts = dir.join("fonts");
+        fs::create_dir(&fonts)?;
+        unpack(&FONTS, &fonts)?;
+        let dejavu = only_entry(&fonts)?;
+        fs::create_dir_all(home.join("lib/fonts"))?;
+        // Only the fonts that the table names, which are the logical fonts.
+        let table = fs::read_to_string(ours.join("fontconfig.properties"))?;
+        for f in table.lines().filter_map(|l| l.split_once("=$JRE_LIB_FONTS/")).map(|(_, f)| f) { fs::copy(dejavu.join("ttf").join(f), home.join("lib/fonts").join(f))?; }
+        fs::write(home.join("lib/fontconfig.properties"), table)?;
         fs::copy(build.join("support/static-native/launcher/java"), home.join("bin/java"))?;
         for (name, main, options) in TOOLS {
             let options = if options.is_empty() { String::new() } else { format!("{options} ") };
@@ -116,6 +132,7 @@ fn java_files() -> Res<std::path::PathBuf> {
         fs::create_dir_all(&licenses)?;
         for n in ["LICENSE", "ASSEMBLY_EXCEPTION", "ADDITIONAL_LICENSE_INFO"] { fs::copy(source.join(n), licenses.join(n))?; }
         fs::copy(root().join("crates/xtask/licenses/wasi-libc.txt"), licenses.join("wasi-libc.txt"))?;
+        fs::copy(dejavu.join("LICENSE"), licenses.join("dejavu-fonts.txt"))?;
         // The source of these programs: the archive, and all that was changed and done to build it.
         fs::copy(ours.join("ure.patch"), licenses.join("ure.patch"))?;
         fs::write(licenses.join("java.rs"), include_bytes!("java.rs"))?;
@@ -140,7 +157,7 @@ pub fn java() -> Res<(Manifest, Files)> {
     for name in std::iter::once("java").chain(TOOLS.map(|t| t.0)) { f.push((format!("/usr/bin/{name}"), format!("#!/bin/sh\nexec {HOME}/bin/{name} \"$@\"\n").into_bytes())); }
     Ok((Manifest {
         name: "java".into(), version: "25.0.5.1".into(), title: "Java (OpenJDK 25)".into(),
-        description: "java, javac, jar and the JDK's other tools, with the class library without windows (no AWT or Swing). HotSpot's interpreter (Zero): no compiler at run time, so programs run much slower than on a desktop JVM.".into(),
-        license: "GPL-2.0-only WITH Classpath-exception-2.0".into(), homepage: "https://openjdk.org/".into(), ..Manifest::default()
+        description: "java, javac, jar and the JDK's other tools, with the class library, and AWT and Swing in URE windows. HotSpot's interpreter (Zero): no compiler at run time, so programs run much slower than on a desktop JVM.".into(),
+        license: "GPL-2.0-only WITH Classpath-exception-2.0 AND Bitstream-Vera".into(), homepage: "https://openjdk.org/".into(), ..Manifest::default()
     }, f))
 }

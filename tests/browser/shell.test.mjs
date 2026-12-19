@@ -39,6 +39,14 @@ for (const build of ['st', 'mt']) describe(`shell language, ${build}`, { timeout
     assert.equal(await sh(page, 'mkdir to; mv from/* to; ls from | wc -l', 60000), '0');
     assert.equal(fs.readFileSync(user('to/plain'), 'utf8'), 'plain'); for (const e of all) assert.equal(fs.readFileSync(user(`to/f.${e}`), 'utf8'), e);
   });
+  // URE has no permission bits, so setting them succeeds and changes nothing, in C programs and in the Rust ones like cp.
+  test('cp -r copies a tree without complaint', async () => {
+    const { page } = b; fs.mkdirSync(user('tree/a/b'), { recursive: true }); fs.writeFileSync(user('tree/a/b/f'), 'deep');
+    assert.equal(await sh(page, 'cp -r tree copy 2>&1; cp -rp tree kept 2>&1; echo "[$?]"', 60000), '[0]');
+    // The folder on disk gets the files a little later.
+    const read = f => fs.existsSync(user(f)) ? fs.readFileSync(user(f), 'utf8') : '';
+    for (const f of ['copy/a/b/f', 'kept/a/b/f']) await until(() => read(f) === 'deep', () => `${f}: ${read(f)}`);
+  });
   test('executable scripts, deep recursion and large output', async () => {
     const { page } = b; fs.writeFileSync(user('hi'), '#!/bin/sh\necho "hi $1 from $0"\n'); fs.writeFileSync(user('env'), '#!/usr/bin/env sh\necho env $#\n'); assert.equal(await sh(page, './hi you; ./env a b'), 'hi you from ./hi\nenv 2');
     assert.equal(await sh(page, 'd() { [ $1 = 0 ] && echo bottom || d $(($1 - 1)); }; d 150', 60000), 'bottom'); assert.match(await sh(page, 'r() { r; }; r', 60000), /functions call each other too deeply/); assert.equal(await sh(page, 'x=$(seq 1 100000); echo ${#x}; unset x', 60000), '588894');
