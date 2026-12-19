@@ -210,6 +210,19 @@ static int wait(pthread_cond_t *c, pthread_mutex_t *m, clockid_t clock, const st
 int pthread_cond_init(pthread_cond_t *restrict c, const pthread_condattr_t *restrict a) { *c = (pthread_cond_t){0}; if (a) c->__u.__i[0] = a->__attr & 0x7fffffff; return 0; }
 int pthread_condattr_setclock(pthread_condattr_t *a, clockid_t clock) { if (clock != CLOCK_REALTIME && clock != CLOCK_MONOTONIC) return EINVAL; a->__attr = clock == CLOCK_MONOTONIC; return 0; }
 int pthread_condattr_getclock(const pthread_condattr_t *restrict a, clockid_t *restrict clock) { *clock = a->__attr & 1 ? CLOCK_MONOTONIC : CLOCK_REALTIME; return 0; }
+/* The C library keeps the other getters in one file with the one above, so all of them are here, as musl stores the attributes. */
+int pthread_condattr_getpshared(const pthread_condattr_t *restrict a, int *restrict shared) { *shared = a->__attr >> 31; return 0; }
+int pthread_attr_getdetachstate(const pthread_attr_t *a, int *state) { *state = a->__u.__i[3]; return 0; }
+int pthread_attr_getguardsize(const pthread_attr_t *restrict a, size_t *restrict size) { *size = a->__u.__s[1]; return 0; }
+int pthread_attr_getschedparam(const pthread_attr_t *restrict a, struct sched_param *restrict p) { p->sched_priority = a->__u.__i[6]; return 0; }
+int pthread_attr_getstack(const pthread_attr_t *restrict a, void **restrict at, size_t *restrict size) { if (!a->__u.__s[2]) return EINVAL; *size = a->__u.__s[0]; *at = (void *)(a->__u.__s[2] - *size); return 0; }
+int pthread_attr_getstacksize(const pthread_attr_t *restrict a, size_t *restrict size) { *size = a->__u.__s[0]; return 0; }
+int pthread_barrierattr_getpshared(const pthread_barrierattr_t *restrict a, int *restrict shared) { *shared = !!a->__attr; return 0; }
+int pthread_mutexattr_getprotocol(const pthread_mutexattr_t *restrict a, int *restrict p) { *p = a->__attr / 8u % 2; return 0; }
+int pthread_mutexattr_getpshared(const pthread_mutexattr_t *restrict a, int *restrict shared) { *shared = a->__attr / 128u % 2; return 0; }
+int pthread_mutexattr_getrobust(const pthread_mutexattr_t *restrict a, int *restrict robust) { *robust = a->__attr / 4u % 2; return 0; }
+int pthread_mutexattr_gettype(const pthread_mutexattr_t *restrict a, int *restrict type) { *type = a->__attr & 3; return 0; }
+int pthread_rwlockattr_getpshared(const pthread_rwlockattr_t *restrict a, int *restrict shared) { *shared = a->__attr[0]; return 0; }
 int pthread_cond_destroy(pthread_cond_t *c) { return 0; }
 int pthread_cond_wait(pthread_cond_t *restrict c, pthread_mutex_t *restrict m) { return wait(c, m, 0, NULL); }
 int pthread_cond_timedwait(pthread_cond_t *restrict c, pthread_mutex_t *restrict m, const struct timespec *restrict until) { return wait(c, m, c->__u.__i[0] & 1 ? CLOCK_MONOTONIC : CLOCK_REALTIME, until); }

@@ -13,3 +13,7 @@ enum { POLL_IN = 1, POLL_OUT, POLL_MSG, POLL_ERR, POLL_PRI, POLL_HUP };
 #define CLD_TRAPPED 4
 #define ILL_ILLOPC ILL_ILLOPC
 #endif
+#ifndef SIGRTMIN
+#define SIGRTMIN 34
+#define SIGRTMAX 64
+#endif
