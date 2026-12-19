@@ -144,6 +144,45 @@ const BUSY = `public class Busy {
   }
 }
 `;
+// Java 2D draws in software, the same on every system: so the same pixels as on Linux, except for text.
+const PICTURES = `import java.awt.*;
+import java.awt.geom.*;
+import java.awt.image.*;
+import java.io.File;
+import java.util.zip.CRC32;
+import javax.imageio.ImageIO;
+
+public class Pictures {
+  static long crc(BufferedImage b) {
+    CRC32 c = new CRC32();
+    for (int y = 0; y < b.getHeight(); y++) for (int x = 0; x < b.getWidth(); x++) { int p = b.getRGB(x, y); c.update(new byte[] {(byte) (p >> 16), (byte) (p >> 8), (byte) p}); }
+    return c.getValue();
+  }
+  public static void main(String[] args) throws Exception {
+    BufferedImage b = new BufferedImage(160, 120, BufferedImage.TYPE_INT_RGB);
+    Graphics2D g = b.createGraphics();
+    g.setColor(Color.WHITE); g.fillRect(0, 0, 160, 120);
+    g.setColor(new Color(0x3366cc)); g.fillOval(10, 10, 60, 40); g.drawLine(0, 119, 159, 0);
+    g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
+    g.setColor(new Color(0xcc3333)); g.fill(new RoundRectangle2D.Double(80, 60, 70, 50, 12, 12));
+    g.setStroke(new BasicStroke(3)); g.draw(new Ellipse2D.Double(20, 60, 50, 50));
+    g.setPaint(new GradientPaint(90, 10, Color.YELLOW, 150, 50, Color.GREEN)); g.fillRect(90, 10, 60, 40);
+    System.out.println("shapes " + Long.toHexString(crc(b)));
+    // Text: the pixels depend on the fonts, which differ from one system to another.
+    Font f = new Font(Font.SANS_SERIF, Font.BOLD, 14);
+    BufferedImage t = new BufferedImage(100, 30, BufferedImage.TYPE_INT_RGB);
+    Graphics2D tg = t.createGraphics();
+    tg.setFont(f); tg.drawString("Hello", 5, 20);
+    int lit = 0; for (int y = 0; y < 30; y++) for (int x = 0; x < 100; x++) if (t.getRGB(x, y) != 0xff000000) lit++;
+    FontMetrics m = tg.getFontMetrics();
+    System.out.println("text drawn " + (lit > 50) + ", as wide as " + (m.stringWidth("Hello") > 30) + ", sansserif is " + f.getFontName().startsWith("SansSerif"));
+    File png = new File("pictures.png");
+    ImageIO.write(b, "png", png);
+    BufferedImage back = ImageIO.read(png);
+    System.out.println("png the same " + (crc(back) == crc(b)) + ", jpeg " + ImageIO.write(b, "jpg", new File("pictures.jpg")) + ", formats " + String.join(" ", ImageIO.getWriterFormatNames()).contains("gif"));
+  }
+}
+`;
 const WAIT = `public class Wait {
   public static void main(String[] args) throws Exception {
     Runtime.getRuntime().addShutdownHook(new Thread(() -> System.out.println("interrupted, hook ran")));
@@ -161,7 +200,7 @@ for (const build of Object.keys(BUILDS)) describe(`Java, ${build}`, { timeout: 9
     folder = tempFolder(); b = await boot({ build, folder, packages: true, viewport: { width: 1200, height: 800 } }); await terminal(b.page);
     fs.copyFileSync(path.join(ROOT, 'dist/java.urepkg'), user('java.urepkg'));
     assert.match(await sh(b.page, 'pkg install java.urepkg', 300000), /^Installed java /m);
-    for (const [n, t] of Object.entries({ 'Basics.java': BASICS, 'Spawn.java': SPAWN, 'Wait.java': WAIT, 'Deeper.java': DEEPER, 'Busy.java': BUSY })) fs.writeFileSync(user(n), t);
+    for (const [n, t] of Object.entries({ 'Basics.java': BASICS, 'Spawn.java': SPAWN, 'Wait.java': WAIT, 'Deeper.java': DEEPER, 'Busy.java': BUSY, 'Pictures.java': PICTURES })) fs.writeFileSync(user(n), t);
     for (const [n, t] of Object.entries(PROJECT)) { fs.mkdirSync(path.dirname(user('p', n)), { recursive: true }); fs.writeFileSync(user('p', n), t); }
   });
   after(async () => { await b?.close(); fs.rmSync(folder, { recursive: true, force: true }); });
@@ -206,6 +245,9 @@ for (const build of Object.keys(BUILDS)) describe(`Java, ${build}`, { timeout: 9
   // Threads take turns in URE; one that never waits for anything must still give the others theirs, as Linux would.
   test('a thread that never blocks lets the others run', async () => {
     assert.deepEqual(await run('timeout 120 java Busy.java'), { code: 0, out: 'the busy thread let main run: true\n', err: '' });
+  });
+  test('pictures: Java 2D, fonts and image files', async () => {
+    assert.deepEqual(await run('java Pictures.java'), { code: 0, out: 'shapes cc6e0d55\ntext drawn true, as wide as true, sansserif is true\npng the same true, jpeg true, formats true\n', err: '' });
   });
   test('Ctrl-C runs the shutdown hooks and ends it', async () => {
     await b.page.keyboard.type('clear; java Wait.java\n');

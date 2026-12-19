@@ -13,6 +13,32 @@
      riscv32)
        VAR_CPU=riscv32
        VAR_CPU_ARCH=riscv
+--- a/make/modules/java.desktop/Lib.gmk
++++ b/make/modules/java.desktop/Lib.gmk
+@@ -37,7 +37,8 @@
+ include lib/AwtLibraries.gmk
+ include lib/ClientLibraries.gmk
+ 
+-ifeq ($(call isTargetOs, aix), false)
++# URE has no sound yet.
++ifeq ($(call isTargetOs, aix)+$(call isTargetCpu, wasm32), false+false)
+   ##############################################################################
+   # Build libjsound
+   ##############################################################################
+--- a/make/modules/java.desktop/lib/AwtLibraries.gmk
++++ b/make/modules/java.desktop/lib/AwtLibraries.gmk
+@@ -179,6 +179,11 @@
+       X11SurfaceData.c \
+       #
+ 
++  # URE has no CUPS and no fontconfig: its fonts are in the JDK's lib/fonts.
++  ifeq ($(call isTargetCpu, wasm32), true)
++    LIBAWT_HEADLESS_EXCLUDE_FILES += CUPSfuncs.c fontpath.c
++  endif
++
+   LIBAWT_HEADLESS_EXTRA_HEADER_DIRS := \
+       $(LIBAWT_DEFAULT_HEADER_DIRS) \
+       common/awt/debug \
 --- a/src/hotspot/os/linux/os_linux.cpp
 +++ b/src/hotspot/os/linux/os_linux.cpp
 @@ -110,13 +110,17 @@
@@ -482,3 +508,53 @@
          switch (c->mode) {
            case MODE_VFORK:
              throwInternalIOException(env, errno, "vfork failed", c->mode);
+--- a/src/java.desktop/unix/classes/sun/font/PlatformFontInfo.java
++++ b/src/java.desktop/unix/classes/sun/font/PlatformFontInfo.java
+@@ -34,6 +34,10 @@
+      * {@code FontManagerFactory.getInstance()} factory method.
+      */
+     static FontManager createFontManager() {
++        // URE (os.name "wasi") has no X server and no fontconfig.
++        if ("wasi".equals(System.getProperty("os.name"))) {
++            return new UreFontManager();
++        }
+         return new X11FontManager();
+     }
+ }
+--- a/src/java.desktop/unix/classes/sun/font/UreFontManager.java
++++ b/src/java.desktop/unix/classes/sun/font/UreFontManager.java
+@@ -0,0 +1,34 @@
++/*
++ * Fonts in URE: there is no fontconfig, so the fonts are those in the JDK's lib/fonts, and the logical
++ * fonts (Dialog, SansSerif, Serif, Monospaced, DialogInput) are named in lib/fontconfig.properties.
++ * GPL version 2 with the Classpath Exception, as the rest of OpenJDK.
++ */
++package sun.font;
++
++import java.io.File;
++import sun.awt.FontConfiguration;
++
++public final class UreFontManager extends SunFontManager {
++
++    @Override
++    protected String getFontPath(boolean noType1Fonts) {
++        return jreFontDirName;
++    }
++
++    @Override
++    protected String[] getDefaultPlatformFont() {
++        return new String[] { "DejaVu Sans", jreFontDirName + File.separator + "DejaVuSans.ttf" };
++    }
++
++    @Override
++    protected FontConfiguration createFontConfiguration() {
++        FontConfiguration c = new MFontConfiguration(this);
++        c.init();
++        return c;
++    }
++
++    @Override
++    public FontConfiguration createFontConfiguration(boolean preferLocaleFonts, boolean preferPropFonts) {
++        return new MFontConfiguration(this, preferLocaleFonts, preferPropFonts);
++    }
++}
