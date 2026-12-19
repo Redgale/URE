@@ -13,4 +13,4 @@ Guide phase 7 asks for a declared GUI subset, several Java windows under URE's w
   - Surefire's forked JVM needs `java.lang.management`: the JDK keeps `java.management` and HotSpot's `management` feature now.
   - Java put temporary files in `/var/tmp`, which URE does not have, as URE's `stdio.h` had no `P_tmpdir`; it is `/tmp` now, as in glibc and musl.
   - `cp -r` from coreutils complained about every directory: Rust's wasi-libc answers `chmod` with ENOSYS, and filetime has no WASI code, so `cp -p` panicked. coreutils is linked with a `chmod` that behaves as URE's C library's, and filetime gets its WASI functions from std.
-- [ ] 6. JNI and the native parts that are missing, in the compatibility matrix; whole suite; merge.
+- [x] 6. JNI and the native parts that are missing, in the compatibility matrix; whole suite; merge. Browser suite 377/377, `cargo test` 177, clippy clean, OpenJDK's subset 215/220 in each build, as before.
