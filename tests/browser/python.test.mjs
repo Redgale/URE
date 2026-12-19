@@ -21,6 +21,13 @@ for (const build of ['st', 'mt']) describe(`Python, ${build}`, { timeout: 400000
     const want = execFileSync(host, ['basics.py'], { cwd: FIXTURES, encoding: 'utf8', env: { PATH: process.env.PATH, LANG: 'C.UTF-8', PYTHONDONTWRITEBYTECODE: '1' } });
     assert.equal(await script('python3 basics.py', 60000), want.trimEnd());
   });
+  test('threads do the same as on Linux, and Ctrl-C reaches a program that waits for one', async () => {
+    const want = execFileSync(host, ['threads.py'], { cwd: FIXTURES, encoding: 'utf8', env: { PATH: process.env.PATH, LANG: 'C.UTF-8', PYTHONDONTWRITEBYTECODE: '1' } });
+    assert.equal(await script('python3 threads.py', 60000), want.trimEnd());
+    const { page } = b, shows = re => until(async () => re.test((await screen(page)).trimEnd()), () => screen(page));
+    await page.keyboard.type('clear\npython3 -c "import threading, time; t = threading.Thread(target=time.sleep, args=(60,), daemon=True); t.start(); print(chr(114) + chr(117) + chr(110)); t.join()"\n'); await shows(/^run$/m);
+    await page.keyboard.press('Control+c'); await shows(/KeyboardInterrupt[^]*\$$/);
+  });
   test('scripts, pipes, exit codes and options', async () => {
     fs.writeFileSync(user('tool'), '#!/usr/bin/env python3\nimport sys\nprint("tool", sys.argv[1:], sys.platform)\nsys.exit(4)\n');
     assert.equal(await script('./tool a "b c"; echo $?\nseq 3 | python -c "import sys; print(sum(map(int, sys.stdin)))"\nyes | python3 -c "print(input())"\npython3 -m json.tool <<< "[1]"; python3 -c "import nothing" 2>&1 | tail -1; pydoc3 math.hypot | head -1'),

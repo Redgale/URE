@@ -37,12 +37,12 @@ fn cc() -> Res<(PathBuf, Vec<u8>)> {
     fs::write(&exports, names.into_iter().collect::<String>())?;
     let script = format!(r#"#!/bin/sh
 for a; do case $a in -c|-E|-S|-M|-MM) compile=1;; -shared) shared=1;; -rdynamic) dynamic=1;; esac; done
-set -- --target=wasm32-wasip1 -D_WASI_EMULATED_SIGNAL -D_WASI_EMULATED_PROCESS_CLOCKS -D_WASI_EMULATED_MMAN -D_GNU_SOURCE -nostdlibinc -isystem '{h0}' -isystem '{h1}' "$@"
+set -- --target=wasm32-wasip1 -D_WASI_EMULATED_SIGNAL -D_WASI_EMULATED_PROCESS_CLOCKS -D_WASI_EMULATED_MMAN -D_GNU_SOURCE -matomics -nostdlibinc -isystem '{h0}' -isystem '{h1}' "$@"
 [ "$compile" ] && exec clang "$@"
 set -- -B '{ld}' --ld-path='{ld}/wasm-ld' -nostdlib "$@" -x none
 [ "$shared" ] && exec clang -Wl,--experimental-pic -Wl,--unresolved-symbols=import-dynamic "$@" '{rt}'
 set -- -Wl,--stack-first -Wl,--export=__stack_pointer '{lib}/crt1-command.o' '{start}' "$@" -L'{lib}' -L'{ours}'
-[ "$dynamic" ] && exec clang -Wl,--export-dynamic,--export-table,--growable-table,--allow-multiple-definition,@'{exports}' "$@" -Wl,--whole-archive -lure-only -lsetjmp -lwasi-emulated-signal -lwasi-emulated-process-clocks -lc-all -Wl,--no-whole-archive -luremain -lc-printscan-long-double -lc '{rt}'
+[ "$dynamic" ] && exec clang -Wl,--export-dynamic,--export-table,--export-if-defined=__tls_base,--growable-table,--allow-multiple-definition,@'{exports}' "$@" -Wl,--whole-archive -lure-only -lsetjmp -lwasi-emulated-signal -lwasi-emulated-process-clocks -lc-all -Wl,--no-whole-archive -luremain -lc-printscan-long-double -lc '{rt}'
 exec clang "$@" '{ours}/libure.a' -lc-printscan-long-double -lwasi-emulated-signal -lwasi-emulated-process-clocks -lc '{rt}'
 "#, h0 = sdk.headers[0].display(), h1 = sdk.headers[1].display(), ld = ld.display(), rt = sdk.builtins.display(), lib = sdk.libraries.display(), start = start.display(), ours = ours.display(), exports = exports.display());
     let at = ours.join("python-cc");
@@ -100,7 +100,7 @@ fn libraries(cc: &(PathBuf, Vec<u8>)) -> Res<PathBuf> {
         let s = dir.join("sqlite"); fs::create_dir(&s)?;
         run(Command::new("unzip").arg("-q").arg(download(SQLITE.url, SQLITE.sha256)?).arg("-d").arg(&s))?;
         let s = only_entry(&s)?;
-        quiet(Command::new(&cc.0).args(["-O2", "-DSQLITE_DEFAULT_UNIX_VFS=\"unix\"", "-DSQLITE_OMIT_LOAD_EXTENSION", "-DSQLITE_THREADSAFE=0", "-DSQLITE_ENABLE_FTS5", "-DSQLITE_ENABLE_MATH_FUNCTIONS", "-DSQLITE_ENABLE_RTREE", "-DSQLITE_OMIT_WAL", "-c", "sqlite3.c", "-o", "sqlite3.o"]), &s)?;
+        quiet(Command::new(&cc.0).args(["-O2", "-DSQLITE_DEFAULT_UNIX_VFS=\"unix\"", "-DSQLITE_OMIT_LOAD_EXTENSION", "-DSQLITE_THREADSAFE=1", "-DSQLITE_ENABLE_FTS5", "-DSQLITE_ENABLE_MATH_FUNCTIONS", "-DSQLITE_ENABLE_RTREE", "-DSQLITE_OMIT_WAL", "-c", "sqlite3.c", "-o", "sqlite3.o"]), &s)?;
         quiet(Command::new("llvm-ar").args(["rcs", "libsqlite3.a", "sqlite3.o"]), &s)?;
         keep(&s, &[("sqlite3.h", "include/sqlite3.h"), ("sqlite3ext.h", "include/sqlite3ext.h"), ("libsqlite3.a", "lib/libsqlite3.a")])?;
         for d in ["zlib", "bzip2", "xz", "sqlite"] { fs::remove_dir_all(dir.join(d))?; }
@@ -128,9 +128,13 @@ fn python_files() -> Res<PathBuf> {
         make(&build, &[])?;
         make(&build, &["install", &format!("DESTDIR={}", installed.display())])?;
 
-        let program = dir.join("optimized.wasm");
-        let features = ["bulk-memory", "bulk-memory-opt", "mutable-globals", "sign-ext", "nontrapping-float-to-int", "multivalue", "reference-types"].map(|f| format!("--enable-{f}"));
-        run(Command::new(only_entry(&fetch(&BINARYEN)?)?.join("bin/wasm-opt")).args(features).args(["-O2", "--strip-debug"]).arg(build.join("python.wasm")).arg("-o").arg(&program))?;
+        let (linked, program) = (build.join("python.wasm"), dir.join("optimized.wasm"));
+        // Otherwise the optimizer takes the place of thread-local variables for a constant.
+        let mut wasm = fs::read(&linked)?;
+        usi::module::own_variables(&mut wasm);
+        fs::write(&linked, &wasm)?;
+        let features = ["threads", "bulk-memory", "bulk-memory-opt", "mutable-globals", "sign-ext", "nontrapping-float-to-int", "multivalue", "reference-types"].map(|f| format!("--enable-{f}"));
+        run(Command::new(only_entry(&fetch(&BINARYEN)?)?.join("bin/wasm-opt")).args(features).args(["-O2", "--strip-debug"]).arg(&linked).arg("-o").arg(&program))?;
 
         let wheels = dir.join("wheels");
         fs::create_dir(&wheels)?;

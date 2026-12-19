@@ -61,6 +61,7 @@ impl Socket {
         if waiting.len() >= *limit { return None; }
         let other = Socket::new(names, self.unnamed.clone());
         self.join(&other);
+        if !at.starts_with('/') && let Ok((a, b)) = self.pipes() { a.unaware.set(true); b.unaware.set(true); }
         *other.name.borrow_mut() = Some(at.into());
         *other.peer.borrow_mut() = self.name.borrow().clone().unwrap_or_default();
         *self.peer.borrow_mut() = at.into();
@@ -99,7 +100,7 @@ impl Socket {
     pub fn shutdown(&self, read: bool, write: bool) -> Result<()> {
         let (from, to) = self.pipes()?;
         if read { from.close_reader(); from.close_writer(); }
-        if write { to.close_writer(); to.close_reader(); }
+        if write { to.unaware.set(false); to.close_writer(); to.close_reader(); }
         Ok(())
     }
     pub fn readable(&self) -> bool { match &*self.state.borrow() { State::Listening { waiting, .. } => !waiting.is_empty(), State::Connected { from, .. } => from.readable(), State::New => true } }

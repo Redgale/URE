@@ -3,13 +3,15 @@ use std::{cell::{Cell, RefCell}, collections::VecDeque, rc::Rc};
 use usi::{Code, Result};
 
 /// One-way byte stream with a bounded buffer. Each end closes when its last descriptor goes away.
-pub struct Pipe { buf: RefCell<VecDeque<u8>>, capacity: usize, writer: Cell<bool>, reader: Cell<bool>, pub changed: Waiters }
+pub struct Pipe { buf: RefCell<VecDeque<u8>>, capacity: usize, writer: Cell<bool>, reader: Cell<bool>, /** The next write to nobody seems to succeed, as on a network, which hears of it only by the answer. */ pub unaware: Cell<bool>, pub changed: Waiters }
 impl Pipe {
-    pub fn new(capacity: usize) -> Rc<Pipe> { Rc::new(Pipe { buf: RefCell::default(), capacity, writer: Cell::new(true), reader: Cell::new(true), changed: Waiters::default() }) }
+    pub fn new(capacity: usize) -> Rc<Pipe> { Rc::new(Pipe { buf: RefCell::default(), capacity, writer: Cell::new(true), reader: Cell::new(true), unaware: Cell::default(), changed: Waiters::default() }) }
     pub fn close_writer(&self) { self.writer.set(false); self.changed.wake(); }
     pub fn close_reader(&self) { self.reader.set(false); self.changed.wake(); }
     pub fn readable(&self) -> bool { !self.buf.borrow().is_empty() || !self.writer.get() }
     pub fn writable(&self) -> bool { self.buf.borrow().len() < self.capacity || !self.reader.get() }
+    pub fn writer_gone(&self) -> bool { !self.writer.get() }
+    pub fn reader_gone(&self) -> bool { !self.reader.get() }
     pub fn len(&self) -> usize { self.buf.borrow().len() }
     pub fn is_empty(&self) -> bool { self.len() == 0 }
     /// Waits for data. Empty means end of stream.
@@ -34,10 +36,11 @@ impl Pipe {
     }
     /// Writes what fits now. Up to 4,096 bytes are never divided.
     pub fn write_now(&self, data: &[u8]) -> Result<usize> {
-        if !self.reader.get() { return Err(Code::EPIPE.into()); }
+        if data.is_empty() { return Ok(0); }
+        if self.reader_gone() { return if self.unaware.take() { Ok(data.len()) } else { Err(Code::EPIPE.into()) }; }
         let mut b = self.buf.borrow_mut();
         let n = data.len().min(self.capacity - b.len());
-        if n == 0 && !data.is_empty() || n < data.len() && data.len() <= 4096 { return Err(Code::EAGAIN.into()); }
+        if n == 0 || n < data.len() && data.len() <= 4096 { return Err(Code::EAGAIN.into()); }
         b.extend(&data[..n]);
         drop(b);
         self.changed.wake();
@@ -48,13 +51,13 @@ impl Pipe {
     pub async fn write_counting(&self, mut data: &[u8], done: &Cell<usize>) -> Result<()> {
         while !data.is_empty() {
             self.changed.until(|| self.writable().then_some(())).await;
-            if !self.reader.get() { return Err(Code::EPIPE.into()); }
+            if self.reader_gone() { if self.unaware.take() { done.set(done.get() + data.len()); return Ok(()); } return Err(Code::EPIPE.into()); }
             let mut b = self.buf.borrow_mut();
             let n = data.len().min(self.capacity - b.len());
             b.extend(&data[..n]); data = &data[n..]; done.set(done.get() + n);
             drop(b);
             self.changed.wake();
         }
-        if self.reader.get() { Ok(()) } else { Err(Code::EPIPE.into()) }
+        Ok(())
     }
 }

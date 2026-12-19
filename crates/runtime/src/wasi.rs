@@ -249,9 +249,16 @@ impl Core {
         let mut files = vec![];
         for s in v.iter().filter(|s| s.tag != 0) { match self.info(s.fd).await { Ok(i) => files.push((s, i)), Err(e) => event(s, e.code as u16, 0, false)? } }
         if files.len() as u32 + v.iter().filter(|s| s.tag == 0).count() as u32 == n {
-            let timeout_ms = soonest.is_finite().then(|| (soonest - performance_now()).max(0.0));
-            let want = files.iter().map(|(s, _)| (s.fd, if s.tag == 1 { Want::Read } else { Want::Write })).collect();
-            for i in self.sys(Req::Poll { subs: want, timeout_ms }).await?.ready()? { let (s, info) = &files[i as usize]; let bytes = if s.tag == 1 { info.size } else { 0 }; event(s, 0, bytes, false)?; }
+            let timeout_ms = || soonest.is_finite().then(|| (soonest - performance_now()).max(0.0));
+            let want: Vec<_> = files.iter().map(|(s, _)| (s.fd, if s.tag == 1 { Want::Read } else { Want::Write })).collect();
+            let first = self.thread.get() == 0;
+            let ready = loop { match self.sys(Req::Poll { subs: want.clone(), timeout_ms: timeout_ms() }).await { Err(e) if e.code == Code::EINTR && !first => {} r => break r?.ready()? } };
+            for i in ready {
+                let (gone, (s, info)) = (i & usi::GONE != 0, &files[(i & !usi::GONE) as usize]);
+                // More may have come since.
+                let bytes = if s.tag != 1 { 0 } else if gone { self.info(s.fd).await?.size } else { info.size };
+                event(s, 0, bytes, gone)?;
+            }
             let now = performance_now() + 0.001;
             for s in v.iter().filter(|s| s.tag == 0 && s.deadline_ms <= now) { event(s, 0, 0, false)?; }
             if events == 0 && let Some(s) = v.iter().find(|s| s.tag == 0 && s.deadline_ms == soonest) { let mut b = [0u8; 32]; b[..8].copy_from_slice(&s.user); self.memory.put(out, &b)?; events = 1; }

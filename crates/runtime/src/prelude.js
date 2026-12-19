@@ -5,7 +5,10 @@ onmessage = async e => {
   const { runtime, program, init, port, shared, memory, image } = e.data;
   onmessage = null;
   wasm_bindgen.initSync({ module: runtime });
-  const proc = new wasm_bindgen.Process(init, port, shared), suspend = !shared, imports = {}, missing = [];
+  const proc = new wasm_bindgen.Process(init, port, shared), imports = {}, missing = [], needs = WebAssembly.Module.imports(program);
+  // Threads need suspending even where other programs simply block.
+  const threaded = needs.some(i => i.module === 'ure_v0' && i.name.startsWith('thread_')), suspend = !shared || (threaded && !!WebAssembly.Suspending);
+  const own = threaded && suspend ? threads(() => x, proc) : null, lone = alone(proc);
   let x, dl, forking = 0, forked = 0, handling = 0;
   // Fork: the program's calls return one by one, which Asyncify records at `at`. Then both processes call everything again.
   // Where the program was not built for this (no Asyncify), or a signal handler asks, there is no way back to the same point.
@@ -33,10 +36,16 @@ onmessage = async e => {
   };
   const host = (module, name) => {
     if (module === 'ure_v0' && name.startsWith('dl_')) return (...args) => (dl ??= libraries(x, host))[name](...args);
-    const id = proc.import_id(module, name), f = (...args) => proc.call(id, args);
-    return id < 0 ? null : name === 'fork' ? fork : suspend ? new WebAssembly.Suspending(f) : f;
+    const pausing = f => suspend ? new WebAssembly.Suspending(f) : f;
+    if (module === 'ure_v0' && name in lone) { const f = (own?.calls ?? lone)[name]; return name === 'thread_start' || name === 'thread_wake' ? f : pausing(f); }
+    const id = proc.import_id(module, name), patience = PATIENCE[name];
+    if (id < 0) return null;
+    if (name === 'fork') return fork;
+    if (!own) return pausing((...args) => proc.call(id, 0, args));
+    if (name === 'poll_signals') return pausing((...args) => own.overdue() ? own.calls.thread_yield().then(() => 0) : proc.call(id, own.current(), args));
+    return pausing((...args) => { if (own.overdue()) x.ure_thread_hurry(); const r = proc.call(id, own.current(), args); return patience !== undefined && r instanceof Promise && own.several() ? own.during(r, patience) : r; });
   };
-  for (const { module, name, kind } of WebAssembly.Module.imports(program)) {
+  for (const { module, name, kind } of needs) {
     const f = kind === 'function' ? host(module, name) : kind === 'memory' ? memory : null;
     if (f) (imports[module] ??= {})[name] = f; else missing.push(`${module}.${name}`);
   }
@@ -46,15 +55,16 @@ onmessage = async e => {
     const thread = proc.thread(), stack = proc.forked();
     proc.set_memory(memory ?? x.memory);
     // Programs that block instead of being suspended get such a stack as well, because it is about twice as large as a worker's own.
-    const own = f => WebAssembly.promising ? WebAssembly.promising(f) : f;
+    const roomy = f => WebAssembly.promising ? WebAssembly.promising(f) : f;
     if (x.ure_signals) {
       const f = suspend ? WebAssembly.promising(x.ure_signals) : x.ure_signals;
-      proc.set_handlers(suspend ? async () => { handling++; try { return await f(); } finally { handling--; } } : () => { handling++; try { return f(); } finally { handling--; } });
+      const run = async () => { handling++; try { return await f(); } finally { handling--; } };
+      proc.set_handlers(own ? id => own.handle(id, run) : suspend ? run : () => { handling++; try { return f(); } finally { handling--; } });
     }
     const entry = thread ? x.wasi_thread_start : x._start;
     if (!entry) throw new Error(`this module has no ${thread ? 'wasi_thread_start' : '_start'} function, so it is a library, not a program`);
     if (image) unpack(image, stack);
-    for (const run = own(entry);;) {
+    for (const run = roomy(entry);;) {
       await run(...(thread ?? []));
       if (!forking) break;
       x.asyncify_stop_unwind();

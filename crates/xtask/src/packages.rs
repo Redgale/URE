@@ -10,6 +10,8 @@ const CLANG: Source = Source { url: "https://registry.npmjs.org/@yowasp/clang/-/
 const SYSROOT: Source = Source { url: "https://github.com/WebAssembly/wasi-sdk/releases/download/wasi-sdk-33/wasi-sysroot-33.0%2Bm.tar.gz", sha256: "063bc1b56582b9923e08ac9b89e58789618d851763f01530b3ff20b9e5df0ca3" };
 const BUILTINS: Source = Source { url: "https://github.com/WebAssembly/wasi-sdk/releases/download/wasi-sdk-33/libclang_rt-33.0%2Bm.tar.gz", sha256: "d3302760b78c8c50f2875650833b3584479131eab9ec2e6c72f7dfec26288be3" };
 
+/// What C++ exceptions need from LLVM's unwinder on WebAssembly.
+const UNWIND: Source = Source { url: "https://raw.githubusercontent.com/llvm/llvm-project/llvmorg-22.1.0/libunwind/src/Unwind-wasm.c", sha256: "ab81b5759fc30425ec59fa395c90dd04d48eef8b7b1541924d32074d5917130e" };
 const MAKE: Source = Source { url: "https://ftp.gnu.org/gnu/make/make-4.4.1.tar.gz", sha256: "dd16fb1d67bfab79a72f5e8390735c49e3e8e70b4945a15ab1f81ddb78658fb3" };
 
 /// rustc 1.83 for WASI with threads, and the standard library for wasm32-wasip1. Built by the project's public workflow
@@ -53,8 +55,8 @@ fn sdk() -> Res<Sdk> {
     let ours = dir.join("libure.a");
     crate::image::start_object()?;
     let sdk = Sdk { headers, libraries: sysroot.join("lib/wasm32-wasip1"), builtins: builtins.join("wasm32-unknown-wasip1/libclang_rt.builtins.a"), ours };
-    let parts = ["process", "signal", "terminal", "files", "start", "environment", "dl", "memory", "socket"].map(|n| (root().join(format!("sdk/libc/{n}.c")), dir.join(format!("{n}.o"))));
-    for (source, object) in &parts { run(sdk.clang().args(["-Wall", "-Werror", "-D_GNU_SOURCE", "-mllvm", "-wasm-enable-sjlj", "-mexception-handling", "-c"]).arg(source).arg("-o").arg(object))?; }
+    let parts = ["process", "signal", "terminal", "files", "start", "environment", "dl", "memory", "socket", "poll", "threads"].map(|n| (root().join(format!("sdk/libc/{n}.c")), dir.join(format!("{n}.o"))));
+    for (source, object) in &parts { run(sdk.clang().args(["-Wall", "-Werror", "-D_GNU_SOURCE", "-mllvm", "-wasm-enable-sjlj", "-mexception-handling", "-c"]).args(source.ends_with("threads.c").then_some("-matomics")).arg(source).arg("-o").arg(object))?; }
     fs::remove_file(&sdk.ours).ok();
     run(Command::new("llvm-ar").arg("rcs").arg(&sdk.ours).args(parts.iter().map(|p| &p.1)))?;
     // A program that may load libraries contains all of libure.a, and must not contain a second main.
@@ -63,6 +65,12 @@ fn sdk() -> Res<Sdk> {
         fs::remove_file(dir.join(name)).ok();
         run(Command::new("llvm-ar").arg("rcs").arg(dir.join(name)).args(objects.iter().map(|p| &p.1)))?;
     }
+    // Every thread has its own record of where an exception lands, for which this must be compiled like the programs that throw.
+    let (unwind, object) = (dir.join("libunwind.a"), dir.join("Unwind-wasm.o"));
+    run(sdk.clang().args(["-w", "-x", "c", "-matomics", "-fwasm-exceptions", "-mllvm", "-wasm-use-legacy-eh=false", "-c", "-I"]).arg(root().join("sdk/cxx")).arg("-isystem").arg(sdk.headers[1].join("eh")).arg(download(UNWIND.url, UNWIND.sha256)?).arg("-o").arg(&object))?;
+    fs::copy(sdk.libraries.join("eh/libunwind.a"), &unwind)?;
+    run(Command::new("llvm-ar").arg("d").arg(&unwind).arg("Unwind-wasm.c.o"))?;
+    run(Command::new("llvm-ar").arg("rs").arg(&unwind).arg(&object))?;
     // Nor a second choice of how main is called.
     fs::copy(sdk.libraries.join("libc.a"), dir.join("libc-all.a"))?;
     run(Command::new("llvm-ar").arg("d").arg(dir.join("libc-all.a")).arg("__main_void.c.obj"))?;
@@ -216,11 +224,11 @@ fn clang(sdk: &Sdk) -> Res<(Manifest, Files)> {
     add(&mut f, &lib, "/usr/lib/wasm32-wasip1", &|p| !p.contains('/') && !p.ends_with(".so") && p != "libdl.a")?;
     // Its functions are in libure.a. The C library's own say that nothing can be loaded.
     f.push(("/usr/lib/wasm32-wasip1/libdl.a".into(), b"!<arch>\n".to_vec()));
-    add(&mut f, &lib.join("eh"), "/usr/lib/wasm32-wasip1", &|p| p.ends_with(".a") && !p.contains('/'))?;
+    add(&mut f, &lib.join("eh"), "/usr/lib/wasm32-wasip1", &|p| p.ends_with(".a") && !p.contains('/') && p != "libunwind.a")?;
     f.push(("/usr/lib/wasm32-wasip1/ure-start.o".into(), fs::read(crate::image::start_object()?)?));
     f.push(("/usr/include/wasm32-wasip1/ure.h".into(), fs::read(root().join("sdk/c/ure.h"))?));
     f.push(("/usr/share/ure/examples/paint.c".into(), fs::read(root().join("sdk/c/paint.c"))?));
-    for (name, from) in [("libure.a", "libure-only.a"), ("liburemain.a", "liburemain.a"), ("libc-all.a", "libc-all.a")] { f.push((format!("/usr/lib/wasm32-wasip1/{name}"), fs::read(sdk.ours.with_file_name(from))?)); }
+    for (name, from) in [("libure.a", "libure-only.a"), ("liburemain.a", "liburemain.a"), ("libc-all.a", "libc-all.a"), ("libunwind.a", "libunwind.a")] { f.push((format!("/usr/lib/wasm32-wasip1/{name}"), fs::read(sdk.ours.with_file_name(from))?)); }
     add(&mut f, &sdk.headers[0], "/usr/include/ure", &|_| true)?;
     for n in ["LLVM.txt", "wasi-libc.txt"] { f.push((format!("/usr/share/licenses/clang/{n}"), fs::read(root().join("crates/xtask/licenses").join(n))?)); }
 

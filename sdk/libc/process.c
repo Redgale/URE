@@ -132,14 +132,14 @@ int posix_spawn_file_actions_addclose(posix_spawn_file_actions_t *a, int fd) { r
 int posix_spawn_file_actions_addclosefrom_np(posix_spawn_file_actions_t *a, int fd) { return action(a, (struct ure_spawn_action){.kind = URE_SPAWN_CLOSE_FROM, .to = fd}, ""); }
 int posix_spawn_file_actions_addopen(posix_spawn_file_actions_t *restrict a, int fd, const char *restrict path, int flags, mode_t mode) { return action(a, (struct ure_spawn_action){.kind = URE_SPAWN_OPEN, .to = fd, .flags = flags, .mode = mode}, path); }
 int posix_spawn_file_actions_addchdir(posix_spawn_file_actions_t *restrict a, const char *restrict path) { return action(a, (struct ure_spawn_action){.kind = URE_SPAWN_CHDIR}, path); }
-/* Of the attributes only the group changes something: a program started this way has no handlers and ignores nothing. */
+/* Of the attributes only the group changes something: a program started this way has no handlers and ignores nothing. It cannot hold signals back from the start. */
 int posix_spawnattr_setpgroup(posix_spawnattr_t *a, pid_t g) { a->group = g; return 0; }
 int posix_spawnattr_getpgroup(const posix_spawnattr_t *restrict a, pid_t *restrict g) { *g = a->group; return 0; }
 int posix_spawnattr_init(posix_spawnattr_t *a) { *a = (posix_spawnattr_t){0}; return 0; }
 int posix_spawnattr_destroy(posix_spawnattr_t *a) { (void)a; return 0; }
 int posix_spawnattr_setflags(posix_spawnattr_t *a, short f) { a->flags = f; return 0; }
 int posix_spawnattr_getflags(const posix_spawnattr_t *restrict a, short *restrict f) { *f = a->flags; return 0; }
-int posix_spawnattr_setsigmask(posix_spawnattr_t *restrict a, const sigset_t *restrict s) { (void)a; (void)s; return 0; }
+int posix_spawnattr_setsigmask(posix_spawnattr_t *restrict a, const sigset_t *restrict s) { (void)a; return *s ? ENOTSUP : 0; }
 int posix_spawnattr_setsigdefault(posix_spawnattr_t *restrict a, const sigset_t *restrict s) { (void)a; (void)s; return 0; }
 
 int execve(const char *path, char *const argv[], char *const env[]) {

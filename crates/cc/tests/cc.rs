@@ -26,11 +26,18 @@ Build config: +assertions
     let own = link_line(v("wasm-ld crt1-command.o -z stack-size=65536 -lc")); assert!(own.iter().position(|a| a == "stack-size=8388608") < own.iter().position(|a| a == "stack-size=65536"), "the user's choice comes last and wins");
     let bare = v("wasm-ld --no-entry a.o -o a.wasm"); assert_eq!(link_line(bare.clone()), bare, "without the C library nothing is added");
 }
+#[test] fn threads_have_their_own_variables() {
+    assert!(defaults(&v("-fPIC -c a.c"), None).contains(&"-matomics".into()));
+    // Clang would make a program for WASI threads, with shared memory.
+    assert_eq!(cc::translate("-pthread".into()), "-D_REENTRANT"); assert_eq!(cc::translate("-pthreads".into()), "-pthreads");
+    assert!(link_line(v("wasm-ld crt1-command.o a.o -lpthread -lc")).contains(&"--export=__stack_pointer".into()));
+}
 #[test] fn symbols_are_visible_as_on_linux() { assert!(defaults(&v("a.c"), None).contains(&"-fvisibility=default".into())); assert!(!defaults(&v("a.c -fvisibility=hidden"), None).contains(&"-fvisibility=default".into())); }
 #[test] fn shared_libraries_leave_the_c_library_to_the_program() {
-    let l = link_line(v("wasm-ld -m wasm32 -L/x crt1-reactor.o --entry _initialize -shared a.o -lfoo -ldl -lm -lc /usr/lib/builtins.a -o a.so")); assert_eq!(l.join(" "), "wasm-ld --experimental-pic --unresolved-symbols=import-dynamic -m wasm32 -L/x -shared a.o -lfoo /usr/lib/builtins.a -o a.so");
+    let l = link_line(v("wasm-ld -m wasm32 -L/x crt1-reactor.o --entry _initialize -shared a.o -lfoo -ldl -lm -lc /usr/lib/builtins.a -o a.so")); assert_eq!(l.join(" "), "wasm-ld --experimental-pic --unresolved-symbols=import-dynamic --export-if-defined=__tls_base -m wasm32 -L/x -shared a.o -lfoo /usr/lib/builtins.a -o a.so");
     let l = link_line(v("wasm-ld crt1-command.o --export-dynamic a.o -lc b.a -o a")).join(" "); assert!(l.contains("--export-all --export-table --growable-table --export=__stack_pointer") && l.contains("--whole-archive -lure") && l.contains("-lc-all --no-whole-archive"), "libraries can ask for any function: {l}");
 }
+#[test] fn finds_the_library_it_made() { assert_eq!(cc::library(&v("wasm-ld -shared a.o -o a.so")), Some("a.so")); assert_eq!(cc::library(&v("wasm-ld a.o -o a")), None); assert_eq!(cc::library(&v("clang -cc1 -shared -o a.o")), None); }
 #[test] fn tools_are_named_without_their_place() {
     let s = steps(" \"/usr/bin/clang\" \"clang\" \"-cc1\" \"a.c\"\n \"/usr/bin/clang-22\" \"-cc1\" \"b.c\"\n \"/usr/bin/wasm-ld\" \"-lc\"\n").unwrap(); assert_eq!(s, [v("clang -cc1 a.c"), v("clang -cc1 b.c"), v("wasm-ld -lc")]);
 }

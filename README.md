@@ -7,7 +7,7 @@ Open **`dist/ure.html`** in Chrome or Edge (double-click works) and choose an em
 
 | | `ure.html` | `ure-mt.html` |
 |---|---|---|
-| Build | Single-threaded | Multithreaded: shared memory and WASI threads |
+| Build | Single-threaded; the threads of C, C++ and Python programs take turns | Multithreaded: also shared memory and WASI threads |
 | Open from | Disk, or any server | A server with isolation headers: `cargo xtask serve` |
 
 In Firefox, which cannot open folders, URE keeps files in the browser's storage (from a server) or in memory (from disk). Settings has ZIP export and import.

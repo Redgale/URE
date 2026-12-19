@@ -35,4 +35,11 @@ IMPORT("locked_by") int ure_locked_by(int fd, int whose, int64_t start, int64_t 
 struct ure_tty_mode { uint8_t echo, canonical, signals, cr_to_nl, nl_to_crnl, min, time; };
 IMPORT("tty_mode") int ure_tty_mode(int fd, int set, struct ure_tty_mode *);
 IMPORT("tty_size") int ure_tty_size(int fd, int columns_and_rows[2]);
+/* Threads (threads.c, crates/runtime/src/threads.js). Waiting ends with 0 when woken, 1 when the time is up (ms < 0: never), 2 for a signal. */
+IMPORT("thread_start") int ure_thread_start(void *stack, void *thread);
+IMPORT("thread_wait") int ure_thread_wait(const volatile void *at, double ms, int until_signal);
+/* Whether the caller should leave its turn to others, which it can do only by `ure_thread_yield`. */
+IMPORT("thread_wake") int ure_thread_wake(const volatile void *at, int n);
+IMPORT("thread_yield") void ure_thread_yield(void);
+IMPORT("thread_exit") _Noreturn void ure_thread_exit(void);
 static inline int result(int r) { if (r >= 0) return r; errno = -r; return -1; }

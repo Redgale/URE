@@ -4,11 +4,15 @@
 
 mod abi;
 mod error;
+pub mod module;
 mod text;
 pub use abi::EVENT_SIZE;
 pub use error::{Code, Error, Result};
 pub use text::{bytes_of, text_of};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
+
+/// Added to an index in `Val::Ready`.
+pub const GONE: u32 = 1 << 31;
 
 pub const VERSION: (u16, u16) = (0, 3);
 /// Largest payload of one read or write.
@@ -273,6 +277,7 @@ pub enum Val {
     FdInfo(FdInfo),
     Stat(Stat),
     Entries(Vec<DirEntry>),
+    /// Which of them are ready. `GONE` is added if the other end of a pipe has gone.
     Ready(Vec<u32>),
     Status(ExitStatus),
     Procs(Vec<ProcInfo>),

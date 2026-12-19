@@ -8,6 +8,23 @@
 #ifdef __cplusplus
 extern "C" {
 #endif
+/* threads.c */
+#undef _POSIX_THREADS
+#undef _POSIX_SEMAPHORES
+#undef _POSIX_BARRIERS
+#undef _POSIX_READER_WRITER_LOCKS
+#undef _POSIX_SPIN_LOCKS
+#undef _POSIX_THREAD_ATTR_STACKADDR
+#undef _POSIX_THREAD_ATTR_STACKSIZE
+#undef _POSIX_TIMEOUTS
+#define _POSIX_THREADS _POSIX_VERSION
+#define _POSIX_SEMAPHORES _POSIX_VERSION
+#define _POSIX_BARRIERS _POSIX_VERSION
+#define _POSIX_READER_WRITER_LOCKS _POSIX_VERSION
+#define _POSIX_SPIN_LOCKS _POSIX_VERSION
+#define _POSIX_THREAD_ATTR_STACKADDR _POSIX_VERSION
+#define _POSIX_THREAD_ATTR_STACKSIZE _POSIX_VERSION
+#define _POSIX_TIMEOUTS _POSIX_VERSION
 int pipe(int [2]);
 int pipe2(int [2], int);
 /* The C library's own versions say that nothing can be started. */

@@ -15,7 +15,7 @@ static struct sigaction actions[LAST + 1];
 static uint32_t handled, ignored;
 static sigset_t blocked;
 static struct itimerval timer;
-static int known, running;
+static int known;
 
 /* The macros SIG_ERR and SIG_IGN are the addresses of these. */
 void __SIG_ERR(int n) { (void)n; abort(); }
@@ -41,22 +41,27 @@ static siginfo_t about(int n) {
   i.si_status = WIFEXITED(s) ? WEXITSTATUS(s) : WIFCONTINUED(s) ? SIGCONT : WIFSTOPPED(s) ? WSTOPSIG(s) : WTERMSIG(s);
   return i;
 }
-void ure_handler_left(void) { running = 0; }
+/* What waits while handlers run: the signals of those handlers, and what they asked to hold back. */
+static uint32_t busy, held;
+void ure_handler_left(void) {
+  uint32_t again = held;
+  busy = held = 0;
+  for (int n = 1; again && n <= LAST; n++) if (again & bit(n)) raise(n);
+}
 __attribute__((export_name("ure_signals"))) int ure_run_handlers(void) {
-  /* While a handler runs, others wait until it has returned. */
-  if (running) return 0;
   int restart = 1, error = errno;
-  uint32_t due;
-  while ((due = ure_take_signals())) for (int n = 1; n <= LAST; n++) {
-    if (!(due & bit(n))) continue;
+  for (uint32_t due; (held |= ure_take_signals(), due = held & ~busy);) {
+    int n = __builtin_ctz(due) + 1;
+    held &= ~bit(n);
     struct sigaction a = actions[n];
     if (a.sa_flags & (int)SA_RESETHAND) { actions[n] = (struct sigaction){0}; handled &= ~bit(n); tell(); }
     if (!(a.sa_flags & SA_RESTART)) restart = 0;
     if (n == SIGALRM && (timer.it_interval.tv_sec || timer.it_interval.tv_usec)) ure_alarm(timer.it_interval.tv_sec * 1000 + timer.it_interval.tv_usec / 1000);
-    running = 1;
+    uint32_t was = busy;
+    busy |= (uint32_t)a.sa_mask | (a.sa_flags & SA_NODEFER ? 0 : bit(n));
     if (a.sa_flags & SA_SIGINFO) { siginfo_t info = about(n); a.sa_sigaction(n, &info, NULL); }
     else if (a.sa_handler != SIG_DFL && a.sa_handler != SIG_IGN) a.sa_handler(n);
-    running = 0;
+    busy = was;
   }
   errno = error;
   return restart;
@@ -85,6 +90,15 @@ void (*bsd_signal(int n, void (*f)(int)))(int) { return signal(n, f); }
 void (*__sysv_signal(int n, void (*f)(int)))(int) { return signal(n, f); }
 int siginterrupt(int n, int on) { struct sigaction a; if (sigaction(n, NULL, &a) < 0) return -1; a.sa_flags = on ? a.sa_flags & ~SA_RESTART : a.sa_flags | SA_RESTART; return sigaction(n, &a, NULL); }
 int raise(int n) { return kill(getpid(), n); }
+/* As on Unix: a handler has its say, but cannot prevent the end. */
+_Noreturn void abort(void) {
+  sigset_t s = 1ull << (SIGABRT - 1);
+  sigprocmask(SIG_UNBLOCK, &s, NULL);
+  raise(SIGABRT);
+  signal(SIGABRT, SIG_DFL);
+  raise(SIGABRT);
+  __builtin_trap();
+}
 int kill(pid_t pid, int n) { return result(ure_kill(pid, n)); }
 int killpg(pid_t group, int n) { if (group < 0) { errno = EINVAL; return -1; } return kill(-group, n); }
 int sigprocmask(int how, const sigset_t *restrict set, sigset_t *restrict old) {
@@ -132,7 +146,9 @@ int sigsuspend(const sigset_t *set) {
 }
 /* The kernel does not say what it holds back. */
 int sigpending(sigset_t *s) { *s = 0; return 0; }
-void ure_poll_signals(void) { static unsigned calls; if (!(++calls & 255)) ure_check_signals(); }
+/* A thread whose turn is over has this set (threads.c). */
+volatile int ure_poll_soon;
+void ure_poll_signals(void) { static unsigned calls; if (!(++calls & 255) || ure_poll_soon) { ure_poll_soon = 0; ure_check_signals(); } }
 
 int sigemptyset(sigset_t *s) { *s = 0; return 0; }
 int sigfillset(sigset_t *s) { *s = ~0ull; return 0; }

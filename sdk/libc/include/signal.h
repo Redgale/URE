@@ -45,6 +45,7 @@ int sigdelset(sigset_t *, int);
 int sigismember(const sigset_t *, int);
 int sigprocmask(int, const sigset_t *__restrict, sigset_t *__restrict);
 int pthread_sigmask(int, const sigset_t *__restrict, sigset_t *__restrict);
+int pthread_kill(pthread_t, int);
 int sigaction(int, const struct sigaction *__restrict, struct sigaction *__restrict);
 int sigsuspend(const sigset_t *);
 int sigpending(sigset_t *);
