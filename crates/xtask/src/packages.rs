@@ -131,7 +131,7 @@ pub fn builtin() -> Res<(String, Vec<u8>)> {
 }
 
 /// Rust is only made on request: nobody here has rebuilt its compiler from source (ADR 0012).
-pub fn build(name: Option<&str>) -> Res { match name { Some("rust") => save(rust()?), Some("python") => save(crate::python::python()?), _ => Err("which package: rust or python?".into()) } }
+pub fn build(name: Option<&str>) -> Res { match name { Some("rust") => save(rust()?), Some("python") => save(crate::python::python()?), Some("java") => save(crate::java::java()?), _ => Err("which package: rust, python or java?".into()) } }
 fn save((m, files): (Manifest, Files)) -> Res {
     let out = root().join("dist").join(format!("{}.urepkg", m.name));
     let b = pkg::pack(m, files)?;

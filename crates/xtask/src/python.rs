@@ -52,7 +52,7 @@ exec clang "$@" '{ours}/libure.a' -lc-printscan-long-double -lwasi-emulated-sign
     Ok((at, [script.into_bytes(), version, contents(&root().join("sdk/libc"))?, fs::read(root().join("tools/ure-start.c"))?].concat()))
 }
 /// Runs a step of a build, and shows what it printed only when it fails.
-fn quiet(c: &mut Command, dir: &Path) -> Res {
+pub fn quiet(c: &mut Command, dir: &Path) -> Res {
     let o = c.current_dir(dir).output()?;
     if o.status.success() { return Ok(()); }
     let tail = |b: &[u8]| { let s = String::from_utf8_lossy(b); let from = s.len().saturating_sub(6000); s[s.ceil_char_boundary(from)..].to_string() };

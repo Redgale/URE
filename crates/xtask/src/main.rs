@@ -1,7 +1,9 @@
 //! `cargo xtask build` makes dist/ure.html and dist/ure-mt.html. `cargo xtask serve` serves dist/ with the isolation
 //! headers that the multithreaded build needs. `cargo xtask packages rust` makes the experimental
-//! package for Rust in dist/, and `cargo xtask packages python` the one for Python that the HTML files contain.
+//! package for Rust in dist/, and `cargo xtask packages python` the one for Python that the HTML files contain, and
+//! `cargo xtask packages java` the optional one for Java.
 mod image;
+mod java;
 mod packages;
 mod python;
 mod stack;
@@ -27,7 +29,7 @@ fn main() {
         Some("packages") => packages::build(args.get(1).map(String::as_str)),
         Some("frames") if args.len() == 3 => fs::read(&args[1]).map_err(Into::into).and_then(|b| stack::show_frames(&b)).and_then(|b| Ok(fs::write(&args[2], b)?)),
         Some("serve") => serve::serve(args.get(1).and_then(|p| p.parse().ok()).unwrap_or(8787)),
-        _ => Err("usage: cargo xtask build [--testing] | packages rust|python | serve [port]".into()),
+        _ => Err("usage: cargo xtask build [--testing] | packages rust|python|java | serve [port]".into()),
     };
     if let Err(e) = r { eprintln!("error: {e}"); std::process::exit(1); }
 }
