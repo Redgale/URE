@@ -1,4 +1,4 @@
-//! Browsers refuse some names that Unix programs use: `a*b`, `aux.c`, names that end in a dot. Such characters are stored in Unicode's
+//! Browsers refuse some names that Unix programs use: `a*b`, `aux.c`, names that end in a dot, and Chrome those that end in `~`, as editors' backups do. Such characters are stored in Unicode's
 //! private area at U+F000 plus their number, the way Cygwin and WSL store them on Windows.
 const BASE: u32 = 0xf000;
 /// Windows takes these for devices, whatever their ending.
@@ -14,7 +14,7 @@ fn device(name: &str) -> bool {
 pub fn on_disk(name: &str) -> String {
     let lower = name.to_ascii_lowercase();
     let first = device(name) || name.starts_with([' ', '~']) || name.starts_with("..") || lower == "desktop.ini";
-    let last = name.ends_with(['.', ' ']) || lower.ends_with(".lnk") || lower.ends_with(".scf");
+    let last = name.ends_with(['.', ' ', '~']) || lower.ends_with(".lnk") || lower.ends_with(".scf");
     let end = name.chars().count().saturating_sub(1);
     name.chars().enumerate().map(|(i, c)| if refused(c) || c.is_ascii() && (i == 0 && first || i == end && last) { char::from_u32(BASE + c as u32).unwrap_or(c) } else { c }).collect()
 }

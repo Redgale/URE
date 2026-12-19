@@ -39,6 +39,12 @@ for (const build of ['st', 'mt']) describe(`shell language, ${build}`, { timeout
     assert.equal(await sh(page, 'mkdir to; mv from/* to; ls from | wc -l', 60000), '0');
     assert.equal(fs.readFileSync(user('to/plain'), 'utf8'), 'plain'); for (const e of all) assert.equal(fs.readFileSync(user(`to/f.${e}`), 'utf8'), e);
   });
+  // Chrome refuses names that end in ~ (editors' backups), in a dot, or that Windows keeps for devices. Programs can use them all the same.
+  test('names that the browser refuses work: Hello.java~, end., aux.c, what?', async () => {
+    const { page } = b, names = ['Hello.java~', 'a~', 'end.', 'aux.c', 'what?'];
+    fs.writeFileSync(user('odd.sh'), `mkdir odd && cd odd\nfor n in ${names.map(n => `'${n}'`).join(' ')}; do echo "$n" > "$n" || echo "refused $n"; done\nls -1 | cat; cat 'Hello.java~'; mv 'a~' 'b~' && ls 'b~'\n`);
+    assert.equal(await sh(page, 'sh odd.sh 2>&1', 60000), [...names].sort().join('\n') + '\nHello.java~\nb~');
+  });
   // URE has no permission bits, so setting them succeeds and changes nothing, in C programs and in the Rust ones like cp.
   test('cp -r copies a tree without complaint', async () => {
     const { page } = b; fs.mkdirSync(user('tree/a/b'), { recursive: true }); fs.writeFileSync(user('tree/a/b/f'), 'deep');
