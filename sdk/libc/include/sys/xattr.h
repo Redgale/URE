@@ -5,7 +5,12 @@ extern "C" {
 #endif
 #define XATTR_CREATE 1
 #define XATTR_REPLACE 2
+/* Files in URE have no extended attributes: lists are empty, and the rest fails with ENOTSUP. */
 ssize_t getxattr(const char *, const char *, void *, size_t);
+ssize_t lgetxattr(const char *, const char *, void *, size_t);
+int lsetxattr(const char *, const char *, const void *, size_t, int);
+ssize_t llistxattr(const char *, char *, size_t);
+int lremovexattr(const char *, const char *);
 ssize_t fgetxattr(int, const char *, void *, size_t);
 int setxattr(const char *, const char *, const void *, size_t, int);
 int fsetxattr(int, const char *, const void *, size_t, int);

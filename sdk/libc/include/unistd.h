@@ -77,6 +77,8 @@ int seteuid(uid_t);
 int setgid(gid_t);
 int setegid(gid_t);
 char *getlogin(void);
+/* The first thread's number is the process's. */
+pid_t gettid(void);
 #ifdef __cplusplus
 }
 #endif

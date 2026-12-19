@@ -84,3 +84,21 @@ t!(writing_to_a_full_pipe_without_waiting, |t| { let (r, w) = t.pipe().await; t.
     assert_eq!(write(1 << 20).await.unwrap(), 64 << 10); err!(write(1), EAGAIN); assert_eq!(t.read(r, 100, None).await.unwrap().len(), 100); err!(write(101), EAGAIN); assert_eq!(write(60).await.unwrap(), 60); assert_eq!(write(5000).await.unwrap(), 40); });
 t!(only_the_start_code_learns_the_folder_from_a_variable, |t| { let mut aware = WASM.to_vec(); aware.extend([0, 9, 7]); aware.extend(b"ure.cwd3"); t.file("/bin/aware", &aware).await;
     t.spawn(&["/bin/aware"], |s| { s.env = Some(vec![("URE_CWD".into(), "/stale".into())]); s.cwd = Some("/tmp".into()); }).await.unwrap(); assert_eq!(t.h.started.borrow()[0].env, [("URE_CWD".to_string(), "/tmp".to_string())]); });
+// What `eventfd` gives: a counter that reads take and writes add to, which `poll` and `epoll` see.
+t!(event_counters, |t| {
+    let make = async |count, semaphore| t.c(Req::EventFd { count, semaphore }).await.unwrap().num().unwrap() as Fd;
+    let num = |v: Vec<u8>| u64::from_le_bytes(v.try_into().unwrap());
+    let add = async |fd, v: u64| t.c(Req::Write { fd, data: v.to_le_bytes().to_vec(), at: None }).await;
+    let ready = async |fd| t.c(Req::Poll { subs: vec![(fd, Want::Read), (fd, Want::Write)], timeout_ms: Some(0.0) }).await.unwrap().ready().unwrap();
+    let (f, s) = (make(3, false).await, make(2, true).await);
+    assert_eq!(ready(f).await, [0, 1]);
+    assert_eq!(num(t.read(f, 8, None).await.unwrap()), 3); err!(t.read(f, 4, None), EINVAL); assert_eq!(ready(f).await, [1], "writable only");
+    t.c(Req::SetFdFlags { fd: f, append: false, nonblock: true }).await.unwrap(); err!(t.read(f, 8, None), EAGAIN); err!(t.read(f, 4, None), EINVAL);
+    add(f, 5).await.unwrap(); add(f, 2).await.unwrap(); err!(add(f, u64::MAX), EINVAL); err!(t.c(Req::Write { fd: f, data: vec![1; 4], at: None }), EINVAL);
+    assert_eq!(num(t.read(f, 16, None).await.unwrap()), 7);
+    assert_eq!(num(t.read(s, 8, None).await.unwrap()), 1); assert_eq!(num(t.read(s, 8, None).await.unwrap()), 1);
+    let mut r = Box::pin(t.read(s, 8, None)); assert!(blocked(&mut r).await); add(s, 4).await.unwrap(); assert_eq!(num(r.await.unwrap()), 1);
+    let (a, b) = (t.c(Req::FdInfo { fd: f }).await.unwrap().fd_info().unwrap(), t.c(Req::FdInfo { fd: s }).await.unwrap().fd_info().unwrap());
+    assert_eq!((a.kind, b.kind), (FdKind::Event, FdKind::Event)); assert_ne!(a.ino, b.ino, "each has its own number, so it can be told apart");
+    err!(t.read(f, 8, Some(0)), ESPIPE);
+});

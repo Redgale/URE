@@ -7,6 +7,7 @@
 #include <string.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#include <wasi/api.h>
 
 IMPORT("dl_error") int ure_dl_error(char *to, size_t size);
 IMPORT("dl_open") int ure_dl_open(const void *file, size_t n, int size_alignment_needed[3]);
@@ -16,7 +17,7 @@ IMPORT("dl_link") int ure_dl_link(int lib, void *base, int global, void (*functi
 IMPORT("dl_global") void ure_dl_global(int lib);
 IMPORT("dl_sym") intptr_t ure_dl_sym(int lib, const char *name, size_t n);
 
-struct library { struct library *next; int number; char path[]; };
+struct library { struct library *next; int number; char *base; size_t size; char path[]; };
 static struct library *loaded, program;
 static char message[1024], told[1024];
 static int failed;
@@ -82,7 +83,7 @@ static struct library *load(const char *asked, const char *path, int flags) {
   void (*functions[2])(void);
   if (ure_dl_link(number, base, !!(flags & RTLD_GLOBAL), functions) < 0) { free(base); free(l); return fail(asked, NULL); }
   if (functions[0]) functions[0]();
-  l->next = loaded; loaded = l;
+  l->base = base; l->size = size; l->next = loaded; loaded = l;
   if (functions[1]) functions[1]();
   return l;
 }
@@ -94,3 +95,20 @@ void *dlsym(void *restrict handle, const char *restrict name) {
 }
 /* Libraries stay, as with RTLD_NODELETE: WebAssembly cannot take functions back. */
 int dlclose(void *handle) { (void)handle; return 0; }
+
+/* An address in the memory of a library belongs to it; any other, and every function, to the program, whose memory starts at 0.
+   Functions are numbers in a table and not places in memory, so neither they nor their names can be told apart. */
+int dladdr(const void *at, Dl_info *info) {
+  static char *name;
+  if (!name) {
+    size_t count, size;
+    char **argv = NULL, *text = NULL;
+    if (!__wasi_args_sizes_get(&count, &size) && count && (argv = calloc(count + 1, sizeof *argv)) && (text = malloc(size + 1)) && !__wasi_args_get((uint8_t **)argv, (uint8_t *)text)) name = realpath(argv[0], NULL);
+    if (!name && argv && text && argv[0]) name = strdup(argv[0]);
+    free(argv); free(text);
+    if (!name) return 0;
+  }
+  *info = (Dl_info){name, NULL, NULL, NULL};
+  for (struct library *l = loaded; l; l = l->next) if ((const char *)at >= l->base && (const char *)at < l->base + l->size) *info = (Dl_info){l->path, l->base, NULL, NULL};
+  return 1;
+}

@@ -42,4 +42,10 @@ IMPORT("thread_wait") int ure_thread_wait(const volatile void *at, double ms, in
 IMPORT("thread_wake") int ure_thread_wake(const volatile void *at, int n);
 IMPORT("thread_yield") void ure_thread_yield(void);
 IMPORT("thread_exit") _Noreturn void ure_thread_exit(void);
+IMPORT("eventfd") int ure_eventfd(unsigned count, int semaphore);
+/* libffi (ffi.c, ffi.js): a function in the table that calls others of a signature, and made functions. */
+IMPORT("ffi_through") int ure_ffi_through(const char *signature, size_t length);
+IMPORT("ffi_reserve") int ure_ffi_reserve(void);
+IMPORT("ffi_make") int ure_ffi_make(const char *signature, size_t length, int place, void *data, void (*entry)(void));
+IMPORT("ffi_release") void ure_ffi_release(int place);
 static inline int result(int r) { if (r >= 0) return r; errno = -r; return -1; }

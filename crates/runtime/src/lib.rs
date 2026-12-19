@@ -2,6 +2,7 @@
 //! One asynchronous implementation covers both builds: over shared memory every call completes immediately
 //! (the worker blocks), over messages the program is suspended with JSPI.
 
+mod ffi;
 mod memory;
 mod wasi;
 
@@ -106,6 +107,10 @@ impl Core {
     }
     pub async fn sys(&self, req: Req) -> Reply { usi::decode::<Reply>(&self.raw(&usi::encode(&req)).await)? }
 }
+
+/// The module that ffi.js needs for a signature: a trampoline for calls, or a stub for a function made at run time.
+#[wasm_bindgen]
+pub fn ffi_module(stub: bool, signature: &str) -> Option<Vec<u8>> { if stub { ffi::stub(signature) } else { ffi::trampoline(signature) } }
 
 #[wasm_bindgen]
 pub struct Process { core: Rc<Core>, _on_message: Closure<dyn Fn(MessageEvent)> }

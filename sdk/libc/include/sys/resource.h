@@ -24,6 +24,12 @@ struct rlimit { rlim_t rlim_cur, rlim_max; };
 int getrusage(int, struct rusage *) __asm__("ure_getrusage");
 int getrlimit(int, struct rlimit *);
 int setrlimit(int, const struct rlimit *);
+/* Programs have no priorities here: each can make itself kinder, none less kind, and nothing runs differently. */
+#define PRIO_PROCESS 0
+#define PRIO_PGRP 1
+#define PRIO_USER 2
+int getpriority(int, id_t);
+int setpriority(int, id_t, int);
 #ifdef __cplusplus
 }
 #endif

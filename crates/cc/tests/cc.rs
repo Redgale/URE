@@ -41,3 +41,8 @@ Build config: +assertions
 #[test] fn tools_are_named_without_their_place() {
     let s = steps(" \"/usr/bin/clang\" \"clang\" \"-cc1\" \"a.c\"\n \"/usr/bin/clang-22\" \"-cc1\" \"b.c\"\n \"/usr/bin/wasm-ld\" \"-lc\"\n").unwrap(); assert_eq!(s, [v("clang -cc1 a.c"), v("clang -cc1 b.c"), v("wasm-ld -lc")]);
 }
+// libffi puts the functions it makes in the program's table, which must be there to be found and have room.
+#[test] fn programs_with_libffi_share_their_table() {
+    let l = link_line(v("wasm-ld crt1-command.o a.o -lffi -lc -o a")).join(" "); assert!(l.contains("--export-table --growable-table"), "{l}");
+    assert!(!link_line(v("wasm-ld crt1-command.o a.o -lc -o a")).join(" ").contains("--export-table"));
+}

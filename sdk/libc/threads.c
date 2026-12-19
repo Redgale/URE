@@ -8,6 +8,8 @@
 #include <sched.h>
 #include <semaphore.h>
 #include <signal.h>
+#include <stdint.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <threads.h>
@@ -31,6 +33,7 @@ struct __pthread {
   void *handling[2];
   char name[16], *block;
   struct __pthread *next;
+  int id;
 };
 static struct __pthread first = {.detached = 0}, *me = &first, *dead;
 static int running = 1;
@@ -93,6 +96,8 @@ int pthread_create(pthread_t *restrict out, const pthread_attr_t *restrict a, vo
   t->low = given ? given - size : (void *)(((uintptr_t)t->memory + 15) & ~(uintptr_t)15);
   memcpy(t->block, fresh, size_of_block);
   if (ure_thread_start((char *)t->low + size, t) < 0) { free(t->memory); free(t); return EAGAIN; }
+  static int started;
+  t->id = ++started;
   running++;
   *out = t;
   return 0;
@@ -131,6 +136,8 @@ int pthread_detach(pthread_t t) {
   return 0;
 }
 pthread_t pthread_self(void) { return me; }
+/* The first thread's number is the process's; the others have numbers no process has, as long as there are fewer than 65,536 processes. */
+pid_t gettid(void) { return me == &first ? getpid() : 0x40000000 | (me->id % 16384) << 16 | (getpid() & 0xffff); }
 int (pthread_equal)(pthread_t a, pthread_t b) { return a == b; }
 int sched_yield(void) { ure_thread_yield(); return 0; }
 int pthread_kill(pthread_t t, int n) { if (t->done) return ESRCH; return n && raise(n) ? errno : 0; }
@@ -309,3 +316,25 @@ int tss_create(tss_t *k, tss_dtor_t d) { return c11(pthread_key_create(k, d)); }
 void tss_delete(tss_t k) { pthread_key_delete(k); }
 int tss_set(tss_t k, void *v) { return c11(pthread_setspecific(k, v)); }
 void *tss_get(tss_t k) { return pthread_getspecific(k); }
+
+/* ---- Streams: one thread at a time, which may take one again ---- */
+/* Each stream has a lock of its own, found by its address. Locks are never given back: a stream that comes after a closed one at
+   the same address takes its lock, which was free when that closed. */
+static struct stream_lock { FILE *f; pthread_mutex_t m; } stream_locks[256];
+static pthread_mutex_t *stream_lock(FILE *f) {
+  struct stream_lock *free_one = NULL;
+  for (size_t i = (uintptr_t)f / 16 % 256, n = 0; n < 256; n++, i = (i + 1) % 256) {
+    if (stream_locks[i].f == f) return &stream_locks[i].m;
+    if (!stream_locks[i].f) { free_one = &stream_locks[i]; break; }
+  }
+  /* Past 256 streams, the others share one lock, which is slower for them but just as safe. */
+  static struct stream_lock shared;
+  if (!free_one) { if (shared.f) return &shared.m; free_one = &shared; }
+  pthread_mutexattr_t a;
+  pthread_mutexattr_init(&a); pthread_mutexattr_settype(&a, PTHREAD_MUTEX_RECURSIVE);
+  free_one->f = f; pthread_mutex_init(&free_one->m, &a);
+  return &free_one->m;
+}
+void flockfile(FILE *f) { pthread_mutex_lock(stream_lock(f)); }
+int ftrylockfile(FILE *f) { return pthread_mutex_trylock(stream_lock(f)) ? -1 : 0; }
+void funlockfile(FILE *f) { pthread_mutex_unlock(stream_lock(f)); }
