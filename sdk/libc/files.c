@@ -207,10 +207,11 @@ int getrusage(int who, struct rusage *u) {
 }
 /* Nothing writes core files, so their largest size is only remembered. */
 static struct rlimit core = {RLIM_INFINITY, RLIM_INFINITY};
+/* Memory is what a program can grow to, less a page, so that the number fits in a size_t. */
 int getrlimit(int what, struct rlimit *l) {
   if (what < 0 || what >= RLIM_NLIMITS) { errno = EINVAL; return -1; }
   if (what == RLIMIT_CORE) { *l = core; return 0; }
-  rlim_t n = what == RLIMIT_NOFILE ? 1024 : what == RLIMIT_STACK ? 8 << 20 : what == RLIMIT_AS || what == RLIMIT_DATA ? 4ull << 30 : RLIM_INFINITY;
+  rlim_t n = what == RLIMIT_NOFILE ? 1024 : what == RLIMIT_STACK ? 8 << 20 : what == RLIMIT_AS || what == RLIMIT_DATA ? (4ull << 30) - 65536 : RLIM_INFINITY;
   *l = (struct rlimit){what == RLIMIT_NOFILE ? (rlim_t)ure_max_fds(UNCHANGED) : n, n};
   return 0;
 }
@@ -254,4 +255,12 @@ FILE *tmpfile(void) {
   return f;
 }
 long libc_sysconf(int) __asm__("sysconf");
-long sysconf(int what) { return what == _SC_OPEN_MAX ? ure_max_fds(UNCHANGED) : libc_sysconf(what); }
+/* The memory is what a program can grow to, 4 GiB, as sysinfo says. */
+long sysconf(int what) {
+  switch (what) {
+  case _SC_OPEN_MAX: return ure_max_fds(UNCHANGED);
+  case _SC_PHYS_PAGES: return 65536;
+  case _SC_AVPHYS_PAGES: return 65536 - (long)__builtin_wasm_memory_size(0);
+  default: return libc_sysconf(what);
+  }
+}

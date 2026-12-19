@@ -5,6 +5,7 @@
 #include <fcntl.h>
 #include <mntent.h>
 #include <pthread.h>
+#include <sched.h>
 #include <spawn.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -85,6 +86,21 @@ static void rest(void) {
   pthread_create(&t, NULL, try_lock, stdout); pthread_join(t, &r); printf("%d ", r == NULL);
   errno = 0; printf("%d %d ", getpriority(PRIO_PROCESS, 0), errno);
   struct sysinfo s; IS(!sysinfo(&s)); printf("%d ", s.totalram > 0 && s.mem_unit > 0 && s.freeram <= s.totalram);
-  Dl_info d; printf("%d\n", dladdr((void *)rest, &d) != 0 && d.dli_fname != NULL);
+  Dl_info d; printf("%d ", dladdr((void *)rest, &d) != 0 && d.dli_fname != NULL);
+  long phys = sysconf(_SC_PHYS_PAGES), free_pages = sysconf(_SC_AVPHYS_PAGES);
+  struct rlimit as; IS(!getrlimit(RLIMIT_AS, &as));
+  printf("%d %d %d\n", (size_t)as.rlim_cur != 0, sched_getcpu() >= 0, phys > 0 && free_pages > 0 && free_pages <= phys && get_phys_pages() == phys && get_avphys_pages() > 0 && get_nprocs() >= 1 && get_nprocs_conf() >= get_nprocs());
 }
-int main(void) { setvbuf(stdout, NULL, _IONBF, 0); epolls(); eventfds(); blocking(); waiting(); files(); rest(); }
+/* Reserving addresses and then using parts of them, as virtual machines do. 64 KiB is a whole number of pages on both systems. */
+static void reserving(void) {
+  enum { K = 65536 };
+  char *r = mmap(NULL, 16 * K, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0); IS(r != MAP_FAILED);
+  char *c = mmap(r + 2 * K, 2 * K, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0); IS(c == r + 2 * K);
+  c[0] = 'x'; c[2 * K - 1] = 'y'; printf("%d %c%c ", c[1], c[0], c[2 * K - 1]);
+  IS(mmap(r + 2 * K, K, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED | MAP_NORESERVE, -1, 0) == r + 2 * K);
+  IS(mmap(r + 2 * K, K, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0) == r + 2 * K); printf("%d %c ", c[0], c[2 * K - 1]);
+  FILE *f = fopen("reserved", "w+"); fputs("from a file", f); fflush(f);
+  char *m = mmap(r + 8 * K, K, PROT_READ, MAP_PRIVATE | MAP_FIXED, fileno(f), 0); IS(m == r + 8 * K); printf("%.11s %d ", m, m[11]); fclose(f); remove("reserved");
+  IS(!munmap(r, 16 * K)); printf("given back\n");
+}
+int main(void) { setvbuf(stdout, NULL, _IONBF, 0); epolls(); eventfds(); blocking(); waiting(); files(); rest(); reserving(); }

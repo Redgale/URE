@@ -121,7 +121,17 @@
  }
  
  void os::print_os_info_brief(outputStream* st) {
-@@ -3329,7 +3352,7 @@
+@@ -3044,7 +3067,8 @@
+ //       left at the time of mmap(). This could be a potential
+ //       problem.
+ int os::Linux::commit_memory_impl(char* addr, size_t size, bool exec) {
+-  int prot = exec ? PROT_READ|PROT_WRITE|PROT_EXEC : PROT_READ|PROT_WRITE;
++  // WebAssembly runs no code from memory, and Zero makes none.
++  int prot = exec NOT_WASM(&& true) WASM_ONLY(&& false) ? PROT_READ|PROT_WRITE|PROT_EXEC : PROT_READ|PROT_WRITE;
+   uintptr_t res = (uintptr_t) ::mmap(addr, size, prot,
+                                      MAP_PRIVATE|MAP_FIXED|MAP_ANONYMOUS, -1, 0);
+   if (res != (uintptr_t) MAP_FAILED) {
+@@ -3329,7 +3353,7 @@
  // Handle request to load libnuma symbol version 1.1 (API v1). If it fails
  // load symbol from base version instead.
  void* os::Linux::libnuma_dlsym(void* handle, const char *name) {
@@ -130,7 +140,7 @@
    if (f == nullptr) {
      f = dlsym(handle, name);
    }
-@@ -3339,7 +3362,7 @@
+@@ -3339,7 +3363,7 @@
  // Handle request to load libnuma symbol version 1.2 (API v2) only.
  // Return null if the symbol is not defined in this particular version.
  void* os::Linux::libnuma_v2_dlsym(void* handle, const char* name) {
@@ -139,7 +149,43 @@
  }
  
  // Check numa dependent syscalls
-@@ -4848,7 +4871,7 @@
+@@ -3683,6 +3707,8 @@
+ // mapping. This only affects the main/primordial thread
+ 
+ bool os::pd_create_stack_guard_pages(char* addr, size_t size) {
++  // Nothing faults in WebAssembly, so there is nothing to map: Zero compares the stack with the zones itself.
++  WASM_ONLY(return true;)
+   if (os::is_primordial_thread()) {
+     // As we manually grow stack up to bottom inside create_attached_thread(),
+     // it's likely that os::Linux::initial_thread_stack_bottom is mapped and
+@@ -3716,6 +3742,7 @@
+ // always place it right after end of the mapped region.
+ 
+ bool os::remove_stack_guard_pages(char* addr, size_t size) {
++  WASM_ONLY(return true;)
+   uintptr_t stack_extent, stack_base;
+ 
+   if (os::is_primordial_thread()) {
+@@ -3867,7 +3894,7 @@
+   case MEM_PROT_NONE: p = PROT_NONE; break;
+   case MEM_PROT_READ: p = PROT_READ; break;
+   case MEM_PROT_RW:   p = PROT_READ|PROT_WRITE; break;
+-  case MEM_PROT_RWX:  p = PROT_READ|PROT_WRITE|PROT_EXEC; break;
++  case MEM_PROT_RWX:  p = PROT_READ|PROT_WRITE NOT_WASM(|PROT_EXEC); break;
+   default:
+     ShouldNotReachHere();
+   }
+@@ -4181,7 +4208,8 @@
+   assert(is_aligned(req_addr, page_size), "Unaligned address");
+   assert(req_addr != nullptr, "Must have a requested address for special mappings");
+ 
+-  int prot = exec ? PROT_READ|PROT_WRITE|PROT_EXEC : PROT_READ|PROT_WRITE;
++  // WebAssembly runs no code from memory, and Zero makes none.
++  int prot = exec NOT_WASM(&& true) WASM_ONLY(&& false) ? PROT_READ|PROT_WRITE|PROT_EXEC : PROT_READ|PROT_WRITE;
+   int flags = MAP_PRIVATE|MAP_ANONYMOUS|MAP_FIXED;
+ 
+   // For large pages additional flags are required.
+@@ -4848,7 +4876,7 @@
    // thread will establish the setting for child threads, which would be
    // most threads in JDK/JVM.
    if (TimerSlack >= 0) {
@@ -148,7 +194,7 @@
        vm_exit_during_initialization("Setting timer slack failed: %s", os::strerror(errno));
      }
    }
-@@ -4858,7 +4881,7 @@
+@@ -4858,7 +4886,7 @@
  
  // older glibc versions don't have this macro (which expands to
  // an optimized bit-counting function) so we have to roll our own
@@ -157,7 +203,7 @@
  
  static int _cpu_count(const cpu_set_t* cpus) {
    int count = 0;
-@@ -4883,6 +4906,9 @@
+@@ -4883,6 +4911,9 @@
  // If anything goes wrong we fallback to returning the number of online
  // processors - which can be greater than the number available to the process.
  static int get_active_processor_count() {
@@ -167,7 +213,7 @@
    // Note: keep this function, with its CPU_xx macros, *outside* the os namespace (see JDK-8289477).
    cpu_set_t cpus;  // can represent at most 1024 (CPU_SETSIZE) processors
    cpu_set_t* cpus_p = &cpus;
-@@ -4953,6 +4979,7 @@
+@@ -4953,6 +4984,7 @@
  
    assert(cpu_count > 0 && cpu_count <= os::processor_count(), "sanity check");
    return cpu_count;
@@ -175,7 +221,7 @@
  }
  
  int os::Linux::active_processor_count() {
-@@ -5188,6 +5215,9 @@
+@@ -5188,6 +5220,9 @@
  // time (as mandated by the POSIX standard POSIX.1-2024/IEEE Std 1003.1-2024
  // §3.90).
  static bool get_thread_clockid(Thread* thread, clockid_t* clockid, bool total) {
@@ -185,7 +231,7 @@
    constexpr clockid_t CLOCK_TYPE_MASK = 3;
    constexpr clockid_t CPUCLOCK_VIRT = 1;
  
-@@ -5206,6 +5236,7 @@
+@@ -5206,6 +5241,7 @@
    }
  
    return true;
@@ -193,7 +239,7 @@
  }
  
  static jlong user_thread_cpu_time(Thread *thread);
-@@ -5225,7 +5256,7 @@
+@@ -5225,7 +5261,7 @@
  // the fast estimate available on the platform.
  
  jlong os::current_thread_cpu_time() {
@@ -202,7 +248,7 @@
  }
  
  jlong os::thread_cpu_time(Thread* thread) {
-@@ -5234,7 +5265,7 @@
+@@ -5234,7 +5270,7 @@
  
  jlong os::current_thread_cpu_time(bool user_sys_cpu_time) {
    if (user_sys_cpu_time) {
@@ -211,7 +257,7 @@
    } else {
      return user_thread_cpu_time(Thread::current());
    }
-@@ -5270,14 +5301,14 @@
+@@ -5270,14 +5306,14 @@
  }
  
  bool os::is_thread_cpu_time_supported() {
@@ -312,3 +358,17 @@
  #include "waitBarrier_linux.hpp"
  typedef LinuxWaitBarrier WaitBarrierDefault;
  #else
+--- a/src/java.base/unix/native/libnio/ch/NativeThread.c
++++ b/src/java.base/unix/native/libnio/ch/NativeThread.c
+@@ -34,7 +34,10 @@
+ #include <signal.h>
+ #include <pthread.h>
+ 
+-#ifdef __linux__
++#if defined(__linux__) && defined(__wasm__)
++  /* URE: handlers can be had for signals up to 31. */
++  #define INTERRUPT_SIGNAL SIGIO
++#elif defined(__linux__)
+   /* Also defined in net/linux_close.c */
+   #define INTERRUPT_SIGNAL (SIGRTMAX - 2)
+ #elif defined(_AIX)

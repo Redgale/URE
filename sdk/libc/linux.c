@@ -5,6 +5,7 @@
 #include <limits.h>
 #include <mntent.h>
 #include <poll.h>
+#include <sched.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -226,3 +227,11 @@ int sysinfo(struct sysinfo *i) {
   i->uptime = t.tv_sec; i->mem_unit = 65536; i->totalram = 65536; i->freeram = 65536 - __builtin_wasm_memory_size(0); i->procs = 1;
   return 0;
 }
+
+/* Every thread runs on the one processor there is. */
+int sched_getcpu(void) { return 0; }
+/* All four, as the C library's own come together and count the memory wrongly. */
+long get_phys_pages(void) { return sysconf(_SC_PHYS_PAGES); }
+long get_avphys_pages(void) { return sysconf(_SC_AVPHYS_PAGES); }
+int get_nprocs(void) { return 1; }
+int get_nprocs_conf(void) { return 1; }

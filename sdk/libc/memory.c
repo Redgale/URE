@@ -1,5 +1,6 @@
 /* Files in memory. WebAssembly has no pages to map, so these are copies: a private one stays one, and a shared one is written
-   back by msync, munmap and exit. Programs therefore do not see each other's changes before that. */
+   back by msync, munmap and exit. Programs therefore do not see each other's changes before that. Within what is mapped, MAP_FIXED
+   puts new contents in place, which is how virtual machines reserve addresses and later use them. */
 #include <errno.h>
 #include <fcntl.h>
 #include <stdlib.h>
@@ -32,12 +33,17 @@ static int write_back(struct map *m, size_t from, size_t n) {
 }
 static void write_all_back(void) { for (struct map *m = maps; m; m = m->next) write_back(m, 0, m->size); }
 
+/* What a file holds from `offset`, behind which there are zeros. */
+static ssize_t fill(char *at, size_t size, int fd, off_t offset) {
+  ssize_t n = 0;
+  for (size_t have = 0; have < size && (n = pread(fd, at + have, size - have, offset + have)) > 0;) have += n;
+  return n;
+}
 void *mmap(void *where, size_t size, int prot, int flags, int fd, off_t offset) {
   static int registered;
   int anonymous = flags & MAP_ANONYMOUS, keep = (flags & MAP_TYPE) != MAP_PRIVATE && !anonymous && prot & PROT_WRITE;
-  (void)where;
-  if (!size || offset % PAGE || offset < 0) { errno = EINVAL; return MAP_FAILED; }
-  if (flags & MAP_FIXED || prot & PROT_EXEC) { errno = ENOTSUP; return MAP_FAILED; }
+  if (!size || offset % PAGE || offset < 0 || (flags & MAP_FIXED && (uintptr_t)where % PAGE)) { errno = EINVAL; return MAP_FAILED; }
+  if (prot & PROT_EXEC) { errno = ENOTSUP; return MAP_FAILED; }
   if (!anonymous) {
     int mode = fcntl(fd, F_GETFL);
     if (mode < 0) return MAP_FAILED;
@@ -45,15 +51,23 @@ void *mmap(void *where, size_t size, int prot, int flags, int fd, off_t offset) 
     if (mode == O_WRONLY || (keep && mode != O_RDWR)) { errno = EACCES; return MAP_FAILED; }
   }
   if (size > SIZE_MAX - PAGE) { errno = ENOMEM; return MAP_FAILED; }
-  struct map *m = malloc(sizeof *m);
   size_t whole = (size + PAGE - 1) / PAGE * PAGE;
-  char *at = m ? aligned_alloc(PAGE, whole) : NULL;
+  if (flags & MAP_FIXED) {
+    /* Only a private part of something mapped can be replaced: elsewhere there is the program's own memory. */
+    struct map **p = find(where);
+    if (!p || keep || (*p)->fd >= 0 || whole > (size_t)((*p)->at + (*p)->size - (char *)where)) { errno = ENOTSUP; return MAP_FAILED; }
+    memset(where, 0, whole);
+    if (!anonymous && fill(where, size, fd, offset) < 0) return MAP_FAILED;
+    return where;
+  }
+  struct map *m = malloc(sizeof *m);
+  /* Memory that was never used is all zeros, which saves clearing the large reservations of virtual machines. */
+  char *end = (char *)(__builtin_wasm_memory_size(0) * PAGE), *at = m ? aligned_alloc(PAGE, whole) : NULL;
   if (!at) { free(m); errno = ENOMEM; return MAP_FAILED; }
-  memset(at, 0, whole);
+  if (at < end) memset(at, 0, (size_t)(end - at) < whole ? (size_t)(end - at) : whole);
   *m = (struct map){maps, at, whole, -1, anonymous, offset};
   if (!anonymous) {
-    ssize_t n = 0;
-    for (size_t have = 0; have < size && (n = pread(fd, at + have, size - have, offset + have)) > 0;) have += n;
+    ssize_t n = fill(at, size, fd, offset);
     if (n >= 0 && keep) n = m->fd = fcntl(fd, F_DUPFD_CLOEXEC, 3);
     if (n < 0) { int e = errno; free(at); free(m); errno = e; return MAP_FAILED; }
     if (keep && !registered) { registered = 1; atexit(write_all_back); }
