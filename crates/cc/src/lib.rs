@@ -77,7 +77,10 @@ pub fn link_line(mut l: Vec<String>) -> Vec<String> {
         let libraries: Vec<&str> = if l.iter().any(|a| a == "--export-dynamic" || a == "-E") {
             ["--export-all", "--export-table", "--growable-table", "--export=__stack_pointer", "--allow-multiple-definition", "--whole-archive", "-lure", "-lsetjmp"].into_iter().chain(emulated()).chain(["-lc-all", "--no-whole-archive", "-lunwind", "-luremain", "-lc"]).collect()
         } else { ["--export=__stack_pointer", "--export-if-defined=__tls_base", "-lunwind", "-lsetjmp", "-luremain", "-lure"].into_iter().chain(emulated()).chain(["-lc"]).collect() };
+        // libffi puts the functions it makes in the table.
+        let ffi = !libraries.contains(&"--export-table") && l.iter().any(|a| a == "-lffi");
         l.splice(c..c + 1, libraries.into_iter().map(String::from));
+        if ffi { l.splice(1..1, ["--export-table", "--growable-table"].map(String::from)); }
     }
     if let Some(c) = l.iter().position(|a| a.ends_with("crt1-command.o")) { l.insert(c + 1, format!("{LIBRARIES}/ure-start.o")); l.splice(1..1, ["-z", STACK, "--stack-first"].map(String::from)); }
     l

@@ -17,6 +17,10 @@ FILE *popen(const char *, const char *);
 int pclose(FILE *);
 FILE *tmpfile(void);
 char *tmpnam(char *);
+/* One thread at a time may hold a stream; the same one may take it again. */
+void flockfile(FILE *);
+int ftrylockfile(FILE *);
+void funlockfile(FILE *);
 #ifdef __cplusplus
 }
 #endif

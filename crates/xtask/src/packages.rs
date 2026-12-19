@@ -55,7 +55,7 @@ fn sdk() -> Res<Sdk> {
     let ours = dir.join("libure.a");
     crate::image::start_object()?;
     let sdk = Sdk { headers, libraries: sysroot.join("lib/wasm32-wasip1"), builtins: builtins.join("wasm32-unknown-wasip1/libclang_rt.builtins.a"), ours };
-    let parts = ["process", "signal", "terminal", "files", "start", "environment", "dl", "memory", "socket", "poll", "threads"].map(|n| (root().join(format!("sdk/libc/{n}.c")), dir.join(format!("{n}.o"))));
+    let parts = ["process", "signal", "terminal", "files", "start", "environment", "dl", "memory", "socket", "poll", "threads", "linux"].map(|n| (root().join(format!("sdk/libc/{n}.c")), dir.join(format!("{n}.o"))));
     for (source, object) in &parts { run(sdk.clang().args(["-Wall", "-Werror", "-D_GNU_SOURCE", "-mllvm", "-wasm-enable-sjlj", "-mexception-handling", "-c"]).args(source.ends_with("threads.c").then_some("-matomics")).arg(source).arg("-o").arg(object))?; }
     fs::remove_file(&sdk.ours).ok();
     run(Command::new("llvm-ar").arg("rcs").arg(&sdk.ours).args(parts.iter().map(|p| &p.1)))?;
@@ -65,6 +65,11 @@ fn sdk() -> Res<Sdk> {
         fs::remove_file(dir.join(name)).ok();
         run(Command::new("llvm-ar").arg("rcs").arg(dir.join(name)).args(objects.iter().map(|p| &p.1)))?;
     }
+    // libffi stands apart, as programs that link it share their function table.
+    let ffi = dir.join("ffi.o");
+    run(sdk.clang().args(["-Wall", "-Werror", "-c"]).arg(root().join("sdk/libc/ffi.c")).arg("-o").arg(&ffi))?;
+    fs::remove_file(dir.join("libffi.a")).ok();
+    run(Command::new("llvm-ar").arg("rcs").arg(dir.join("libffi.a")).arg(&ffi))?;
     // Every thread has its own record of where an exception lands, for which this must be compiled like the programs that throw.
     let (unwind, object) = (dir.join("libunwind.a"), dir.join("Unwind-wasm.o"));
     run(sdk.clang().args(["-w", "-x", "c", "-matomics", "-fwasm-exceptions", "-mllvm", "-wasm-use-legacy-eh=false", "-c", "-I"]).arg(root().join("sdk/cxx")).arg("-isystem").arg(sdk.headers[1].join("eh")).arg(download(UNWIND.url, UNWIND.sha256)?).arg("-o").arg(&object))?;
@@ -126,7 +131,7 @@ pub fn builtin() -> Res<(String, Vec<u8>)> {
 }
 
 /// Rust is only made on request: nobody here has rebuilt its compiler from source (ADR 0012).
-pub fn build(name: Option<&str>) -> Res { match name { Some("rust") => save(rust()?), Some("python") => save(crate::python::python()?), _ => Err("which package: rust or python?".into()) } }
+pub fn build(name: Option<&str>) -> Res { match name { Some("rust") => save(rust()?), Some("python") => save(crate::python::python()?), Some("java") => save(crate::java::java()?), _ => Err("which package: rust, python or java?".into()) } }
 fn save((m, files): (Manifest, Files)) -> Res {
     let out = root().join("dist").join(format!("{}.urepkg", m.name));
     let b = pkg::pack(m, files)?;
@@ -228,7 +233,7 @@ fn clang(sdk: &Sdk) -> Res<(Manifest, Files)> {
     f.push(("/usr/lib/wasm32-wasip1/ure-start.o".into(), fs::read(crate::image::start_object()?)?));
     f.push(("/usr/include/wasm32-wasip1/ure.h".into(), fs::read(root().join("sdk/c/ure.h"))?));
     f.push(("/usr/share/ure/examples/paint.c".into(), fs::read(root().join("sdk/c/paint.c"))?));
-    for (name, from) in [("libure.a", "libure-only.a"), ("liburemain.a", "liburemain.a"), ("libc-all.a", "libc-all.a"), ("libunwind.a", "libunwind.a")] { f.push((format!("/usr/lib/wasm32-wasip1/{name}"), fs::read(sdk.ours.with_file_name(from))?)); }
+    for (name, from) in [("libure.a", "libure-only.a"), ("liburemain.a", "liburemain.a"), ("libc-all.a", "libc-all.a"), ("libunwind.a", "libunwind.a"), ("libffi.a", "libffi.a")] { f.push((format!("/usr/lib/wasm32-wasip1/{name}"), fs::read(sdk.ours.with_file_name(from))?)); }
     add(&mut f, &sdk.headers[0], "/usr/include/ure", &|_| true)?;
     for n in ["LLVM.txt", "wasi-libc.txt"] { f.push((format!("/usr/share/licenses/clang/{n}"), fs::read(root().join("crates/xtask/licenses").join(n))?)); }
 

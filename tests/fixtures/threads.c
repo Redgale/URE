@@ -38,14 +38,23 @@ static void *child(void *a) { int s = system("exit 7"); IS(WIFEXITED(s) && WEXIT
 static void *prints(void *a) { for (int i = 0; i < 200; i++) printf("%c%c%c%c\n", (char)(size_t)a, (char)(size_t)a, (char)(size_t)a, (char)(size_t)a); return 0; }
 static void *noisy(void *on) { while (*(atomic_int *)on) { kill(getpid(), SIGUSR1); usleep(2000); } return 0; }
 static void *greedy(void *end) { time_t from = time(0); while (!*(atomic_int *)end && time(0) - from < 3) { pthread_mutex_lock(&m); for (volatile int i = 0; i < 100000; i++) {} pthread_mutex_unlock(&m); } return time(0) - from < 2 ? 0 : end; }
+/* Signals a condition as soon as it gets the lock, which the waiter lets go of on starting to wait, after a long turn. */
+static pthread_mutex_t at_once = PTHREAD_MUTEX_INITIALIZER; static pthread_cond_t told = PTHREAD_COND_INITIALIZER; static int said;
+static void *tells(void *a) { pthread_mutex_lock(&at_once); said = 1; pthread_cond_signal(&told); pthread_mutex_unlock(&at_once); return a; }
 static void alarm_soon(void) { struct itimerval soon = {.it_value.tv_usec = 20000}; IS(!setitimer(ITIMER_REAL, &soon, 0)); }
 int main(void) {
   pthread_t t[9]; void *r; own = 1; IS(!pthread_key_create(&key, release));
+  pthread_mutex_lock(&at_once); IS(!pthread_create(t, 0, tells, 0)); usleep(2000); for (volatile int i = 0; i < 20000000; i++) {}
+  while (!said) pthread_cond_wait(&told, &at_once); pthread_mutex_unlock(&at_once); IS(!pthread_join(t[0], 0));
   IS(!pthread_create(t, 0, produce, (void *)5)); IS(!pthread_create(t + 1, 0, consume, 0)); IS(!pthread_join(t[0], &r) && r == (void *)5); IS(!pthread_join(t[1], 0)); IS(sum == 500500);
   for (size_t i = 0; i < 9; i++) IS(!pthread_create(t + i, 0, each, (void *)i)); for (size_t i = 0; i < 9; i++) { IS(!pthread_join(t[i], &r)); IS(r == (void *)(i == 3 ? 33 : i * 2)); } IS(own == 1 && !*text && freed == 36);
   struct timespec at; clock_gettime(CLOCK_REALTIME, &at); at.tv_nsec += 20000000; if (at.tv_nsec > 999999999) at.tv_sec++, at.tv_nsec -= 1000000000; pthread_mutex_lock(&m); IS(pthread_cond_timedwait(&full, &m, &at) == ETIMEDOUT); IS(pthread_mutex_trylock(&m) == EBUSY); pthread_mutex_unlock(&m);
   int five = 0, code; thrd_t c; IS(thrd_create(&c, c11, &five) == thrd_success); IS(thrd_join(c, &code) == thrd_success && code == 9 && five == 5);
   IS(!sem_init(&s, 0, 0)); IS(sem_trywait(&s) < 0 && errno == EAGAIN); IS(sem_timedwait(&s, &at) < 0 && errno == ETIMEDOUT); pthread_create(t, 0, poster, 0); for (int i = 0; i < 3; i++) IS(!sem_wait(&s)); pthread_join(t[0], 0);
+  // Attributes read back what was set, the clock of a condition among them.
+  { pthread_attr_t ta; size_t n; int d, ty; clockid_t ck; pthread_condattr_t ca; pthread_mutexattr_t ma; pthread_attr_init(&ta); pthread_attr_setstacksize(&ta, 1 << 18); pthread_attr_setdetachstate(&ta, PTHREAD_CREATE_DETACHED);
+    pthread_condattr_init(&ca); pthread_condattr_setclock(&ca, CLOCK_MONOTONIC); pthread_mutexattr_init(&ma); pthread_mutexattr_settype(&ma, PTHREAD_MUTEX_ERRORCHECK);
+    IS(!pthread_attr_getstacksize(&ta, &n) && n == 1 << 18 && !pthread_attr_getdetachstate(&ta, &d) && d == PTHREAD_CREATE_DETACHED && !pthread_condattr_getclock(&ca, &ck) && ck == CLOCK_MONOTONIC && !pthread_mutexattr_gettype(&ma, &ty) && ty == PTHREAD_MUTEX_ERRORCHECK); }
   int cleaned = 0; pthread_create(t, 0, leaves, &cleaned); pthread_join(t[0], 0); IS(cleaned == 2);
   pthread_mutexattr_t a; pthread_mutex_t k; pthread_mutexattr_init(&a); pthread_mutexattr_settype(&a, PTHREAD_MUTEX_RECURSIVE); pthread_mutex_init(&k, &a); IS(!pthread_mutex_lock(&k) && !pthread_mutex_trylock(&k) && !pthread_mutex_unlock(&k) && !pthread_mutex_unlock(&k) && pthread_mutex_unlock(&k) == EPERM);
   pthread_mutexattr_settype(&a, PTHREAD_MUTEX_ERRORCHECK); pthread_mutex_init(&k, &a); IS(!pthread_mutex_lock(&k) && pthread_mutex_lock(&k) == EDEADLK && !pthread_mutex_unlock(&k) && pthread_mutex_unlock(&k) == EPERM);

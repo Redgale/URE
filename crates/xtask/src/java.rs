@@ -1,0 +1,146 @@
+//! OpenJDK 25 with HotSpot's Zero interpreter, as one static program for URE, and its class library as a runtime image (ADR 0019).
+use crate::{Res, packages::{Files, Sdk, Source, add, fetch, linker, only_entry}, python::quiet, root, run, unix::{contents, kept, patch, unpack}};
+use pkg::Manifest;
+use std::{fs, os::unix::fs::PermissionsExt, path::Path, process::Command};
+
+/// The tag is the same commit as jdk-25.0.5.1+2, hence build 2.
+const SOURCE: Source = Source { url: "https://github.com/openjdk/jdk25u/archive/refs/tags/jdk-25.0.5.1-ga.tar.gz", sha256: "b4a28f325bc5f38f87c13489a5825613bba78a0e55ebe4202a993e982c62922e" };
+/// The JDK that builds it, and that runs its tools during the build.
+const BOOT: Source = Source { url: "https://github.com/adoptium/temurin25-binaries/releases/download/jdk-25.0.5.1%2B2/OpenJDK25U-jdk_x64_linux_hotspot_25.0.5.1_2.tar.gz", sha256: "760f91b22c3efc9bd1b64ff950598231be82928cc807e30691a0e7a2995a62c0" };
+pub const HOME: &str = "/usr/lib/jvm/java-25-openjdk";
+/// Modules that need what URE does not have: windows and printing of AWT, agents and debuggers, JFR, smart cards, SCTP, native packaging.
+const LEFT_OUT: &str = "java.desktop java.instrument java.management java.management.rmi java.se jdk.accessibility jdk.attach jdk.crypto.cryptoki jdk.editpad jdk.hotspot.agent jdk.incubator.vector jdk.internal.ed jdk.internal.le jdk.jcmd jdk.jconsole jdk.jdi jdk.jfr jdk.jpackage jdk.jshell jdk.jsobject jdk.jstatd jdk.management jdk.management.agent jdk.management.jfr jdk.net jdk.sctp jdk.security.auth jdk.unsupported.desktop java.smartcardio jdk.jdwp.agent";
+/// What is left of the others. Graal and JVMCI are built but need compilers that Zero does not have. Each module's `requires` are among these.
+const KEPT: [&str; 36] = ["java.base", "java.compiler", "java.datatransfer", "java.logging", "java.naming", "java.net.http", "java.prefs", "java.rmi", "java.scripting", "java.security.jgss", "java.security.sasl", "java.sql",
+    "java.sql.rowset", "java.transaction.xa", "java.xml", "java.xml.crypto", "jdk.charsets", "jdk.compiler", "jdk.crypto.ec", "jdk.dynalink", "jdk.httpserver", "jdk.internal.jvmstat", "jdk.internal.md", "jdk.internal.opt", "jdk.jartool",
+    "jdk.javadoc", "jdk.jdeps", "jdk.jlink", "jdk.localedata", "jdk.naming.dns", "jdk.naming.rmi", "jdk.nio.mapmode", "jdk.security.jgss", "jdk.unsupported", "jdk.xml.dom", "jdk.zipfs"];
+/// The JDK's other commands are its launcher with a main class, from make/modules/*/Launcher.gmk.
+const TOOLS: [(&str, &str, &str); 16] = [
+    ("jar", "jdk.jartool/sun.tools.jar.Main", ""), ("jarsigner", "jdk.jartool/sun.security.tools.jarsigner.Main", ""), ("javac", "jdk.compiler/com.sun.tools.javac.Main", "--add-modules ALL-DEFAULT"),
+    ("javadoc", "jdk.javadoc/jdk.javadoc.internal.tool.Main", "--add-modules ALL-DEFAULT"), ("javap", "jdk.jdeps/com.sun.tools.javap.Main", ""), ("jdeprscan", "jdk.jdeps/com.sun.tools.jdeprscan.Main", ""),
+    ("jdeps", "jdk.jdeps/com.sun.tools.jdeps.Main", ""), ("jimage", "jdk.jlink/jdk.tools.jimage.Main", ""), ("jlink", "jdk.jlink/jdk.tools.jlink.internal.Main", "--add-modules ALL-DEFAULT"), ("jmod", "jdk.jlink/jdk.tools.jmod.Main", ""),
+    ("jnativescan", "jdk.jdeps/com.sun.tools.jnativescan.Main", ""), ("jrunscript", "java.scripting/com.sun.tools.script.shell.Main", "--add-modules ALL-DEFAULT"), ("jwebserver", "jdk.httpserver/sun.net.httpserver.simpleserver.JWebServer", ""),
+    ("keytool", "java.base/sun.security.tools.keytool.Main", ""), ("rmiregistry", "java.rmi/sun.rmi.registry.RegistryImpl", ""), ("serialver", "jdk.compiler/sun.tools.serialver.SerialVer", ""),
+];
+/// Functions of the C library that the JDK looks up by name at run time, which the linker would otherwise leave out or hide.
+const LOOKED_UP: &str = "sched_getcpu,fdopendir,renameat,unlinkat,openat,fstatat,sigaction,signal,pthread_setname_np,pthread_condattr_setclock";
+
+fn executable(at: &Path, text: &str) -> Res { fs::write(at, text)?; Ok(fs::set_permissions(at, fs::Permissions::from_mode(0o755))?) }
+
+/// The compilers that the JDK's build calls: Clang for WebAssembly with URE's C library, which link commands as `cc` in URE does.
+fn compilers(sdk: &Sdk, dir: &Path) -> Res {
+    let (ld, start, ours) = (linker()?, crate::image::start_object()?, sdk.ours.parent().expect("target/system"));
+    let (java_h, libc_h, wasi_h, lib) = (root().join("sdk/java/include"), &sdk.headers[0], &sdk.headers[1], &sdk.libraries);
+    // C++ finds its own headers first, which then include those of C.
+    let cxx_h = format!("-isystem '{}' -isystem '{}'", wasi_h.join("eh/c++/v1").display(), wasi_h.join("c++/v1").display());
+    for (name, first, extra, compiler) in [("cc", "", "-D__linux__ -mexception-handling", "clang"), ("cxx", &*cxx_h, "-fwasm-exceptions", "clang++")] {
+        executable(&dir.join(name), &format!(r#"#!/bin/sh
+for a; do case $a in -c|-E|-S|-M|-MM) compile=1;; -r|-Wl,-r|-Wl,--relocatable) partial=1;; esac; done
+# Options for ELF files mean nothing here.
+[ "$compile" ] || for a; do shift; case $a in -Wl,--disable-new-dtags|-Wl,-rpath,*|-latomic|-fuse-ld=*|-static-libgcc|-static-libstdc++) ;; *) set -- "$@" "$a";; esac; done
+set -- --target=wasm32-wasip1 -D_WASI_EMULATED_SIGNAL -D_WASI_EMULATED_PROCESS_CLOCKS -D_WASI_EMULATED_MMAN -D_GNU_SOURCE -matomics -nostdlibinc -isystem '{java_h}' {first} -isystem '{libc_h}' -isystem '{wasi_h}' -mllvm -wasm-enable-sjlj -mllvm -wasm-use-legacy-eh=false {extra} "$@"
+[ "$compile" ] && exec {compiler} "$@"
+set -- -B '{ld}' --ld-path='{ld}/wasm-ld' -nostdlib "$@"
+[ "$partial" ] && exec clang++ "$@"
+exec clang++ -Wl,-z,stack-size=8388608 -Wl,--stack-first -Wl,--export=__stack_pointer,--export-table,--growable-table,--export={looked_up} -Wl,--export-if-defined=__tls_base '{lib}/crt1-command.o' '{start}' "$@" -x none \
+  -L'{ours}' -L'{lib}/eh' -L'{lib}' -lc++ -lc++abi -lunwind -lsetjmp -luremain -lure -lc-printscan-long-double -lwasi-emulated-signal -lwasi-emulated-mman -lwasi-emulated-process-clocks -lc '{rt}'
+"#, java_h = java_h.display(), libc_h = libc_h.display(), wasi_h = wasi_h.display(), ld = ld.display(), lib = lib.display(), start = start.display(), ours = ours.display(), rt = sdk.builtins.display(),
+            looked_up = LOOKED_UP.replace(',', ",--export=")))?;
+    }
+    // libffi is URE's (sdk/libc/ffi.c). The build asks for CUPS and fontconfig even without java.desktop, which would use them.
+    for d in ["ffi/include", "ffi/lib", "stubs/include/cups", "stubs/include/fontconfig"] { fs::create_dir_all(dir.join(d))?; }
+    fs::copy(root().join("sdk/libc/include/ffi.h"), dir.join("ffi/include/ffi.h"))?;
+    fs::copy(ours.join("libffi.a"), dir.join("ffi/lib/libffi.a"))?;
+    for h in ["cups/cups.h", "cups/ppd.h", "fontconfig/fontconfig.h"] { fs::write(dir.join("stubs/include").join(h), "/* Not used: there is no java.desktop. */\n")?; }
+    Ok(())
+}
+
+/// files/ is what the package puts into URE.
+fn java_files() -> Res<std::path::PathBuf> {
+    let sdk = Sdk::get()?;
+    let ours = root().join("sdk/java");
+    let fingerprint = [contents(&root().join("sdk/libc"))?, Command::new("clang").arg("--version").output()?.stdout].concat();
+    kept("java", &[SOURCE.sha256.as_bytes(), BOOT.sha256.as_bytes(), &contents(&ours)?, &fingerprint, include_bytes!("java.rs")], |dir| {
+        let boot = only_entry(&fetch(&BOOT)?)?;
+        let (tools, build, jmods, files) = (dir.join("tools"), dir.join("build"), dir.join("jmods"), dir.join("files"));
+        unpack(&SOURCE, dir)?;
+        let source = only_entry(dir)?;
+        for d in [&tools, &build, &jmods] { fs::create_dir(d)?; }
+        patch(&source, "-p1", &ours.join("ure.patch"))?;
+        compilers(&sdk, &tools)?;
+
+        let stubs = tools.join("stubs");
+        let (t, b, s) = (tools.display(), boot.display(), stubs.display());
+        let mut c = Command::new("bash");
+        c.arg(source.join("configure")).args(["--openjdk-target=wasm32-unknown-linux-gnu", "--with-jvm-variants=zero", "--with-toolchain-type=clang", "--enable-headless-only", "--disable-warnings-as-errors",
+            "--with-debug-level=release", "--with-native-debug-symbols=none", "--disable-precompiled-headers", "--with-version-pre=", "--with-version-build=2", "--with-version-opt=ure",
+            "--with-freetype=bundled", "--with-zlib=bundled", "--with-libjpeg=bundled", "--with-giflib=bundled", "--with-libpng=bundled", "--with-lcms=bundled", "--with-harfbuzz=bundled",
+            // Zero interprets; the rest needs code made at run time, or services that are left out.
+            "--with-jvm-features=-cds,-jfr,-jvmti,-services,-management,-epsilongc,-g1gc,-parallelgc,-shenandoahgc,-zgc,-compiler1,-compiler2,-jvmci"])
+            .arg(format!("--with-boot-jdk={b}")).arg(format!("--with-build-jdk={b}")).arg(format!("--with-libffi={t}/ffi")).arg(format!("--with-cups={s}")).arg(format!("--with-fontconfig={s}"))
+            .arg(format!("CC={t}/cc")).arg(format!("CXX={t}/cxx")).args(["BUILD_CC=clang", "BUILD_CXX=clang++", "AR=llvm-ar", "NM=llvm-nm", "STRIP=llvm-strip", "OBJCOPY=llvm-objcopy", "OBJDUMP=llvm-objdump"]);
+        quiet(&mut c, &build)?;
+        println!("building OpenJDK (this takes long)");
+        // The launcher, all classes, their data and the files that go beside them. The exploded image itself would build a shared libjvm.
+        quiet(Command::new("make").args(["static-launcher", "java", "copy", "gendata", "release-file", "LOG=warn"]).arg(format!("JOBS={}", std::thread::available_parallelism()?)).arg(format!("MODULES_FILTER={LEFT_OUT}")), &build)?;
+
+        // The classes of each module go into a runtime image (lib/modules), as jlink makes it: one file to read is much faster than many.
+        let version = fs::read_to_string(build.join("jdk/release"))?.lines().find_map(|l| l.strip_prefix("JAVA_RUNTIME_VERSION=\"").map(|v| v.trim_end_matches('"').to_string())).ok_or("no version")?;
+        let support = build.join("support");
+        for m in KEPT {
+            let mut c = Command::new(boot.join("bin/jmod"));
+            c.args(["create", "--module-version", &version]).arg("--class-path").arg(build.join("jdk/modules").join(m));
+            let libs = support.join("modules_libs").join(m);
+            if libs.exists() {
+                // What the build kept for itself, and the directory of a shared libjvm, which this JDK does not have.
+                let kept_libs = jmods.join(format!("{m}.libs"));
+                fs::create_dir(&kept_libs)?;
+                for e in fs::read_dir(&libs)? { let e = e?; let n = e.file_name().to_string_lossy().into_owned(); if !n.starts_with("_the.") && n != "zero" { run(Command::new("cp").arg("-rL").arg(e.path()).arg(&kept_libs))?; } }
+                c.arg("--libs").arg(&kept_libs);
+            }
+            for (option, d) in [("--config", "modules_conf"), ("--legal-notices", "modules_legal")] { let d = support.join(d).join(m); if d.exists() { c.arg(option).arg(d); } }
+            // As the JDK's own build marks java.base. Its os-arch is unknown to jlink, which knows no WebAssembly.
+            if m == "java.base" { c.args(["--target-platform", "linux-other"]); }
+            run(c.arg(jmods.join(format!("{m}.jmod"))))?;
+        }
+        let home = files.join(HOME.trim_start_matches('/'));
+        fs::create_dir_all(home.parent().ok_or("home")?)?;
+        run(Command::new(boot.join("bin/jlink")).arg("--module-path").arg(&jmods).args(["--add-modules", &KEPT.join(","), "--output"]).arg(&home))?;
+        fs::create_dir_all(home.join("bin"))?;
+        fs::copy(build.join("support/static-native/launcher/java"), home.join("bin/java"))?;
+        for (name, main, options) in TOOLS {
+            let options = if options.is_empty() { String::new() } else { format!("{options} ") };
+            executable(&home.join("bin").join(name), &format!("#!/bin/sh\n# The JDK's {name}: the launcher with its main class. Options that start with -J are the virtual machine's.\nvm=\nfor a do shift; case $a in -J*) vm=\"$vm ${{a#-J}}\";; *) set -- \"$@\" \"$a\";; esac; done\nexec \"${{0%/*}}/java\" $vm {options}-m {main} \"$@\"\n"))?;
+        }
+        let licenses = files.join("usr/share/licenses/java");
+        fs::create_dir_all(&licenses)?;
+        for n in ["LICENSE", "ASSEMBLY_EXCEPTION", "ADDITIONAL_LICENSE_INFO"] { fs::copy(source.join(n), licenses.join(n))?; }
+        fs::copy(root().join("crates/xtask/licenses/wasi-libc.txt"), licenses.join("wasi-libc.txt"))?;
+        // The source of these programs: the archive, and all that was changed and done to build it.
+        fs::copy(ours.join("ure.patch"), licenses.join("ure.patch"))?;
+        fs::write(licenses.join("java.rs"), include_bytes!("java.rs"))?;
+        fs::write(licenses.join("SOURCE.txt"), format!("This is OpenJDK, built for URE from
+  {}
+  (SHA-256 {})
+with the changes in ure.patch, by the steps in java.rs (URE's crates/xtask/src/java.rs), with the JDK
+  {}
+  (SHA-256 {})
+URE's C library, which these programs contain, is in URE's sdk/libc.
+", SOURCE.url, SOURCE.sha256, BOOT.url, BOOT.sha256))?;
+        for d in [&source, &build, &jmods, &tools] { fs::remove_dir_all(d)?; }
+        Ok(())
+    })
+}
+
+pub fn java() -> Res<(Manifest, Files)> {
+    let dir = java_files()?;
+    let mut f = vec![];
+    add(&mut f, &dir.join("files"), "", &|_| true)?;
+    // The launcher finds the JDK from its own path, which a script keeps.
+    for name in std::iter::once("java").chain(TOOLS.map(|t| t.0)) { f.push((format!("/usr/bin/{name}"), format!("#!/bin/sh\nexec {HOME}/bin/{name} \"$@\"\n").into_bytes())); }
+    Ok((Manifest {
+        name: "java".into(), version: "25.0.5.1".into(), title: "Java (OpenJDK 25)".into(),
+        description: "java, javac, jar and the JDK's other tools, with the class library without windows (no AWT or Swing). HotSpot's interpreter (Zero): no compiler at run time, so programs run much slower than on a desktop JVM.".into(),
+        license: "GPL-2.0-only WITH Classpath-exception-2.0".into(), homepage: "https://openjdk.org/".into(), ..Manifest::default()
+    }, f))
+}

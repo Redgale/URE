@@ -9,7 +9,7 @@ onmessage = async e => {
   // Threads need suspending even where other programs simply block.
   const threaded = needs.some(i => i.module === 'ure_v0' && i.name.startsWith('thread_')), suspend = !shared || (threaded && !!WebAssembly.Suspending);
   const own = threaded && suspend ? threads(() => x, proc) : null, lone = alone(proc);
-  let x, dl, forking = 0, forked = 0, handling = 0;
+  let x, dl, ffi, forking = 0, forked = 0, handling = 0;
   // Fork: the program's calls return one by one, which Asyncify records at `at`. Then both processes call everything again.
   // Where the program was not built for this (no Asyncify), or a signal handler asks, there is no way back to the same point.
   const fork = at => {
@@ -36,6 +36,7 @@ onmessage = async e => {
   };
   const host = (module, name) => {
     if (module === 'ure_v0' && name.startsWith('dl_')) return (...args) => (dl ??= libraries(x, host))[name](...args);
+    if (module === 'ure_v0' && name.startsWith('ffi_')) return (...args) => (ffi ??= foreign(x, memory ?? x.memory))[name](...args);
     const pausing = f => suspend ? new WebAssembly.Suspending(f) : f;
     if (module === 'ure_v0' && name in lone) { const f = (own?.calls ?? lone)[name]; return name === 'thread_start' || name === 'thread_wake' ? f : pausing(f); }
     const id = proc.import_id(module, name), patience = PATIENCE[name];

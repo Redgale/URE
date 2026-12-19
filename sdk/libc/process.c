@@ -37,6 +37,37 @@ pid_t wait4(pid_t pid, int *status, int options, struct rusage *used) {
 pid_t wait3(int *status, int options, struct rusage *used) { return wait4(-1, status, options, used); }
 pid_t waitpid(pid_t pid, int *status, int options) { return wait4(pid, status, options, NULL); }
 pid_t wait(int *status) { return waitpid(-1, status, 0); }
+/* Exits are reported whether WEXITED was given or not. */
+int waitid(idtype_t type, id_t id, siginfo_t *info, int options) {
+  if ((type != P_ALL && type != P_PID && type != P_PGID) || !(options & (WEXITED | WSTOPPED | WCONTINUED)) || options & ~(WEXITED | WSTOPPED | WCONTINUED | WNOHANG | WNOWAIT) || (type != P_ALL && (int)id <= 0 && !(type == P_PGID && !id))) { errno = EINVAL; return -1; }
+  int s = 0, r = result(ure_wait_for(type == P_ALL ? -1 : type == P_PID ? (pid_t)id : -(pid_t)id, options & ~WEXITED, &s));
+  if (r < 0) return -1;
+  memset(info, 0, sizeof *info);
+  if (!r) return 0;
+  info->si_signo = SIGCHLD; info->si_pid = r;
+  if (s == 0xffff) { info->si_code = CLD_CONTINUED; info->si_status = SIGCONT; }
+  else if ((s & 0xff) == 0x7f) { info->si_code = CLD_STOPPED; info->si_status = s >> 8 & 0xff; }
+  else if (s & 0x7f) { info->si_code = CLD_KILLED; info->si_status = s & 0x7f; }
+  else { info->si_code = CLD_EXITED; info->si_status = s >> 8 & 0xff; }
+  return 0;
+}
+
+/* Priorities change nothing here, as the browser decides when workers run. A process can make itself kinder but not less kind,
+   as on Linux without privileges, and it knows only its own. */
+static int kindness;
+static int priority_of(int which, id_t who) {
+  if (which != PRIO_PROCESS && which != PRIO_PGRP && which != PRIO_USER) { errno = EINVAL; return 0; }
+  if (who && who != (id_t)(which == PRIO_PROCESS ? getpid() : which == PRIO_PGRP ? getpgrp() : getuid())) { errno = ESRCH; return 0; }
+  return 1;
+}
+int getpriority(int which, id_t who) { return priority_of(which, who) ? kindness : -1; }
+int setpriority(int which, id_t who, int value) {
+  if (!priority_of(which, who)) return -1;
+  value = value < -20 ? -20 : value > 19 ? 19 : value;
+  if (value < kindness) { errno = EACCES; return -1; }
+  kindness = value;
+  return 0;
+}
 
 /* ---- Starting ---- */
 static char *pack(char *const list[], size_t *length) {
@@ -54,7 +85,8 @@ static int start(pid_t *pid, const char *file, char *const argv[], char *const e
   while (argv[n]) n++;
   char **args = malloc((n + 2) * sizeof *args), *cwd = dir ? realpath(dir, NULL) : getcwd(NULL, 0), *full = NULL, *a = NULL, *e = NULL;
   int r = dir && !cwd ? -errno : -ENOMEM;
-  if (dir && cwd && *file != '/' && (full = malloc(strlen(cwd) + strlen(file) + 2))) stpcpy(stpcpy(stpcpy(full, cwd), "/"), file);
+  /* A relative path is from the new directory; a bare name is found through PATH. */
+  if (dir && cwd && *file != '/' && strchr(file, '/') && (full = malloc(strlen(cwd) + strlen(file) + 2))) stpcpy(stpcpy(stpcpy(full, cwd), "/"), file);
   if (args && cwd) {
     args[0] = full ? full : (char *)file; args[1] = NULL;
     for (size_t i = 1; i < n; i++) { args[i] = argv[i]; args[i + 1] = NULL; }

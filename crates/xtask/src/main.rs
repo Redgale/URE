@@ -1,7 +1,9 @@
 //! `cargo xtask build` makes dist/ure.html and dist/ure-mt.html. `cargo xtask serve` serves dist/ with the isolation
 //! headers that the multithreaded build needs. `cargo xtask packages rust` makes the experimental
-//! package for Rust in dist/, and `cargo xtask packages python` the one for Python that the HTML files contain.
+//! package for Rust in dist/, and `cargo xtask packages python` the one for Python that the HTML files contain, and
+//! `cargo xtask packages java` the optional one for Java.
 mod image;
+mod java;
 mod packages;
 mod python;
 mod stack;
@@ -27,7 +29,7 @@ fn main() {
         Some("packages") => packages::build(args.get(1).map(String::as_str)),
         Some("frames") if args.len() == 3 => fs::read(&args[1]).map_err(Into::into).and_then(|b| stack::show_frames(&b)).and_then(|b| Ok(fs::write(&args[2], b)?)),
         Some("serve") => serve::serve(args.get(1).and_then(|p| p.parse().ok()).unwrap_or(8787)),
-        _ => Err("usage: cargo xtask build [--testing] | packages rust|python | serve [port]".into()),
+        _ => Err("usage: cargo xtask build [--testing] | packages rust|python|java | serve [port]".into()),
     };
     if let Err(e) = r { eprintln!("error: {e}"); std::process::exit(1); }
 }
@@ -47,7 +49,7 @@ fn build(testing: bool) -> Res {
         let (web_js, web) = bindgen("web", &features)?;
         let assets = root().join("crates/web/assets");
         let mut page = fs::read_to_string(assets.join("page.html"))?;
-        let process_js = runtime_js + &fs::read_to_string(root().join("crates/runtime/src/dl.js"))? + &fs::read_to_string(root().join("crates/runtime/src/threads.js"))? + &fs::read_to_string(root().join("crates/runtime/src/prelude.js"))?;
+        let process_js = runtime_js + &fs::read_to_string(root().join("crates/runtime/src/dl.js"))? + &fs::read_to_string(root().join("crates/runtime/src/ffi.js"))? + &fs::read_to_string(root().join("crates/runtime/src/threads.js"))? + &fs::read_to_string(root().join("crates/runtime/src/prelude.js"))?;
         let mut loader = fs::read_to_string(assets.join("loader.js"))?;
         if testing { loader = loader.replace("wasm_bindgen.start_desktop(worker, image, packages)", "globalThis.ureTest = handle => wasm_bindgen.TestKit.start(worker, image, handle)"); }
         for (key, value) in [("style", fs::read_to_string(assets.join("style.css"))?), ("loader", loader), ("web-js", web_js), ("process-js", process_js), ("web-wasm", pack(&web)?), ("runtime-wasm", pack(&runtime)?), ("system-image", image.clone()), ("packages-id", id.clone()), ("packages", packages.clone())] {
