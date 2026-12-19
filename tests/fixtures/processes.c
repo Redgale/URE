@@ -30,6 +30,9 @@ int main(int argc, char **argv) {
   char *args[] = {"sh", "-c", "echo to file; echo errors too >&2; echo $VALUE; pwd | wc -l", NULL}, *env[] = {"VALUE=passed", getenv("PATH") - 5, NULL};
   pid_t p; int e = posix_spawnp(&p, "sh", &a, NULL, args, env); posix_spawn_file_actions_destroy(&a); printf("spawned %d\n", e); printf("same %d\n", waitpid(p, &s, 0) == p); ended("actions", s);
   f = fopen("out.txt", "r"); while (fgets(line, sizeof line, f)) printf("file: %s", line); fclose(f);
+  /* A program found through PATH, started in another directory. */
+  mkdir("elsewhere", 0755); posix_spawn_file_actions_init(&a); posix_spawn_file_actions_addchdir_np(&a, "elsewhere"); char *where[] = {"sh", "-c", "basename $(pwd)", NULL};
+  e = posix_spawnp(&p, "sh", &a, NULL, where, environ); posix_spawn_file_actions_destroy(&a); printf("spawned elsewhere %d\n", e); if (!e) waitpid(p, &s, 0); rmdir("elsewhere");
 
   pid_t slow = run("sleep 0.3; exit 1"), fast = run("exit 2"); printf("running %d\n", waitpid(slow, &s, WNOHANG)); p = wait(&s); printf("fast first %d\n", p == fast); ended("any", s); p = waitpid(-1, &s, 0); printf("then slow %d\n", p == slow); ended("any", s);
   printf("none left %d\n", wait(&s) == -1 && errno == ECHILD); printf("again %d\n", waitpid(slow, &s, 0) == -1 && errno == ECHILD);

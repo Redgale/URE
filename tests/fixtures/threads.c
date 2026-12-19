@@ -38,9 +38,14 @@ static void *child(void *a) { int s = system("exit 7"); IS(WIFEXITED(s) && WEXIT
 static void *prints(void *a) { for (int i = 0; i < 200; i++) printf("%c%c%c%c\n", (char)(size_t)a, (char)(size_t)a, (char)(size_t)a, (char)(size_t)a); return 0; }
 static void *noisy(void *on) { while (*(atomic_int *)on) { kill(getpid(), SIGUSR1); usleep(2000); } return 0; }
 static void *greedy(void *end) { time_t from = time(0); while (!*(atomic_int *)end && time(0) - from < 3) { pthread_mutex_lock(&m); for (volatile int i = 0; i < 100000; i++) {} pthread_mutex_unlock(&m); } return time(0) - from < 2 ? 0 : end; }
+/* Signals a condition as soon as it gets the lock, which the waiter lets go of on starting to wait, after a long turn. */
+static pthread_mutex_t at_once = PTHREAD_MUTEX_INITIALIZER; static pthread_cond_t told = PTHREAD_COND_INITIALIZER; static int said;
+static void *tells(void *a) { pthread_mutex_lock(&at_once); said = 1; pthread_cond_signal(&told); pthread_mutex_unlock(&at_once); return a; }
 static void alarm_soon(void) { struct itimerval soon = {.it_value.tv_usec = 20000}; IS(!setitimer(ITIMER_REAL, &soon, 0)); }
 int main(void) {
   pthread_t t[9]; void *r; own = 1; IS(!pthread_key_create(&key, release));
+  pthread_mutex_lock(&at_once); IS(!pthread_create(t, 0, tells, 0)); usleep(2000); for (volatile int i = 0; i < 20000000; i++) {}
+  while (!said) pthread_cond_wait(&told, &at_once); pthread_mutex_unlock(&at_once); IS(!pthread_join(t[0], 0));
   IS(!pthread_create(t, 0, produce, (void *)5)); IS(!pthread_create(t + 1, 0, consume, 0)); IS(!pthread_join(t[0], &r) && r == (void *)5); IS(!pthread_join(t[1], 0)); IS(sum == 500500);
   for (size_t i = 0; i < 9; i++) IS(!pthread_create(t + i, 0, each, (void *)i)); for (size_t i = 0; i < 9; i++) { IS(!pthread_join(t[i], &r)); IS(r == (void *)(i == 3 ? 33 : i * 2)); } IS(own == 1 && !*text && freed == 36);
   struct timespec at; clock_gettime(CLOCK_REALTIME, &at); at.tv_nsec += 20000000; if (at.tv_nsec > 999999999) at.tv_sec++, at.tv_nsec -= 1000000000; pthread_mutex_lock(&m); IS(pthread_cond_timedwait(&full, &m, &at) == ETIMEDOUT); IS(pthread_mutex_trylock(&m) == EBUSY); pthread_mutex_unlock(&m);

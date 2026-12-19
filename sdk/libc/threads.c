@@ -208,7 +208,8 @@ static int wait(pthread_cond_t *c, pthread_mutex_t *m, clockid_t clock, const st
   if (OWNER(m) != me) return EPERM;
   if (bad(until)) return EINVAL;
   int times = TIMES(m);
-  TIMES(m) = 1; pthread_mutex_unlock(m);
+  /* The lock goes without a change of turn: until this thread waits for the condition, a signal for it would be lost. */
+  TIMES(m) = 0; OWNER(m) = NULL; ure_thread_wake(m, 1);
   int r = ure_thread_wait(c, left(clock, until), 0);
   while (OWNER(m)) ure_thread_wait(m, -1, 0);
   OWNER(m) = me; TIMES(m) = times;

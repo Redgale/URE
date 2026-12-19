@@ -1,5 +1,6 @@
 /* Interfaces of Linux's C library that URE adds. Must print the same on Linux and in URE. */
 #define _GNU_SOURCE
+#include <dirent.h>
 #include <dlfcn.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -103,4 +104,19 @@ static void reserving(void) {
   char *m = mmap(r + 8 * K, K, PROT_READ, MAP_PRIVATE | MAP_FIXED, fileno(f), 0); IS(m == r + 8 * K); printf("%.11s %d ", m, m[11]); fclose(f); remove("reserved");
   IS(!munmap(r, 16 * K)); printf("given back\n");
 }
-int main(void) { setvbuf(stdout, NULL, _IONBF, 0); epolls(); eventfds(); blocking(); waiting(); files(); rest(); reserving(); }
+/* What /proc tells of this process and of a child, as ps and the JDK read it. */
+static void processes(void) {
+  char text[4096]; int ppid = 0, threads = 0; unsigned long long start = 0; char state = 0;
+  FILE *f = fopen("/proc/self/stat", "r"); size_t n = fread(text, 1, sizeof text - 1, f); fclose(f); text[n] = 0;
+  char *after = strrchr(text, ')');
+  int got = sscanf(after + 1, " %c %d %*d %*d %*d %*d %*u %*u %*u %*u %*u %*u %*u %*d %*d %*d %*d %d %*d %llu", &state, &ppid, &threads, &start);
+  printf("stat %d %c %d %d %d\n", got, state, ppid == getppid(), threads, start < 100ull * 60 * 60 * 24 * 365);
+  f = fopen("/proc/self/cmdline", "r"); n = fread(text, 1, sizeof text, f); fclose(f); printf("cmdline %s %d\n", strrchr(text, '/') ? strrchr(text, '/') + 1 : text, strlen(text) + 1 == n);
+  f = fopen("/proc/self/status", "r"); int named = 0, pid = 0; while (fgets(text, sizeof text, f)) { named |= !strncmp(text, "Name:\t", 6); if (!strncmp(text, "Pid:", 4)) pid = atoi(text + 4); } fclose(f); printf("status %d %d\n", named, pid == getpid());
+  pid_t child; char *argv[] = {"sleep", "1", NULL}; extern char **environ; posix_spawnp(&child, "sleep", NULL, NULL, argv, environ);
+  snprintf(text, sizeof text, "/proc/%d/comm", child); f = fopen(text, "r"); fgets(text, sizeof text, f); fclose(f); printf("child %s", text);
+  int listed = 0, self = 0; DIR *d = opendir("/proc"); for (struct dirent *e; (e = readdir(d));) { listed |= atoi(e->d_name) == child; self |= !strcmp(e->d_name, "self"); } closedir(d); printf("listed %d %d\n", listed, self);
+  kill(child, SIGKILL); waitpid(child, NULL, 0); snprintf(text, sizeof text, "/proc/%d/stat", child); printf("reaped %d %d\n", access(text, F_OK) == -1 && errno == ENOENT, (int)sysconf(_SC_CLK_TCK));
+  f = fopen("/proc/stat", "r"); long btime = 0; while (fgets(text, sizeof text, f)) if (!strncmp(text, "btime ", 6)) btime = atol(text + 6); fclose(f); printf("booted %d\n", btime > 1000000000 && btime <= time(0));
+}
+int main(void) { setvbuf(stdout, NULL, _IONBF, 0); epolls(); eventfds(); blocking(); waiting(); files(); rest(); reserving(); processes(); }

@@ -92,8 +92,15 @@ impl Kernel {
             Req::Seek { fd, offset, whence } => {
                 let d = p.fd(fd)?;
                 if matches!(d.file, File::Null | File::Zero) { return Ok(Val::Num(0)); }
-                let File::Node(n) = &d.file else { return Err(if matches!(d.file, File::Dir { .. }) { Code::EBADF } else { Code::ESPIPE }.into()) };
-                let base = match whence { Whence::Set => 0, Whence::Cur => d.pos.get(), Whence::End => n.size() };
+                let base = match (&d.file, whence) {
+                    (File::Node(_) | File::Made(_), Whence::Set) => 0,
+                    (File::Node(_) | File::Made(_), Whence::Cur) => d.pos.get(),
+                    (File::Node(n), Whence::End) => n.size(),
+                    // Linux cannot tell where the end of a made file is either.
+                    (File::Made(_), Whence::End) => return Err(Code::EINVAL.into()),
+                    (File::Dir { .. }, _) => return Err(Code::EBADF.into()),
+                    _ => return Err(Code::ESPIPE.into()),
+                };
                 let to = base.checked_add_signed(offset).filter(|t| *t <= i64::MAX as u64).ok_or(Code::EINVAL)?;
                 d.pos.set(to);
                 Ok(Val::Num(to))
@@ -109,6 +116,11 @@ impl Kernel {
             Req::Stat { at } => {
                 let w = self.existing(p, &at).await?;
                 if w.path == "/dev/tty" || device(&w.path).is_some() { return Ok(Val::Stat(usi::Stat { kind: NodeKind::Device, size: 0, mtime_ms: 0.0, ino: u64::MAX })); }
+                if let Some(n) = self.proc_node(p, &w.path) {
+                    let n = n?;
+                    if w.must_be_dir && !n.is_dir() { return Err(Error::new(Code::ENOTDIR, w.path)); }
+                    return Ok(Val::Stat(usi::Stat { kind: if n.is_dir() { NodeKind::Dir } else { NodeKind::File }, size: 0, mtime_ms: self.clock.now_ms(), ino: 0 }));
+                }
                 if let Some(d) = p.descriptor(&w.path) { let i = self.fd_info(p, d?).await?.fd_info()?; return Ok(Val::Stat(usi::Stat { kind: match i.kind { FdKind::Dir => NodeKind::Dir, FdKind::File => NodeKind::File, _ => NodeKind::Device }, size: i.size, mtime_ms: i.mtime_ms, ino: i.ino })); }
                 p.check(&w.path, false)?;
                 // The desktop decides by this what to ask the user.
@@ -116,7 +128,7 @@ impl Kernel {
                 if w.must_be_dir && s.kind != NodeKind::Dir { return Err(Error::new(Code::ENOTDIR, w.path)); }
                 Ok(Val::Stat(s))
             }
-            Req::Readdir { fd } => match &p.fd(fd)?.file { File::Dir { path, .. } => { p.check(path, false)?; if p.ppid == 0 { v.readdir(path).await } else { v.look_in(path).await }.map(Val::Entries) } _ => Err(Code::ENOTDIR.into()) },
+            Req::Readdir { fd } => match &p.fd(fd)?.file { File::Dir { path, .. } if let Some(n) = self.proc_node(p, path) => Ok(Val::Entries(self.proc_list(&n?)?)), File::Dir { path, .. } => { p.check(path, false)?; if p.ppid == 0 { v.readdir(path).await } else { v.look_in(path).await }.map(Val::Entries) } _ => Err(Code::ENOTDIR.into()) },
             Req::Mkdir { at } => { let w = p.resolve(&at)?; p.check(&w.path, true)?; unit(v.mkdir(&w.path).await) }
             Req::Rmdir { at } => { let w = p.resolve(&at)?; p.check(&w.path, true)?; unit(v.rmdir(&w.path).await) }
             Req::Unlink { at } => { let w = p.resolve(&at)?; p.check(&w.path, true)?; if w.must_be_dir && v.stat(&w.path).await?.kind != NodeKind::Dir { return Err(Error::new(Code::ENOTDIR, w.path)); } unit(v.unlink(&w.path).await) }
@@ -127,7 +139,7 @@ impl Kernel {
                 unit(v.rename(&a.path, &b.path).await)
             }
             Req::SetTime { at, mtime_ms } => { let w = p.resolve(&at)?; p.check(&w.path, true)?; unit(v.set_time(&w.path, mtime_ms).await) }
-            Req::Chdir { path } => { let w = p.resolve(&At { dir: None, path })?; p.check(&w.path, false)?; if v.stat(&w.path).await?.kind != NodeKind::Dir { return Err(Error::new(Code::ENOTDIR, w.path)); } *p.cwd.borrow_mut() = w.path; Ok(Val::Unit) }
+            Req::Chdir { path } => { let w = p.resolve(&At { dir: None, path })?; if let Some(n) = self.proc_node(p, &w.path) { let n = n?; if !n.is_dir() { return Err(Error::new(Code::ENOTDIR, w.path)); } *p.cwd.borrow_mut() = n.path(); return Ok(Val::Unit); } p.check(&w.path, false)?; if v.stat(&w.path).await?.kind != NodeKind::Dir { return Err(Error::new(Code::ENOTDIR, w.path)); } *p.cwd.borrow_mut() = w.path; Ok(Val::Unit) }
             Req::Getcwd => Ok(Val::Text(p.cwd.borrow().clone())),
             Req::Pipe => {
                 let pipe = Pipe::new(PIPE_SIZE);
@@ -274,6 +286,12 @@ impl Kernel {
             let n = self.vfs.open(&path, f).await?;
             return Ok(Val::Num(p.add_fd(self.desc(File::Node(n), flags, f.rights))? as u64));
         }
+        if let Some(n) = self.proc_node(p, &w.path) {
+            // As on Linux, what is there is not written, and nothing is made.
+            let n = match n { Err(e) => return Err(e), Ok(_) if f.write || f.create || f.truncate => return Err(Error::new(Code::EACCES, w.path)), Ok(n) => n };
+            let file = if n.is_dir() { File::Dir { path: n.path(), preopen: None } } else if f.directory || w.must_be_dir { return Err(Error::new(Code::ENOTDIR, w.path)) } else { File::Made(Rc::new(self.proc_text(p, &n)?)) };
+            return Ok(Val::Num(p.add_fd(self.desc(file, flags, f.rights))? as u64));
+        }
         p.check(&w.path, f.write || f.create || f.truncate)?;
         let dir = |path| File::Dir { path, preopen: None };
         let file = if f.directory || w.must_be_dir {
@@ -307,6 +325,7 @@ impl Kernel {
         match &d.file {
             File::Node(n) => { let b = self.vfs.read(n, at.unwrap_or(d.pos.get()), len).await?; if at.is_none() { d.pos.set(d.pos.get() + b.len() as u64); } Ok(b) }
             File::Dir { .. } => Err(Code::EISDIR.into()),
+            File::Made(b) => { let from = (at.unwrap_or(d.pos.get()) as usize).min(b.len()); let part = b[from..(from + len).min(b.len())].to_vec(); if at.is_none() { d.pos.set((from + part.len()) as u64); } Ok(part) }
             _ if idle => Err(Code::EAGAIN.into()),
             File::PipeRead(pipe) => self.interruptible(p, pipe.read(len)).await,
             File::Socket(s) => { let (from, _) = s.pipes()?; self.interruptible(p, from.read(len)).await }
@@ -349,7 +368,7 @@ impl Kernel {
                 if d.flags.get().nonblock { e.add_now(v)?; } else { self.interruptible(p, e.add(v)).await??; }
                 return Ok(Val::Num(8));
             }
-            File::Dir { .. } | File::PipeRead(_) | File::Window(_) => return Err(Code::EBADF.into()),
+            File::Dir { .. } | File::PipeRead(_) | File::Window(_) | File::Made(_) => return Err(Code::EBADF.into()),
         }
         Ok(Val::Num(data.len() as u64))
     }
@@ -365,6 +384,7 @@ impl Kernel {
             File::Tty(_) => i.kind = FdKind::Tty,
             File::Window(_) => i.kind = FdKind::Window,
             File::Event(e) => { i.kind = FdKind::Event; i.ino = e.ino; }
+            File::Made(_) => i.kind = FdKind::File,
             File::Null | File::Zero | File::Random => {}
         }
         Ok(Val::FdInfo(i))

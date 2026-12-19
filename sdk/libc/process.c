@@ -85,7 +85,8 @@ static int start(pid_t *pid, const char *file, char *const argv[], char *const e
   while (argv[n]) n++;
   char **args = malloc((n + 2) * sizeof *args), *cwd = dir ? realpath(dir, NULL) : getcwd(NULL, 0), *full = NULL, *a = NULL, *e = NULL;
   int r = dir && !cwd ? -errno : -ENOMEM;
-  if (dir && cwd && *file != '/' && (full = malloc(strlen(cwd) + strlen(file) + 2))) stpcpy(stpcpy(stpcpy(full, cwd), "/"), file);
+  /* A relative path is from the new directory; a bare name is found through PATH. */
+  if (dir && cwd && *file != '/' && strchr(file, '/') && (full = malloc(strlen(cwd) + strlen(file) + 2))) stpcpy(stpcpy(stpcpy(full, cwd), "/"), file);
   if (args && cwd) {
     args[0] = full ? full : (char *)file; args[1] = NULL;
     for (size_t i = 1; i < n; i++) { args[i] = argv[i]; args[i + 1] = NULL; }
