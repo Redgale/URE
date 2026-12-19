@@ -116,6 +116,17 @@ fn java_files() -> Res<std::path::PathBuf> {
         fs::create_dir_all(&licenses)?;
         for n in ["LICENSE", "ASSEMBLY_EXCEPTION", "ADDITIONAL_LICENSE_INFO"] { fs::copy(source.join(n), licenses.join(n))?; }
         fs::copy(root().join("crates/xtask/licenses/wasi-libc.txt"), licenses.join("wasi-libc.txt"))?;
+        // The source of these programs: the archive, and all that was changed and done to build it.
+        fs::copy(ours.join("ure.patch"), licenses.join("ure.patch"))?;
+        fs::write(licenses.join("java.rs"), include_bytes!("java.rs"))?;
+        fs::write(licenses.join("SOURCE.txt"), format!("This is OpenJDK, built for URE from
+  {}
+  (SHA-256 {})
+with the changes in ure.patch, by the steps in java.rs (URE's crates/xtask/src/java.rs), with the JDK
+  {}
+  (SHA-256 {})
+URE's C library, which these programs contain, is in URE's sdk/libc.
+", SOURCE.url, SOURCE.sha256, BOOT.url, BOOT.sha256))?;
         for d in [&source, &build, &jmods, &tools] { fs::remove_dir_all(d)?; }
         Ok(())
     })

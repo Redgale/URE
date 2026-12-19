@@ -7,8 +7,10 @@ use usi::{Code, DirEntry, Error, NodeKind, Pid, Result};
 
 /// Clock ticks in a second, which `sysconf(_SC_CLK_TCK)` gives too.
 const TICKS: f64 = 100.0;
-const PER_PROCESS: [&str; 5] = ["cmdline", "comm", "fd", "stat", "status"];
-const SYSTEM: [&str; 2] = ["stat", "uptime"];
+const PER_PROCESS: [&str; 6] = ["cmdline", "comm", "fd", "mounts", "stat", "status"];
+const SYSTEM: [&str; 3] = ["mounts", "stat", "uptime"];
+/// There is one file system: the folder that the user chose, at `/`.
+const MOUNTS: &str = "ure / ure rw 0 0\n";
 
 pub(super) enum Node { Top, Process(Rc<Proc>), Fds(Rc<Proc>), Of(Rc<Proc>, &'static str), System(&'static str) }
 impl Node {
@@ -54,6 +56,7 @@ impl Kernel {
         let now = self.clock.now_ms();
         Ok(match n {
             Node::Of(p, "cmdline") => p.argv.borrow().iter().flat_map(|a| a.bytes().chain([0])).collect(),
+            Node::Of(_, "mounts") | Node::System("mounts") => MOUNTS.into(),
             Node::Of(p, "comm") => format!("{}\n", comm(p)).into_bytes(),
             Node::Of(p, "stat") => {
                 let (state, _) = state(me, p);

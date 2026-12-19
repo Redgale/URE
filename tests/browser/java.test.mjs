@@ -132,6 +132,18 @@ public class Deeper {
   }
 }
 `;
+const BUSY = `public class Busy {
+  static volatile boolean stop;
+  static volatile long spins;
+  public static void main(String[] args) throws Exception {
+    Thread t = new Thread(() -> { while (!stop) spins++; });
+    t.start();
+    Thread.sleep(300);
+    stop = true; t.join();
+    System.out.println("the busy thread let main run: " + (spins > 0));
+  }
+}
+`;
 const WAIT = `public class Wait {
   public static void main(String[] args) throws Exception {
     Runtime.getRuntime().addShutdownHook(new Thread(() -> System.out.println("interrupted, hook ran")));
@@ -149,7 +161,7 @@ for (const build of Object.keys(BUILDS)) describe(`Java, ${build}`, { timeout: 9
     folder = tempFolder(); b = await boot({ build, folder, packages: true, viewport: { width: 1200, height: 800 } }); await terminal(b.page);
     fs.copyFileSync(path.join(ROOT, 'dist/java.urepkg'), user('java.urepkg'));
     assert.match(await sh(b.page, 'pkg install java.urepkg', 300000), /^Installed java /m);
-    for (const [n, t] of Object.entries({ 'Basics.java': BASICS, 'Spawn.java': SPAWN, 'Wait.java': WAIT, 'Deeper.java': DEEPER })) fs.writeFileSync(user(n), t);
+    for (const [n, t] of Object.entries({ 'Basics.java': BASICS, 'Spawn.java': SPAWN, 'Wait.java': WAIT, 'Deeper.java': DEEPER, 'Busy.java': BUSY })) fs.writeFileSync(user(n), t);
     for (const [n, t] of Object.entries(PROJECT)) { fs.mkdirSync(path.dirname(user('p', n)), { recursive: true }); fs.writeFileSync(user('p', n), t); }
   });
   after(async () => { await b?.close(); fs.rmSync(folder, { recursive: true, force: true }); });
@@ -190,6 +202,10 @@ for (const build of Object.keys(BUILDS)) describe(`Java, ${build}`, { timeout: 9
     const r = await run('javac -d deeper Deeper.java && for w in reflect lambda sync; do java -cp deeper Deeper $w; done');
     assert.equal(r.err, ''); assert.equal(r.code, 0);
     assert.match(r.out, /^reflect: StackOverflowError at depth \d+\nlambda: StackOverflowError at depth \d+\nsync: StackOverflowError at depth \d+\n$/);
+  });
+  // Threads take turns in URE; one that never waits for anything must still give the others theirs, as Linux would.
+  test('a thread that never blocks lets the others run', async () => {
+    assert.deepEqual(await run('timeout 120 java Busy.java'), { code: 0, out: 'the busy thread let main run: true\n', err: '' });
   });
   test('Ctrl-C runs the shutdown hooks and ends it', async () => {
     await b.page.keyboard.type('clear; java Wait.java\n');

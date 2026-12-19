@@ -38,6 +38,9 @@ t!(processes_in_proc, |t| {
     assert_eq!(t.whole(c, "/proc/self/cmdline").await.unwrap(), "/bin/cat\0an argument\0");
     // The system's.
     assert!(t.whole(t.d, "/proc/stat").await.unwrap().contains("\nbtime 1700000000\n"));
+    // One file system, the user's folder, as the JDK's file stores look it up.
+    assert_eq!(t.whole(t.d, "/proc/mounts").await.unwrap(), "ure / ure rw 0 0\n");
+    assert_eq!(t.whole(c, "/proc/self/mounts").await.unwrap(), "ure / ure rw 0 0\n");
     let up = t.whole(t.d, "/proc/uptime").await.unwrap();
     assert!(up.ends_with('\n') && up.split(' ').count() == 2, "{up}");
     // Like Linux these files have no size, and the directories list what there is.
@@ -45,8 +48,8 @@ t!(processes_in_proc, |t| {
     assert_eq!(t.kind(&format!("/proc/{c}")).await.0, NodeKind::Dir);
     assert_eq!(t.kind(&format!("/proc/{c}/stat")).await, (NodeKind::File, 0));
     let top = t.names("/proc").await;
-    for n in [c.to_string(), t.d.to_string(), "self".into(), "stat".into(), "uptime".into()] { assert!(top.contains(&n), "{n} in {top:?}"); }
-    assert_eq!(t.names(&format!("/proc/{c}")).await, ["cmdline", "comm", "fd", "stat", "status"]);
+    for n in [c.to_string(), t.d.to_string(), "self".into(), "stat".into(), "uptime".into(), "mounts".into()] { assert!(top.contains(&n), "{n} in {top:?}"); }
+    assert_eq!(t.names(&format!("/proc/{c}")).await, ["cmdline", "comm", "fd", "mounts", "stat", "status"]);
     let fds = t.names(&format!("/proc/{c}/fd")).await;
     assert_eq!(fds[..3], ["0", "1", "2"]);
     let more = t.fd(c, "/proc/self/comm", R).await.unwrap();

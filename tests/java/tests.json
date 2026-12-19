@@ -1,0 +1,1447 @@
+{
+ "source": "jdk25u tag jdk-25.0.5.1-ga, test/jdk (sha256 b4a28f325bc5f38f87c13489a5825613bba78a0e55ebe4202a993e982c62922e)",
+ "rule": "Every test in the directories below whose jtreg header has only @test, @bug, @summary, @key, @author, @comment, @modules and at most one '@run main' (or main/othervm) of its own class without options; not keyed intermittent, headful, printer, stress, cgroups or external.",
+ "directories": [
+  "java/lang/String",
+  "java/lang/StringBuilder",
+  "java/lang/Math",
+  "java/lang/Integer",
+  "java/lang/Long",
+  "java/lang/Character",
+  "java/lang/Double",
+  "java/lang/Float",
+  "java/lang/Enum",
+  "java/lang/Boolean",
+  "java/lang/Byte",
+  "java/lang/Short",
+  "java/util/ArrayList",
+  "java/util/HashMap",
+  "java/util/TreeMap",
+  "java/util/LinkedList",
+  "java/util/Arrays",
+  "java/util/Collections",
+  "java/util/BitSet",
+  "java/util/Base64",
+  "java/util/Optional",
+  "java/util/StringJoiner",
+  "java/util/UUID",
+  "java/util/regex",
+  "java/math/BigInteger",
+  "java/math/BigDecimal",
+  "java/io/File",
+  "java/nio/Buffer",
+  "java/util/concurrent/ConcurrentHashMap",
+  "java/lang/invoke/lambda",
+  "java/util/stream/Stream"
+ ],
+ "tests": [
+  {
+   "path": "java/lang/String/CaseConvertSameInstance.java",
+   "main": "CaseConvertSameInstance",
+   "args": [],
+   "exports": []
+  },
+  {
+   "path": "java/lang/String/CaseInsensitiveComparator.java",
+   "main": "CaseInsensitiveComparator",
+   "args": [],
+   "exports": []
+  },
+  {
+   "path": "java/lang/String/CompareIC.java",
+   "main": "CompareIC",
+   "args": [],
+   "exports": []
+  },
+  {
+   "path": "java/lang/String/ContentEquals.java",
+   "main": "ContentEquals",
+   "args": [],
+   "exports": []
+  },
+  {
+   "path": "java/lang/String/Encodings.java",
+   "main": "Encodings",
+   "args": [],
+   "exports": []
+  },
+  {
+   "path": "java/lang/String/EqualsIgnoreCase.java",
+   "main": "EqualsIgnoreCase",
+   "args": [],
+   "exports": []
+  },
+  {
+   "path": "java/lang/String/Exceptions.java",
+   "main": "Exceptions",
+   "args": [],
+   "exports": []
+  },
+  {
+   "path": "java/lang/String/ICCBasher.java",
+   "main": "ICCBasher",
+   "args": [],
+   "exports": []
+  },
+  {
+   "path": "java/lang/String/Indent.java",
+   "main": "Indent",
+   "args": [],
+   "exports": []
+  },
+  {
+   "path": "java/lang/String/IndexOfEmptyInEmpty.java",
+   "main": "IndexOfEmptyInEmpty",
+   "args": [],
+   "exports": []
+  },
+  {
+   "path": "java/lang/String/IsBlank.java",
+   "main": "IsBlank",
+   "args": [],
+   "exports": []
+  },
+  {
+   "path": "java/lang/String/IsEmpty.java",
+   "main": "IsEmpty",
+   "args": [],
+   "exports": []
+  },
+  {
+   "path": "java/lang/String/Lines.java",
+   "main": "Lines",
+   "args": [],
+   "exports": []
+  },
+  {
+   "path": "java/lang/String/NonCharacterMapping.java",
+   "main": "NonCharacterMapping",
+   "args": [],
+   "exports": []
+  },
+  {
+   "path": "java/lang/String/Regex.java",
+   "main": "Regex",
+   "args": [],
+   "exports": []
+  },
+  {
+   "path": "java/lang/String/SBConstructor.java",
+   "main": "SBConstructor",
+   "args": [],
+   "exports": []
+  },
+  {
+   "path": "java/lang/String/Split.java",
+   "main": "Split",
+   "args": [],
+   "exports": []
+  },
+  {
+   "path": "java/lang/String/StringContentEqualsBug.java",
+   "main": "StringContentEqualsBug",
+   "args": [],
+   "exports": []
+  },
+  {
+   "path": "java/lang/String/Strip.java",
+   "main": "Strip",
+   "args": [],
+   "exports": []
+  },
+  {
+   "path": "java/lang/String/Supplementary.java",
+   "main": "Supplementary",
+   "args": [],
+   "exports": []
+  },
+  {
+   "path": "java/lang/String/ToLowerCase.java",
+   "main": "ToLowerCase",
+   "args": [],
+   "exports": []
+  },
+  {
+   "path": "java/lang/String/ToUpperCase.java",
+   "main": "ToUpperCase",
+   "args": [],
+   "exports": []
+  },
+  {
+   "path": "java/lang/String/Transform.java",
+   "main": "Transform",
+   "args": [],
+   "exports": []
+  },
+  {
+   "path": "java/lang/StringBuilder/AppendStringBuffer.java",
+   "main": "AppendStringBuffer",
+   "args": [],
+   "exports": []
+  },
+  {
+   "path": "java/lang/StringBuilder/BuilderForwarding.java",
+   "main": "BuilderForwarding",
+   "args": [],
+   "exports": []
+  },
+  {
+   "path": "java/lang/StringBuilder/EnsureCapacity.java",
+   "main": "EnsureCapacity",
+   "args": [],
+   "exports": []
+  },
+  {
+   "path": "java/lang/StringBuilder/Exceptions.java",
+   "main": "Exceptions",
+   "args": [],
+   "exports": []
+  },
+  {
+   "path": "java/lang/StringBuilder/StressSBTest.java",
+   "main": "StressSBTest",
+   "args": [],
+   "exports": []
+  },
+  {
+   "path": "java/lang/StringBuilder/Supplementary.java",
+   "main": "Supplementary",
+   "args": [],
+   "exports": []
+  },
+  {
+   "path": "java/lang/Math/AbsPositiveZero.java",
+   "main": "AbsPositiveZero",
+   "args": [],
+   "exports": []
+  },
+  {
+   "path": "java/lang/Math/AbsTests.java",
+   "main": "AbsTests",
+   "args": [],
+   "exports": [
+    "java.base/jdk.internal.math"
+   ]
+  },
+  {
+   "path": "java/lang/Math/Atan2Tests.java",
+   "main": "Atan2Tests",
+   "args": [],
+   "exports": []
+  },
+  {
+   "path": "java/lang/Math/CeilAndFloorTests.java",
+   "main": "CeilAndFloorTests",
+   "args": [],
+   "exports": []
+  },
+  {
+   "path": "java/lang/Math/Clamp.java",
+   "main": "Clamp",
+   "args": [],
+   "exports": []
+  },
+  {
+   "path": "java/lang/Math/DivModTests.java",
+   "main": "DivModTests",
+   "args": [],
+   "exports": []
+  },
+  {
+   "path": "java/lang/Math/ExactArithTests.java",
+   "main": "ExactArithTests",
+   "args": [],
+   "exports": []
+  },
+  {
+   "path": "java/lang/Math/ExpCornerCaseTests.java",
+   "main": "ExpCornerCaseTests",
+   "args": [],
+   "exports": []
+  },
+  {
+   "path": "java/lang/Math/IeeeRemainderTests.java",
+   "main": "IeeeRemainderTests",
+   "args": [],
+   "exports": []
+  },
+  {
+   "path": "java/lang/Math/MinMax.java",
+   "main": "MinMax",
+   "args": [],
+   "exports": []
+  },
+  {
+   "path": "java/lang/Math/PowTests.java",
+   "main": "PowTests",
+   "args": [],
+   "exports": []
+  },
+  {
+   "path": "java/lang/Math/Rint.java",
+   "main": "Rint",
+   "args": [],
+   "exports": []
+  },
+  {
+   "path": "java/lang/Integer/Decode.java",
+   "main": "Decode",
+   "args": [],
+   "exports": []
+  },
+  {
+   "path": "java/lang/Integer/GetInteger.java",
+   "main": "GetInteger",
+   "args": [],
+   "exports": []
+  },
+  {
+   "path": "java/lang/Integer/ParsingTest.java",
+   "main": "ParsingTest",
+   "args": [],
+   "exports": []
+  },
+  {
+   "path": "java/lang/Integer/Unsigned.java",
+   "main": "Unsigned",
+   "args": [],
+   "exports": []
+  },
+  {
+   "path": "java/lang/Long/Decode.java",
+   "main": "Decode",
+   "args": [],
+   "exports": []
+  },
+  {
+   "path": "java/lang/Long/GetLong.java",
+   "main": "GetLong",
+   "args": [],
+   "exports": []
+  },
+  {
+   "path": "java/lang/Long/ParsingTest.java",
+   "main": "ParsingTest",
+   "args": [],
+   "exports": []
+  },
+  {
+   "path": "java/lang/Long/Unsigned.java",
+   "main": "Unsigned",
+   "args": [],
+   "exports": []
+  },
+  {
+   "path": "java/lang/Character/Bug4404588.java",
+   "main": "Bug4404588",
+   "args": [],
+   "exports": []
+  },
+  {
+   "path": "java/lang/Character/CharacterName.java",
+   "main": "CharacterName",
+   "args": [],
+   "exports": []
+  },
+  {
+   "path": "java/lang/Character/Latin1Digit.java",
+   "main": "Latin1Digit",
+   "args": [],
+   "exports": []
+  },
+  {
+   "path": "java/lang/Character/TestNegativeCodepoint.java",
+   "main": "TestNegativeCodepoint",
+   "args": [],
+   "exports": []
+  },
+  {
+   "path": "java/lang/Character/TestUndefinedDirectionality.java",
+   "main": "TestUndefinedDirectionality",
+   "args": [],
+   "exports": []
+  },
+  {
+   "path": "java/lang/Character/TestUndefinedIdentifierStartPart.java",
+   "main": "TestUndefinedIdentifierStartPart",
+   "args": [],
+   "exports": []
+  },
+  {
+   "path": "java/lang/Character/TestUndefinedIgnorable.java",
+   "main": "TestUndefinedIgnorable",
+   "args": [],
+   "exports": []
+  },
+  {
+   "path": "java/lang/Character/TestUndefinedMirrored.java",
+   "main": "TestUndefinedMirrored",
+   "args": [],
+   "exports": []
+  },
+  {
+   "path": "java/lang/Character/TestUndefinedNumeric.java",
+   "main": "TestUndefinedNumeric",
+   "args": [],
+   "exports": []
+  },
+  {
+   "path": "java/lang/Character/TestUndefinedTitleCase.java",
+   "main": "TestUndefinedTitleCase",
+   "args": [],
+   "exports": []
+  },
+  {
+   "path": "java/lang/Character/TestWhiteSpace.java",
+   "main": "TestWhiteSpace",
+   "args": [],
+   "exports": []
+  },
+  {
+   "path": "java/lang/Double/Extrema.java",
+   "main": "Extrema",
+   "args": [],
+   "exports": []
+  },
+  {
+   "path": "java/lang/Double/NaNInfinityParsing.java",
+   "main": "NaNInfinityParsing",
+   "args": [],
+   "exports": []
+  },
+  {
+   "path": "java/lang/Double/ParseDouble.java",
+   "main": "ParseDouble",
+   "args": [],
+   "exports": []
+  },
+  {
+   "path": "java/lang/Double/ToString.java",
+   "main": "ToString",
+   "args": [],
+   "exports": []
+  },
+  {
+   "path": "java/lang/Float/Extrema.java",
+   "main": "Extrema",
+   "args": [],
+   "exports": []
+  },
+  {
+   "path": "java/lang/Float/NaNInfinityParsing.java",
+   "main": "NaNInfinityParsing",
+   "args": [],
+   "exports": []
+  },
+  {
+   "path": "java/lang/Float/ParseFloat.java",
+   "main": "ParseFloat",
+   "args": [],
+   "exports": []
+  },
+  {
+   "path": "java/lang/Boolean/Factory.java",
+   "main": "Factory",
+   "args": [],
+   "exports": []
+  },
+  {
+   "path": "java/lang/Boolean/GetBoolean.java",
+   "main": "GetBoolean",
+   "args": [],
+   "exports": []
+  },
+  {
+   "path": "java/lang/Boolean/MakeBooleanComparable.java",
+   "main": "MakeBooleanComparable",
+   "args": [],
+   "exports": []
+  },
+  {
+   "path": "java/lang/Boolean/ParseBoolean.java",
+   "main": "ParseBoolean",
+   "args": [],
+   "exports": []
+  },
+  {
+   "path": "java/lang/Byte/Decode.java",
+   "main": "Decode",
+   "args": [],
+   "exports": []
+  },
+  {
+   "path": "java/lang/Short/ByteSwap.java",
+   "main": "ByteSwap",
+   "args": [],
+   "exports": []
+  },
+  {
+   "path": "java/lang/Short/Decode.java",
+   "main": "Decode",
+   "args": [],
+   "exports": []
+  },
+  {
+   "path": "java/util/ArrayList/AddAll.java",
+   "main": "AddAll",
+   "args": [],
+   "exports": []
+  },
+  {
+   "path": "java/util/ArrayList/Bug6533203.java",
+   "main": "Bug6533203",
+   "args": [],
+   "exports": []
+  },
+  {
+   "path": "java/util/ArrayList/EnsureCapacity.java",
+   "main": "EnsureCapacity",
+   "args": [],
+   "exports": []
+  },
+  {
+   "path": "java/util/ArrayList/IteratorMicroBenchmark.java",
+   "main": "IteratorMicroBenchmark",
+   "args": [
+    "iterations=1",
+    "size=8",
+    "warmup=0"
+   ],
+   "exports": []
+  },
+  {
+   "path": "java/util/ArrayList/SortingModCount.java",
+   "main": "SortingModCount",
+   "args": [],
+   "exports": []
+  },
+  {
+   "path": "java/util/ArrayList/SubListModCount.java",
+   "main": "SubListModCount",
+   "args": [],
+   "exports": []
+  },
+  {
+   "path": "java/util/HashMap/KeySetRemove.java",
+   "main": "KeySetRemove",
+   "args": [],
+   "exports": []
+  },
+  {
+   "path": "java/util/HashMap/NullKeyAtResize.java",
+   "main": "NullKeyAtResize",
+   "args": [],
+   "exports": []
+  },
+  {
+   "path": "java/util/HashMap/OverrideIsEmpty.java",
+   "main": "OverrideIsEmpty",
+   "args": [],
+   "exports": []
+  },
+  {
+   "path": "java/util/HashMap/PutNullKey.java",
+   "main": "PutNullKey",
+   "args": [],
+   "exports": []
+  },
+  {
+   "path": "java/util/HashMap/ReplaceExisting.java",
+   "main": "ReplaceExisting",
+   "args": [],
+   "exports": []
+  },
+  {
+   "path": "java/util/HashMap/SetValue.java",
+   "main": "SetValue",
+   "args": [],
+   "exports": []
+  },
+  {
+   "path": "java/util/HashMap/ToArray.java",
+   "main": "ToArray",
+   "args": [],
+   "exports": []
+  },
+  {
+   "path": "java/util/HashMap/ToString.java",
+   "main": "ToString",
+   "args": [],
+   "exports": []
+  },
+  {
+   "path": "java/util/TreeMap/Clone.java",
+   "main": "Clone",
+   "args": [],
+   "exports": []
+  },
+  {
+   "path": "java/util/TreeMap/ContainsValue.java",
+   "main": "ContainsValue",
+   "args": [],
+   "exports": []
+  },
+  {
+   "path": "java/util/TreeMap/EmptyMapAndNulls.java",
+   "main": "EmptyMapAndNulls",
+   "args": [],
+   "exports": []
+  },
+  {
+   "path": "java/util/TreeMap/HeadTailTypeError.java",
+   "main": "HeadTailTypeError",
+   "args": [],
+   "exports": []
+  },
+  {
+   "path": "java/util/TreeMap/NullAtEnd.java",
+   "main": "NullAtEnd",
+   "args": [],
+   "exports": []
+  },
+  {
+   "path": "java/util/TreeMap/NullPermissiveComparator.java",
+   "main": "NullPermissiveComparator",
+   "args": [],
+   "exports": []
+  },
+  {
+   "path": "java/util/TreeMap/SubMap.java",
+   "main": "SubMap",
+   "args": [],
+   "exports": []
+  },
+  {
+   "path": "java/util/TreeMap/SubMapClear.java",
+   "main": "SubMapClear",
+   "args": [],
+   "exports": []
+  },
+  {
+   "path": "java/util/LinkedList/AddAll.java",
+   "main": "AddAll",
+   "args": [],
+   "exports": []
+  },
+  {
+   "path": "java/util/LinkedList/Clone.java",
+   "main": "Clone",
+   "args": [],
+   "exports": []
+  },
+  {
+   "path": "java/util/LinkedList/ComodifiedRemove.java",
+   "main": "ComodifiedRemove",
+   "args": [],
+   "exports": []
+  },
+  {
+   "path": "java/util/LinkedList/Remove.java",
+   "main": "Remove",
+   "args": [],
+   "exports": []
+  },
+  {
+   "path": "java/util/Arrays/ArrayObjectMethods.java",
+   "main": "ArrayObjectMethods",
+   "args": [],
+   "exports": []
+  },
+  {
+   "path": "java/util/Arrays/Big.java",
+   "main": "Big",
+   "args": [],
+   "exports": []
+  },
+  {
+   "path": "java/util/Arrays/CopyMethods.java",
+   "main": "CopyMethods",
+   "args": [],
+   "exports": []
+  },
+  {
+   "path": "java/util/Arrays/Fill.java",
+   "main": "Fill",
+   "args": [],
+   "exports": []
+  },
+  {
+   "path": "java/util/Arrays/FloatDoubleOrder.java",
+   "main": "FloatDoubleOrder",
+   "args": [],
+   "exports": []
+  },
+  {
+   "path": "java/util/Arrays/TimSortStackSize.java",
+   "main": "TimSortStackSize",
+   "args": [],
+   "exports": []
+  },
+  {
+   "path": "java/util/Collections/AddAll.java",
+   "main": "AddAll",
+   "args": [],
+   "exports": []
+  },
+  {
+   "path": "java/util/Collections/AsLifoQueue.java",
+   "main": "AsLifoQueue",
+   "args": [],
+   "exports": []
+  },
+  {
+   "path": "java/util/Collections/BigBinarySearch.java",
+   "main": "BigBinarySearch",
+   "args": [],
+   "exports": []
+  },
+  {
+   "path": "java/util/Collections/BinarySearchNullComparator.java",
+   "main": "BinarySearchNullComparator",
+   "args": [],
+   "exports": []
+  },
+  {
+   "path": "java/util/Collections/CheckedListBash.java",
+   "main": "CheckedListBash",
+   "args": [],
+   "exports": []
+  },
+  {
+   "path": "java/util/Collections/CheckedListReplaceAll.java",
+   "main": "CheckedListReplaceAll",
+   "args": [],
+   "exports": []
+  },
+  {
+   "path": "java/util/Collections/CheckedMapReplaceAll.java",
+   "main": "CheckedMapReplaceAll",
+   "args": [],
+   "exports": []
+  },
+  {
+   "path": "java/util/Collections/CheckedNull.java",
+   "main": "CheckedNull",
+   "args": [],
+   "exports": []
+  },
+  {
+   "path": "java/util/Collections/Disjoint.java",
+   "main": "Disjoint",
+   "args": [],
+   "exports": []
+  },
+  {
+   "path": "java/util/Collections/EmptyIterator.java",
+   "main": "EmptyIterator",
+   "args": [],
+   "exports": []
+  },
+  {
+   "path": "java/util/Collections/Enum.java",
+   "main": "Enum",
+   "args": [],
+   "exports": []
+  },
+  {
+   "path": "java/util/Collections/EqualsTest.java",
+   "main": "EqualsTest",
+   "args": [],
+   "exports": []
+  },
+  {
+   "path": "java/util/Collections/FindSubList.java",
+   "main": "FindSubList",
+   "args": [],
+   "exports": []
+  },
+  {
+   "path": "java/util/Collections/Frequency.java",
+   "main": "Frequency",
+   "args": [],
+   "exports": []
+  },
+  {
+   "path": "java/util/Collections/MinMax.java",
+   "main": "MinMax",
+   "args": [],
+   "exports": []
+  },
+  {
+   "path": "java/util/Collections/NCopies.java",
+   "main": "NCopies",
+   "args": [],
+   "exports": []
+  },
+  {
+   "path": "java/util/Collections/NullComparator.java",
+   "main": "NullComparator",
+   "args": [],
+   "exports": []
+  },
+  {
+   "path": "java/util/Collections/RacingCollections.java",
+   "main": "RacingCollections",
+   "args": [],
+   "exports": []
+  },
+  {
+   "path": "java/util/Collections/ReplaceAll.java",
+   "main": "ReplaceAll",
+   "args": [],
+   "exports": []
+  },
+  {
+   "path": "java/util/Collections/ReverseOrder.java",
+   "main": "ReverseOrder",
+   "args": [],
+   "exports": []
+  },
+  {
+   "path": "java/util/Collections/ReverseOrder2.java",
+   "main": "ReverseOrder2",
+   "args": [],
+   "exports": []
+  },
+  {
+   "path": "java/util/Collections/Rotate.java",
+   "main": "Rotate",
+   "args": [],
+   "exports": []
+  },
+  {
+   "path": "java/util/Collections/RotateEmpty.java",
+   "main": "RotateEmpty",
+   "args": [],
+   "exports": []
+  },
+  {
+   "path": "java/util/Collections/RotateHuge.java",
+   "main": "RotateHuge",
+   "args": [],
+   "exports": []
+  },
+  {
+   "path": "java/util/Collections/Ser.java",
+   "main": "Ser",
+   "args": [],
+   "exports": []
+  },
+  {
+   "path": "java/util/Collections/SetFromMap.java",
+   "main": "SetFromMap",
+   "args": [],
+   "exports": []
+  },
+  {
+   "path": "java/util/Collections/Shuffle.java",
+   "main": "Shuffle",
+   "args": [],
+   "exports": []
+  },
+  {
+   "path": "java/util/Collections/Swap.java",
+   "main": "Swap",
+   "args": [],
+   "exports": []
+  },
+  {
+   "path": "java/util/Collections/T6433170.java",
+   "main": "T6433170",
+   "args": [],
+   "exports": []
+  },
+  {
+   "path": "java/util/Collections/ViewSynch.java",
+   "main": "ViewSynch",
+   "args": [],
+   "exports": []
+  },
+  {
+   "path": "java/util/Collections/WrappedNull.java",
+   "main": "WrappedNull",
+   "args": [],
+   "exports": []
+  },
+  {
+   "path": "java/util/BitSet/And.java",
+   "main": "And",
+   "args": [],
+   "exports": []
+  },
+  {
+   "path": "java/util/BitSet/BSMethods.java",
+   "main": "BSMethods",
+   "args": [],
+   "exports": []
+  },
+  {
+   "path": "java/util/BitSet/ImportExport.java",
+   "main": "ImportExport",
+   "args": [],
+   "exports": []
+  },
+  {
+   "path": "java/util/BitSet/MemoryLeak.java",
+   "main": "MemoryLeak",
+   "args": [],
+   "exports": []
+  },
+  {
+   "path": "java/util/BitSet/PreviousBits.java",
+   "main": "PreviousBits",
+   "args": [],
+   "exports": []
+  },
+  {
+   "path": "java/util/BitSet/StickySize.java",
+   "main": "StickySize",
+   "args": [],
+   "exports": []
+  },
+  {
+   "path": "java/util/Base64/Base64GetEncoderTest.java",
+   "main": "Base64GetEncoderTest",
+   "args": [],
+   "exports": []
+  },
+  {
+   "path": "java/util/Base64/TestBase64Golden.java",
+   "main": "TestBase64Golden",
+   "args": [],
+   "exports": []
+  },
+  {
+   "path": "java/util/UUID/Serial.java",
+   "main": "Serial",
+   "args": [],
+   "exports": []
+  },
+  {
+   "path": "java/util/regex/NamedGroupsTests.java",
+   "main": "NamedGroupsTests",
+   "args": [],
+   "exports": []
+  },
+  {
+   "path": "java/math/BigInteger/BigIntegerParallelMultiplyTest.java",
+   "main": "BigIntegerParallelMultiplyTest",
+   "args": [],
+   "exports": []
+  },
+  {
+   "path": "java/math/BigInteger/BitLengthOverflow.java",
+   "main": "BitLengthOverflow",
+   "args": [],
+   "exports": []
+  },
+  {
+   "path": "java/math/BigInteger/CompareToTests.java",
+   "main": "CompareToTests",
+   "args": [],
+   "exports": []
+  },
+  {
+   "path": "java/math/BigInteger/DoubleValueOverflow.java",
+   "main": "DoubleValueOverflow",
+   "args": [],
+   "exports": []
+  },
+  {
+   "path": "java/math/BigInteger/HashCode.java",
+   "main": "HashCode",
+   "args": [],
+   "exports": []
+  },
+  {
+   "path": "java/math/BigInteger/ModInvTime.java",
+   "main": "ModInvTime",
+   "args": [],
+   "exports": []
+  },
+  {
+   "path": "java/math/BigInteger/ModPowPowersof2.java",
+   "main": "ModPowPowersof2",
+   "args": [],
+   "exports": []
+  },
+  {
+   "path": "java/math/BigInteger/OperatorNpeTests.java",
+   "main": "OperatorNpeTests",
+   "args": [],
+   "exports": []
+  },
+  {
+   "path": "java/math/BigInteger/PrimitiveConversionTests.java",
+   "main": "PrimitiveConversionTests",
+   "args": [],
+   "exports": []
+  },
+  {
+   "path": "java/math/BigInteger/ProbablePrime.java",
+   "main": "ProbablePrime",
+   "args": [],
+   "exports": []
+  },
+  {
+   "path": "java/math/BigInteger/SerializationTests.java",
+   "main": "SerializationTests",
+   "args": [],
+   "exports": []
+  },
+  {
+   "path": "java/math/BigInteger/StringConstructor.java",
+   "main": "StringConstructor",
+   "args": [],
+   "exports": []
+  },
+  {
+   "path": "java/math/BigInteger/TestValueExact.java",
+   "main": "TestValueExact",
+   "args": [],
+   "exports": []
+  },
+  {
+   "path": "java/math/BigInteger/UnicodeConstructor.java",
+   "main": "UnicodeConstructor",
+   "args": [],
+   "exports": []
+  },
+  {
+   "path": "java/math/BigDecimal/AddTests.java",
+   "main": "AddTests",
+   "args": [],
+   "exports": []
+  },
+  {
+   "path": "java/math/BigDecimal/CompareToTests.java",
+   "main": "CompareToTests",
+   "args": [],
+   "exports": []
+  },
+  {
+   "path": "java/math/BigDecimal/ConstructorUnscaledValue.java",
+   "main": "ConstructorUnscaledValue",
+   "args": [],
+   "exports": []
+  },
+  {
+   "path": "java/math/BigDecimal/DivideTests.java",
+   "main": "DivideTests",
+   "args": [],
+   "exports": []
+  },
+  {
+   "path": "java/math/BigDecimal/EqualsTests.java",
+   "main": "EqualsTests",
+   "args": [],
+   "exports": []
+  },
+  {
+   "path": "java/math/BigDecimal/IntValueExactTests.java",
+   "main": "IntValueExactTests",
+   "args": [],
+   "exports": []
+  },
+  {
+   "path": "java/math/BigDecimal/IntegralDivisionTests.java",
+   "main": "IntegralDivisionTests",
+   "args": [],
+   "exports": []
+  },
+  {
+   "path": "java/math/BigDecimal/IntegralValueTests.java",
+   "main": "IntegralValueTests",
+   "args": [],
+   "exports": []
+  },
+  {
+   "path": "java/math/BigDecimal/LongValueExactTests.java",
+   "main": "LongValueExactTests",
+   "args": [],
+   "exports": []
+  },
+  {
+   "path": "java/math/BigDecimal/MovePointTests.java",
+   "main": "MovePointTests",
+   "args": [],
+   "exports": []
+  },
+  {
+   "path": "java/math/BigDecimal/MultiplyTests.java",
+   "main": "MultiplyTests",
+   "args": [],
+   "exports": []
+  },
+  {
+   "path": "java/math/BigDecimal/NegateTests.java",
+   "main": "NegateTests",
+   "args": [],
+   "exports": []
+  },
+  {
+   "path": "java/math/BigDecimal/PowTests.java",
+   "main": "PowTests",
+   "args": [],
+   "exports": []
+  },
+  {
+   "path": "java/math/BigDecimal/PrecisionTests.java",
+   "main": "PrecisionTests",
+   "args": [],
+   "exports": []
+  },
+  {
+   "path": "java/math/BigDecimal/RoundingTests.java",
+   "main": "RoundingTests",
+   "args": [],
+   "exports": []
+  },
+  {
+   "path": "java/math/BigDecimal/ScaleByPowerOfTenTests.java",
+   "main": "ScaleByPowerOfTenTests",
+   "args": [],
+   "exports": []
+  },
+  {
+   "path": "java/math/BigDecimal/SerializationTests.java",
+   "main": "SerializationTests",
+   "args": [],
+   "exports": []
+  },
+  {
+   "path": "java/math/BigDecimal/SquareRootTests.java",
+   "main": "SquareRootTests",
+   "args": [],
+   "exports": []
+  },
+  {
+   "path": "java/math/BigDecimal/ZeroScalingTests.java",
+   "main": "ZeroScalingTests",
+   "args": [],
+   "exports": []
+  },
+  {
+   "path": "java/io/File/AccessDenied.java",
+   "main": "AccessDenied",
+   "args": [],
+   "exports": []
+  },
+  {
+   "path": "java/io/File/CheckTempDir.java",
+   "main": "CheckTempDir",
+   "args": [],
+   "exports": []
+  },
+  {
+   "path": "java/io/File/CompareTo.java",
+   "main": "CompareTo",
+   "args": [],
+   "exports": []
+  },
+  {
+   "path": "java/io/File/Cons.java",
+   "main": "Cons",
+   "args": [],
+   "exports": []
+  },
+  {
+   "path": "java/io/File/Create.java",
+   "main": "Create",
+   "args": [],
+   "exports": []
+  },
+  {
+   "path": "java/io/File/CreateNewFile.java",
+   "main": "CreateNewFile",
+   "args": [],
+   "exports": []
+  },
+  {
+   "path": "java/io/File/DeleteOnExit.java",
+   "main": "DeleteOnExit",
+   "args": [],
+   "exports": []
+  },
+  {
+   "path": "java/io/File/DeleteOnExitLong.java",
+   "main": "DeleteOnExitLong",
+   "args": [],
+   "exports": []
+  },
+  {
+   "path": "java/io/File/DeleteOnExitNPE.java",
+   "main": "DeleteOnExitNPE",
+   "args": [],
+   "exports": []
+  },
+  {
+   "path": "java/io/File/FileMethods.java",
+   "main": "FileMethods",
+   "args": [],
+   "exports": []
+  },
+  {
+   "path": "java/io/File/GetParent.java",
+   "main": "GetParent",
+   "args": [],
+   "exports": []
+  },
+  {
+   "path": "java/io/File/HashCodeEquals.java",
+   "main": "HashCodeEquals",
+   "args": [],
+   "exports": []
+  },
+  {
+   "path": "java/io/File/IsHidden.java",
+   "main": "IsHidden",
+   "args": [],
+   "exports": []
+  },
+  {
+   "path": "java/io/File/ListNull.java",
+   "main": "ListNull",
+   "args": [],
+   "exports": []
+  },
+  {
+   "path": "java/io/File/ListRoots.java",
+   "main": "ListRoots",
+   "args": [],
+   "exports": []
+  },
+  {
+   "path": "java/io/File/ListSpace.java",
+   "main": "ListSpace",
+   "args": [],
+   "exports": []
+  },
+  {
+   "path": "java/io/File/Mkdir.java",
+   "main": "Mkdir",
+   "args": [],
+   "exports": []
+  },
+  {
+   "path": "java/io/File/NulFile.java",
+   "main": "NulFile",
+   "args": [],
+   "exports": []
+  },
+  {
+   "path": "java/io/File/NullArgs.java",
+   "main": "NullArgs",
+   "args": [],
+   "exports": []
+  },
+  {
+   "path": "java/io/File/TimeZoneLastModified.java",
+   "main": "TimeZoneLastModified",
+   "args": [],
+   "exports": []
+  },
+  {
+   "path": "java/io/File/ToURI.java",
+   "main": "ToURI",
+   "args": [],
+   "exports": []
+  },
+  {
+   "path": "java/io/File/ToURL.java",
+   "main": "ToURL",
+   "args": [],
+   "exports": []
+  },
+  {
+   "path": "java/io/File/Unicode.java",
+   "main": "Unicode",
+   "args": [],
+   "exports": []
+  },
+  {
+   "path": "java/io/File/UserDirChangedTest.java",
+   "main": "UserDirChangedTest",
+   "args": [],
+   "exports": []
+  },
+  {
+   "path": "java/io/File/createTempFile/NameTooLong.java",
+   "main": "NameTooLong",
+   "args": [],
+   "exports": []
+  },
+  {
+   "path": "java/io/File/createTempFile/Patterns.java",
+   "main": "Patterns",
+   "args": [],
+   "exports": []
+  },
+  {
+   "path": "java/io/File/createTempFile/SpecialTempFile.java",
+   "main": "SpecialTempFile",
+   "args": [],
+   "exports": [
+    "java.base/jdk.internal.util"
+   ]
+  },
+  {
+   "path": "java/io/File/createTempFile/TargetDirectory.java",
+   "main": "TargetDirectory",
+   "args": [],
+   "exports": []
+  },
+  {
+   "path": "java/nio/Buffer/Basic.java",
+   "main": "Basic",
+   "args": [],
+   "exports": [
+    "java.base/java.nio"
+   ]
+  },
+  {
+   "path": "java/nio/Buffer/CharAt.java",
+   "main": "CharAt",
+   "args": [],
+   "exports": []
+  },
+  {
+   "path": "java/nio/Buffer/Order.java",
+   "main": "Order",
+   "args": [],
+   "exports": []
+  },
+  {
+   "path": "java/nio/Buffer/StringCharBufferSliceTest.java",
+   "main": "StringCharBufferSliceTest",
+   "args": [],
+   "exports": []
+  },
+  {
+   "path": "java/util/concurrent/ConcurrentHashMap/DistinctEntrySetElements.java",
+   "main": "DistinctEntrySetElements",
+   "args": [],
+   "exports": []
+  },
+  {
+   "path": "java/util/concurrent/ConcurrentHashMap/ToArray.java",
+   "main": "ToArray",
+   "args": [],
+   "exports": []
+  },
+  {
+   "path": "java/lang/invoke/lambda/DupIntf.java",
+   "main": "DupIntf",
+   "args": [],
+   "exports": []
+  },
+  {
+   "path": "java/lang/invoke/lambda/InheritedMethodTest.java",
+   "main": "InheritedMethodTest",
+   "args": [],
+   "exports": []
+  },
+  {
+   "path": "java/lang/invoke/lambda/LambdaClassFinal.java",
+   "main": "LambdaClassFinal",
+   "args": [],
+   "exports": []
+  },
+  {
+   "path": "java/lang/invoke/lambda/LambdaClassLoaderSerialization.java",
+   "main": "LambdaClassLoaderSerialization",
+   "args": [],
+   "exports": []
+  },
+  {
+   "path": "java/lang/invoke/lambda/LambdaClassSynthetic.java",
+   "main": "LambdaClassSynthetic",
+   "args": [],
+   "exports": []
+  },
+  {
+   "path": "java/lang/invoke/lambda/LambdaConstructorMethodHandleUnbox.java",
+   "main": "LambdaConstructorMethodHandleUnbox",
+   "args": [],
+   "exports": []
+  },
+  {
+   "path": "java/lang/invoke/lambda/LambdaReceiver.java",
+   "main": "LambdaReceiver",
+   "args": [],
+   "exports": []
+  },
+  {
+   "path": "java/lang/invoke/lambda/LambdaReceiverBridge.java",
+   "main": "LambdaReceiverBridge",
+   "args": [],
+   "exports": []
+  },
+  {
+   "path": "java/lang/invoke/lambda/LambdaReturn.java",
+   "main": "LambdaReturn",
+   "args": [],
+   "exports": []
+  },
+  {
+   "path": "java/lang/invoke/lambda/LambdaSerialization.java",
+   "main": "LambdaSerialization",
+   "args": [],
+   "exports": []
+  },
+  {
+   "path": "java/lang/invoke/lambda/MetafactoryArgValidationTest.java",
+   "main": "MetafactoryArgValidationTest",
+   "args": [],
+   "exports": []
+  },
+  {
+   "path": "java/lang/invoke/lambda/MetafactoryArityTest.java",
+   "main": "MetafactoryArityTest",
+   "args": [],
+   "exports": []
+  },
+  {
+   "path": "java/lang/invoke/lambda/MetafactoryDescriptorTest.java",
+   "main": "MetafactoryDescriptorTest",
+   "args": [],
+   "exports": []
+  },
+  {
+   "path": "java/lang/invoke/lambda/MetafactoryMethodNameTest.java",
+   "main": "MetafactoryMethodNameTest",
+   "args": [],
+   "exports": []
+  },
+  {
+   "path": "java/lang/invoke/lambda/MetafactoryParameterCastTest.java",
+   "main": "MetafactoryParameterCastTest",
+   "args": [],
+   "exports": []
+  },
+  {
+   "path": "java/lang/invoke/lambda/RepetitiveLambdaSerialization.java",
+   "main": "RepetitiveLambdaSerialization",
+   "args": [],
+   "exports": []
+  },
+  {
+   "path": "java/lang/invoke/lambda/T8032697.java",
+   "main": "T8032697",
+   "args": [],
+   "exports": []
+  },
+  {
+   "path": "java/lang/invoke/lambda/T8032704.java",
+   "main": "T8032704",
+   "args": [],
+   "exports": []
+  },
+  {
+   "path": "java/lang/invoke/lambda/T8032711.java",
+   "main": "T8032711",
+   "args": [],
+   "exports": []
+  }
+ ]
+}

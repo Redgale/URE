@@ -337,7 +337,28 @@
  #else
 --- a/src/hotspot/share/interpreter/zero/bytecodeInterpreter.cpp
 +++ b/src/hotspot/share/interpreter/zero/bytecodeInterpreter.cpp
-@@ -1602,7 +1602,13 @@
+@@ -302,7 +302,20 @@
+ 
+ #define METHOD istate->method()
+ #define GET_METHOD_COUNTERS(res)
++#ifdef __wasm__
++// Threads in URE take turns, and change only at calls. A loop without calls hands its turn on once it has had it
++// long enough, as Linux would take the processor away: otherwise the others, which may be waiting for it, never run.
++extern "C" int ure_thread_wake(const volatile void* at, int n) __attribute__((import_module("ure_v0"), import_name("thread_wake")));
++extern "C" void ure_thread_yield(void) __attribute__((import_module("ure_v0"), import_name("thread_yield")));
++static unsigned int ure_backedges;
++// Waking nobody tells whether this thread's turn has lasted too long.
++#define DO_BACKEDGE_CHECKS(skip, branch_pc)                         \
++    if ((++ure_backedges & 1023) == 0 && ure_thread_wake(nullptr, 0)) { \
++      ure_thread_yield();                                           \
++    }
++#else
+ #define DO_BACKEDGE_CHECKS(skip, branch_pc)
++#endif
+ 
+ /*
+  * For those opcodes that need to have a GC point on a backwards branch
+@@ -1602,7 +1615,13 @@
              // Seems way more expensive now that we must dispatch
              //
              if (rhsKlass != elemKlass && !rhsKlass->is_subtype_of(elemKlass)) { // ebx->is...
