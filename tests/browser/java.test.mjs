@@ -144,6 +144,16 @@ const BUSY = `public class Busy {
   }
 }
 `;
+// What URE's desktop lacks, Java must answer "no" to, as the API says, so programs such as jEdit can check before they ask.
+const FEATURES = `import java.awt.*;
+public class Features {
+  static String tried(Runnable r) { try { r.run(); return "worked"; } catch (Exception e) { return e.getClass().getSimpleName(); } }
+  public static void main(String[] args) {
+    System.out.println("tray " + SystemTray.isSupported() + ", desktop " + Desktop.isDesktopSupported() + ", taskbar " + Taskbar.isTaskbarSupported() + ", splash screen " + SplashScreen.getSplashScreen());
+    System.out.println("getSystemTray " + tried(SystemTray::getSystemTray) + ", getDesktop " + tried(Desktop::getDesktop) + ", getTaskbar " + tried(Taskbar::getTaskbar));
+  }
+}
+`;
 // Java 2D draws in software, the same on every system: so the same pixels as on Linux, except for text.
 const PICTURES = `import java.awt.*;
 import java.awt.geom.*;
@@ -332,7 +342,7 @@ for (const build of Object.keys(BUILDS)) describe(`Java, ${build}`, { timeout: 9
     folder = tempFolder(); b = await boot({ build, folder, packages: true, viewport: { width: 1200, height: 800 } }); await terminal(b.page);
     fs.copyFileSync(path.join(ROOT, 'dist/java.urepkg'), user('java.urepkg'));
     assert.match(await sh(b.page, 'pkg install java.urepkg', 300000), /^Installed java /m);
-    for (const [n, t] of Object.entries({ 'Basics.java': BASICS, 'Spawn.java': SPAWN, 'Wait.java': WAIT, 'Deeper.java': DEEPER, 'Busy.java': BUSY, 'Pictures.java': PICTURES, 'Shown.java': SHOWN, 'Input.java': INPUT, 'Windows.java': WINDOWS })) fs.writeFileSync(user(n), t);
+    for (const [n, t] of Object.entries({ 'Basics.java': BASICS, 'Spawn.java': SPAWN, 'Wait.java': WAIT, 'Deeper.java': DEEPER, 'Busy.java': BUSY, 'Pictures.java': PICTURES, 'Shown.java': SHOWN, 'Input.java': INPUT, 'Windows.java': WINDOWS, 'Features.java': FEATURES })) fs.writeFileSync(user(n), t);
     for (const [n, t] of Object.entries(PROJECT)) { fs.mkdirSync(path.dirname(user('p', n)), { recursive: true }); fs.writeFileSync(user('p', n), t); }
   });
   after(async () => { await b?.close(); fs.rmSync(folder, { recursive: true, force: true }); });
@@ -377,6 +387,9 @@ for (const build of Object.keys(BUILDS)) describe(`Java, ${build}`, { timeout: 9
   // Threads take turns in URE; one that never waits for anything must still give the others theirs, as Linux would.
   test('a thread that never blocks lets the others run', async () => {
     assert.deepEqual(await run('timeout 120 java Busy.java'), { code: 0, out: 'the busy thread let main run: true\n', err: '' });
+  });
+  test('no tray, no Desktop, no Taskbar and no splash screen: the checks say so, and asking anyway is refused', async () => {
+    assert.deepEqual(await run('java Features.java'), { code: 0, out: 'tray false, desktop false, taskbar false, splash screen null\ngetSystemTray UnsupportedOperationException, getDesktop UnsupportedOperationException, getTaskbar UnsupportedOperationException\n', err: '' });
   });
   test('pictures: Java 2D, fonts and image files', async () => {
     assert.deepEqual(await run('java Pictures.java'), { code: 0, out: 'shapes cc6e0d55\ntext drawn true, as wide as true, sansserif is true\npng the same true, jpeg true, formats true\n', err: '' });
