@@ -68,6 +68,10 @@ fn java_files() -> Res<std::path::PathBuf> {
         unpack(&SOURCE, dir)?;
         let source = only_entry(dir)?;
         for d in [&tools, &build, &jmods] { fs::create_dir(d)?; }
+        // Java windows in URE use OpenJDK's lightweight toolkit, which only macOS builds: ure.patch changes it where it is used.
+        let (mac, unix) = (source.join("src/java.desktop/macosx/classes/sun/lwawt"), source.join("src/java.desktop/unix/classes/sun/lwawt"));
+        fs::create_dir_all(&unix)?;
+        for e in fs::read_dir(&mac)? { let e = e?; if e.file_type()?.is_file() { fs::copy(e.path(), unix.join(e.file_name()))?; } }
         patch(&source, "-p1", &ours.join("ure.patch"))?;
         compilers(&sdk, &tools)?;
 
@@ -153,7 +157,7 @@ pub fn java() -> Res<(Manifest, Files)> {
     for name in std::iter::once("java").chain(TOOLS.map(|t| t.0)) { f.push((format!("/usr/bin/{name}"), format!("#!/bin/sh\nexec {HOME}/bin/{name} \"$@\"\n").into_bytes())); }
     Ok((Manifest {
         name: "java".into(), version: "25.0.5.1".into(), title: "Java (OpenJDK 25)".into(),
-        description: "java, javac, jar and the JDK's other tools, with the class library without windows (no AWT or Swing). HotSpot's interpreter (Zero): no compiler at run time, so programs run much slower than on a desktop JVM.".into(),
+        description: "java, javac, jar and the JDK's other tools, with the class library, and AWT and Swing in URE windows. HotSpot's interpreter (Zero): no compiler at run time, so programs run much slower than on a desktop JVM.".into(),
         license: "GPL-2.0-only WITH Classpath-exception-2.0 AND Bitstream-Vera".into(), homepage: "https://openjdk.org/".into(), ..Manifest::default()
     }, f))
 }

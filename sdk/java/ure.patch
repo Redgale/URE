@@ -508,6 +508,1049 @@
          switch (c->mode) {
            case MODE_VFORK:
              throwInternalIOException(env, errno, "vfork failed", c->mode);
+--- a/src/java.desktop/unix/classes/sun/awt/PlatformGraphicsInfo.java
++++ b/src/java.desktop/unix/classes/sun/awt/PlatformGraphicsInfo.java
+@@ -31,12 +31,15 @@
+ 
+ public final class PlatformGraphicsInfo {
+ 
++    /** URE (os.name "wasi") has its own windows, and no X server. */
++    private static final boolean URE = "wasi".equals(System.getProperty("os.name"));
++
+     public static GraphicsEnvironment createGE() {
+-        return new X11GraphicsEnvironment();
++        return URE ? new sun.awt.ure.UreGraphicsEnvironment() : new X11GraphicsEnvironment();
+     }
+ 
+     public static Toolkit createToolkit() {
+-        return new sun.awt.X11.XToolkit();
++        return URE ? new sun.awt.ure.UreToolkit() : new sun.awt.X11.XToolkit();
+     }
+ 
+     /**
+@@ -46,6 +49,9 @@
+       * a value for the java.awt.headless system property.
+       */
+     public static boolean getDefaultHeadlessProperty() {
++        if (URE) {
++            return false;
++        }
+         final String display = System.getenv("DISPLAY");
+         boolean noDisplay = (display == null || display.trim().isEmpty());
+ 
+--- a/src/java.desktop/unix/classes/sun/awt/ure/UreCursorManager.java
++++ b/src/java.desktop/unix/classes/sun/awt/ure/UreCursorManager.java
+@@ -0,0 +1,26 @@
++/*
++ * URE windows have no cursor shapes yet (URE's ADR 0008), so cursors are remembered and not shown.
++ * GPL version 2 with the Classpath Exception, as the rest of OpenJDK.
++ */
++package sun.awt.ure;
++
++import java.awt.Cursor;
++import java.awt.Point;
++import sun.lwawt.LWCursorManager;
++
++final class UreCursorManager extends LWCursorManager {
++    static final UreCursorManager INSTANCE = new UreCursorManager();
++    private volatile Point at = new Point(0, 0);
++
++    void moved(int x, int y) {
++        at = new Point(x, y);
++    }
++
++    @Override
++    protected Point getCursorPosition() {
++        return at;
++    }
++
++    @Override
++    protected void setCursor(Cursor cursor) {}
++}
+--- a/src/java.desktop/unix/classes/sun/awt/ure/UreGraphicsConfig.java
++++ b/src/java.desktop/unix/classes/sun/awt/ure/UreGraphicsConfig.java
+@@ -0,0 +1,115 @@
++/*
++ * Pictures of URE windows are 0xRRGGBB ints in Java's memory, drawn by Java 2D's own loops.
++ * GPL version 2 with the Classpath Exception, as the rest of OpenJDK.
++ */
++package sun.awt.ure;
++
++import java.awt.AWTException;
++import java.awt.BufferCapabilities;
++import java.awt.Component;
++import java.awt.Graphics;
++import java.awt.GraphicsConfiguration;
++import java.awt.GraphicsDevice;
++import java.awt.Image;
++import java.awt.Rectangle;
++import java.awt.Transparency;
++import java.awt.geom.AffineTransform;
++import java.awt.image.BufferedImage;
++import java.awt.image.ColorModel;
++import java.awt.image.DirectColorModel;
++import sun.lwawt.LWComponentPeer;
++import sun.lwawt.LWGraphicsConfig;
++
++final class UreGraphicsConfig extends GraphicsConfiguration implements LWGraphicsConfig {
++    private static final ColorModel OPAQUE = new DirectColorModel(24, 0xff0000, 0xff00, 0xff);
++    private final UreGraphicsDevice device;
++
++    UreGraphicsConfig(UreGraphicsDevice device) {
++        this.device = device;
++    }
++
++    @Override
++    public GraphicsDevice getDevice() {
++        return device;
++    }
++
++    @Override
++    public ColorModel getColorModel() {
++        return OPAQUE;
++    }
++
++    @Override
++    public ColorModel getColorModel(int transparency) {
++        return transparency == Transparency.OPAQUE ? OPAQUE : ColorModel.getRGBdefault();
++    }
++
++    @Override
++    public AffineTransform getDefaultTransform() {
++        return new AffineTransform();
++    }
++
++    @Override
++    public AffineTransform getNormalizingTransform() {
++        return new AffineTransform();
++    }
++
++    @Override
++    public Rectangle getBounds() {
++        return new Rectangle(0, 0, UreGraphicsDevice.WIDTH, UreGraphicsDevice.HEIGHT);
++    }
++
++    @Override
++    public int getMaxTextureWidth() {
++        return Integer.MAX_VALUE;
++    }
++
++    @Override
++    public int getMaxTextureHeight() {
++        return Integer.MAX_VALUE;
++    }
++
++    @Override
++    public void assertOperationSupported(int numBuffers, BufferCapabilities caps) throws AWTException {
++        if (numBuffers < 2 || numBuffers > 2) {
++            throw new AWTException("URE windows have one back buffer");
++        }
++    }
++
++    @Override
++    public Image createBackBuffer(LWComponentPeer<?, ?> peer) {
++        Rectangle r = peer.getBounds();
++        return new BufferedImage(Math.max(1, r.width), Math.max(1, r.height), BufferedImage.TYPE_INT_RGB);
++    }
++
++    @Override
++    public void destroyBackBuffer(Image backBuffer) {
++        if (backBuffer != null) {
++            backBuffer.flush();
++        }
++    }
++
++    @Override
++    public void flip(LWComponentPeer<?, ?> peer, Image backBuffer, int x1, int y1, int x2, int y2,
++                     BufferCapabilities.FlipContents flipAction) {
++        Graphics g = peer.getGraphics();
++        try {
++            g.drawImage(backBuffer, x1, y1, x2, y2, x1, y1, x2, y2, null);
++        } finally {
++            g.dispose();
++        }
++        if (flipAction == BufferCapabilities.FlipContents.BACKGROUND) {
++            Graphics b = backBuffer.getGraphics();
++            try {
++                b.setColor(peer.getBackground());
++                b.fillRect(0, 0, backBuffer.getWidth(null), backBuffer.getHeight(null));
++            } finally {
++                b.dispose();
++            }
++        }
++    }
++
++    @Override
++    public Image createAcceleratedImage(Component target, int width, int height) {
++        return new BufferedImage(width, height, BufferedImage.TYPE_INT_RGB);
++    }
++}
+--- a/src/java.desktop/unix/classes/sun/awt/ure/UreGraphicsDevice.java
++++ b/src/java.desktop/unix/classes/sun/awt/ure/UreGraphicsDevice.java
+@@ -0,0 +1,50 @@
++/*
++ * URE's desktop as a screen. Programs cannot learn its size, so it is said to be 1920 by 1080.
++ * GPL version 2 with the Classpath Exception, as the rest of OpenJDK.
++ */
++package sun.awt.ure;
++
++import java.awt.DisplayMode;
++import java.awt.GraphicsConfiguration;
++import java.awt.GraphicsDevice;
++import java.awt.Insets;
++
++final class UreGraphicsDevice extends GraphicsDevice {
++    static final UreGraphicsDevice SCREEN = new UreGraphicsDevice();
++    static final int WIDTH = 1920, HEIGHT = 1080;
++    private final UreGraphicsConfig config = new UreGraphicsConfig(this);
++
++    @Override
++    public int getType() {
++        return TYPE_RASTER_SCREEN;
++    }
++
++    @Override
++    public String getIDstring() {
++        return "URE";
++    }
++
++    @Override
++    public GraphicsConfiguration[] getConfigurations() {
++        return new GraphicsConfiguration[] { config };
++    }
++
++    @Override
++    public GraphicsConfiguration getDefaultConfiguration() {
++        return config;
++    }
++
++    @Override
++    public DisplayMode getDisplayMode() {
++        return new DisplayMode(WIDTH, HEIGHT, 32, 60);
++    }
++
++    @Override
++    public DisplayMode[] getDisplayModes() {
++        return new DisplayMode[] { getDisplayMode() };
++    }
++
++    Insets getScreenInsets() {
++        return new Insets(0, 0, 0, 0);
++    }
++}
+--- a/src/java.desktop/unix/classes/sun/awt/ure/UreGraphicsEnvironment.java
++++ b/src/java.desktop/unix/classes/sun/awt/ure/UreGraphicsEnvironment.java
+@@ -0,0 +1,26 @@
++/*
++ * The screen of URE's desktop, as Java sees it: one screen of URE windows.
++ * GPL version 2 with the Classpath Exception, as the rest of OpenJDK.
++ */
++package sun.awt.ure;
++
++import java.awt.GraphicsDevice;
++import sun.java2d.SunGraphicsEnvironment;
++
++public final class UreGraphicsEnvironment extends SunGraphicsEnvironment {
++
++    @Override
++    protected int getNumScreens() {
++        return 1;
++    }
++
++    @Override
++    protected GraphicsDevice makeScreenDevice(int screen) {
++        return UreGraphicsDevice.SCREEN;
++    }
++
++    @Override
++    public boolean isDisplayLocal() {
++        return true;
++    }
++}
+--- a/src/java.desktop/unix/classes/sun/awt/ure/UreKeys.java
++++ b/src/java.desktop/unix/classes/sun/awt/ure/UreKeys.java
+@@ -0,0 +1,77 @@
++/*
++ * URE's keys are places on the keyboard (USB HID usages) with the character that the user's layout gives them.
++ * Java's key codes name the character for letters and digits, as on Linux, and the key for the rest.
++ * GPL version 2 with the Classpath Exception, as the rest of OpenJDK.
++ */
++package sun.awt.ure;
++
++import java.awt.event.InputEvent;
++import java.awt.event.KeyEvent;
++import java.awt.event.MouseEvent;
++
++final class UreKeys {
++    private UreKeys() {}
++
++    private static final int[] CODES = new int[232];
++    static {
++        for (int i = 0; i < 26; i++) CODES[4 + i] = KeyEvent.VK_A + i;
++        for (int i = 0; i < 9; i++) CODES[30 + i] = KeyEvent.VK_1 + i;
++        CODES[39] = KeyEvent.VK_0;
++        int[][] rest = {
++            {40, KeyEvent.VK_ENTER}, {41, KeyEvent.VK_ESCAPE}, {42, KeyEvent.VK_BACK_SPACE}, {43, KeyEvent.VK_TAB}, {44, KeyEvent.VK_SPACE},
++            {45, KeyEvent.VK_MINUS}, {46, KeyEvent.VK_EQUALS}, {47, KeyEvent.VK_OPEN_BRACKET}, {48, KeyEvent.VK_CLOSE_BRACKET},
++            {49, KeyEvent.VK_BACK_SLASH}, {50, KeyEvent.VK_BACK_SLASH}, {51, KeyEvent.VK_SEMICOLON}, {52, KeyEvent.VK_QUOTE},
++            {53, KeyEvent.VK_BACK_QUOTE}, {54, KeyEvent.VK_COMMA}, {55, KeyEvent.VK_PERIOD}, {56, KeyEvent.VK_SLASH}, {57, KeyEvent.VK_CAPS_LOCK},
++            {70, KeyEvent.VK_PRINTSCREEN}, {71, KeyEvent.VK_SCROLL_LOCK}, {72, KeyEvent.VK_PAUSE}, {73, KeyEvent.VK_INSERT}, {74, KeyEvent.VK_HOME},
++            {75, KeyEvent.VK_PAGE_UP}, {76, KeyEvent.VK_DELETE}, {77, KeyEvent.VK_END}, {78, KeyEvent.VK_PAGE_DOWN}, {79, KeyEvent.VK_RIGHT},
++            {80, KeyEvent.VK_LEFT}, {81, KeyEvent.VK_DOWN}, {82, KeyEvent.VK_UP}, {83, KeyEvent.VK_NUM_LOCK}, {84, KeyEvent.VK_DIVIDE},
++            {85, KeyEvent.VK_MULTIPLY}, {86, KeyEvent.VK_SUBTRACT}, {87, KeyEvent.VK_ADD}, {88, KeyEvent.VK_ENTER}, {99, KeyEvent.VK_DECIMAL},
++            {100, KeyEvent.VK_LESS}, {101, KeyEvent.VK_CONTEXT_MENU}, {224, KeyEvent.VK_CONTROL}, {225, KeyEvent.VK_SHIFT}, {226, KeyEvent.VK_ALT},
++            {227, KeyEvent.VK_META}, {228, KeyEvent.VK_CONTROL}, {229, KeyEvent.VK_SHIFT}, {230, KeyEvent.VK_ALT_GRAPH}, {231, KeyEvent.VK_META},
++        };
++        for (int[] r : rest) CODES[r[0]] = r[1];
++        for (int i = 0; i < 12; i++) CODES[58 + i] = KeyEvent.VK_F1 + i;
++        for (int i = 0; i < 9; i++) CODES[89 + i] = KeyEvent.VK_NUMPAD1 + i;
++        CODES[98] = KeyEvent.VK_NUMPAD0;
++    }
++
++    static int code(int key, int symbol) {
++        if (symbol >= 'a' && symbol <= 'z') return KeyEvent.VK_A + (symbol - 'a');
++        if (symbol >= 'A' && symbol <= 'Z') return KeyEvent.VK_A + (symbol - 'A');
++        return key >= 0 && key < CODES.length ? CODES[key] : KeyEvent.VK_UNDEFINED;
++    }
++
++    static int location(int key) {
++        if (key >= 84 && key <= 99) return KeyEvent.KEY_LOCATION_NUMPAD;
++        if (key >= 224 && key <= 227) return KeyEvent.KEY_LOCATION_LEFT;
++        if (key >= 228 && key <= 231) return KeyEvent.KEY_LOCATION_RIGHT;
++        return KeyEvent.KEY_LOCATION_STANDARD;
++    }
++
++    static int modifiers(int ure) {
++        int m = 0;
++        if ((ure & UreWindows.SHIFT) != 0) m |= InputEvent.SHIFT_DOWN_MASK;
++        if ((ure & UreWindows.CTRL) != 0) m |= InputEvent.CTRL_DOWN_MASK;
++        if ((ure & UreWindows.ALT) != 0) m |= InputEvent.ALT_DOWN_MASK;
++        if ((ure & UreWindows.META) != 0) m |= InputEvent.META_DOWN_MASK;
++        return m;
++    }
++
++    /** URE numbers buttons 0 left, 1 middle, 2 right, as the page does. */
++    static int button(int ure) {
++        return switch (ure) {
++            case 0 -> MouseEvent.BUTTON1;
++            case 1 -> MouseEvent.BUTTON2;
++            case 2 -> MouseEvent.BUTTON3;
++            default -> ure + 1;
++        };
++    }
++
++    static int buttons(int held) {
++        int m = 0;
++        if ((held & 1) != 0) m |= InputEvent.BUTTON1_DOWN_MASK;
++        if ((held & 2) != 0) m |= InputEvent.BUTTON2_DOWN_MASK;
++        if ((held & 4) != 0) m |= InputEvent.BUTTON3_DOWN_MASK;
++        return m;
++    }
++}
+--- a/src/java.desktop/unix/classes/sun/awt/ure/UrePlatformComponent.java
++++ b/src/java.desktop/unix/classes/sun/awt/ure/UrePlatformComponent.java
+@@ -0,0 +1,19 @@
++/*
++ * Components inside a URE window have nothing of their own in URE: they are areas of its picture.
++ * GPL version 2 with the Classpath Exception, as the rest of OpenJDK.
++ */
++package sun.awt.ure;
++
++import sun.lwawt.PlatformComponent;
++import sun.lwawt.PlatformWindow;
++
++final class UrePlatformComponent implements PlatformComponent {
++    @Override
++    public void initialize(PlatformWindow platformWindow) {}
++
++    @Override
++    public void setBounds(int x, int y, int w, int h) {}
++
++    @Override
++    public void dispose() {}
++}
+--- a/src/java.desktop/unix/classes/sun/awt/ure/UrePlatformWindow.java
++++ b/src/java.desktop/unix/classes/sun/awt/ure/UrePlatformWindow.java
+@@ -0,0 +1,388 @@
++/*
++ * A top-level Java window as a URE window. URE places and decorates it, so its insets are 0, and it keeps
++ * the size that URE gave it. Its picture is a BufferedImage, which the toolkit shows after drawing.
++ * GPL version 2 with the Classpath Exception, as the rest of OpenJDK.
++ */
++package sun.awt.ure;
++
++import java.awt.Dialog;
++import java.awt.EventQueue;
++import java.awt.Font;
++import java.awt.FontMetrics;
++import java.awt.Frame;
++import java.awt.GraphicsDevice;
++import java.awt.Insets;
++import java.awt.Point;
++import java.awt.Window;
++import java.awt.event.FocusEvent;
++import java.awt.event.KeyEvent;
++import java.awt.event.MouseEvent;
++import java.awt.event.MouseWheelEvent;
++import java.awt.event.WindowEvent;
++import java.awt.image.BufferedImage;
++import java.awt.image.DataBufferInt;
++import java.nio.charset.StandardCharsets;
++import sun.awt.SunToolkit;
++import sun.awt.image.BufImgSurfaceData;
++import sun.font.FontDesignMetrics;
++import sun.java2d.SurfaceData;
++import sun.lwawt.LWWindowPeer;
++import sun.lwawt.PlatformWindow;
++
++final class UrePlatformWindow implements PlatformWindow {
++    private static final Object PRESENTING = new Object();
++    /** URE_AWT_DEBUG in the environment writes what the toolkit does to standard error. */
++    static final boolean DEBUG = System.getenv("URE_AWT_DEBUG") != null;
++    static void debug(String s) { if (DEBUG) System.err.println("[ure awt " + Thread.currentThread().getName() + "] " + s); }
++    private final UreToolkit toolkit;
++    private Window target;
++    private LWWindowPeer peer;
++    private volatile int fd = -1;
++    private volatile boolean active, under, blocked;
++    private int x, y, width = 1, height = 1;
++    private BufferedImage picture;
++    private SurfaceData surface;
++    /** Shows the picture again until then (in nanoseconds), as drawing may go on after the graphics were taken. */
++    private volatile long drawnUntil;
++    private volatile boolean drawn;
++    // Pointer state, for the events that AWT wants and URE does not send.
++    private int lastX, lastY, lastButton, clicks;
++    private long lastPress;
++
++    UrePlatformWindow(UreToolkit toolkit) {
++        this.toolkit = toolkit;
++    }
++
++    @Override
++    public void initialize(Window target, LWWindowPeer peer, PlatformWindow owner) {
++        this.target = target;
++        this.peer = peer;
++    }
++
++    int descriptor() {
++        return fd;
++    }
++
++    @Override
++    public void dispose() {
++        setVisible(false);
++    }
++
++    @Override
++    public void setVisible(boolean visible) {
++        if (visible && fd < 0) {
++            int w, h;
++            synchronized (this) { w = width; h = height; }
++            int opened = UreWindows.open(title(), Math.max(w, 1), Math.max(h, 1));
++            if (opened < 0) {
++                throw new java.awt.AWTError("URE has no window for Java: error " + -opened);
++            }
++            fd = opened;
++            toolkit.opened(this);
++        } else if (!visible && fd >= 0) {
++            int was = fd;
++            fd = -1;
++            toolkit.closed(this);
++            UreWindows.close(was);
++        }
++    }
++
++    private String title() {
++        String t = target instanceof Frame f ? f.getTitle() : target instanceof Dialog d ? d.getTitle() : null;
++        return t == null || t.isEmpty() ? "Java" : t;
++    }
++
++    @Override
++    public void setTitle(String title) {
++        int f = fd;
++        if (f >= 0) {
++            UreWindows.title(f, title == null || title.isEmpty() ? "Java" : title);
++        }
++    }
++
++    @Override
++    public void setBounds(int x, int y, int w, int h) {
++        boolean shown = fd >= 0, other;
++        synchronized (this) {
++            this.x = x;
++            this.y = y;
++            other = w != width || h != height;
++            if (!shown) {
++                width = w;
++                height = h;
++            }
++        }
++        // A window that URE shows keeps the size that URE gave it.
++        if (shown && other) {
++            toolkit.later(() -> { int ww, hh, xx, yy; synchronized (this) { ww = width; hh = height; xx = this.x; yy = this.y; } peer.notifyReshape(xx, yy, ww, hh); });
++        }
++    }
++
++    @Override
++    public GraphicsDevice getGraphicsDevice() {
++        return UreGraphicsDevice.SCREEN;
++    }
++
++    @Override
++    public synchronized Point getLocationOnScreen() {
++        return new Point(x, y);
++    }
++
++    @Override
++    public Insets getInsets() {
++        return new Insets(0, 0, 0, 0);
++    }
++
++    @Override
++    public FontMetrics getFontMetrics(Font f) {
++        return FontDesignMetrics.getMetrics(f);
++    }
++
++    @Override
++    public synchronized SurfaceData getScreenSurface() {
++        if (surface == null) {
++            replaceSurfaceData();
++        }
++        return surface;
++    }
++
++    @Override
++    public synchronized SurfaceData replaceSurfaceData() {
++        if (picture == null || picture.getWidth() != width || picture.getHeight() != height) {
++            picture = new BufferedImage(Math.max(width, 1), Math.max(height, 1), BufferedImage.TYPE_INT_RGB);
++            surface = BufImgSurfaceData.createData(picture);
++        }
++        drawing();
++        return surface;
++    }
++
++    /**
++     * Graphics were taken for the picture: show it while it may change. Drawing goes on after this, for as long as
++     * a paint takes, so on the event thread the picture is shown again once the event that draws has been handled.
++     */
++    @Override
++    public void drawing() {
++        if (DEBUG) debug("drawing " + fd);
++        drawnUntil = System.nanoTime() + 100_000_000L;
++        if (EventQueue.isDispatchThread() && !queued) {
++            queued = true;
++            SunToolkit.executeOnEventHandlerThread(target, () -> {
++                queued = false;
++                drawnUntil = System.nanoTime() + 50_000_000L;
++                show();
++            });
++        }
++        show();
++    }
++
++    private volatile boolean queued;
++
++    private void show() {
++        if (!drawn) {
++            drawn = true;
++            toolkit.drawn();
++        }
++    }
++
++    /** Shows the picture if something drew into it. Called by the toolkit's thread. */
++    void present() {
++        if (!drawn) {
++            return;
++        }
++        if (System.nanoTime() > drawnUntil) {
++            drawn = false;
++        }
++        BufferedImage p;
++        int f = fd;
++        synchronized (this) { p = picture; }
++        if (f < 0 || p == null) {
++            return;
++        }
++        int[] pixels = ((DataBufferInt) p.getRaster().getDataBuffer()).getData();
++        synchronized (PRESENTING) {
++            int r = UreWindows.present(f, pixels, 0, p.getWidth(), p.getWidth(), p.getHeight());
++            if (DEBUG) debug("presented " + f + " " + p.getWidth() + "x" + p.getHeight() + ": " + r);
++        }
++    }
++
++    boolean showing() {
++        return drawn;
++    }
++
++    /** One event from URE, in AWT's terms. Called by the toolkit's thread. */
++    void handle(int[] e, byte[] text) {
++        long when = System.currentTimeMillis();
++        int type = e[UreWindows.TYPE];
++        if (DEBUG) debug("event " + fd + " " + type);
++        int modifiers = UreKeys.modifiers(e[UreWindows.MODIFIERS]);
++        switch (type) {
++            case UreWindows.CLOSE -> peer.postEvent(new WindowEvent(target, WindowEvent.WINDOW_CLOSING));
++            case UreWindows.RESIZE -> {
++                int w = Math.max(e[UreWindows.WIDTH], 1), h = Math.max(e[UreWindows.HEIGHT], 1), xx, yy;
++                synchronized (this) { width = w; height = h; xx = x; yy = y; }
++                peer.notifyReshape(xx, yy, w, h);
++                drawing();
++            }
++            case UreWindows.FOCUS -> { active = true; peer.notifyActivation(true, null); }
++            case UreWindows.BLUR -> { active = false; peer.notifyActivation(false, null); }
++            case UreWindows.KEY_DOWN, UreWindows.KEY_UP -> {
++                if (blocked) {
++                    return;
++                }
++                int key = e[UreWindows.KEY], symbol = e[UreWindows.SYMBOL];
++                int code = UreKeys.code(key, symbol);
++                char c = symbol > 0 && symbol < 0xffff && !Character.isISOControl(symbol) ? (char) symbol : KeyEvent.CHAR_UNDEFINED;
++                peer.notifyKeyEvent(type == UreWindows.KEY_DOWN ? KeyEvent.KEY_PRESSED : KeyEvent.KEY_RELEASED, when, modifiers,
++                        code, c, UreKeys.location(key), code);
++            }
++            case UreWindows.TEXT -> {
++                if (blocked) {
++                    return;
++                }
++                int n = 0;
++                while (n < text.length && text[n] != 0) n++;
++                String typed = new String(text, 0, n, StandardCharsets.UTF_8);
++                for (char c : typed.toCharArray()) {
++                    peer.notifyKeyEvent(KeyEvent.KEY_TYPED, when, modifiers, KeyEvent.VK_UNDEFINED, c, KeyEvent.KEY_LOCATION_UNKNOWN, 0);
++                }
++            }
++            case UreWindows.POINTER_MOVE, UreWindows.POINTER_DOWN, UreWindows.POINTER_UP -> pointer(type, e, when, modifiers);
++            case UreWindows.POINTER_LEAVE -> {
++                under = false;
++                peer.notifyMouseEvent(MouseEvent.MOUSE_EXITED, when, MouseEvent.NOBUTTON, lastX, lastY, x + lastX, y + lastY, modifiers, 0, false, null);
++            }
++            case UreWindows.WHEEL -> {
++                if (blocked) {
++                    return;
++                }
++                int dy = e[UreWindows.DY];
++                if (dy != 0) {
++                    int px = e[UreWindows.X], py = e[UreWindows.Y];
++                    // URE gives the wheel in pixels; Java in notches of three lines.
++                    double notches = dy / 100.0;
++                    int rotation = (int) Math.signum(dy);
++                    peer.notifyMouseWheelEvent(when, px, py, x + px, y + py, modifiers, MouseWheelEvent.WHEEL_UNIT_SCROLL, 3, rotation, notches, null);
++                }
++            }
++            default -> {}
++        }
++    }
++
++    private void pointer(int type, int[] e, long when, int modifiers) {
++        int px = e[UreWindows.X], py = e[UreWindows.Y], buttons = e[UreWindows.BUTTONS];
++        int held = modifiers | UreKeys.buttons(buttons);
++        if (!under) {
++            under = true;
++            peer.notifyMouseEvent(MouseEvent.MOUSE_ENTERED, when, MouseEvent.NOBUTTON, px, py, x + px, y + py, held, 0, false, null);
++        }
++        if (blocked) {
++            return;
++        }
++        lastX = px;
++        lastY = py;
++        if (type == UreWindows.POINTER_MOVE) {
++            int id = buttons != 0 ? MouseEvent.MOUSE_DRAGGED : MouseEvent.MOUSE_MOVED;
++            int button = (buttons & 1) != 0 ? MouseEvent.BUTTON1 : (buttons & 4) != 0 ? MouseEvent.BUTTON3 : (buttons & 2) != 0 ? MouseEvent.BUTTON2 : MouseEvent.NOBUTTON;
++            peer.notifyMouseEvent(id, when, id == MouseEvent.MOUSE_DRAGGED ? button : MouseEvent.NOBUTTON, px, py, x + px, y + py, held, 0, false, null);
++            return;
++        }
++        int button = UreKeys.button(e[UreWindows.BUTTON]);
++        if (type == UreWindows.POINTER_DOWN) {
++            // Presses close in time and place count as one more click, as on Linux.
++            boolean again = button == lastButton && when - lastPress <= 500 && Math.abs(px - pressX) <= 4 && Math.abs(py - pressY) <= 4;
++            clicks = again ? clicks + 1 : 1;
++            lastButton = button;
++            lastPress = when;
++            pressX = px;
++            pressY = py;
++            peer.notifyMouseEvent(MouseEvent.MOUSE_PRESSED, when, button, px, py, x + px, y + py, held, clicks, button == MouseEvent.BUTTON3, null);
++        } else {
++            peer.notifyMouseEvent(MouseEvent.MOUSE_RELEASED, when, button, px, py, x + px, y + py, held, clicks, false, null);
++        }
++    }
++
++    private int pressX, pressY;
++
++    @Override
++    public void setModalBlocked(boolean blocked) {
++        this.blocked = blocked;
++    }
++
++    @Override
++    public void toFront() {}
++
++    @Override
++    public void toBack() {}
++
++    @Override
++    public void setMenuBar(java.awt.MenuBar mb) {}
++
++    @Override
++    public void setAlwaysOnTop(boolean value) {}
++
++    @Override
++    public void updateFocusableWindowState() {}
++
++    @Override
++    public boolean rejectFocusRequest(FocusEvent.Cause cause) {
++        return false;
++    }
++
++    @Override
++    public boolean requestWindowFocus() {
++        // URE decides which window has the keyboard. If it is this one, Java may have it too.
++        if (active) {
++            toolkit.later(() -> peer.notifyActivation(true, null));
++        }
++        return true;
++    }
++
++    @Override
++    public boolean isActive() {
++        return active;
++    }
++
++    @Override
++    public void setResizable(boolean resizable) {}
++
++    @Override
++    public void setSizeConstraints(int minW, int minH, int maxW, int maxH) {}
++
++    @Override
++    public void updateIconImages() {}
++
++    @Override
++    public void setOpacity(float opacity) {}
++
++    @Override
++    public void setOpaque(boolean isOpaque) {}
++
++    @Override
++    public void enterFullScreenMode() {}
++
++    @Override
++    public void exitFullScreenMode() {}
++
++    @Override
++    public boolean isFullScreenMode() {
++        return false;
++    }
++
++    @Override
++    public void setWindowState(int windowState) {}
++
++    @Override
++    public long getLayerPtr() {
++        return 0;
++    }
++
++    @Override
++    public LWWindowPeer getPeer() {
++        return peer;
++    }
++
++    @Override
++    public boolean isUnderMouse() {
++        return under;
++    }
++}
+--- a/src/java.desktop/unix/classes/sun/awt/ure/UreToolkit.java
++++ b/src/java.desktop/unix/classes/sun/awt/ure/UreToolkit.java
+@@ -0,0 +1,253 @@
++/*
++ * AWT and Swing in URE: OpenJDK's lightweight toolkit (sun.lwawt), with URE windows as its native windows.
++ * One thread, AWT-LW, waits on all windows, turns their events into AWT events and shows what was drawn.
++ * GPL version 2 with the Classpath Exception, as the rest of OpenJDK.
++ */
++package sun.awt.ure;
++
++import java.awt.Component;
++import java.awt.Dialog;
++import java.awt.FileDialog;
++import java.awt.HeadlessException;
++import java.awt.Image;
++import java.awt.SystemTray;
++import java.awt.TrayIcon;
++import java.awt.Window;
++import java.awt.datatransfer.Clipboard;
++import java.awt.dnd.DropTarget;
++import java.awt.im.InputMethodHighlight;
++import java.awt.image.ColorModel;
++import java.awt.peer.FileDialogPeer;
++import java.awt.peer.SystemTrayPeer;
++import java.awt.peer.TrayIconPeer;
++import java.util.ArrayList;
++import java.util.List;
++import java.util.Map;
++import java.util.concurrent.ConcurrentLinkedQueue;
++import sun.lwawt.LWComponentPeer;
++import sun.lwawt.LWCursorManager;
++import sun.lwawt.LWToolkit;
++import sun.lwawt.LWWindowPeer.PeerType;
++import sun.lwawt.PlatformComponent;
++import sun.lwawt.PlatformDropTarget;
++import sun.lwawt.PlatformWindow;
++
++public final class UreToolkit extends LWToolkit {
++    private final Object lock = new Object();
++    private final List<UrePlatformWindow> windows = new ArrayList<>();
++    private final ConcurrentLinkedQueue<Runnable> tasks = new ConcurrentLinkedQueue<>();
++    private final int[] fields = new int[UreWindows.FIELDS];
++    private final byte[] text = new byte[UreWindows.TEXT_BYTES];
++    private int wakeup = -1;
++
++    public UreToolkit() {
++        init();
++    }
++
++    void opened(UrePlatformWindow w) {
++        synchronized (lock) {
++            windows.add(w);
++            lock.notifyAll();
++        }
++        UreWindows.wake();
++    }
++
++    void closed(UrePlatformWindow w) {
++        synchronized (lock) {
++            windows.remove(w);
++        }
++        UreWindows.wake();
++    }
++
++    /** Runs on the toolkit's thread. */
++    void later(Runnable r) {
++        tasks.add(r);
++        synchronized (lock) {
++            lock.notifyAll();
++        }
++        UreWindows.wake();
++    }
++
++    /** Something was drawn: the thread shows it. */
++    void drawn() {
++        UreWindows.wake();
++    }
++
++    @Override
++    protected void platformInit() {
++        wakeup = UreWindows.wakeup();
++    }
++
++    @Override
++    protected void platformRunMessage() {
++        UrePlatformWindow[] ws;
++        synchronized (lock) {
++            while (windows.isEmpty() && tasks.isEmpty() && !isTerminating()) {
++                try {
++                    lock.wait();
++                } catch (InterruptedException e) {
++                    return;
++                }
++            }
++            ws = windows.toArray(new UrePlatformWindow[0]);
++        }
++        for (Runnable r; (r = tasks.poll()) != null; ) {
++            r.run();
++        }
++        boolean showing = false;
++        int[] fds = new int[ws.length + 1];
++        for (int i = 0; i < ws.length; i++) {
++            fds[i] = ws[i].descriptor();
++            showing |= ws[i].showing();
++        }
++        fds[ws.length] = wakeup;
++        // While something draws, about as often as the screen shows pictures; otherwise until there is an event.
++        int ready = UreWindows.await(fds, fds.length, showing ? 16 : -1);
++        UreWindows.drain();
++        for (UrePlatformWindow w : ws) {
++            w.present();
++        }
++        if (ready >= 0 && ready < ws.length) {
++            int fd = ws[ready].descriptor();
++            while (fd >= 0 && UreWindows.event(fd, fields, text) == 1) {
++                ws[ready].handle(fields, text);
++                fd = ws[ready].descriptor();
++            }
++        }
++    }
++
++    @Override
++    protected void platformShutdown() {
++        synchronized (lock) {
++            lock.notifyAll();
++        }
++        UreWindows.wake();
++    }
++
++    @Override
++    protected void platformCleanup() {}
++
++    @Override
++    protected PlatformWindow getPlatformWindowUnderMouse() {
++        synchronized (lock) {
++            for (UrePlatformWindow w : windows) {
++                if (w.isUnderMouse()) return w;
++            }
++        }
++        return null;
++    }
++
++    @Override
++    public Clipboard createPlatformClipboard() {
++        // URE has no clipboard for programs yet: this one is the program's own.
++        return new Clipboard("System");
++    }
++
++    @Override
++    protected PlatformWindow createPlatformWindow(PeerType peerType) {
++        return new UrePlatformWindow(this);
++    }
++
++    @Override
++    protected PlatformComponent createPlatformComponent() {
++        return new UrePlatformComponent();
++    }
++
++    @Override
++    protected PlatformComponent createLwPlatformComponent() {
++        return new UrePlatformComponent();
++    }
++
++    @Override
++    protected FileDialogPeer createFileDialogPeer(FileDialog target) {
++        throw new UnsupportedOperationException("FileDialog: use Swing's JFileChooser in URE");
++    }
++
++    @Override
++    protected PlatformDropTarget createDropTarget(DropTarget dropTarget, Component component, LWComponentPeer<?, ?> peer) {
++        return () -> {};
++    }
++
++    @Override
++    public LWCursorManager getCursorManager() {
++        return UreCursorManager.INSTANCE;
++    }
++
++    @Override
++    public TrayIconPeer createTrayIcon(TrayIcon target) {
++        throw new HeadlessException("URE has no system tray");
++    }
++
++    @Override
++    public SystemTrayPeer createSystemTray(SystemTray target) {
++        throw new HeadlessException("URE has no system tray");
++    }
++
++    @Override
++    public boolean isTraySupported() {
++        return false;
++    }
++
++    @Override
++    protected boolean syncNativeQueue(long timeout) {
++        return false;
++    }
++
++    @Override
++    public java.awt.Dimension getScreenSize() {
++        return new java.awt.Dimension(UreGraphicsDevice.WIDTH, UreGraphicsDevice.HEIGHT);
++    }
++
++    @Override
++    public java.awt.im.spi.InputMethodDescriptor getInputMethodAdapterDescriptor() {
++        return null;
++    }
++
++    @Override
++    public int getScreenResolution() {
++        return 96;
++    }
++
++    @Override
++    public ColorModel getColorModel() {
++        return UreGraphicsDevice.SCREEN.getDefaultConfiguration().getColorModel();
++    }
++
++    @Override
++    public void sync() {
++        UreWindows.wake();
++    }
++
++    @Override
++    public void beep() {}
++
++    @Override
++    public boolean isModalityTypeSupported(Dialog.ModalityType modalityType) {
++        return true;
++    }
++
++    @Override
++    public boolean isModalExclusionTypeSupported(Dialog.ModalExclusionType modalExclusionType) {
++        return true;
++    }
++
++    @Override
++    public Map<java.awt.font.TextAttribute, ?> mapInputMethodHighlight(InputMethodHighlight highlight) {
++        return null;
++    }
++
++    @Override
++    public boolean isWindowOpacitySupported() {
++        return false;
++    }
++
++    @Override
++    public boolean isWindowShapingSupported() {
++        return false;
++    }
++
++    @Override
++    public boolean isWindowTranslucencySupported() {
++        return false;
++    }
++}
+--- a/src/java.desktop/unix/classes/sun/awt/ure/UreWindows.java
++++ b/src/java.desktop/unix/classes/sun/awt/ure/UreWindows.java
+@@ -0,0 +1,32 @@
++/*
++ * URE's windows (URE's ADR 0008): a window is a descriptor that shows RGBA pictures and gives events.
++ * GPL version 2 with the Classpath Exception, as the rest of OpenJDK.
++ */
++package sun.awt.ure;
++
++final class UreWindows {
++    private UreWindows() {}
++
++    /** Events, as URE numbers them. */
++    static final int CLOSE = 1, RESIZE = 2, FOCUS = 3, BLUR = 4, KEY_DOWN = 5, KEY_UP = 6, TEXT = 7,
++            POINTER_MOVE = 8, POINTER_DOWN = 9, POINTER_UP = 10, POINTER_LEAVE = 11, WHEEL = 12;
++    /** Where each field of an event is in the array that {@link #event} fills. */
++    static final int TYPE = 0, MODIFIERS = 1, X = 2, Y = 3, WIDTH = 4, HEIGHT = 5, DX = 6, DY = 7, SCALE = 8,
++            BUTTON = 9, BUTTONS = 10, KEY = 11, SYMBOL = 12, REPEAT = 13, FIELDS = 14, TEXT_BYTES = 40;
++    static final int SHIFT = 1, CTRL = 2, ALT = 4, META = 8;
++
++    /** Opens a window with this much room inside. Returns its descriptor, or -errno. */
++    static native int open(String title, int width, int height);
++    static native int title(int window, String title);
++    /** Shows pixels 0xRRGGBB, a row every {@code stride} ints from {@code offset}. Returns when the screen is ready for more. */
++    static native int present(int window, int[] pixels, int offset, int stride, int width, int height);
++    /** Waits until one of the windows has events: returns its index, or -1 when none came in {@code timeout} ms. */
++    static native int await(int[] windows, int count, int timeout);
++    /** Takes the next event if there is one: returns 1 and fills the fields and the typed text (UTF-8, ended by 0). */
++    static native int event(int window, int[] fields, byte[] text);
++    static native void close(int window);
++    /** A pipe that wakes {@link #await}: returns the end to wait on. */
++    static native int wakeup();
++    static native void wake();
++    static native void drain();
++}
 --- a/src/java.desktop/unix/classes/sun/font/PlatformFontInfo.java
 +++ b/src/java.desktop/unix/classes/sun/font/PlatformFontInfo.java
 @@ -34,6 +34,10 @@
@@ -558,3 +1601,252 @@
 +        return new MFontConfiguration(this, preferLocaleFonts, preferPropFonts);
 +    }
 +}
+--- a/src/java.desktop/unix/classes/sun/lwawt/LWComponentPeer.java
++++ b/src/java.desktop/unix/classes/sun/lwawt/LWComponentPeer.java
+@@ -66,15 +66,12 @@
+ 
+ import com.sun.java.swing.SwingUtilities3;
+ import sun.awt.AWTAccessor;
+-import sun.awt.CGraphicsDevice;
+ import sun.awt.PaintEventDispatcher;
+ import sun.awt.RepaintArea;
+ import sun.awt.SunToolkit;
+ import sun.awt.event.IgnorePaintEvent;
+ import sun.awt.image.SunVolatileImage;
+ import sun.java2d.SunGraphics2D;
+-import sun.java2d.metal.MTLRenderQueue;
+-import sun.java2d.opengl.OGLRenderQueue;
+ import sun.java2d.pipe.Region;
+ import sun.java2d.pipe.RenderQueue;
+ import sun.util.logging.PlatformLogger;
+@@ -1406,14 +1403,7 @@
+     }
+ 
+     protected static final void flushOnscreenGraphics(){
+-        RenderQueue rq =  CGraphicsDevice.usingMetalPipeline() ?
+-                MTLRenderQueue.getInstance() : OGLRenderQueue.getInstance();
+-        rq.lock();
+-        try {
+-            rq.flushNow();
+-        } finally {
+-            rq.unlock();
+-        }
++        // Java 2D draws URE's windows in software, so there is nothing to wait for.
+     }
+ 
+     /**
+--- a/src/java.desktop/unix/classes/sun/lwawt/LWWindowPeer.java
++++ b/src/java.desktop/unix/classes/sun/lwawt/LWWindowPeer.java
+@@ -65,10 +65,8 @@
+ import sun.awt.AWTAccessor;
+ import sun.awt.AWTAccessor.ComponentAccessor;
+ import sun.awt.AppContext;
+-import sun.awt.CGraphicsDevice;
+ import sun.awt.DisplayChangedListener;
+ import sun.awt.ExtendedKeyCodes;
+-import sun.awt.FullScreenCapable;
+ import sun.awt.SunToolkit;
+ import sun.awt.TimedWindowEvent;
+ import sun.awt.UngrabEvent;
+@@ -83,7 +81,7 @@
+ 
+ public class LWWindowPeer
+     extends LWContainerPeer<Window, JComponent>
+-    implements FramePeer, DialogPeer, FullScreenCapable, DisplayChangedListener, PlatformEventNotifier
++    implements FramePeer, DialogPeer, DisplayChangedListener, PlatformEventNotifier
+ {
+     public enum PeerType {
+         SIMPLEWINDOW,
+@@ -314,6 +312,7 @@
+     }
+ 
+     protected final Graphics getOnscreenGraphics(Color fg, Color bg, Font f) {
++        platformWindow.drawing();
+         SurfaceData surfaceData = getSurfaceData();
+         if (surfaceData == null) {
+             return null;
+@@ -570,8 +569,7 @@
+ 
+     private Rectangle getDefaultMaximizedBounds() {
+         GraphicsConfiguration config = getGraphicsConfiguration();
+-        Insets screenInsets = ((CGraphicsDevice) config.getDevice())
+-                .getScreenInsets();
++        Insets screenInsets = Toolkit.getDefaultToolkit().getScreenInsets(config);
+         Rectangle gcBounds = config.getBounds();
+         return new Rectangle(
+                 gcBounds.x + screenInsets.left,
+@@ -1412,12 +1410,10 @@
+         }
+     }
+ 
+-    @Override
+     public void enterFullScreenMode() {
+         platformWindow.enterFullScreenMode();
+     }
+ 
+-    @Override
+     public void exitFullScreenMode() {
+         platformWindow.exitFullScreenMode();
+     }
+--- a/src/java.desktop/unix/classes/sun/lwawt/PlatformWindow.java
++++ b/src/java.desktop/unix/classes/sun/lwawt/PlatformWindow.java
+@@ -152,4 +152,9 @@
+     public LWWindowPeer getPeer();
+ 
+     public boolean isUnderMouse();
++
++    /*
++     * Graphics were taken to draw into the window (URE, which shows the window's picture when it changes).
++     */
++    public default void drawing() {}
+ }
+--- a/src/java.desktop/unix/native/libawt_headless/ure/ure_initids.c
++++ b/src/java.desktop/unix/native/libawt_headless/ure/ure_initids.c
+@@ -0,0 +1,32 @@
++/*
++ * In URE, AWT's classes need no field or method IDs in native code: the toolkit is in Java (sun.awt.ure),
++ * as on macOS, whose libawt_lwawt/awt/InitIDs.m these are taken from, with java.awt.TrayIcon as on Linux.
++ * GPL version 2 with the Classpath Exception, as the rest of OpenJDK.
++ */
++#ifdef __wasm__
++#include <jni.h>
++
++JNIEXPORT void JNICALL Java_java_awt_AWTEvent_initIDs(JNIEnv *env, jclass cls) {}
++JNIEXPORT void JNICALL Java_java_awt_Checkbox_initIDs(JNIEnv *env, jclass cls) {}
++JNIEXPORT void JNICALL Java_java_awt_Component_initIDs(JNIEnv *env, jclass cls) {}
++JNIEXPORT void JNICALL Java_java_awt_Container_initIDs(JNIEnv *env, jclass cls) {}
++JNIEXPORT void JNICALL Java_java_awt_Cursor_initIDs(JNIEnv *env, jclass cls) {}
++JNIEXPORT void JNICALL Java_java_awt_Dialog_initIDs(JNIEnv *env, jclass cls) {}
++JNIEXPORT void JNICALL Java_java_awt_Event_initIDs(JNIEnv *env, jclass cls) {}
++JNIEXPORT void JNICALL Java_java_awt_event_InputEvent_initIDs(JNIEnv *env, jclass cls) {}
++JNIEXPORT void JNICALL Java_java_awt_event_KeyEvent_initIDs(JNIEnv *env, jclass cls) {}
++JNIEXPORT void JNICALL Java_java_awt_Frame_initIDs(JNIEnv *env, jclass cls) {}
++JNIEXPORT void JNICALL Java_java_awt_Insets_initIDs(JNIEnv *env, jclass cls) {}
++JNIEXPORT void JNICALL Java_java_awt_Menu_initIDs(JNIEnv *env, jclass cls) {}
++JNIEXPORT void JNICALL Java_java_awt_MenuItem_initIDs(JNIEnv *env, jclass cls) {}
++JNIEXPORT void JNICALL Java_java_awt_Scrollbar_initIDs(JNIEnv *env, jclass cls) {}
++JNIEXPORT void JNICALL Java_java_awt_ScrollPane_initIDs(JNIEnv *env, jclass cls) {}
++JNIEXPORT void JNICALL Java_java_awt_TextArea_initIDs(JNIEnv *env, jclass cls) {}
++JNIEXPORT void JNICALL Java_java_awt_TrayIcon_initIDs(JNIEnv *env, jclass cls) {}
++JNIEXPORT void JNICALL Java_java_awt_Window_initIDs(JNIEnv *env, jclass cls) {}
++
++/* What else Linux has in libawt_xawt for classes outside the X11 toolkit: there is no native event, cursor or splash screen. */
++JNIEXPORT void JNICALL Java_java_awt_AWTEvent_nativeSetSource(JNIEnv *env, jobject self, jobject source) {}
++JNIEXPORT void JNICALL Java_java_awt_Cursor_finalizeImpl(JNIEnv *env, jclass cls, jlong data) {}
++JNIEXPORT void JNICALL Java_sun_awt_SunToolkit_closeSplashScreen(JNIEnv *env, jclass cls) {}
++#endif
+--- a/src/java.desktop/unix/native/libawt_headless/ure/ure_windows.c
++++ b/src/java.desktop/unix/native/libawt_headless/ure/ure_windows.c
+@@ -0,0 +1,112 @@
++/*
++ * The natives of sun.awt.ure.UreWindows: URE's window calls (URE's sdk/c/ure.h).
++ * GPL version 2 with the Classpath Exception, as the rest of OpenJDK.
++ */
++#ifdef __wasm__
++#include <errno.h>
++#include <fcntl.h>
++#include <jni.h>
++#include <poll.h>
++#include <stdint.h>
++#include <stdlib.h>
++#include <string.h>
++#include <unistd.h>
++
++#define URE_IMPORT(name) __attribute__((import_module("ure_v0"), import_name(#name)))
++typedef struct {
++  uint32_t type, modifiers;
++  int32_t x, y, width, height, dx, dy;
++  uint32_t scale, button, buttons, key, symbol, repeat;
++  char text[40];
++} ure_event;
++int ure_window_open_n(const char *title, uint32_t length, uint32_t width, uint32_t height) URE_IMPORT(window_open);
++int ure_window_title_n(int window, const char *title, uint32_t length) URE_IMPORT(window_title);
++int ure_window_present(int window, const void *pixels, uint32_t width, uint32_t height) URE_IMPORT(window_present);
++int ure_window_event(int window, ure_event *event, int timeout_ms) URE_IMPORT(window_event);
++
++JNIEXPORT jint JNICALL Java_sun_awt_ure_UreWindows_open(JNIEnv *env, jclass c, jstring title, jint width, jint height) {
++  const char *t = (*env)->GetStringUTFChars(env, title, NULL);
++  if (!t) return -ENOMEM;
++  jint fd = ure_window_open_n(t, (uint32_t)strlen(t), (uint32_t)width, (uint32_t)height);
++  (*env)->ReleaseStringUTFChars(env, title, t);
++  return fd;
++}
++
++JNIEXPORT jint JNICALL Java_sun_awt_ure_UreWindows_title(JNIEnv *env, jclass c, jint window, jstring title) {
++  const char *t = (*env)->GetStringUTFChars(env, title, NULL);
++  if (!t) return -ENOMEM;
++  jint r = ure_window_title_n(window, t, (uint32_t)strlen(t));
++  (*env)->ReleaseStringUTFChars(env, title, t);
++  return r;
++}
++
++/* The caller presents one picture at a time, so one buffer is enough. */
++static uint8_t *rgba;
++static size_t room;
++
++JNIEXPORT jint JNICALL Java_sun_awt_ure_UreWindows_present(JNIEnv *env, jclass c, jint window, jintArray pixels, jint offset, jint stride, jint width, jint height) {
++  size_t need = (size_t)width * (size_t)height * 4;
++  if (width <= 0 || height <= 0) return -EINVAL;
++  if (need > room) {
++    free(rgba);
++    rgba = malloc(need);
++    room = rgba ? need : 0;
++    if (!rgba) return -ENOMEM;
++  }
++  jint *p = (*env)->GetPrimitiveArrayCritical(env, pixels, NULL);
++  if (!p) return -ENOMEM;
++  uint8_t *o = rgba;
++  for (jint y = 0; y < height; y++) {
++    const uint32_t *row = (const uint32_t *)p + offset + (size_t)y * stride;
++    for (jint x = 0; x < width; x++, o += 4) {
++      uint32_t v = row[x];
++      o[0] = (uint8_t)(v >> 16); o[1] = (uint8_t)(v >> 8); o[2] = (uint8_t)v; o[3] = 255;
++    }
++  }
++  (*env)->ReleasePrimitiveArrayCritical(env, pixels, p, JNI_ABORT);
++  return ure_window_present(window, rgba, (uint32_t)width, (uint32_t)height);
++}
++
++JNIEXPORT jint JNICALL Java_sun_awt_ure_UreWindows_await(JNIEnv *env, jclass c, jintArray windows, jint count, jint timeout) {
++  struct pollfd p[64];
++  jint fds[64];
++  if (count > 64) count = 64;
++  if (count > 0) (*env)->GetIntArrayRegion(env, windows, 0, count, fds);
++  for (jint i = 0; i < count; i++) p[i] = (struct pollfd){.fd = fds[i], .events = POLLIN};
++  if (poll(p, (nfds_t)count, timeout) > 0)
++    for (jint i = 0; i < count; i++)
++      if (p[i].revents) return i;
++  return -1;
++}
++
++JNIEXPORT jint JNICALL Java_sun_awt_ure_UreWindows_event(JNIEnv *env, jclass c, jint window, jintArray fields, jbyteArray text) {
++  ure_event e;
++  int r = ure_window_event(window, &e, 0);
++  if (r != 1) return r;
++  jint f[14] = {(jint)e.type, (jint)e.modifiers, e.x, e.y, e.width, e.height, e.dx, e.dy, (jint)e.scale, (jint)e.button, (jint)e.buttons, (jint)e.key, (jint)e.symbol, (jint)e.repeat};
++  (*env)->SetIntArrayRegion(env, fields, 0, 14, f);
++  (*env)->SetByteArrayRegion(env, text, 0, 40, (const jbyte *)e.text);
++  return 1;
++}
++
++JNIEXPORT void JNICALL Java_sun_awt_ure_UreWindows_close(JNIEnv *env, jclass c, jint window) {
++  close(window);
++}
++
++static int wakeup[2] = {-1, -1};
++
++JNIEXPORT jint JNICALL Java_sun_awt_ure_UreWindows_wakeup(JNIEnv *env, jclass c) {
++  if (wakeup[0] < 0 && pipe2(wakeup, O_NONBLOCK | O_CLOEXEC) < 0) return -errno;
++  return wakeup[0];
++}
++
++JNIEXPORT void JNICALL Java_sun_awt_ure_UreWindows_wake(JNIEnv *env, jclass c) {
++  char b = 1;
++  if (wakeup[1] >= 0 && write(wakeup[1], &b, 1) < 0) { /* Full: it will wake anyway. */ }
++}
++
++JNIEXPORT void JNICALL Java_sun_awt_ure_UreWindows_drain(JNIEnv *env, jclass c) {
++  char b[64];
++  while (wakeup[0] >= 0 && read(wakeup[0], b, sizeof b) > 0) {}
++}
++#endif
