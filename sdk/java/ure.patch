@@ -592,6 +592,47 @@
                  long ptr = _getInstance();
                  if (ptr != 0 && _isVisible(ptr)) {
                      theInstance = new SplashScreen(ptr);
+--- a/src/java.desktop/share/classes/sun/font/SunLayoutEngine.java
++++ b/src/java.desktop/share/classes/sun/font/SunLayoutEngine.java
+@@ -167,6 +167,14 @@
+     static {
+         String prop = System.getProperty("sun.font.layout.ffm", "true");
+         useFFM = "true".equals(prop);
++        // Without a native linker (URE's interpreter has none) HarfBuzz is called through JNI, as before FFM.
++        if (useFFM) {
++            try {
++                java.lang.foreign.Linker.nativeLinker();
++            } catch (UnsupportedOperationException e) {
++                useFFM = false;
++            }
++        }
+ 
+     }
+ 
+--- a/src/java.desktop/share/native/libfontmanager/hb-jdk-font.cc
++++ b/src/java.desktop/share/native/libfontmanager/hb-jdk-font.cc
+@@ -298,7 +298,8 @@
+   return jdk_ffuncs;
+ }
+ 
+-static void _do_nothing(void) {
++/* A destroy function, which HarfBuzz calls with the user data: WebAssembly checks the type of calls through pointers. */
++static void _do_nothing(void *data) {
+ }
+ 
+ struct Font2DPtr {
+--- a/src/java.desktop/share/native/libfontmanager/hb-jdk-font-p.cc
++++ b/src/java.desktop/share/native/libfontmanager/hb-jdk-font-p.cc
+@@ -169,7 +169,8 @@
+ 
+ } /* extern "C" */
+ 
+-static void _do_nothing(void) {
++/* A destroy function, which HarfBuzz calls with the user data: WebAssembly checks the type of calls through pointers. */
++static void _do_nothing(void *data) {
+ }
+ 
+ typedef int (*GetTableDataFn) (int tag, char **dataPtr);
 --- a/src/java.desktop/unix/classes/sun/awt/PlatformGraphicsInfo.java
 +++ b/src/java.desktop/unix/classes/sun/awt/PlatformGraphicsInfo.java
 @@ -31,12 +31,15 @@

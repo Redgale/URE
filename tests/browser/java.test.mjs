@@ -154,6 +154,23 @@ public class Features {
   }
 }
 `;
+// Text laid out as editors do it (jEdit does every line so): HarfBuzz shapes it. Arabic letters take the form of their place in a word.
+const SHAPING = `import java.awt.*;
+import java.awt.font.*;
+public class Shaping {
+  public static void main(String[] args) {
+    FontRenderContext frc = new FontRenderContext(null, true, true);
+    Font f = new Font(Font.SANS_SERIF, Font.PLAIN, 14);
+    char[] latin = "Hello, world".toCharArray(), arabic = "\\u0627\\u0644\\u0639\\u0631\\u0628\\u064a\\u0629".toCharArray();
+    GlyphVector laid = f.layoutGlyphVector(frc, latin, 0, latin.length, Font.LAYOUT_LEFT_TO_RIGHT), plain = f.createGlyphVector(frc, latin);
+    System.out.println("latin " + laid.getNumGlyphs() + " glyphs, as wide as unshaped " + (laid.getGlyphPosition(laid.getNumGlyphs()).getX() == plain.getGlyphPosition(plain.getNumGlyphs()).getX()));
+    GlyphVector shaped = f.layoutGlyphVector(frc, arabic, 0, arabic.length, Font.LAYOUT_RIGHT_TO_LEFT), letters = f.createGlyphVector(frc, arabic);
+    java.util.Set<Integer> unshaped = new java.util.HashSet<>(); for (int i = 0; i < letters.getNumGlyphs(); i++) unshaped.add(letters.getGlyphCode(i));
+    int forms = 0; for (int i = 0; i < shaped.getNumGlyphs(); i++) if (!unshaped.contains(shaped.getGlyphCode(i))) forms++;
+    System.out.println("arabic contextual forms " + (forms > 0));
+  }
+}
+`;
 // Java's time zone comes from TZ, which URE sets from the browser's offset, so Java's clock reads like the desktop's.
 const ZONE = `import java.time.*;
 import java.util.TimeZone;
@@ -349,7 +366,7 @@ for (const build of Object.keys(BUILDS)) describe(`Java, ${build}`, { timeout: 9
     folder = tempFolder(); b = await boot({ build, folder, packages: true, viewport: { width: 1200, height: 800 } }); await terminal(b.page);
     fs.copyFileSync(path.join(ROOT, 'dist/java.urepkg'), user('java.urepkg'));
     assert.match(await sh(b.page, 'pkg install java.urepkg', 300000), /^Installed java /m);
-    for (const [n, t] of Object.entries({ 'Basics.java': BASICS, 'Spawn.java': SPAWN, 'Wait.java': WAIT, 'Deeper.java': DEEPER, 'Busy.java': BUSY, 'Pictures.java': PICTURES, 'Shown.java': SHOWN, 'Input.java': INPUT, 'Windows.java': WINDOWS, 'Features.java': FEATURES, 'Zone.java': ZONE })) fs.writeFileSync(user(n), t);
+    for (const [n, t] of Object.entries({ 'Basics.java': BASICS, 'Spawn.java': SPAWN, 'Wait.java': WAIT, 'Deeper.java': DEEPER, 'Busy.java': BUSY, 'Pictures.java': PICTURES, 'Shown.java': SHOWN, 'Input.java': INPUT, 'Windows.java': WINDOWS, 'Features.java': FEATURES, 'Zone.java': ZONE, 'Shaping.java': SHAPING })) fs.writeFileSync(user(n), t);
     for (const [n, t] of Object.entries(PROJECT)) { fs.mkdirSync(path.dirname(user('p', n)), { recursive: true }); fs.writeFileSync(user('p', n), t); }
   });
   after(async () => { await b?.close(); fs.rmSync(folder, { recursive: true, force: true }); });
@@ -397,6 +414,9 @@ for (const build of Object.keys(BUILDS)) describe(`Java, ${build}`, { timeout: 9
   });
   test('no tray, no Desktop, no Taskbar and no splash screen: the checks say so, and asking anyway is refused', async () => {
     assert.deepEqual(await run('java Features.java'), { code: 0, out: 'tray false, desktop false, taskbar false, splash screen null\ngetSystemTray UnsupportedOperationException, getDesktop UnsupportedOperationException, getTaskbar UnsupportedOperationException\n', err: '' });
+  });
+  test('text is shaped by HarfBuzz, as Font.layoutGlyphVector asks', async () => {
+    assert.deepEqual(await run('java Shaping.java'), { code: 0, out: 'latin 12 glyphs, as wide as unshaped true\narabic contextual forms true\n', err: '' });
   });
   test('the time zone is the browser\'s', async () => {
     const ahead = -await b.page.evaluate(() => new Date().getTimezoneOffset()), hm = `${ahead < 0 ? '-' : '+'}${String(Math.trunc(Math.abs(ahead) / 60)).padStart(2, '0')}:${String(Math.abs(ahead) % 60).padStart(2, '0')}`;
