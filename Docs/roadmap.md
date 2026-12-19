@@ -11,7 +11,7 @@ Phases follow the master guide (sections 60 onwards).
 | 6 | Python and pip | [Done 2026-12-17](plans/2026-12-17-python.md), from files: there is no network |
 | 6½ | Threads for C, C++ and Python | [Done 2026-12-17](plans/2026-12-17-threads.md); they take turns |
 | 7 | JVM: OpenJDK 25, AWT and Swing in URE windows, Maven | [Done 2026-12-19](plans/2026-12-19-java.md) ([windows and Maven](plans/2026-12-19-java-windows.md)); interpreted, so slow; no JNI libraries of one's own yet |
-| 8 | A real Java desktop application | Next |
+| 8 | A real Java desktop application: jEdit, then JavaFX for BlueJ | [jEdit done 2026-12-19](plans/2026-12-19-jedit.md); JavaFX next |
 | 9-11 | More ecosystems, `.urepkg`, hardening | Planned |
 
 ## Gaps to close first
@@ -22,7 +22,7 @@ Phases follow the master guide (sections 60 onwards).
 5. **Windows and macOS** have not been tried: case-insensitive names, Safari.
 
 ## Highest risks
-1. **JVM**: CheerpJ is proprietary. Its terms and self-hosting need checking before any dependency.
+1. **JVM speed**: OpenJDK runs in its interpreter (Zero), so Java programs are many times slower than on a desktop JVM. A compiler to WebAssembly at run time would be a project of its own.
 2. **rustc in the browser**: works, but relies on one person's build of a two-year-old version ([ADR 0012](architecture/decisions/0012-rust-compiler.md)).
 3. **Address space**: about 60 simultaneous programs per tab in Chrome. Parallel builds must limit themselves.
 4. **Registry CORS**: PyPI allows requests from pages; others must be measured. The file's security policy also forbids all network access today, so networking needs its own decision.
