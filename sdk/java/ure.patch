@@ -508,6 +508,73 @@
          switch (c->mode) {
            case MODE_VFORK:
              throwInternalIOException(env, errno, "vfork failed", c->mode);
+--- a/src/java.base/unix/native/libjava/TimeZone_md.c
++++ b/src/java.base/unix/native/libjava/TimeZone_md.c
+@@ -478,6 +478,53 @@
+ #endif /* defined(_AIX) */
+ 
+ /*
++ * A POSIX TZ with only a quoted standard time name and its offset, such as
++ * URE's "<-0500>5:00", as a Java "GMT-05:00" ID; NULL for anything else.
++ * Linux gets the same ID from its C library, which applies TZ; URE's C
++ * library does not, so the offset is read here.
++ */
++static char *
++posixOffsetID(const char *tz)
++{
++    const char *p = tz;
++    int sign = -1, h = 0, m = 0, digits = 0;
++    char buf[32];
++
++    if (*p != '<' || (p = strchr(p, '>')) == NULL || p == tz + 1) {
++        return NULL;
++    }
++    p++;
++    /* POSIX offsets are west of Greenwich: "5" is GMT-05:00. */
++    if (*p == '+' || *p == '-') {
++        sign = *p == '-' ? 1 : -1;
++        p++;
++    }
++    for (; *p >= '0' && *p <= '9' && digits < 2; p++, digits++) {
++        h = h * 10 + (*p - '0');
++    }
++    if (digits == 0 || h > 24) {
++        return NULL;
++    }
++    if (*p == ':') {
++        p++;
++        if (!(p[0] >= '0' && p[0] <= '5' && p[1] >= '0' && p[1] <= '9')) {
++            return NULL;
++        }
++        m = (p[0] - '0') * 10 + (p[1] - '0');
++        p += 2;
++    }
++    /* Seconds, or a daylight saving part, are not something a GMT ID can say. */
++    if (*p != '\0') {
++        return NULL;
++    }
++    if (h == 0 && m == 0) {
++        return strdup("GMT");
++    }
++    snprintf(buf, sizeof(buf), "GMT%c%02d:%02d", sign > 0 ? '+' : '-', h, m);
++    return strdup(buf);
++}
++
++/*
+  * findJavaTZ_md() maps platform time zone ID to Java time zone ID
+  * using <java_home>/lib/tzmappings. If the TZ value is not found, it
+  * tries some libc implementation dependent mappings. If it still
+@@ -509,6 +556,10 @@
+         if (strncmp(tz, "posix/", 6) == 0) {
+             tz += 6;
+         }
++        /* URE's TZ is an offset; zone names are kept, since Java knows them. */
++        if (freetz == NULL && (javatz = posixOffsetID(tz)) != NULL) {
++            return javatz;
++        }
+ #endif
+ 
+ #if defined(_AIX)
 --- a/src/java.desktop/share/classes/java/awt/SplashScreen.java
 +++ b/src/java.desktop/share/classes/java/awt/SplashScreen.java
 @@ -129,7 +129,13 @@

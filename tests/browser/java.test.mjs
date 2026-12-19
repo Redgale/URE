@@ -154,6 +154,13 @@ public class Features {
   }
 }
 `;
+// Java's time zone comes from TZ, which URE sets from the browser's offset, so Java's clock reads like the desktop's.
+const ZONE = `import java.time.*;
+import java.util.TimeZone;
+public class Zone {
+  public static void main(String[] args) { System.out.println(TimeZone.getDefault().getID() + " " + OffsetDateTime.now().getOffset()); }
+}
+`;
 // Java 2D draws in software, the same on every system: so the same pixels as on Linux, except for text.
 const PICTURES = `import java.awt.*;
 import java.awt.geom.*;
@@ -342,7 +349,7 @@ for (const build of Object.keys(BUILDS)) describe(`Java, ${build}`, { timeout: 9
     folder = tempFolder(); b = await boot({ build, folder, packages: true, viewport: { width: 1200, height: 800 } }); await terminal(b.page);
     fs.copyFileSync(path.join(ROOT, 'dist/java.urepkg'), user('java.urepkg'));
     assert.match(await sh(b.page, 'pkg install java.urepkg', 300000), /^Installed java /m);
-    for (const [n, t] of Object.entries({ 'Basics.java': BASICS, 'Spawn.java': SPAWN, 'Wait.java': WAIT, 'Deeper.java': DEEPER, 'Busy.java': BUSY, 'Pictures.java': PICTURES, 'Shown.java': SHOWN, 'Input.java': INPUT, 'Windows.java': WINDOWS, 'Features.java': FEATURES })) fs.writeFileSync(user(n), t);
+    for (const [n, t] of Object.entries({ 'Basics.java': BASICS, 'Spawn.java': SPAWN, 'Wait.java': WAIT, 'Deeper.java': DEEPER, 'Busy.java': BUSY, 'Pictures.java': PICTURES, 'Shown.java': SHOWN, 'Input.java': INPUT, 'Windows.java': WINDOWS, 'Features.java': FEATURES, 'Zone.java': ZONE })) fs.writeFileSync(user(n), t);
     for (const [n, t] of Object.entries(PROJECT)) { fs.mkdirSync(path.dirname(user('p', n)), { recursive: true }); fs.writeFileSync(user('p', n), t); }
   });
   after(async () => { await b?.close(); fs.rmSync(folder, { recursive: true, force: true }); });
@@ -390,6 +397,10 @@ for (const build of Object.keys(BUILDS)) describe(`Java, ${build}`, { timeout: 9
   });
   test('no tray, no Desktop, no Taskbar and no splash screen: the checks say so, and asking anyway is refused', async () => {
     assert.deepEqual(await run('java Features.java'), { code: 0, out: 'tray false, desktop false, taskbar false, splash screen null\ngetSystemTray UnsupportedOperationException, getDesktop UnsupportedOperationException, getTaskbar UnsupportedOperationException\n', err: '' });
+  });
+  test('the time zone is the browser\'s', async () => {
+    const ahead = -await b.page.evaluate(() => new Date().getTimezoneOffset()), hm = `${ahead < 0 ? '-' : '+'}${String(Math.trunc(Math.abs(ahead) / 60)).padStart(2, '0')}:${String(Math.abs(ahead) % 60).padStart(2, '0')}`;
+    assert.deepEqual(await run('java Zone.java'), { code: 0, out: ahead ? `GMT${hm} ${hm}\n` : 'GMT Z\n', err: '' });
   });
   test('pictures: Java 2D, fonts and image files', async () => {
     assert.deepEqual(await run('java Pictures.java'), { code: 0, out: 'shapes cc6e0d55\ntext drawn true, as wide as true, sansserif is true\npng the same true, jpeg true, formats true\n', err: '' });
