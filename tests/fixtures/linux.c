@@ -125,6 +125,8 @@ static void processes(void) {
 /* The old allocators that glibc still has. */
 static void aligned(void) {
   char *p = memalign(64, 100), *v = valloc(10); printf("memalign %d valloc %d\n", p && (uintptr_t)p % 64 == 0, v && (uintptr_t)v % sysconf(_SC_PAGESIZE) == 0);
+  /* Where temporary files go, which Java and others take from stdio.h. */
+  printf("tmpdir %s\n", P_tmpdir);
   memset(p, 1, 100); memset(v, 2, 10); free(p); free(v);
 }
 static void ticks(void) {
