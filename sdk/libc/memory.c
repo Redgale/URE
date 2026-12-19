@@ -1,6 +1,7 @@
 /* Files in memory. WebAssembly has no pages to map, so these are copies: a private one stays one, and a shared one is written
    back by msync, munmap and exit. Programs therefore do not see each other's changes before that. Within what is mapped, MAP_FIXED
    puts new contents in place, which is how virtual machines reserve addresses and later use them. */
+#include <malloc.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <stdlib.h>
@@ -135,3 +136,7 @@ int memfd_create(const char *name, unsigned flags) {
   unlink(path);
   return fd;
 }
+
+/* ---- The old allocators: any alignment that is a power of two, and whole pages ---- */
+void *memalign(size_t alignment, size_t size) { return aligned_alloc(alignment, size); }
+void *valloc(size_t size) { return aligned_alloc((size_t)sysconf(_SC_PAGESIZE), size); }

@@ -4,6 +4,7 @@
 #include <dlfcn.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <malloc.h>
 #include <mntent.h>
 #include <pthread.h>
 #include <sched.h>
@@ -121,10 +122,15 @@ static void processes(void) {
   f = fopen("/proc/stat", "r"); long btime = 0; while (fgets(text, sizeof text, f)) if (!strncmp(text, "btime ", 6)) btime = atol(text + 6); fclose(f); printf("booted %d\n", btime > 1000000000 && btime <= time(0));
 }
 /* times() counts in clock ticks, as sysconf says, like clock() does in its own unit. */
+/* The old allocators that glibc still has. */
+static void aligned(void) {
+  char *p = memalign(64, 100), *v = valloc(10); printf("memalign %d valloc %d\n", p && (uintptr_t)p % 64 == 0, v && (uintptr_t)v % sysconf(_SC_PAGESIZE) == 0);
+  memset(p, 1, 100); memset(v, 2, 10); free(p); free(v);
+}
 static void ticks(void) {
   struct tms a, b; long tck = sysconf(_SC_CLK_TCK); clock_t r0 = times(&a), c0 = clock();
   volatile double x = 0; for (long i = 0; i < 100000000; i++) x += i * 0.5;
   clock_t r1 = times(&b), c1 = clock(); double cpu = (double)(c1 - c0) / CLOCKS_PER_SEC, user = (double)(b.tms_utime - a.tms_utime) / tck, real = (double)(r1 - r0) / tck;
   printf("ticks %ld %d %d %d\n", tck, cpu > 0.05, user > cpu - 0.05 && user < cpu + 0.05, real > cpu - 0.05 && real < cpu + 1);
 }
-int main(void) { setvbuf(stdout, NULL, _IONBF, 0); epolls(); eventfds(); blocking(); waiting(); files(); rest(); reserving(); processes(); ticks(); }
+int main(void) { setvbuf(stdout, NULL, _IONBF, 0); epolls(); eventfds(); blocking(); waiting(); files(); rest(); reserving(); processes(); ticks(); aligned(); }
