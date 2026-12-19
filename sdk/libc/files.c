@@ -7,6 +7,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/times.h>
+#include <time.h>
 #include <sys/file.h>
 #include <sys/resource.h>
 #include <sys/stat.h>
@@ -196,6 +198,15 @@ char *tzname[2] = {"UTC", "UTC"};
 long timezone;
 int daylight;
 void tzset(void) {}
+
+/* WASI's times() counts in nanoseconds, but sysconf says, as on Linux, that it counts in hundredths of a second. The time of the
+   process is how long it has been running: its processor time is not measured. Children are not counted. */
+clock_t times(struct tms *t) {
+  struct timespec now;
+  clock_gettime(CLOCK_MONOTONIC, &now);
+  if (t) *t = (struct tms){.tms_utime = clock() / (CLOCKS_PER_SEC / 100)};
+  return (clock_t)now.tv_sec * 100 + now.tv_nsec / 10000000;
+}
 
 /* ---- Limits ---- */
 int libc_getrusage(int, struct rusage *) __asm__("getrusage");

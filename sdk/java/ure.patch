@@ -319,6 +319,39 @@
    }
  }
  
+--- a/src/hotspot/os_cpu/linux_zero/globals_linux_zero.hpp
++++ b/src/hotspot/os_cpu/linux_zero/globals_linux_zero.hpp
+@@ -31,7 +31,13 @@
+ // runtime system.  See globals.hpp for details of what they do.
+ //
+ 
++#ifdef __wasm__
++// Each Java call also takes room on the browser's own stack, which Zero does not see. With more than this,
++// deep recursion through reflection reaches its end before Zero throws StackOverflowError.
++define_pd_global(intx,  ThreadStackSize,         512);
++#else
+ define_pd_global(intx,  ThreadStackSize,         1536);
++#endif
+ #ifdef _LP64
+ define_pd_global(intx,  VMThreadStackSize,       1024);
+ #else
+--- a/src/hotspot/share/interpreter/zero/bytecodeInterpreter.cpp
++++ b/src/hotspot/share/interpreter/zero/bytecodeInterpreter.cpp
+@@ -1602,7 +1602,13 @@
+             // Seems way more expensive now that we must dispatch
+             //
+             if (rhsKlass != elemKlass && !rhsKlass->is_subtype_of(elemKlass)) { // ebx->is...
+-              VM_JAVA_ERROR(vmSymbols::java_lang_ArrayStoreException(), "");
++              // The message names the class of what was stored, as with HotSpot's other interpreters.
++              {
++                ResourceMark rm(THREAD);
++                const char* stored = rhsKlass->external_name();
++                VM_JAVA_ERROR_NO_JUMP(vmSymbols::java_lang_ArrayStoreException(), stored);
++              }
++              goto handle_exception;
+             }
+           }
+           ((objArrayOop) arrObj)->obj_at_put(index, rhsObject);
 --- a/src/hotspot/share/utilities/macros.hpp
 +++ b/src/hotspot/share/utilities/macros.hpp
 @@ -399,6 +399,14 @@
