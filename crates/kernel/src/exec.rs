@@ -1,5 +1,5 @@
 //! Recognising executable files.
-use usi::{Code, Error, Result};
+use usi::{Code, Error, Result, module::Reader};
 
 #[derive(Debug, PartialEq)]
 pub enum Program { Wasm, /** Multi-call binary; runs under the file's own name. */ Applet(String), /** `#!` line: interpreter and optional argument. */ Script(String, Option<String>) }
@@ -20,14 +20,6 @@ pub fn identify(path: &str, head: &[u8]) -> Result<Program> {
 #[derive(Debug, Default, PartialEq)]
 pub struct ModuleInfo { /** Imported shared memory limits, in pages: the program uses threads. */ pub shared_memory: Option<(u32, u32)>, /** Enters its working directory by itself (tools/ure-start.c). */ pub enters_cwd: bool, /** And then removes the variable that says which one it is. */ pub hides_cwd: bool, /** Looks for its directories at `usi::PREOPENS`. */ pub high_preopens: bool }
 
-struct Reader<'a>(&'a [u8]);
-impl<'a> Reader<'a> {
-    fn byte(&mut self) -> Option<u8> { let (b, r) = self.0.split_first()?; self.0 = r; Some(*b) }
-    fn leb(&mut self) -> Option<u64> { let (mut v, mut s) = (0u64, 0); loop { let b = self.byte()?; if s > 63 { return None; } v |= ((b & 127) as u64) << s; if b < 128 { return Some(v); } s += 7; } }
-    fn take(&mut self, n: usize) -> Option<&'a [u8]> { let (a, b) = self.0.split_at_checked(n)?; self.0 = b; Some(a) }
-    fn name(&mut self) -> Option<&'a [u8]> { let n = self.leb()? as usize; self.take(n) }
-    fn limits(&mut self) -> Option<(u8, u64, u64)> { let f = self.byte()?; let min = self.leb()?; Some((f, min, if f & 1 != 0 { self.leb()? } else { min })) }
-}
 /// Reads the few facts the kernel needs. The engine does the real validation when compiling.
 pub fn inspect(wasm: &[u8]) -> ModuleInfo {
     let mut info = ModuleInfo::default();

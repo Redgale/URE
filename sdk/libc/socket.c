@@ -26,8 +26,12 @@ IMPORT("socket_name") int ure_socket_name(int fd, int peer, char *to, size_t siz
 enum { NAME = 4200 };
 
 static int wrong(int e) { errno = e; return -1; }
+/* What was set, to be told again. */
+static struct { int fd, level, option, value; } *options;
+static int kept;
 static int made(int fd, int type) {
   if (fd < 0) return result(fd);
+  for (int i = 0; i < kept; i++) if (options[i].fd == fd) options[i--] = options[--kept];
   if (type & SOCK_CLOEXEC) ure_close_on_exec(fd, 1);
   if (type & SOCK_NONBLOCK) fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) | O_NONBLOCK);
   return fd;
@@ -173,14 +177,24 @@ ssize_t sendmsg(int fd, const struct msghdr *m, int flags) { return m->msg_contr
 /* Options about networks change nothing here, and are accepted. Time limits would, and are not. */
 int setsockopt(int fd, int level, int option, const void *value, socklen_t n) {
   char name[NAME];
-  (void)value; (void)n;
   if (result(ure_socket_name(fd, 0, name, sizeof name)) < 0) return -1;
   if (level == SOL_SOCKET && (option == SO_RCVTIMEO || option == SO_SNDTIMEO)) return wrong(ENOPROTOOPT);
+  if (n < sizeof(int)) return 0;
+  int i = 0;
+  while (i < kept && (options[i].fd != fd || options[i].level != level || options[i].option != option)) i++;
+  if (i == kept) {
+    void *more = realloc(options, (kept + 1) * sizeof *options);
+    if (!more) return -1;
+    options = more; kept++;
+  }
+  options[i].fd = fd; options[i].level = level; options[i].option = option; options[i].value = *(const int *)value;
   return 0;
 }
 int getsockopt(int fd, int level, int option, void *restrict value, socklen_t *restrict n) {
   char name[NAME];
-  int v = 0, length = result(ure_socket_name(fd, 0, name, sizeof name));
+  int v = 0;
+  for (int i = 0; i < kept; i++) if (options[i].fd == fd && options[i].level == level && options[i].option == option) v = options[i].value;
+  int length = result(ure_socket_name(fd, 0, name, sizeof name));
   if (length < 0) return -1;
   if (level == SOL_SOCKET) switch (option) {
     case SO_TYPE: v = SOCK_STREAM; break;

@@ -18,7 +18,7 @@ async function worker() {
     const test = path.join(folder, 'usr/lib/python3.15/test'), support = path.join(test, 'support/__init__.py');
     fs.cpSync(made, test, { recursive: true });
     // Its tests expect a WASI without processes, where running out of stack cannot be noticed. Neither is so in URE.
-    const before = fs.readFileSync(support, 'utf8'), after = before.replace('return unittest.skipIf(is_wasi, "Exhausts stack on WASI")', 'return unittest.skipIf(False, "")').replace(/(has_subprocess_support = not \([^]*?is_emscripten\n)    or is_wasi\n/, '$1');
+    const before = fs.readFileSync(support, 'utf8'), after = before.replace('return unittest.skipIf(is_wasi, "Exhausts stack on WASI")', 'return unittest.skipIf(False, "")').replace(/(has_subprocess_support = not \([^]*?is_emscripten\n)    or is_wasi\n/, '$1').replace(/(has_socket_support = not \(\n    is_emscripten\n)    or is_wasi\n/, '$1');
     if (after.length > before.length - 30) throw new Error('test.support has changed');
     fs.writeFileSync(support, after); fs.mkdirSync(path.join(folder, 'home/user/out')); await terminal(o.page); used = 0;
   };
@@ -29,7 +29,7 @@ async function worker() {
     await o.page.keyboard.type(`clear; timeout --foreground ${LIMIT} python3 -m test -W ${n} > out/${n}.part 2>&1 < /dev/null; echo "exit $?" >> out/${n}.part; mv out/${n}.part out/${n}\n`);
     try { await until(() => fs.existsSync(at) && /exit \d+\s*$/.test(fs.readFileSync(at, 'utf8')), n, (+LIMIT + 30) * 1000); } catch { ended = false; }
     const text = fs.readFileSync(fs.existsSync(at) ? at : `${at}.part`, 'utf8'), says = /^Result: (.*)/m.exec(text)?.[1];
-    result[n] = !ended ? 'does not end' : says === 'SUCCESS' ? (/1 test OK/.test(text) ? 'ok' : 'skipped') : says ?? /exit \d+\s*$/.exec(text)?.[0].trim();
+    result[n] = !ended ? 'does not end' : says === 'SUCCESS' ? (/\d+ tests? OK/.test(text) ? 'ok' : 'skipped') : says ?? /exit \d+\s*$/.exec(text)?.[0].trim();
     fs.writeFileSync(path.join(out, n), text); console.log(`${result[n].padEnd(12)} ${n} ${Date.now() - t} ms`);
     if (!ended || ++used > 40) { await stop(); await start(); }
   }

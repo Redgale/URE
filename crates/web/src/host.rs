@@ -63,7 +63,8 @@ fn serve(state: &Shared, pid: Pid, port: &MessagePort, shared: JsValue) -> Closu
             let signals = k.signals_waiting(pid);
             let bytes = usi::encode(&reply);
             #[cfg(feature = "threads")]
-            if !shared.is_undefined() { shared_reply(&shared, &rest, Some((bytes, signals))); return; }
+            // A program with threads stops blocking, and then numbers its calls.
+            if !shared.is_undefined() && id == 0 { shared_reply(&shared, &rest, Some((bytes, signals))); return; }
             let b = Uint8Array::from(&bytes[..]);
             port.post_message_with_transferable(&Array::of3(&id, &b, &signals.into()), &Array::of1(&b.buffer())).ok();
         });

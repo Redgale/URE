@@ -29,11 +29,13 @@ pub(crate) struct Core {
     handlers: RefCell<Option<js_sys::Function>>,
     /// What left a handler by a jump or a crash, to be thrown at the program's own call.
     thrown: RefCell<Option<JsValue>>,
+    /// The thread that the running call belongs to (threads.js). 0 is the first one.
+    thread: Cell<u32>,
     /// When the program last talked to the kernel.
     pub last_call: Cell<f64>,
     port: MessagePort,
     #[cfg(feature = "threads")]
-    shared: Option<js_sys::SharedArrayBuffer>,
+    shared: RefCell<Option<js_sys::SharedArrayBuffer>>,
     next_id: Cell<u32>,
     waiting: RefCell<HashMap<u32, oneshot::Sender<(Vec<u8>, bool)>>>,
 }
@@ -51,18 +53,21 @@ impl Core {
         loop {
             let (reply, signals) = self.exchange(req, attached.take()).await;
             self.last_call.set(wasi::performance_now());
+            let thread = self.thread.get();
             let handlers = if signals { self.handlers.borrow().clone() } else { None };
             let Some(f) = handlers else { return reply };
-            let done = match f.call0(&JsValue::NULL) { Ok(p) if p.is_instance_of::<js_sys::Promise>() => wasm_bindgen_futures::JsFuture::from(p.unchecked_into::<js_sys::Promise>()).await, r => r };
+            let done = match f.call1(&JsValue::NULL, &thread.into()) { Ok(p) if p.is_instance_of::<js_sys::Promise>() => wasm_bindgen_futures::JsFuture::from(p.unchecked_into::<js_sys::Promise>()).await, r => r };
             let go_on = match done { Ok(v) => v == 1, Err(e) => { *self.thrown.borrow_mut() = Some(e); false } };
             let interrupted = || matches!(usi::decode::<Reply>(&reply), Ok(Err(e)) if e.code == usi::Code::EINTR);
+            // A signal interrupts the first thread. What others wait for goes on (and `wasi::poll` knows how much longer).
+            if thread != 0 && interrupted() && !matches!(usi::decode(req), Ok(Req::Poll { .. })) { continue; }
             if !(go_on && interrupted() && matches!(usi::decode(req), Ok(Req::Open { .. } | Req::Read { .. } | Req::ReadLine { .. } | Req::Write { .. } | Req::Wait { .. } | Req::WaitAny { .. } | Req::WaitFor { .. }))) { return reply; }
         }
     }
     /// One request and its answer, and whether signals wait for the program.
     async fn exchange(&self, req: &[u8], attached: Option<Uint8Array>) -> (Vec<u8>, bool) {
         #[cfg(feature = "threads")]
-        if let Some(sab) = &self.shared { return self.raw_shared(sab, req, attached); }
+        { let shared = self.shared.borrow(); if let Some(sab) = shared.as_ref() { return self.raw_shared(sab, req, attached); } }
         let id = self.next_id.replace(self.next_id.get().wrapping_add(1));
         let (tx, rx) = oneshot::channel();
         self.waiting.borrow_mut().insert(id, tx);
@@ -96,7 +101,7 @@ impl Core {
     pub async fn exit(&self, code: i32, error: Option<String>) {
         let req = Req::Exit { code, error };
         #[cfg(feature = "threads")]
-        if self.shared.is_some() { self.post(0, Some(&usi::encode(&req)), None); self.stop(); }
+        if self.shared.borrow().is_some() { self.post(0, Some(&usi::encode(&req)), None); self.stop(); }
         self.sys(req).await.ok();
     }
     pub async fn sys(&self, req: Req) -> Reply { usi::decode::<Reply>(&self.raw(&usi::encode(&req)).await)? }
@@ -106,7 +111,9 @@ impl Core {
 pub struct Process { core: Rc<Core>, _on_message: Closure<dyn Fn(MessageEvent)> }
 
 /// Runs a future as far as it goes. Finished: its number. Otherwise: a promise, which JSPI waits for.
-fn drive(core: &Rc<Core>, mut f: Pin<Box<dyn Future<Output = i32>>>) -> JsValue {
+fn drive(core: &Rc<Core>, thread: u32, mut call: Pin<Box<dyn Future<Output = i32>>>) -> JsValue {
+    let c = core.clone();
+    let mut f = Box::pin(std::future::poll_fn(move |cx| { c.thread.set(thread); call.as_mut().poll(cx) }));
     let result = |core: &Core, v: i32| match core.thrown.borrow_mut().take() { Some(e) => Err(e), None => Ok(v.into()) };
     match f.as_mut().poll(&mut Context::from_waker(noop_waker_ref())) {
         Poll::Ready(v) => result(core, v).unwrap_or_else(|e| wasm_bindgen::throw_val(e)),
@@ -120,8 +127,8 @@ impl Process {
     pub fn new(init: &[u8], port: MessagePort, shared: JsValue) -> Result<Process, JsError> {
         #[cfg(not(feature = "threads"))]
         let _ = shared;
-        let core = Rc::new(Core { init: usi::decode(init).map_err(|e| JsError::new(&e.to_string()))?, memory: Memory::default(), reply: RefCell::default(), listings: RefCell::default(), synced: RefCell::default(), ended: Cell::default(), handlers: RefCell::default(), thrown: RefCell::default(), last_call: Cell::default(), port,
-            #[cfg(feature = "threads")] shared: shared.dyn_into().ok(), next_id: Cell::new(1), waiting: RefCell::default() });
+        let core = Rc::new(Core { init: usi::decode(init).map_err(|e| JsError::new(&e.to_string()))?, memory: Memory::default(), reply: RefCell::default(), listings: RefCell::default(), synced: RefCell::default(), ended: Cell::default(), handlers: RefCell::default(), thrown: RefCell::default(), thread: Cell::default(), last_call: Cell::default(), port,
+            #[cfg(feature = "threads")] shared: RefCell::new(shared.dyn_into().ok()), next_id: Cell::new(1), waiting: RefCell::default() });
         let c = core.clone();
         let on_message = Closure::<dyn Fn(MessageEvent)>::new(move |e: MessageEvent| {
             let a: Array = e.data().unchecked_into();
@@ -132,9 +139,14 @@ impl Process {
         Ok(Process { core, _on_message: on_message })
     }
     pub fn import_id(&self, module: &str, name: &str) -> i32 { wasi::import_id(module, name) }
-    pub fn call(&self, id: u32, args: Vec<JsValue>) -> JsValue {
+    pub fn call(&self, id: u32, thread: u32, args: Vec<JsValue>) -> JsValue {
         let args = args.iter().map(|a| a.as_f64().map(|f| f as i64).or_else(|| a.dyn_ref::<BigInt>().and_then(|b| i64::try_from(b.clone()).ok())).unwrap_or_default()).collect();
-        drive(&self.core, wasi::dispatch(self.core.clone(), id, args))
+        drive(&self.core, thread, wasi::dispatch(self.core.clone(), id, args))
+    }
+    /// From now on calls do not block the worker, because threads take turns on it.
+    pub fn by_message(&self) {
+        #[cfg(feature = "threads")]
+        self.core.shared.take();
     }
     pub fn set_memory(&self, m: WebAssembly::Memory) { self.core.memory.set(m); }
     pub fn thread(&self) -> Option<Vec<i32>> { self.core.init.thread.map(|(tid, arg)| vec![tid as i32, arg]) }
@@ -144,18 +156,18 @@ impl Process {
     /// Starts a copy of this process. `image` is its memory as prelude.js packs it. Returns the copy's number, or a negative error code.
     pub fn fork(&self, stack: u32, image: Uint8Array) -> JsValue {
         let core = self.core.clone();
-        drive(&self.core, Box::pin(async move { match usi::decode::<Reply>(&core.raw_with(&usi::encode(&Req::Fork { stack }), Some(image)).await).and_then(|r| r).and_then(Val::num) { Ok(pid) => pid as i32, Err(e) => -(e.code as i32) } }))
+        drive(&self.core, 0, Box::pin(async move { match usi::decode::<Reply>(&core.raw_with(&usi::encode(&Req::Fork { stack }), Some(image)).await).and_then(|r| r).and_then(Val::num) { Ok(pid) => pid as i32, Err(e) => -(e.code as i32) } }))
     }
     /// The program returned normally.
     pub fn finished(&self) {
         let (core, thread) = (self.core.clone(), self.core.init.thread.is_some());
-        drive(&self.core, Box::pin(async move { if thread { core.sys(Req::ThreadDone).await.ok(); } else { core.exit(0, None).await; } 0 }));
+        drive(&self.core, 0, Box::pin(async move { if thread { core.sys(Req::ThreadDone).await.ok(); } else { core.exit(0, None).await; } 0 }));
     }
     /// The program trapped or could not start. Says so on its error stream, like a native crash.
     pub fn crashed(&self, why: String) {
         let core = self.core.clone();
         if core.ended.get() { return; }
-        drive(&self.core, Box::pin(async move {
+        drive(&self.core, 0, Box::pin(async move {
             let name = core.init.argv.first().cloned().unwrap_or_default();
             core.sys(Req::Write { fd: 2, data: format!("{name}: {why}\n").into_bytes(), at: None }).await.ok();
             core.exit(134, Some(why)).await;

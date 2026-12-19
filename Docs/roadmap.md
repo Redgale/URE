@@ -9,8 +9,8 @@ Phases follow the master guide (sections 60 onwards).
 | 5 | Packages, C/C++, make, shell language, program windows, JS/TS, Rust | [Done 2026-12-16](plans/2026-12-16-phase-5-toolchains.md); Rust is experimental |
 | 5½ | Desktop from files, shortcuts, C/C++/make/JS in the HTML file, Bash | [Done 2026-12-16](plans/2026-12-16-desktop-and-bash.md) |
 | 6 | Python and pip | [Done 2026-12-17](plans/2026-12-17-python.md), from files: there is no network |
-| 6½ | Threads for C and Python | Next |
-| 7-8 | JVM, then a real Java desktop application | Planned; needs a JVM licensing decision |
+| 6½ | Threads for C, C++ and Python | [Done 2026-12-17](plans/2026-12-17-threads.md); they take turns |
+| 7-8 | JVM, then a real Java desktop application | Next; needs a JVM licensing decision |
 | 9-11 | More ecosystems, `.urepkg`, hardening | Planned |
 
 ## Gaps to close first

@@ -9,6 +9,15 @@
      echo "#define _WASI_EMULATED_SIGNAL 1" >> confdefs.h
  
      if test "x$enable_wasm_pthreads" = xyes
+@@ -32573,7 +32573,7 @@
+ 
+ # gh-59705: Maximum length in bytes of a thread name
+ case "$ac_sys_system" in
+-  Linux*) _PYTHREAD_NAME_MAXLEN=15;;  # Linux and Android
++  Linux*|WASI) _PYTHREAD_NAME_MAXLEN=15;;  # Linux, Android and URE
+   SunOS*) _PYTHREAD_NAME_MAXLEN=31;;
+   NetBSD*) _PYTHREAD_NAME_MAXLEN=15;; # gh-131268
+   Darwin) _PYTHREAD_NAME_MAXLEN=63;;
 @@ -32655,15 +32655,11 @@
      py_cv_module__gdbm=n/a
      py_cv_module__multiprocessing=n/a
@@ -25,23 +34,23 @@
      py_cv_module_syslog=n/a
      py_cv_module_=n/a
  
-@@ -32683,15 +32679,11 @@
+@@ -32683,15 +32679,8 @@
      py_cv_module__gdbm=n/a
      py_cv_module__multiprocessing=n/a
      py_cv_module__posixshmem=n/a
 -    py_cv_module__posixsubprocess=n/a
      py_cv_module__scproxy=n/a
      py_cv_module__tkinter=n/a
-     py_cv_module__interpreters=n/a
-     py_cv_module__interpchannels=n/a
-     py_cv_module__interpqueues=n/a
+-    py_cv_module__interpreters=n/a
+-    py_cv_module__interpchannels=n/a
+-    py_cv_module__interpqueues=n/a
 -    py_cv_module_grp=n/a
 -    py_cv_module_pwd=n/a
 -    py_cv_module_resource=n/a
      py_cv_module_syslog=n/a
      py_cv_module_=n/a
  
-@@ -32702,9 +32694,6 @@
+@@ -32702,9 +32691,6 @@
      py_cv_module__testimportmultiple=n/a
      py_cv_module__testmultiphase=n/a
      py_cv_module__testsinglephase=n/a
@@ -69,6 +78,16 @@
  #else
  
  #define _Py_CHECK_EMSCRIPTEN_SIGNALS()
+--- a/Include/pyport.h
++++ b/Include/pyport.h
+@@ -482,7 +482,6 @@
+  * Thread support is stubbed and any attempt to create a new thread fails.
+  */
+ #if (!defined(HAVE_PTHREAD_STUBS) && \
+-     !defined(__wasi__) && \
+       (!defined(__EMSCRIPTEN__) || defined(__EMSCRIPTEN_PTHREADS__)))
+ #  define Py_CAN_START_THREADS 1
+ #endif
 --- a/Lib/ensurepip/__init__.py
 +++ b/Lib/ensurepip/__init__.py
 @@ -107,6 +107,62 @@
@@ -178,6 +197,23 @@
          return None
  
      def joinuser(*args):
+--- a/Lib/test/support/threading_helper.py
++++ b/Lib/test/support/threading_helper.py
+@@ -229,14 +229,11 @@
+     implementation. Thread support is stubbed and any attempt
+     to create a new thread fails.
+ 
+-    - wasm32-wasi does not have threading.
+     - wasm32-emscripten can be compiled with or without pthread
+       support (-s USE_PTHREADS / __EMSCRIPTEN_PTHREADS__).
+     """
+     if sys.platform == "emscripten":
+         return sys._emscripten_info.pthreads
+-    elif sys.platform == "wasi":
+-        return False
+     else:
+         # assume all other platforms have working thread support.
+         return True
 --- a/Lib/venv/__init__.py
 +++ b/Lib/venv/__init__.py
 @@ -267,6 +267,11 @@
@@ -225,6 +261,17 @@
              ? Py_True : Py_False;
  #endif
          PyMem_Free((void *)path);
+--- a/Modules/posixmodule.h
++++ b/Modules/posixmodule.h
+@@ -23,7 +23,7 @@
+ PyAPI_FUNC(int) _Py_Gid_Converter(PyObject *, gid_t *);
+ #endif   // !MS_WINDOWS
+ 
+-#if (defined(PYPTHREAD_SIGMASK) || defined(HAVE_SIGWAIT) \
++#if (defined(HAVE_PTHREAD_SIGMASK) || defined(HAVE_SIGWAIT) \
+      || defined(HAVE_SIGWAITINFO) || defined(HAVE_SIGTIMEDWAIT))
+ #  define HAVE_SIGSET_T
+ #endif
 --- a/Modules/_posixsubprocess.c
 +++ b/Modules/_posixsubprocess.c
 @@ -662,6 +662,7 @@
@@ -385,15 +432,35 @@
  #else
  #  define Py_C_STACK_SIZE 4000000
  #endif
-@@ -172,7 +176,7 @@
-     *base = ((uintptr_t)stack_addr) - stack_size;
- #else
- #  if (defined(HAVE_PTHREAD_GETATTR_NP) || defined(_Py_HAVE_PTHREAD_ATTR_GET_NP)) \
--        && !defined(_AIX) && !defined(__NetBSD__)
-+        && !defined(_AIX) && !defined(__NetBSD__) && !defined(__wasi__)
-     size_t stack_size, guard_size;
-     void *stack_addr;
-     pthread_attr_t attr;
+@@ -212,6 +216,10 @@
+         }
+ #    endif
+         *base = ((uintptr_t)stack_addr) + guard_size;
++#    ifdef __wasi__
++        /* URE: a thread's own stack can be smaller than the browser's, which nobody can see. Nothing guards its end. */
++        if (*top - *base > Py_C_STACK_SIZE) *base = *top - Py_C_STACK_SIZE;
++#    endif
+         return;
+     }
+ #  endif
+--- a/Python/thread_pthread.h
++++ b/Python/thread_pthread.h
+@@ -415,15 +415,7 @@
+ {
+     if (!initialized)
+         exit(0);
+-#if defined(__wasi__)
+-    /*
+-     * wasi-threads doesn't have pthread_exit right now
+-     * cf. https://github.com/WebAssembly/wasi-threads/issues/7
+-     */
+-    abort();
+-#else
+     pthread_exit(0);
+-#endif
+ }
+ 
+ void _Py_NO_RETURN
 --- a/Tools/peg_generator/pegen/c_generator.py
 +++ b/Tools/peg_generator/pegen/c_generator.py
 @@ -41,9 +41,9 @@

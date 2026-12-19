@@ -46,6 +46,8 @@ pub fn defaults(args: &[String], columns: Option<u16>) -> Vec<String> {
     // setjmp is built on exceptions too, so plain C gets them as well.
     d.push(if has("-fno-exceptions") { "-mexception-handling" } else { "-fwasm-exceptions" }.into());
     d.extend(EMULATED.map(|(define, _)| define.into()));
+    // Every thread has its own thread-local variables (sdk/libc/threads.c).
+    d.push("-matomics".into());
     // As on Linux. Clang would hide everything from programs that load a library, and from libraries.
     if !args.iter().any(|a| a.starts_with("-fvisibility=")) { d.push("-fvisibility=default".into()); }
     if !has("-nostdinc") { d.extend(["-isystem".into(), HEADERS.into()]); }
@@ -53,8 +55,12 @@ pub fn defaults(args: &[String], columns: Option<u16>) -> Vec<String> {
     d.push("--end-no-unused-arguments".into());
     d
 }
-/// Clang does not know this one for WebAssembly: the program may load libraries, and offers them its functions.
-pub fn translate(arg: String) -> String { if arg == "-rdynamic" { "-Wl,--export-dynamic".into() } else { arg } }
+/// Clang does not know the first for WebAssembly: the program may load libraries, and offers them its functions. The second
+/// would make a program for WASI threads, with memory that several workers share.
+pub fn translate(arg: String) -> String { match arg.as_str() { "-rdynamic" => "-Wl,--export-dynamic".into(), "-pthread" => "-D_REENTRANT".into(), _ => arg } }
+/// The library that a finished command has made. The linker gives it a wrong place for thread-local variables, which `dlopen` can correct
+/// only if it is not a constant. All threads share those of a library.
+pub fn library(l: &[String]) -> Option<&str> { if l[0] != "wasm-ld" || !l.iter().any(|a| a == "-shared") { return None; } l.get(l.iter().position(|a| a == "-o")? + 1).map(String::as_str) }
 /// Completes a linker command that links the C library.
 pub fn link_line(mut l: Vec<String>) -> Vec<String> {
     if l[0] != "wasm-ld" { return l; }
@@ -62,7 +68,7 @@ pub fn link_line(mut l: Vec<String>) -> Vec<String> {
         // The program that loads it brings the C library, of which there must be only one.
         if let Some(e) = l.iter().position(|a| a == "--entry") { l.drain(e..e + 2); }
         l.retain(|a| !a.ends_with("crt1-reactor.o") && !["-lc", "-lm", "-ldl", "-lpthread"].contains(&a.as_str()));
-        l.splice(1..1, ["--experimental-pic", "--unresolved-symbols=import-dynamic"].map(String::from));
+        l.splice(1..1, ["--experimental-pic", "--unresolved-symbols=import-dynamic", "--export-if-defined=__tls_base"].map(String::from));
         return l;
     }
     let emulated = || EMULATED.map(|(_, lib)| lib);
@@ -70,7 +76,7 @@ pub fn link_line(mut l: Vec<String>) -> Vec<String> {
         // Who loads libraries cannot know which of these functions they will ask for.
         let libraries: Vec<&str> = if l.iter().any(|a| a == "--export-dynamic" || a == "-E") {
             ["--export-all", "--export-table", "--growable-table", "--export=__stack_pointer", "--allow-multiple-definition", "--whole-archive", "-lure", "-lsetjmp"].into_iter().chain(emulated()).chain(["-lc-all", "--no-whole-archive", "-lunwind", "-luremain", "-lc"]).collect()
-        } else { ["-lunwind", "-lsetjmp", "-luremain", "-lure"].into_iter().chain(emulated()).chain(["-lc"]).collect() };
+        } else { ["--export=__stack_pointer", "--export-if-defined=__tls_base", "-lunwind", "-lsetjmp", "-luremain", "-lure"].into_iter().chain(emulated()).chain(["-lc"]).collect() };
         l.splice(c..c + 1, libraries.into_iter().map(String::from));
     }
     if let Some(c) = l.iter().position(|a| a.ends_with("crt1-command.o")) { l.insert(c + 1, format!("{LIBRARIES}/ure-start.o")); l.splice(1..1, ["-z", STACK, "--stack-first"].map(String::from)); }

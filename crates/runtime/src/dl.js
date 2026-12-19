@@ -65,6 +65,7 @@ const libraries = (x, host) => {
       fail();
       lib.symbols = new WebAssembly.Instance(lib.module, imports).exports;
       lib.module = null;
+      if (has(lib, '__tls_base')) lib.symbols.__tls_base.value += base;
       scan(first, first + lib.table);
       for (const [name, g] of later) { const l = find(lib, name); if (l) g.value = address(l, name); else weak(name); }
       fail();

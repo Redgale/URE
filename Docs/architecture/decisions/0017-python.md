@@ -18,6 +18,8 @@ Status: accepted, 2026-12-17. Adds Python to the packages of ADR 0015.
 
 **pip** works from files. The page may not use the network, so `pip install NAME` finds the bundled wheels and those in folders given with `--find-links`. URE's patch to pip (`sdk/python/pip.patch`) only adds explanations: what to download where, and why a wheel for Linux cannot work. pip itself runs from one archive that includes its compiled code, which saves 500 files at URE's first start and a second at every start of pip.
 
-**Limits.** No threads: `threading.Thread` fails, and with it what uses it, such as `asyncio`'s name lookups and subprocesses. No `preexec_fn`, `ctypes`, `multiprocessing`, `ssl`, `curses` or `tkinter`. Ready-made wheels for Pyodide, such as NumPy's, use another binary interface and are refused. Error numbers are WASI's (`ENOENT` is 44); their names and texts are the usual ones.
+**Threads** came afterwards ([ADR 0018](0018-threads.md)), and with them `asyncio`'s subprocesses, `concurrent.futures` and sub-interpreters.
+
+**Limits.** Threads take turns, so they make nothing faster, and browsers without JSPI have none. No UDP. No `preexec_fn`, `ctypes`, `multiprocessing`, `ssl`, `curses` or `tkinter`. Ready-made wheels for Pyodide, such as NumPy's, use another binary interface and are refused. Error numbers are WASI's (`ENOENT` is 44); their names and texts are the usual ones.
 
 **Alternatives.** Pyodide (above). The standard library in one archive: 600 files fewer to set up, but programs that import much start in 1.6 seconds instead of 0.6. `fork` through Asyncify as in Bash (ADR 0016): everything in Python would be slower for the sake of `preexec_fn` and `os.fork`.
