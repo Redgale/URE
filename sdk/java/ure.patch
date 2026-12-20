@@ -508,6 +508,131 @@
          switch (c->mode) {
            case MODE_VFORK:
              throwInternalIOException(env, errno, "vfork failed", c->mode);
+--- a/src/java.base/unix/native/libjava/TimeZone_md.c
++++ b/src/java.base/unix/native/libjava/TimeZone_md.c
+@@ -478,6 +478,53 @@
+ #endif /* defined(_AIX) */
+ 
+ /*
++ * A POSIX TZ with only a quoted standard time name and its offset, such as
++ * URE's "<-0500>5:00", as a Java "GMT-05:00" ID; NULL for anything else.
++ * Linux gets the same ID from its C library, which applies TZ; URE's C
++ * library does not, so the offset is read here.
++ */
++static char *
++posixOffsetID(const char *tz)
++{
++    const char *p = tz;
++    int sign = -1, h = 0, m = 0, digits = 0;
++    char buf[32];
++
++    if (*p != '<' || (p = strchr(p, '>')) == NULL || p == tz + 1) {
++        return NULL;
++    }
++    p++;
++    /* POSIX offsets are west of Greenwich: "5" is GMT-05:00. */
++    if (*p == '+' || *p == '-') {
++        sign = *p == '-' ? 1 : -1;
++        p++;
++    }
++    for (; *p >= '0' && *p <= '9' && digits < 2; p++, digits++) {
++        h = h * 10 + (*p - '0');
++    }
++    if (digits == 0 || h > 24) {
++        return NULL;
++    }
++    if (*p == ':') {
++        p++;
++        if (!(p[0] >= '0' && p[0] <= '5' && p[1] >= '0' && p[1] <= '9')) {
++            return NULL;
++        }
++        m = (p[0] - '0') * 10 + (p[1] - '0');
++        p += 2;
++    }
++    /* Seconds, or a daylight saving part, are not something a GMT ID can say. */
++    if (*p != '\0') {
++        return NULL;
++    }
++    if (h == 0 && m == 0) {
++        return strdup("GMT");
++    }
++    snprintf(buf, sizeof(buf), "GMT%c%02d:%02d", sign > 0 ? '+' : '-', h, m);
++    return strdup(buf);
++}
++
++/*
+  * findJavaTZ_md() maps platform time zone ID to Java time zone ID
+  * using <java_home>/lib/tzmappings. If the TZ value is not found, it
+  * tries some libc implementation dependent mappings. If it still
+@@ -509,6 +556,10 @@
+         if (strncmp(tz, "posix/", 6) == 0) {
+             tz += 6;
+         }
++        /* URE's TZ is an offset; zone names are kept, since Java knows them. */
++        if (freetz == NULL && (javatz = posixOffsetID(tz)) != NULL) {
++            return javatz;
++        }
+ #endif
+ 
+ #if defined(_AIX)
+--- a/src/java.desktop/share/classes/java/awt/SplashScreen.java
++++ b/src/java.desktop/share/classes/java/awt/SplashScreen.java
+@@ -129,7 +129,13 @@
+             }
+             // SplashScreen class is now a singleton
+             if (!wasClosed && theInstance == null) {
+-                System.loadLibrary("splashscreen");
++                try {
++                    System.loadLibrary("splashscreen");
++                } catch (UnsatisfiedLinkError e) {
++                    // A launcher without splash screens (URE's) never showed one.
++                    wasClosed = true;
++                    return null;
++                }
+                 long ptr = _getInstance();
+                 if (ptr != 0 && _isVisible(ptr)) {
+                     theInstance = new SplashScreen(ptr);
+--- a/src/java.desktop/share/classes/sun/font/SunLayoutEngine.java
++++ b/src/java.desktop/share/classes/sun/font/SunLayoutEngine.java
+@@ -167,6 +167,14 @@
+     static {
+         String prop = System.getProperty("sun.font.layout.ffm", "true");
+         useFFM = "true".equals(prop);
++        // Without a native linker (URE's interpreter has none) HarfBuzz is called through JNI, as before FFM.
++        if (useFFM) {
++            try {
++                java.lang.foreign.Linker.nativeLinker();
++            } catch (UnsupportedOperationException e) {
++                useFFM = false;
++            }
++        }
+ 
+     }
+ 
+--- a/src/java.desktop/share/native/libfontmanager/hb-jdk-font.cc
++++ b/src/java.desktop/share/native/libfontmanager/hb-jdk-font.cc
+@@ -298,7 +298,8 @@
+   return jdk_ffuncs;
+ }
+ 
+-static void _do_nothing(void) {
++/* A destroy function, which HarfBuzz calls with the user data: WebAssembly checks the type of calls through pointers. */
++static void _do_nothing(void *data) {
+ }
+ 
+ struct Font2DPtr {
+--- a/src/java.desktop/share/native/libfontmanager/hb-jdk-font-p.cc
++++ b/src/java.desktop/share/native/libfontmanager/hb-jdk-font-p.cc
+@@ -169,7 +169,8 @@
+ 
+ } /* extern "C" */
+ 
+-static void _do_nothing(void) {
++/* A destroy function, which HarfBuzz calls with the user data: WebAssembly checks the type of calls through pointers. */
++static void _do_nothing(void *data) {
+ }
+ 
+ typedef int (*GetTableDataFn) (int tag, char **dataPtr);
 --- a/src/java.desktop/unix/classes/sun/awt/PlatformGraphicsInfo.java
 +++ b/src/java.desktop/unix/classes/sun/awt/PlatformGraphicsInfo.java
 @@ -31,12 +31,15 @@
@@ -1262,7 +1387,7 @@
 +}
 --- a/src/java.desktop/unix/classes/sun/awt/ure/UreToolkit.java
 +++ b/src/java.desktop/unix/classes/sun/awt/ure/UreToolkit.java
-@@ -0,0 +1,253 @@
+@@ -0,0 +1,265 @@
 +/*
 + * AWT and Swing in URE: OpenJDK's lightweight toolkit (sun.lwawt), with URE windows as its native windows.
 + * One thread, AWT-LW, waits on all windows, turns their events into AWT events and shows what was drawn.
@@ -1445,11 +1570,23 @@
 +
 +    @Override
 +    public SystemTrayPeer createSystemTray(SystemTray target) {
-+        throw new HeadlessException("URE has no system tray");
++        // SystemTray.isSupported() asks for this before it asks isTraySupported(), which says there is none.
++        return null;
 +    }
 +
 +    @Override
 +    public boolean isTraySupported() {
++        return false;
++    }
++
++    // URE has no desktop services for Java (opening files or links with other programs) and no taskbar Java can badge.
++    @Override
++    public boolean isDesktopSupported() {
++        return false;
++    }
++
++    @Override
++    public boolean isTaskbarSupported() {
 +        return false;
 +    }
 +
@@ -1635,6 +1772,23 @@
      }
  
      /**
+--- a/src/java.desktop/unix/classes/sun/lwawt/LWToolkit.java
++++ b/src/java.desktop/unix/classes/sun/lwawt/LWToolkit.java
+@@ -350,12 +350,12 @@
+     // ---- NON-COMPONENT PEERS ---- //
+ 
+     @Override
+-    public final boolean isDesktopSupported() {
++    public boolean isDesktopSupported() {
+         return true;
+     }
+ 
+     @Override
+-    public final boolean isTaskbarSupported() {
++    public boolean isTaskbarSupported() {
+         return true;
+     }
+ 
 --- a/src/java.desktop/unix/classes/sun/lwawt/LWWindowPeer.java
 +++ b/src/java.desktop/unix/classes/sun/lwawt/LWWindowPeer.java
 @@ -65,10 +65,8 @@
