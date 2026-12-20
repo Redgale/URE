@@ -12,6 +12,8 @@ const libraries = (x, host, tls = []) => {
   const scan = (from, to) => { for (let i = from; i < to; i++) { const f = table.get(i); if (f && !places.has(f)) places.set(f, i); } };
   const place = f => { let at = places.get(f); if (at === undefined) { at = table.grow(1); table.set(at, f); places.set(f, at); } return at; };
   const has = (lib, name) => Object.hasOwn(lib.symbols, name);
+  // Where a library's thread-local variables start: __tls_ours since URE's cc renames it (usi::module::LIBRARY_TLS), __tls_base before.
+  const tlsBase = lib => has(lib, '__tls_ours') ? lib.symbols.__tls_ours : has(lib, '__tls_base') ? lib.symbols.__tls_base : null;
   // One of gl.js's functions where a function's address goes: a module that imports it and exports it again turns it into a
   // WebAssembly function, which the table can hold. GL_TYPES (gl-types.js) has its type (ADR 0025).
   const graphics = new Map(), leb = n => { const b = []; do { let v = n & 127; n >>>= 7; if (n) v |= 128; b.push(v); } while (n); return b; };
@@ -145,10 +147,11 @@ const libraries = (x, host, tls = []) => {
       selves.forEach((n, k) => table.set(slots + k, lib.symbols[n]));
       lib.module = null;
       let tlsAt = 0, tlsSize = 0;
-      if (has(lib, '__tls_base')) {
-        const at = lib.symbols.__tls_base.value, s = x.ure_thread_library && lib.segments.find(([start, length]) => at >= start && at < start + length);
+      const tb = tlsBase(lib);
+      if (tb) {
+        const at = tb.value, s = x.ure_thread_library && lib.segments.find(([start, length]) => at >= start && at < start + length);
         if (s) { tlsAt = base + at; tlsSize = s[0] + s[1] - at; }
-        lib.symbols.__tls_base.value += base;
+        tb.value += base;
       }
       scan(first, first + lib.table);
       for (const [name, g, module] of later) { const l = find(lib, name); if (l) g.value = address(l, name); else if (module === 'GOT.func' && GL_TYPES[name]) g.value = glAddress(name); else weak(name); }
@@ -159,7 +162,7 @@ const libraries = (x, host, tls = []) => {
       return 0;
     }),
     // The library's thread-local variables are now each thread's own, number `n` in threads.c.
-    dl_tls: (id, n) => { const g = libs[id].symbols.__tls_base; tls.push([g, n]); g.value = x.ure_thread_library(n); },
+    dl_tls: (id, n) => { const g = tlsBase(libs[id]); tls.push([g, n]); g.value = x.ure_thread_library(n); },
     dl_global: lib => { libs[lib].global = true; },
     // lib -1: everything that is loaded for everyone.
     dl_sym: (id, at, n) => attempt(() => {

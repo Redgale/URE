@@ -1,6 +1,26 @@
 --- a/build.gradle
 +++ b/build.gradle
-@@ -5784,7 +5784,7 @@
+@@ -3847,6 +3847,19 @@
+                     }
+                 }
+                 buildGStreamer.dependsOn buildGlib
++            } else if (t.name == "ure") {
++                // URE (URE's ADR 0027): glib-lite as on macOS, without its libffi, which java has.
++                def buildGlib = task("build${t.capital}Glib") {
++                    enabled = IS_COMPILE_MEDIA
++                    doLast {
++                        execOps.exec { spec ->
++                            commandLine ("make", "${makeJobsFlag}", "-C", "${nativeSrcDir}/gstreamer/projects/${projectDir}/glib-lite")
++                            args("OUTPUT_DIR=${nativeOutputDir}", "BUILD_TYPE=${buildType}", "BASE_NAME=glib-lite")
++                            args ("CC=${mediaProperties.compiler}", "LINKER=${mediaProperties.linker}")
++                        }
++                    }
++                }
++                buildGStreamer.dependsOn buildGlib
+             }
+         }
+ 
+@@ -5784,7 +5797,7 @@
              if (IS_COMPILE_PANGO) {
                  libs += ['fontFreetype', 'fontPango'];
              }
@@ -2074,3 +2094,2521 @@
 +    eglDestroySurface(display, dInfo->eglsurface);
 +    free(dInfo);
 +}
+--- a/modules/javafx.media/src/main/java/com/sun/media/jfxmediaimpl/NativeMediaManager.java
++++ b/modules/javafx.media/src/main/java/com/sun/media/jfxmediaimpl/NativeMediaManager.java
+@@ -111,6 +111,10 @@
+             } else {
+                 dependencies.add("gstreamer-lite");
+             }
++            if (PlatformUtil.isURE()) {
++                // URE's gstreamer-lite needs glib-lite, as on macOS and Windows (URE's ADR 0027).
++                dependencies.add("glib-lite");
++            }
+             if (PlatformUtil.isLinux()) {
+                 dependencies.add("fxplugins");
+                 dependencies.add("avplugin");
+--- a/modules/javafx.media/src/main/native/gstreamer/3rd_party/glib/build/ure/config.h
++++ b/modules/javafx.media/src/main/native/gstreamer/3rd_party/glib/build/ure/config.h
+@@ -0,0 +1,871 @@
++/* glib-lite's configuration for URE, from build/osx. */
++/* config.h.  Generated from config.h.in by configure.  */
++/* config.h.in.  Generated from configure.ac by autoheader.  */
++
++#pragma once
++
++/* Define if building universal (internal helper macro) */
++/* #undef AC_APPLE_UNIVERSAL_BUILD */
++
++/* The normal alignment of `guint32', in bytes. */
++#define ALIGNOF_GUINT32 4
++
++/* The normal alignment of `guint64', in bytes. */
++#define ALIGNOF_GUINT64 8
++
++/* The normal alignment of `unsigned long', in bytes. */
++#define ALIGNOF_UNSIGNED_LONG 4
++
++/* poll doesn't work on devices */
++/* #undef BROKEN_POLL */
++
++/* Define to one of `_getb67', `GETB67', `getb67' for Cray-2 and Cray-YMP
++   systems. This function is required for `alloca.c' support on those systems.
++   */
++/* #undef CRAY_STACKSEG_END */
++
++/* Define to 1 if using `alloca.c'. */
++/* #undef C_ALLOCA */
++
++/* Whether to disable memory pools */
++/* #undef DISABLE_MEM_POOLS */
++
++/* Whether to enable GC friendliness by default */
++/* #undef ENABLE_GC_FRIENDLY_DEFAULT */
++
++/* always defined to indicate that i18n is enabled */
++/* #undef ENABLE_NLS */
++
++/* Define the gettext package to be used */
++#define GETTEXT_PACKAGE "glib20"
++
++/* Define to the GLIB binary age */
++#define GLIB_BINARY_AGE 8403
++
++/* Define to the GLIB interface age */
++#define GLIB_INTERFACE_AGE 1
++
++/* Define the location where the catalogs will be installed */
++#define GLIB_LOCALE_DIR "/usr/local/share/locale"
++
++/* Define to the GLIB major version */
++#define GLIB_MAJOR_VERSION 2
++
++/* Define to the GLIB micro version */
++#define GLIB_MICRO_VERSION 3
++
++/* Define to the GLIB minor version */
++#define GLIB_MINOR_VERSION 84
++
++/* Have inline keyword */
++#define G_HAVE_INLINE 1
++
++/* Have __inline keyword */
++#define G_HAVE___INLINE 1
++
++/* Have __inline__ keyword */
++#define G_HAVE___INLINE__ 1
++
++/* A 'va_copy' style function */
++#define G_VA_COPY va_copy
++
++/* 'va_lists' cannot be copies as values */
++/* G_VA_COPY_AS_ARRAY: not in URE */
++
++/* Define to 1 if you have `alloca', as a function or macro. */
++#define HAVE_ALLOCA 1
++
++/* Define to 1 if you have <alloca.h> and it should be used (not on Ultrix).
++   */
++#define HAVE_ALLOCA_H 1
++
++/* Define to 1 if you have the <attr/xattr.h> header file. */
++/* #undef HAVE_ATTR_XATTR_H */
++
++/* Define to 1 if you have the `bind_textdomain_codeset' function. */
++/* #undef HAVE_BIND_TEXTDOMAIN_CODESET */
++
++/* Define if you have a version of the snprintf function with semantics as
++   specified by the ISO C99 standard. */
++#define HAVE_C99_SNPRINTF 1
++
++/* Define if you have a version of the vsnprintf function with semantics as
++   specified by the ISO C99 standard. */
++#define HAVE_C99_VSNPRINTF 1
++
++/* define to 1 if Carbon is available */
++/* HAVE_CARBON: not in URE */
++
++/* Define to 1 if you have the Mac OS X function CFLocaleCopyCurrent in the
++   CoreFoundation framework. */
++#undef HAVE_CFLOCALECOPYCURRENT
++
++/* Define to 1 if you have the Mac OS X function CFPreferencesCopyAppValue in
++   the CoreFoundation framework. */
++#undef HAVE_CFPREFERENCESCOPYAPPVALUE
++
++/* Define to 1 if you have the `clock_gettime' function. */
++/* #undef HAVE_CLOCK_GETTIME */
++
++/* define to 1 if Cocoa is available */
++/* #undef HAVE_COCOA */
++
++/* Have nl_langinfo (CODESET) */
++#define HAVE_CODESET 1
++
++/* Define to 1 if you have the <crt_externs.h> header file. */
++/* HAVE_CRT_EXTERNS_H: not in URE */
++
++/* Define if dbus-1 is available */
++/* #undef HAVE_DBUS1 */
++
++/* Define to 1 if you have the `dcgettext' function. */
++/* #undef HAVE_DCGETTEXT */
++
++/* Define to 1 if you have the declaration of `strerror_r', and to 0 if you
++   don't. */
++#undef HAVE_DECL_STRERROR_R
++
++/* Define to 1 if you have the <dirent.h> header file, and it defines `DIR'.
++   */
++#define HAVE_DIRENT_H 1
++
++/* Define to 1 if you have the <dlfcn.h> header file. */
++#define HAVE_DLFCN_H 1
++
++/* Define to 1 if using dtrace probes. */
++/* #undef HAVE_DTRACE */
++
++/* Define to 1 if you have the `endmntent' function. */
++/* #undef HAVE_ENDMNTENT */
++
++/* Define to 1 if you have the `endservent' function. */
++/* HAVE_ENDSERVENT: not in URE */
++
++/* we have the eventfd(2) system call */
++/* #undef HAVE_EVENTFD */
++
++/* Define to 1 if you have the `fallocate' function. */
++/* #undef HAVE_FALLOCATE */
++
++/* Define if we have FAM */
++/* #undef HAVE_FAM */
++
++/* Define to 1 if you have the <fam.h> header file. */
++/* #undef HAVE_FAM_H */
++
++/* Define if we have FAMNoExists in fam */
++/* #undef HAVE_FAM_NO_EXISTS */
++
++/* Define to 1 if you have the `fchmod' function. */
++/* HAVE_FCHMOD: not in URE */
++
++/* Define to 1 if you have the `fchown' function. */
++/* HAVE_FCHOWN: not in URE */
++
++/* Define to 1 if you have the `fdwalk' function. */
++/* #undef HAVE_FDWALK */
++
++/* Define to 1 if you have the <fstab.h> header file. */
++/* HAVE_FSTAB_H: not in URE */
++
++/* Define to 1 if you have the `fsync' function. */
++#define HAVE_FSYNC 1
++
++/* we have the futex(2) system call */
++/* #undef HAVE_FUTEX */
++
++/* Define to 1 if you have the `getc_unlocked' function. */
++#define HAVE_GETC_UNLOCKED 1
++
++/* Define to 1 if you have the `getfsstat' function. */
++/* HAVE_GETFSSTAT: not in URE */
++
++/* Define to 1 if you have the `getgrgid_r' function. */
++#undef HAVE_GETGRGID_R
++
++/* Define to 1 if you have the `getmntent_r' function. */
++/* #undef HAVE_GETMNTENT_R */
++
++/* Define to 1 if you have the `getprotobyname_r' function. */
++/* #undef HAVE_GETPROTOBYNAME_R */
++
++/* Define to 1 if you have the `getpwuid_r' function. */
++/* #undef HAVE_GETPWUID_R */
++
++/* Define to 1 if you have the `getresuid' function. */
++/* #undef HAVE_GETRESUID */
++
++/* Define if the GNU gettext() function is already present or preinstalled. */
++/* #undef HAVE_GETTEXT */
++
++/* Define to 1 if you have the `getvfsstat' function. */
++/* #undef HAVE_GETVFSSTAT */
++
++/* Define to 1 if you have the `gmtime_r' function. */
++#define HAVE_GMTIME_R 1
++
++/* define to use system printf */
++#define HAVE_GOOD_PRINTF 1
++
++/* Define to 1 if you have the `hasmntopt' function. */
++/* #undef HAVE_HASMNTOPT */
++
++/* Define to 1 if you have the `if_indextoname' function. */
++/* HAVE_IF_INDEXTONAME: not in URE */
++
++/* Define to 1 if you have the `if_nametoindex' function. */
++/* HAVE_IF_NAMETOINDEX: not in URE */
++
++/* Define to 1 if you have the `inotify_init1' function. */
++/* #undef HAVE_INOTIFY_INIT1 */
++
++/* define to support printing 64-bit integers with format I64 */
++/* #undef HAVE_INT64_AND_I64 */
++
++/* Define if you have the 'intmax_t' type in <stdint.h> or <inttypes.h>. */
++#define HAVE_INTMAX_T 1
++
++/* Define to 1 if you have the <inttypes.h> header file. */
++#define HAVE_INTTYPES_H 1
++
++/* Define if <inttypes.h> exists, doesn't clash with <sys/types.h>, and
++   declares uintmax_t. */
++#define HAVE_INTTYPES_H_WITH_UINTMAX 1
++
++/* Define if we have struct ip_mreqn */
++/* HAVE_IP_MREQN: not in URE */
++
++/* Define to 1 if you have the `issetugid' function. */
++/* HAVE_ISSETUGID: not in URE */
++
++/* Define to 1 if you have the `kevent' function. */
++/* HAVE_KEVENT: not in URE */
++
++/* Define to 1 if you have the `kqueue' function. */
++/* HAVE_KQUEUE: not in URE */
++
++/* Have nl_langinfo (_NL_ABALTMON_n) */
++#undef HAVE_LANGINFO_ABALTMON
++
++/* Have nl_langinfo (ALTMON_n) */
++#undef HAVE_LANGINFO_ALTMON
++
++/* Define if you have <langinfo.h> and nl_langinfo(CODESET). */
++#define HAVE_LANGINFO_CODESET 1
++
++/* Have nl_langinfo (_NL_CTYPE_OUTDIGITn_MB) */
++/* #undef HAVE_LANGINFO_OUTDIGIT */
++
++/* Have nl_langinfo (PM_STR) */
++#define HAVE_LANGINFO_TIME 1
++
++/* Define to 1 if you have the `lchmod' function. */
++/* HAVE_LCHMOD: not in URE */
++
++/* Define to 1 if you have the `lchown' function. */
++/* HAVE_LCHOWN: not in URE */
++
++/* Define if your <locale.h> file defines LC_MESSAGES. */
++#define HAVE_LC_MESSAGES 1
++
++/* Define if you have the __libc_enable_secure variable (GNU libc, eglibc) */
++/* #undef HAVE_LIBC_ENABLE_SECURE */
++
++/* Define if libelf is available */
++/* #undef HAVE_LIBELF */
++
++/* Define if libmount is available */
++#undef HAVE_LIBMOUNT
++
++/* Define to 1 if you have the <linux/magic.h> header file. */
++/* #undef HAVE_LINUX_MAGIC_H */
++
++/* Define to 1 if you have the <locale.h> header file. */
++#define HAVE_LOCALE_H 1
++
++/* Define to 1 if you have the `localtime_r' function. */
++#define HAVE_LOCALTIME_R 1
++
++/* Define if you have the 'long double' type. */
++#define HAVE_LONG_DOUBLE 1
++
++/* Define if you have the 'long long' type. */
++#define HAVE_LONG_LONG 1
++
++/* define if system printf can print long long */
++#define HAVE_LONG_LONG_FORMAT 1
++
++/* Define to 1 if you have the `lstat' function. */
++#define HAVE_LSTAT 1
++
++/* Define to 1 if you have the <mach/mach_time.h> header file. */
++/* HAVE_MACH_MACH_TIME_H: not in URE */
++
++/* Define to 1 if you have the <malloc.h> header file. */
++/* #undef HAVE_MALLOC_H */
++
++/* Define to 1 if you have the `mbrtowc' function. */
++#undef HAVE_MBRTOWC
++
++/* Define to 1 if you have the `memalign' function. */
++/* #undef HAVE_MEMALIGN */
++
++/* Define to 1 if you have the `memmem' function. */
++#define HAVE_MEMMEM 1
++
++/* Define to 1 if you have the <memory.h> header file. */
++#define HAVE_MEMORY_H 1
++
++/* Define to 1 if you have the `mkostemp' function. */
++#undef HAVE_MKOSTEMP
++
++/* Define to 1 if you have the `mmap' function. */
++/* HAVE_MMAP: not in URE */
++
++/* Define to 1 if you have the <mntent.h> header file. */
++/* #undef HAVE_MNTENT_H */
++
++/* Define to 1 if you have the <ndir.h> header file, and it defines `DIR'. */
++/* #undef HAVE_NDIR_H */
++
++/* We have AF_NETLINK sockets */
++/* #undef HAVE_NETLINK */
++
++/* Define to 1 if you have the `newlocale' function. */
++#define HAVE_NEWLOCALE 1
++
++/* open option O_DIRECTORY */
++#define HAVE_OPEN_O_DIRECTORY 1
++
++/* Define to 1 if you have the `pipe2' function. */
++/* #undef HAVE_PIPE2 */
++
++/* Define to 1 if you have the `poll' function. */
++#define HAVE_POLL 1
++
++/* Define to 1 if you have the `posix_memalign' function. */
++#define HAVE_POSIX_MEMALIGN 1
++
++/* Define to 1 if you have the `prlimit' function. */
++/* #undef HAVE_PRLIMIT */
++
++/* Have function pthread_attr_setstacksize */
++#define HAVE_PTHREAD_ATTR_SETSTACKSIZE 1
++
++/* Have function pthread_cond_timedwait_relative_np */
++/* #undef HAVE_PTHREAD_COND_TIMEDWAIT_RELATIVE_NP */
++
++/* Have function pthread_condattr_setclock */
++/* #undef HAVE_PTHREAD_CONDATTR_SETCLOCK */
++
++/* Have function pthread_cond_timedwait_relative_np */
++/* HAVE_PTHREAD_COND_TIMEDWAIT_RELATIVE_NP: not in URE */
++
++/* Have function pthread_setname_np(const char*) */
++#undef HAVE_PTHREAD_SETNAME_NP_WITHOUT_TID
++
++/* Have function pthread_setname_np(pthread_t, const char*) */
++#undef HAVE_PTHREAD_SETNAME_NP_WITH_TID
++
++/* Define to 1 if the system has the type `ptrdiff_t'. */
++#define HAVE_PTRDIFF_T 1
++
++/* Define to 1 if you have the `readlink' function. */
++#define HAVE_READLINK 1
++
++/* Define to 1 if you have the `recvmmsg' function. */
++#undef HAVE_RECVMMSG
++
++/* Define to 1 if you have the 'res_init' function. */
++/* HAVE_RES_INIT: not in URE */
++
++/* Define to 1 if you have the 'res_nclose' function. */
++#undef HAVE_RES_NCLOSE
++
++/* Define to 1 if you have the 'res_ndestroy' function. */
++#undef HAVE_RES_NDESTROY
++
++/* Define to 1 if you have the 'res_ninit' function. */
++#undef HAVE_RES_NINIT
++
++/* Define to 1 if you have the 'res_nquery' function. */
++#undef HAVE_RES_NQUERY
++
++/* Define to 1 if RTLD_GLOBAL is available */
++#undef HAVE_RTLD_GLOBAL
++
++/* Define to 1 if RTLD_LAZY is available */
++#undef HAVE_RTLD_LAZY
++
++/* Define to 1 if RTLD_NOW is available */
++#undef HAVE_RTLD_NOW
++
++/* Define to 1 if you have the <sched.h> header file. */
++#define HAVE_SCHED_H 1
++
++/* Define to 1 if libselinux is available */
++/* #undef HAVE_SELINUX */
++
++/* Define to 1 if you have the <selinux/selinux.h> header file. */
++/* #undef HAVE_SELINUX_SELINUX_H */
++
++/* Define to 1 if you have the `sendmmsg' function. */
++#undef HAVE_SENDMMSG
++
++/* Define to 1 if you have the `setenv' function. */
++#define HAVE_SETENV 1
++
++/* Define to 1 if you have the `setmntent' function. */
++/* #undef HAVE_SETMNTENT */
++
++/* Define if you have the 'sig_atomic_t' type. */
++#define HAVE_SIG_ATOMIC_T 1
++
++/* SIOCGIFADDR is available */
++#undef HAVE_SIOCGIFADDR
++
++/* Define to 1 if you have the `snprintf' function. */
++#define HAVE_SNPRINTF 1
++
++/* Define to 1 if you have the `splice' function. */
++/* #undef HAVE_SPLICE */
++
++/* Define to 1 if you have the `statfs' function. */
++/* HAVE_STATFS: not in URE */
++
++/* Define to 1 if you have the `statvfs' function. */
++/* HAVE_STATVFS: not in URE */
++
++/* Define to 1 if you have the <stdint.h> header file. */
++#define HAVE_STDINT_H 1
++
++/* Define if <stdint.h> exists, doesn't clash with <sys/types.h>, and declares
++   uintmax_t. */
++#define HAVE_STDINT_H_WITH_UINTMAX 1
++
++/* Define to 1 if you have the <stdlib.h> header file. */
++#define HAVE_STDLIB_H 1
++
++/* Define to 1 if you have the `stpcpy' function. */
++#define HAVE_STPCPY 1
++
++/* Define to 1 if you have the `strcasecmp' function. */
++#define HAVE_STRCASECMP 1
++
++/* Define to 1 if you have the `strerror_r' function. */
++#undef HAVE_STRERROR_R
++
++/* Define to 1 if you have the <strings.h> header file. */
++#define HAVE_STRINGS_H 1
++
++/* Define to 1 if you have the <string.h> header file. */
++#define HAVE_STRING_H 1
++
++/* Have functions strlcpy and strlcat */
++#define HAVE_STRLCPY 1
++
++/* Define to 1 if you have the `strncasecmp' function. */
++#define HAVE_STRNCASECMP 1
++
++/* Define to 1 if you have the `strnlen' function. */
++#undef HAVE_STRNLEN
++
++/* Define to 1 if you have the `strsignal' function. */
++#define HAVE_STRSIGNAL 1
++
++/* Define to 1 if you have the `strtod_l' function. */
++/* HAVE_STRTOD_L: not in URE */
++
++/* Define to 1 if you have the `strtoll_l' function. */
++/* HAVE_STRTOLL_L: not in URE */
++
++/* Define to 1 if you have the `strtoull_l' function. */
++/* HAVE_STRTOULL_L: not in URE */
++
++/* Define to 1 if `d_type' is a member of `struct dirent'. */
++#define HAVE_STRUCT_DIRENT_D_TYPE 1
++
++/* Define to 1 if `f_bavail' is a member of `struct statfs'. */
++/* HAVE_STRUCT_STATFS_F_BAVAIL: not in URE */
++
++/* Define to 1 if `f_fstypename' is a member of `struct statfs'. */
++/* HAVE_STRUCT_STATFS_F_FSTYPENAME: not in URE */
++
++/* Define to 1 if `f_basetype' is a member of `struct statvfs'. */
++/* #undef HAVE_STRUCT_STATVFS_F_BASETYPE */
++
++/* Define to 1 if `f_fstypename' is a member of `struct statvfs'. */
++/* #undef HAVE_STRUCT_STATVFS_F_FSTYPENAME */
++
++/* Define to 1 if `st_atimensec' is a member of `struct stat'. */
++/* #undef HAVE_STRUCT_STAT_ST_ATIMENSEC */
++
++/* Define to 1 if `st_atim.tv_nsec' is a member of `struct stat'. */
++/* #undef HAVE_STRUCT_STAT_ST_ATIM_TV_NSEC */
++
++/* Define to 1 if `st_birthtim' is a member of `struct stat'. */
++#undef HAVE_STRUCT_STAT_ST_BIRTHTIM
++
++/* Define to 1 if `st_birthtime' is a member of `struct stat'. */
++#undef HAVE_STRUCT_STAT_ST_BIRTHTIME
++
++/* Define to 1 if `st_birthtimensec' is a member of `struct stat'. */
++#undef HAVE_STRUCT_STAT_ST_BIRTHTIMENSEC
++
++/* Define to 1 if `st_birthtim.tv_nsec' is a member of `struct stat'. */
++#undef HAVE_STRUCT_STAT_ST_BIRTHTIM_TV_NSEC
++
++/* Define to 1 if `st_blksize' is a member of `struct stat'. */
++#define HAVE_STRUCT_STAT_ST_BLKSIZE 1
++
++/* Define to 1 if `st_blocks' is a member of `struct stat'. */
++#define HAVE_STRUCT_STAT_ST_BLOCKS 1
++
++/* Define to 1 if `st_ctimensec' is a member of `struct stat'. */
++/* #undef HAVE_STRUCT_STAT_ST_CTIMENSEC */
++
++/* Define to 1 if `st_ctim.tv_nsec' is a member of `struct stat'. */
++/* #undef HAVE_STRUCT_STAT_ST_CTIM_TV_NSEC */
++
++/* Define to 1 if `st_mtimensec' is a member of `struct stat'. */
++/* #undef HAVE_STRUCT_STAT_ST_MTIMENSEC */
++
++/* Define to 1 if `st_mtim.tv_nsec' is a member of `struct stat'. */
++/* #undef HAVE_STRUCT_STAT_ST_MTIM_TV_NSEC */
++
++/* Define to 1 if `tm_gmtoff' is a member of `struct tm'. */
++#define HAVE_STRUCT_TM_TM_GMTOFF 1
++
++/* Define to 1 if `__tm_gmtoff' is a member of `struct tm'. */
++/* #undef HAVE_STRUCT_TM___TM_GMTOFF */
++
++/* Define to 1 if you have the `symlink' function. */
++/* HAVE_SYMLINK: not in URE */
++
++/* Define to 1 if you have the `sysctlbyname' function. */
++/* HAVE_SYSCTLBYNAME: not in URE */
++
++/* Define to 1 if you have the <sys/dir.h> header file, and it defines `DIR'.
++   */
++/* #undef HAVE_SYS_DIR_H */
++
++/* Define to 1 if you have the <sys/event.h> header file. */
++/* HAVE_SYS_EVENT_H: not in URE */
++
++/* Define to 1 if you have the <sys/filio.h> header file. */
++/* HAVE_SYS_FILIO_H: not in URE */
++
++/* Define to 1 if you have the <sys/inotify.h> header file. */
++/* #undef HAVE_SYS_INOTIFY_H */
++
++/* Define to 1 if you have the <sys/mkdev.h> header file. */
++/* #undef HAVE_SYS_MKDEV_H */
++
++/* Define to 1 if you have the <sys/mntctl.h> header file. */
++/* #undef HAVE_SYS_MNTCTL_H */
++
++/* Define to 1 if you have the <sys/mnttab.h> header file. */
++/* #undef HAVE_SYS_MNTTAB_H */
++
++/* Define to 1 if you have the <sys/mount.h> header file. */
++/* HAVE_SYS_MOUNT_H: not in URE */
++
++/* Define to 1 if you have the <sys/ndir.h> header file, and it defines `DIR'.
++   */
++/* #undef HAVE_SYS_NDIR_H */
++
++/* Define to 1 if you have the <sys/param.h> header file. */
++#define HAVE_SYS_PARAM_H 1
++
++/* Define to 1 if you have the <sys/poll.h> header file. */
++/* #undef HAVE_SYS_POLL_H */
++
++/* Define to 1 if you have the <sys/resource.h> header file. */
++#define HAVE_SYS_RESOURCE_H 1
++
++/* found fd_set in sys/select.h */
++#define HAVE_SYS_SELECT_H 1
++
++/* Define to 1 if you have the <sys/statfs.h> header file. */
++/* #undef HAVE_SYS_STATFS_H */
++
++/* Define to 1 if you have the <sys/statvfs.h> header file. */
++/* HAVE_SYS_STATVFS_H: not in URE */
++
++/* Define to 1 if you have the <sys/stat.h> header file. */
++#define HAVE_SYS_STAT_H 1
++
++/* Define to 1 if you have the <sys/sysctl.h> header file. */
++/* HAVE_SYS_SYSCTL_H: not in URE */
++
++/* Define to 1 if you have the <sys/times.h> header file. */
++/* #undef HAVE_SYS_TIMES_H */
++
++/* Define to 1 if you have the <sys/time.h> header file. */
++#define HAVE_SYS_TIME_H 1
++
++/* Define to 1 if you have the <sys/types.h> header file. */
++#define HAVE_SYS_TYPES_H 1
++
++/* Define to 1 if you have the <sys/uio.h> header file. */
++/* #undef HAVE_SYS_UIO_H */
++
++/* Define to 1 if you have the <sys/vfstab.h> header file. */
++/* #undef HAVE_SYS_VFSTAB_H */
++
++/* Define to 1 if you have the <sys/vfs.h> header file. */
++/* #undef HAVE_SYS_VFS_H */
++
++/* Define to 1 if you have the <sys/vmount.h> header file. */
++/* #undef HAVE_SYS_VMOUNT_H */
++
++/* Define to 1 if you have the <sys/wait.h> header file. */
++/* #undef HAVE_SYS_WAIT_H */
++
++/* Define to 1 if you have the <sys/xattr.h> header file. */
++/* HAVE_SYS_XATTR_H: not in URE */
++
++/* Define to 1 if you have the <termios.h> header file. */
++#undef HAVE_TERMIOS_H
++
++/* Define to 1 if you have the `timegm' function. */
++#define HAVE_TIMEGM 1
++
++/* Define to 1 if you have the <unistd.h> header file. */
++#define HAVE_UNISTD_H 1
++
++/* Define if your printf function family supports positional parameters as
++   specified by Unix98. */
++#define HAVE_UNIX98_PRINTF 1
++
++/* Define to 1 if you have the `unsetenv' function. */
++#define HAVE_UNSETENV 1
++
++/* Define to 1 if you have the `uselocale' function. */
++#define HAVE_USELOCALE 1
++
++/* Define to 1 if you have the `utimes' function. */
++#define HAVE_UTIMES 1
++
++/* Define to 1 if you have the `valloc' function. */
++/* HAVE_VALLOC: not in URE */
++
++/* Define to 1 if you have the <values.h> header file. */
++/* #undef HAVE_VALUES_H */
++
++/* Define to 1 if you have the `vasprintf' function. */
++#define HAVE_VASPRINTF 1
++
++/* Define to 1 if you have the `vsnprintf' function. */
++#define HAVE_VSNPRINTF 1
++
++/* Define if you have the 'wchar_t' type. */
++#define HAVE_WCHAR_T 1
++
++/* Define to 1 if you have the `wcrtomb' function. */
++#undef HAVE_WCRTOMB
++
++/* Define to 1 if you have the `wcslen' function. */
++#define HAVE_WCSLEN 1
++
++/* Define to 1 if you have the `wcsnlen' function. */
++#undef HAVE_WCSNLEN
++
++/* Define if you have the 'wint_t' type. */
++#define HAVE_WINT_T 1
++
++/* Have a working bcopy */
++/* #undef HAVE_WORKING_BCOPY */
++
++/* Define to 1 if xattr is available */
++/* HAVE_XATTR: not in URE */
++
++/* Define to 1 if xattr API uses XATTR_NOFOLLOW */
++/* HAVE_XATTR_NOFOLLOW: not in URE */
++
++/* Define to 1 if you have the <xlocale.h> header file. */
++/* HAVE_XLOCALE_H: not in URE */
++
++/* Define to 1 if you have the `_NSGetEnviron' function. */
++/* HAVE__NSGETENVIRON: not in URE */
++
++/* Define to the sub-directory where libtool stores uninstalled libraries. */
++#define LT_OBJDIR ".libs/"
++
++/* Do we cache iconv descriptors */
++/* #undef NEED_ICONV_CACHE */
++
++/* didn't find fd_set */
++/* #undef NO_FD_SET */
++
++/* Define to the address where bug reports for this package should be sent. */
++#define PACKAGE_BUGREPORT "http://bugzilla.gnome.org/enter_bug.cgi?product=glib"
++
++/* Define to the full name of this package. */
++#define PACKAGE_NAME "glib"
++
++/* Define to the full name and version of this package. */
++#define PACKAGE_STRING "glib 2.84.3"
++
++/* Define to the one symbol short name of this package. */
++#define PACKAGE_TARNAME "glib"
++
++/* Define to the home page for this package. */
++#define PACKAGE_URL ""
++
++/* Define to the version of this package. */
++#define PACKAGE_VERSION "2.84.3"
++
++/* define if posix_memalign() can allocate any size */
++#define POSIX_MEMALIGN_WITH_COMPLIANT_ALLOCS 1
++
++/* The size of `char', as computed by sizeof. */
++#define SIZEOF_CHAR 1
++
++/* The size of `int', as computed by sizeof. */
++#define SIZEOF_INT 4
++
++/* The size of `long', as computed by sizeof. */
++#define SIZEOF_LONG 4
++
++/* The size of `long long', as computed by sizeof. */
++#define SIZEOF_LONG_LONG 8
++
++/* The size of `short', as computed by sizeof. */
++#define SIZEOF_SHORT 2
++
++/* The size of `size_t', as computed by sizeof. */
++#define SIZEOF_SIZE_T 4
++
++/* The size of `ssize_t', as computed by sizeof. */
++#define SIZEOF_SSIZE_T 4
++
++/* The size of `void *', as computed by sizeof. */
++#define SIZEOF_VOID_P 4
++
++/* The size of `__int64', as computed by sizeof. */
++#define SIZEOF___INT64 0
++
++/* If using the C implementation of alloca, define if you know the
++   direction of stack growth for your system; otherwise it will be
++   automatically deduced at runtime.
++    STACK_DIRECTION > 0 => grows toward higher addresses
++    STACK_DIRECTION < 0 => grows toward lower addresses
++    STACK_DIRECTION = 0 => direction of growth unknown */
++/* #undef STACK_DIRECTION */
++
++/* Number of arguments to statfs() */
++/* STATFS_ARGS: not in URE */
++
++/* Define to 1 if you have the ANSI C header files. */
++#define STDC_HEADERS 1
++
++/* Define to 1 if strerror_r returns char *. */
++#undef STRERROR_R_CHAR_P
++
++/* Use no threads */
++/* #undef THREADS_NONE */
++
++/* Use pthreads */
++#define THREADS_POSIX 1
++
++/* Use w32 threads */
++/* #undef THREADS_WIN32 */
++
++/* Using GNU libiconv */
++/* #undef USE_LIBICONV_GNU */
++
++/* Using a native implementation of iconv in a separate library */
++#define USE_LIBICONV_NATIVE 1
++
++/* Define to use statfs() */
++/* USE_STATFS: not in URE */
++
++/* Define to use statvfs() */
++/* #undef USE_STATVFS */
++
++/* Enable extensions on AIX 3, Interix.  */
++#ifndef _ALL_SOURCE
++# define _ALL_SOURCE 1
++#endif
++/* Enable GNU extensions on systems that have them.  */
++#ifndef _GNU_SOURCE
++# define _GNU_SOURCE 1
++#endif
++/* Enable threading extensions on Solaris.  */
++#ifndef _POSIX_PTHREAD_SEMANTICS
++# define _POSIX_PTHREAD_SEMANTICS 1
++#endif
++/* Enable extensions on HP NonStop.  */
++#ifndef _TANDEM_SOURCE
++# define _TANDEM_SOURCE 1
++#endif
++/* Enable general extensions on Solaris.  */
++#ifndef __EXTENSIONS__
++# define __EXTENSIONS__ 1
++#endif
++
++
++/* using the system-supplied PCRE library */
++/* #undef USE_SYSTEM_PCRE */
++
++/* Define WORDS_BIGENDIAN to 1 if your processor stores words with the most
++   significant byte first (like Motorola and SPARC, unlike Intel). */
++#if defined AC_APPLE_UNIVERSAL_BUILD
++# if defined __BIG_ENDIAN__
++#  define WORDS_BIGENDIAN 1
++# endif
++#else
++# ifndef WORDS_BIGENDIAN
++/* #  undef WORDS_BIGENDIAN */
++# endif
++#endif
++
++/* Enable large inode numbers on Mac OS X 10.5.  */
++#ifndef _DARWIN_USE_64_BIT_INODE
++# define _DARWIN_USE_64_BIT_INODE 1
++#endif
++
++/* Number of bits in a file offset, on hosts where this is settable. */
++/* #undef _FILE_OFFSET_BITS */
++
++/* Define for large files, on AIX-style hosts. */
++/* #undef _LARGE_FILES */
++
++/* Define to 1 if on MINIX. */
++/* #undef _MINIX */
++
++/* Needed to get declarations for msg_control and msg_controllen on Solaris */
++/* #undef _XOPEN_SOURCE */
++
++/* Needed to get declarations for msg_control and msg_controllen on Solaris */
++/* #undef _XOPEN_SOURCE_EXTENDED */
++
++/* Needed to get declarations for msg_control and msg_controllen on Solaris */
++#define __EXTENSIONS__ 1
++
++/* compiler supports atomic operations */
++/* #undef __GCC_HAVE_SYNC_COMPARE_AND_SWAP_4 */
++
++/* Define to empty if `const' does not conform to ANSI C. */
++/* #undef const */
++
++/* Define to long or long long if <inttypes.h> and <stdint.h> don't define. */
++/* #undef intmax_t */
++
++/* Define to empty if the C compiler doesn't support this keyword. */
++/* #undef signed */
++
++/* Define to `unsigned int' if <sys/types.h> does not define. */
++/* #undef size_t */
++
++#ifdef GSTREAMER_LITE
++#define XSIZE_INLINE static inline
++#define _GL_INLINE_HEADER_BEGIN
++#define _GL_INLINE_HEADER_END
++#endif // GSTREAMER_LITE
++#define HAVE_PTHREAD_CONDATTR_SETCLOCK 1
++#define HAVE_RTLD_LAZY 1
++#define HAVE_RTLD_NOW 1
++#define HAVE_RTLD_GLOBAL 1
+--- a/modules/javafx.media/src/main/native/gstreamer/3rd_party/glib/build/ure/glibconfig.h
++++ b/modules/javafx.media/src/main/native/gstreamer/3rd_party/glib/build/ure/glibconfig.h
+@@ -0,0 +1,222 @@
++/* glib-lite's configuration for URE: WebAssembly (32-bit) with URE's C library, from build/osx. */
++/* glibconfig.h
++ *
++ * This is a generated file.  Please modify 'glibconfig.h.in'
++ */
++
++#ifndef __GLIBCONFIG_H__
++#define __GLIBCONFIG_H__
++
++#include <glib/gmacros.h>
++
++#include <limits.h>
++#include <float.h>
++#define GLIB_HAVE_ALLOCA_H
++
++/* #undef GLIB_STATIC_COMPILATION */
++/* #undef GOBJECT_STATIC_COMPILATION */
++/* #undef GIO_STATIC_COMPILATION */
++/* #undef GMODULE_STATIC_COMPILATION */
++/* #undef G_INTL_STATIC_COMPILATION */
++/* #undef FFI_STATIC_BUILD */
++
++/* Specifies that GLib's g_print*() functions wrap the
++ * system printf functions.  This is useful to know, for example,
++ * when using glibc's register_printf_function().
++ */
++#define GLIB_USING_SYSTEM_PRINTF
++
++G_BEGIN_DECLS
++
++#define G_MINFLOAT      FLT_MIN
++#define G_MAXFLOAT      FLT_MAX
++#define G_MINDOUBLE     DBL_MIN
++#define G_MAXDOUBLE     DBL_MAX
++#define G_MINSHORT      SHRT_MIN
++#define G_MAXSHORT      SHRT_MAX
++#define G_MAXUSHORT     USHRT_MAX
++#define G_MININT        INT_MIN
++#define G_MAXINT        INT_MAX
++#define G_MAXUINT       UINT_MAX
++#define G_MINLONG       LONG_MIN
++#define G_MAXLONG       LONG_MAX
++#define G_MAXULONG      ULONG_MAX
++
++typedef signed char gint8;
++typedef unsigned char guint8;
++
++typedef signed short gint16;
++typedef unsigned short guint16;
++
++#define G_GINT16_MODIFIER "h"
++#define G_GINT16_FORMAT "hi"
++#define G_GUINT16_FORMAT "hu"
++
++
++typedef signed int gint32;
++typedef unsigned int guint32;
++
++#define G_GINT32_MODIFIER ""
++#define G_GINT32_FORMAT "i"
++#define G_GUINT32_FORMAT "u"
++
++
++#define G_HAVE_GINT64 1          /* deprecated, always true */
++
++G_GNUC_EXTENSION typedef signed long long gint64;
++G_GNUC_EXTENSION typedef unsigned long long guint64;
++
++#define G_GINT64_CONSTANT(val)  (G_GNUC_EXTENSION (val##LL))
++#define G_GUINT64_CONSTANT(val) (G_GNUC_EXTENSION (val##ULL))
++
++#define G_GINT64_MODIFIER "ll"
++#define G_GINT64_FORMAT "lli"
++#define G_GUINT64_FORMAT "llu"
++
++
++#define GLIB_SIZEOF_VOID_P 4
++#define GLIB_SIZEOF_LONG   4
++#define GLIB_SIZEOF_SIZE_T 4
++#define GLIB_SIZEOF_SSIZE_T 4
++
++typedef signed long gssize;
++typedef unsigned long gsize;
++#define G_GSIZE_MODIFIER "l"
++#define G_GSSIZE_MODIFIER "l"
++#define G_GSIZE_FORMAT "lu"
++#define G_GSSIZE_FORMAT "li"
++
++#define G_MAXSIZE       G_MAXULONG
++#define G_MINSSIZE      G_MINLONG
++#define G_MAXSSIZE      G_MAXLONG
++
++typedef gint64 goffset;
++#define G_MINOFFSET     G_MININT64
++#define G_MAXOFFSET     G_MAXINT64
++
++#define G_GOFFSET_MODIFIER      G_GINT64_MODIFIER
++#define G_GOFFSET_FORMAT        G_GINT64_FORMAT
++#define G_GOFFSET_CONSTANT(val) G_GINT64_CONSTANT(val)
++
++#define G_POLLFD_FORMAT "%d"
++
++#define GPOINTER_TO_INT(p)      ((gint)  (glong) (p))
++#define GPOINTER_TO_UINT(p)     ((guint) (gulong) (p))
++
++#define GINT_TO_POINTER(i)      ((gpointer) (glong) (i))
++#define GUINT_TO_POINTER(u)     ((gpointer) (gulong) (u))
++
++typedef signed long gintptr;
++typedef unsigned long guintptr;
++
++#define G_GINTPTR_MODIFIER      "l"
++#define G_GINTPTR_FORMAT        "li"
++#define G_GUINTPTR_FORMAT       "lu"
++
++#define GLIB_MAJOR_VERSION 2
++#define GLIB_MINOR_VERSION 84
++#define GLIB_MICRO_VERSION 3
++
++#define G_OS_UNIX
++
++#define G_VA_COPY va_copy
++
++
++#ifndef __cplusplus
++# define G_HAVE_ISO_VARARGS 1
++#endif
++
++#ifdef __cplusplus
++# define G_HAVE_ISO_VARARGS 1
++#endif
++
++/* gcc-2.95.x supports both gnu style and ISO varargs, but if -ansi
++ * is passed ISO vararg support is turned off, and there is no work
++ * around to turn it on, so we unconditionally turn it off.
++ */
++#if __GNUC__ == 2 && __GNUC_MINOR__ == 95
++#  undef G_HAVE_ISO_VARARGS
++#endif
++
++#define G_HAVE_GROWING_STACK 0
++#define G_HAVE_GNUC_VISIBILITY 1
++
++#ifndef _MSC_VER
++# define G_HAVE_GNUC_VARARGS 1
++#endif
++
++#if defined(__SUNPRO_C) && (__SUNPRO_C >= 0x590)
++#define G_GNUC_INTERNAL __attribute__((visibility("hidden")))
++#elif defined(__SUNPRO_C) && (__SUNPRO_C >= 0x550)
++#define G_GNUC_INTERNAL __hidden
++#elif defined (__GNUC__) && defined (G_HAVE_GNUC_VISIBILITY)
++#define G_GNUC_INTERNAL __attribute__((visibility("hidden")))
++#else
++#define G_GNUC_INTERNAL
++#endif
++
++#define G_THREADS_ENABLED
++#define G_THREADS_IMPL_POSIX
++
++#define G_ATOMIC_LOCK_FREE
++
++#define GINT16_TO_LE(val)       ((gint16) (val))
++#define GUINT16_TO_LE(val)      ((guint16) (val))
++#define GINT16_TO_BE(val)       ((gint16) GUINT16_SWAP_LE_BE (val))
++#define GUINT16_TO_BE(val)      (GUINT16_SWAP_LE_BE (val))
++
++#define GINT32_TO_LE(val)       ((gint32) (val))
++#define GUINT32_TO_LE(val)      ((guint32) (val))
++#define GINT32_TO_BE(val)       ((gint32) GUINT32_SWAP_LE_BE (val))
++#define GUINT32_TO_BE(val)      (GUINT32_SWAP_LE_BE (val))
++
++#define GINT64_TO_LE(val)       ((gint64) (val))
++#define GUINT64_TO_LE(val)      ((guint64) (val))
++#define GINT64_TO_BE(val)       ((gint64) GUINT64_SWAP_LE_BE (val))
++#define GUINT64_TO_BE(val)      (GUINT64_SWAP_LE_BE (val))
++
++#define GLONG_TO_LE(val)        ((glong) GINT32_TO_LE (val))
++#define GULONG_TO_LE(val)       ((gulong) GUINT32_TO_LE (val))
++#define GLONG_TO_BE(val)        ((glong) GINT32_TO_BE (val))
++#define GULONG_TO_BE(val)       ((gulong) GUINT32_TO_BE (val))
++#define GINT_TO_LE(val)         ((gint) GINT32_TO_LE (val))
++#define GUINT_TO_LE(val)        ((guint) GUINT32_TO_LE (val))
++#define GINT_TO_BE(val)         ((gint) GINT32_TO_BE (val))
++#define GUINT_TO_BE(val)        ((guint) GUINT32_TO_BE (val))
++#define GSIZE_TO_LE(val)        ((gsize) GUINT32_TO_LE (val))
++#define GSSIZE_TO_LE(val)       ((gssize) GINT32_TO_LE (val))
++#define GSIZE_TO_BE(val)        ((gsize) GUINT32_TO_BE (val))
++#define GSSIZE_TO_BE(val)       ((gssize) GINT32_TO_BE (val))
++
++#define G_BYTE_ORDER G_LITTLE_ENDIAN
++
++#define GLIB_SYSDEF_POLLIN =1
++#define GLIB_SYSDEF_POLLOUT =2
++#define GLIB_SYSDEF_POLLPRI =512
++#define GLIB_SYSDEF_POLLHUP =8192
++#define GLIB_SYSDEF_POLLERR =4096
++#define GLIB_SYSDEF_POLLNVAL =16384
++
++#define G_MODULE_SUFFIX "so"
++
++typedef int GPid;
++#define G_PID_FORMAT "i"
++
++#define GLIB_SYSDEF_AF_UNIX 1
++#define GLIB_SYSDEF_AF_INET 2
++#define GLIB_SYSDEF_AF_INET6 30
++
++#define GLIB_SYSDEF_MSG_OOB 1
++#define GLIB_SYSDEF_MSG_PEEK 2
++#define GLIB_SYSDEF_MSG_DONTROUTE 4
++
++#define G_DIR_SEPARATOR '/'
++#define G_DIR_SEPARATOR_S "/"
++#define G_SEARCHPATH_SEPARATOR ':'
++#define G_SEARCHPATH_SEPARATOR_S ":"
++
++#undef G_HAVE_FREE_SIZED
++
++G_END_DECLS
++
++#endif /* __GLIBCONFIG_H__ */
+--- a/modules/javafx.media/src/main/native/gstreamer/3rd_party/glib/build/ure/gmoduleconf.h
++++ b/modules/javafx.media/src/main/native/gstreamer/3rd_party/glib/build/ure/gmoduleconf.h
+@@ -0,0 +1,50 @@
++/* GMODULE - GLIB wrapper code for dynamic module loading
++ * Copyright (C) 1998 Tim Janik
++ *
++ * SPDX-License-Identifier: LGPL-2.1-or-later
++ *
++ * This library is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU Lesser General Public
++ * License as published by the Free Software Foundation; either
++ * version 2.1 of the License, or (at your option) any later version.
++ *
++ * This library is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++ * Lesser General Public License for more details.
++ *
++ * You should have received a copy of the GNU Lesser General Public
++ * License along with this library; if not, see <http://www.gnu.org/licenses/>.
++ */
++#ifndef __G_MODULE_CONF_H__
++#define __G_MODULE_CONF_H__
++
++
++#ifdef __cplusplus
++extern "C" {
++#endif /* __cplusplus */
++
++
++#define G_MODULE_IMPL_NONE      0
++#define G_MODULE_IMPL_DL        1
++#define G_MODULE_IMPL_WIN32     3
++#define G_MODULE_IMPL_AR        7
++
++#define G_MODULE_IMPL           G_MODULE_IMPL_DL
++#undef  G_MODULE_HAVE_DLERROR
++#if     (1)
++#define G_MODULE_HAVE_DLERROR
++#endif
++#if     (0)
++/* G_MODULE_NEED_USCORE: not in URE */
++#endif
++#if     (0)
++/* G_MODULE_BROKEN_RTLD_GLOBAL: not in URE */
++#endif
++
++#ifdef __cplusplus
++}
++#endif /* __cplusplus */
++
++
++#endif /* __G_MODULE_CONF_H__ */
+--- a/modules/javafx.media/src/main/native/gstreamer/gstreamer-lite/gst-plugins-base/ext/ure/gsturesink.c
++++ b/modules/javafx.media/src/main/native/gstreamer/gstreamer-lite/gst-plugins-base/ext/ure/gsturesink.c
+@@ -0,0 +1,164 @@
++/*
++ * GStreamer's audio, played by URE (URE's ADR 0026): a sound of URE's, which plays what is written to it through the page and
++ * makes writes wait while a quarter of a second is waiting to be heard. JavaFX has a sink like this for each system it runs on;
++ * this is URE's, in place of ALSA's.
++ *
++ * This library is free software; you can redistribute it and/or modify it under the terms of the GNU Library General Public
++ * License as published by the Free Software Foundation; either version 2 of the License, or (at your option) any later version.
++ */
++#ifdef HAVE_CONFIG_H
++#include "config.h"
++#endif
++#include <gst/gst.h>
++#include <gst/audio/audio.h>
++#include <gst/audio/gstaudiosink.h>
++#include <errno.h>
++#include <fcntl.h>
++#include <poll.h>
++#include <unistd.h>
++#include <ure.h>
++
++typedef struct { GstAudioSink parent; int sound; gint frame, ahead; } GstUreSink;
++typedef struct { GstAudioSinkClass parent_class; } GstUreSinkClass;
++GType gst_ure_sink_get_type (void);
++#define GST_TYPE_URE_SINK (gst_ure_sink_get_type ())
++#define GST_URE_SINK(o) ((GstUreSink *) (o))
++G_DEFINE_TYPE (GstUreSink, gst_ure_sink, GST_TYPE_AUDIO_SINK);
++GST_ELEMENT_REGISTER_DEFINE (uresink, "uresink", GST_RANK_PRIMARY, GST_TYPE_URE_SINK);
++
++/* What URE's sounds take: interleaved, little-endian 16-bit integers or 32-bit floats. */
++static GstStaticPadTemplate sink_template = GST_STATIC_PAD_TEMPLATE ("sink", GST_PAD_SINK, GST_PAD_ALWAYS,
++    GST_STATIC_CAPS ("audio/x-raw, format = (string) { S16LE, F32LE }, layout = (string) interleaved, "
++                     "rate = (int) [ 8000, 192000 ], channels = (int) [ 1, 8 ]"));
++
++static gboolean
++gst_ure_sink_open (GstAudioSink * sink)
++{
++  return TRUE;
++}
++
++static gboolean
++gst_ure_sink_close (GstAudioSink * sink)
++{
++  return TRUE;
++}
++
++static gboolean
++gst_ure_sink_prepare (GstAudioSink * sink, GstAudioRingBufferSpec * spec)
++{
++  GstUreSink *self = GST_URE_SINK (sink);
++  GstAudioInfo *info = &spec->info;
++  int sound = ure_sound_open (GST_AUDIO_INFO_RATE (info), GST_AUDIO_INFO_CHANNELS (info),
++      GST_AUDIO_INFO_FORMAT (info) == GST_AUDIO_FORMAT_F32LE ? URE_SOUND_F32 : URE_SOUND_S16);
++  if (sound < 0) {
++    GST_ELEMENT_ERROR (sink, RESOURCE, OPEN_WRITE, ("Could not open a sound."), ("ure_sound_open: error %d", -sound));
++    return FALSE;
++  }
++  /* Writes must not wait where GStreamer cannot interrupt them (gst_ure_sink_write). */
++  fcntl (sound, F_SETFL, O_NONBLOCK);
++  self->sound = sound;
++  /* URE's sound would take a quarter of a second at once, more than GStreamer's ring buffer holds (200 ms): its thread would empty it
++   * before the decoder has filled it again, and play silence in place of what comes. As a device does, the sink takes less. */
++  self->frame = GST_AUDIO_INFO_BPF (info);
++  self->ahead = spec->segtotal * spec->segsize / self->frame * 3 / 4;
++  return TRUE;
++}
++
++static gboolean
++gst_ure_sink_unprepare (GstAudioSink * sink)
++{
++  GstUreSink *self = GST_URE_SINK (sink);
++  if (self->sound >= 0)
++    close (self->sound);
++  self->sound = -1;
++  return TRUE;
++}
++
++/* Writes what fits under the sink's limit, and waits while nothing does: that keeps GStreamer at the pace of what is heard. But
++ * GStreamer pauses a sink, and then waits for its thread, without resetting it: so a write stops waiting, and writes nothing, as soon
++ * as the sink's ring buffer is no longer started. What was written stays, to be heard when the sound goes on. */
++static gint
++gst_ure_sink_write (GstAudioSink * sink, gpointer data, guint length)
++{
++  GstUreSink *self = GST_URE_SINK (sink);
++  GstAudioRingBuffer *ring = GST_AUDIO_BASE_SINK (sink)->ringbuffer;
++  ssize_t n;
++  for (;;) {
++    int queued = ure_sound_control (self->sound, URE_SOUND_QUEUED, 0);
++    if (queued >= 0 && queued < self->ahead) {
++      guint fits = (guint) (self->ahead - queued) * self->frame;
++      n = write (self->sound, data, MIN (length, fits));
++      if (n >= 0 || (errno != EINTR && errno != EAGAIN))
++        break;
++    } else if (queued < 0) {
++      n = -1;
++      break;
++    }
++    if (g_atomic_int_get (&ring->state) != GST_AUDIO_RING_BUFFER_STATE_STARTED)
++      return 0;
++    /* A segment is tens of milliseconds. */
++    poll (NULL, 0, 10);
++  }
++  if (n < 0) {
++    GST_ELEMENT_ERROR (sink, RESOURCE, WRITE, ("Could not play sound."), ("write: error %d", errno));
++    return -1;
++  }
++  return (gint) n;
++}
++
++/* Frames written and not yet heard: how far behind what was written the speakers are. */
++static guint
++gst_ure_sink_delay (GstAudioSink * sink)
++{
++  int queued = ure_sound_control (GST_URE_SINK (sink)->sound, URE_SOUND_QUEUED, 0);
++  return queued > 0 ? (guint) queued : 0;
++}
++
++static void
++gst_ure_sink_reset (GstAudioSink * sink)
++{
++  ure_sound_control (GST_URE_SINK (sink)->sound, URE_SOUND_DROP, 0);
++}
++
++static void
++gst_ure_sink_pause (GstAudioSink * sink)
++{
++  ure_sound_control (GST_URE_SINK (sink)->sound, URE_SOUND_PAUSE, 1);
++}
++
++static void
++gst_ure_sink_resume (GstAudioSink * sink)
++{
++  ure_sound_control (GST_URE_SINK (sink)->sound, URE_SOUND_PAUSE, 0);
++}
++
++static void
++gst_ure_sink_class_init (GstUreSinkClass * klass)
++{
++  GstElementClass *element = GST_ELEMENT_CLASS (klass);
++  GstAudioSinkClass *audio = GST_AUDIO_SINK_CLASS (klass);
++  gst_element_class_set_static_metadata (element, "URE audio sink", "Sink/Audio", "Plays audio through URE's sound",
++      "URE");
++  gst_element_class_add_static_pad_template (element, &sink_template);
++  audio->open = gst_ure_sink_open;
++  audio->prepare = gst_ure_sink_prepare;
++  audio->unprepare = gst_ure_sink_unprepare;
++  audio->close = gst_ure_sink_close;
++  audio->write = gst_ure_sink_write;
++  audio->delay = gst_ure_sink_delay;
++  audio->reset = gst_ure_sink_reset;
++  audio->pause = gst_ure_sink_pause;
++  audio->resume = gst_ure_sink_resume;
++}
++
++static void
++gst_ure_sink_init (GstUreSink * self)
++{
++  self->sound = -1;
++}
++
++gboolean
++plugin_init_uresink (GstPlugin * plugin)
++{
++  return GST_ELEMENT_REGISTER (uresink, plugin);
++}
+--- a/modules/javafx.media/src/main/native/gstreamer/gstreamer-lite/gstreamer/gst/gstregistry.c
++++ b/modules/javafx.media/src/main/native/gstreamer/gstreamer-lite/gstreamer/gst/gstregistry.c
+@@ -138,7 +138,9 @@
+ #endif // GSTREAMER_LITE
+ 
+ #if defined (GSTREAMER_LITE) && defined(LINUX)
++#ifndef URE
+ #include <link.h>
++#endif
+ #include <dlfcn.h>
+ 
+ // For libav (libavcodec.so)
+@@ -148,6 +150,7 @@
+ // For libav or ffmpeg (libavcodec.so)
+ static const int AVCODEC_EXPLICIT_VERSIONS[] = { 57, 58, 59, 60, 61, 62 };
+ 
++#ifndef URE
+ /*
+  * Callback passed to dl_iterate_phdr(): finds the path of
+  * LIBGSTREAMER_LIB_NAME and returns it in data which is actually
+@@ -173,6 +176,7 @@
+ 
+     return result;
+ }
++#endif // URE
+ #endif // GSTREAMER_LITE && LINUX
+ 
+ /* Use a toolchain-dependent suffix on Windows */
+@@ -2097,6 +2101,21 @@
+         changed |= gst_registry_scan_path (default_registry, pBasePath);
+     }
+   }
++#elif defined (URE)
++  {
++    // URE has no dl_iterate_phdr. A variable of this library tells dladdr which library this is, and so where the plugins are.
++    Dl_info info;
++    if (dladdr (&_gst_registry_default, &info) && info.dli_fname != NULL)
++    {
++      gchar *base_path = g_path_get_dirname (info.dli_fname);
++      changed |= gst_registry_scan_path (default_registry, base_path);
++      g_free (base_path);
++    }
++    else
++    {
++      GST_ERROR ("Could not locate %s", LIBGSTREAMER_LIB_NAME);
++    }
++  }
+ #elif defined (LINUX)
+   {
+     // Get base path of Gstreamer-lite lib.
+--- a/modules/javafx.media/src/main/native/gstreamer/gstreamer-lite/gstreamer/gst/gstsystemclock.c
++++ b/modules/javafx.media/src/main/native/gstreamer/gstreamer-lite/gstreamer/gst/gstsystemclock.c
+@@ -48,7 +48,7 @@
+ #include <errno.h>
+ 
+ #ifdef GSTREAMER_LITE
+-#if defined (HAVE_PTHREAD_COND_TIMEDWAIT_RELATIVE_NP)
++#if defined (HAVE_PTHREAD_COND_TIMEDWAIT_RELATIVE_NP) || defined (URE)
+ #include <pthread.h>
+ #endif
+ #endif // GSTREAMER_LITE
+--- a/modules/javafx.media/src/main/native/gstreamer/gstreamer-lite/projects/build/ure/common/config.h
++++ b/modules/javafx.media/src/main/native/gstreamer/gstreamer-lite/projects/build/ure/common/config.h
+@@ -0,0 +1,571 @@
++/* gstreamer-lite's configuration for URE, from projects/build/linux/common. */
++/* config.h.  Generated from configure.ac by autoheader.  */
++
++/* Define if building universal (internal helper macro) */
++#undef AC_APPLE_UNIVERSAL_BUILD
++
++/* poll doesn't work on devices */
++#undef BROKEN_POLL
++
++#define GSTCONFIG_BUILT_WITH_MSVC 0
++
++/* Define to 1 if translation of program messages to the user's native
++   language is requested. */
++#undef ENABLE_NLS
++
++/* Subunit protocol result output */
++#define ENABLE_SUBUNIT 0
++
++/* gettext package name */
++#define GETTEXT_PACKAGE "gstreamer-1.0"
++
++/* The GIO library directory. */
++#undef GIO_LIBDIR
++
++/* The GIO modules directory. */
++#undef GIO_MODULE_DIR
++
++/* The GIO install prefix. */
++#undef GIO_PREFIX
++
++/* public symbol export define */
++#undef GST_API_EXPORT
++
++/* GStreamer API Version */
++#define GST_API_VERSION "1.0"
++
++/* location of the installed gst-completion-helper */
++#undef GST_COMPLETION_HELPER_INSTALLED
++
++/* data dir */
++#undef GST_DATADIR
++
++/* Define if tracing subsystem hooks is disabled */
++#define GST_DISABLE_GST_TRACER_HOOKS 1
++
++/* Define if option parsing is disabled */
++#define GST_DISABLE_OPTION_PARSING 1
++
++/* Define if pipeline parsing code is disabled */
++#define GST_DISABLE_PARSE 1
++
++/* Define if extra runtime checks should be enabled */
++#undef GST_ENABLE_EXTRA_CHECKS
++
++/* Extra platform specific plugin suffix */
++#define GST_EXTRA_MODULE_SUFFIX ".so"
++
++/* macro to use to show function name */
++#define GST_FUNCTION __PRETTY_FUNCTION__
++
++/* Defined if gcov is enabled to force a rebuild due to config.h changing */
++#undef GST_GCOV_ENABLED
++
++/* Defined when registry scanning through fork is unsafe */
++#undef GST_HAVE_UNSAFE_FORK
++
++/* Default errorlevel to use */
++#define GST_LEVEL_DEFAULT GST_LEVEL_NONE
++
++/* GStreamer license */
++#define GST_LICENSE "LGPL"
++
++/* package name in plugins */
++#define GST_PACKAGE_NAME "GStreamer source release"
++
++/* package origin */
++#define GST_PACKAGE_ORIGIN "Unknown package origin"
++
++/* GStreamer package release date/time for plugins as YYYY-MM-DD */
++#undef GST_PACKAGE_RELEASE_DATETIME
++
++/* location of the installed gst-plugin-scanner */
++#undef GST_PLUGIN_SCANNER_INSTALLED
++
++/* libexecdir path component, used to find plugin-scanner on relocatable
++   builds on windows */
++#undef GST_PLUGIN_SCANNER_SUBDIR
++
++/* plugin directory path component, used to find plugins on relocatable builds
++   on windows */
++#undef GST_PLUGIN_SUBDIR
++
++/* location of the installed gst-ptp-helper */
++#undef GST_PTP_HELPER_INSTALLED
++
++/* Define to 1 if you have the `alarm' function. */
++#undef HAVE_ALARM
++
++/* Have backtrace */
++#undef HAVE_BACKTRACE
++
++/* Define to 1 if you have the MacOS X function CFLocaleCopyCurrent in the
++   CoreFoundation framework. */
++#undef HAVE_CFLOCALECOPYCURRENT
++
++/* Define to 1 if you have the MacOS X function CFPreferencesCopyAppValue in
++   the CoreFoundation framework. */
++#undef HAVE_CFPREFERENCESCOPYAPPVALUE
++
++/* Have clock_gettime */
++#define HAVE_CLOCK_GETTIME 1
++
++/* Define if the target CPU is AARCH64 */
++#undef HAVE_CPU_AARCH64
++
++/* Define if the target CPU is an Alpha */
++#undef HAVE_CPU_ALPHA
++
++/* Define if the target CPU is an ARC */
++#undef HAVE_CPU_ARC
++
++/* Define if the target CPU is an ARM */
++#undef HAVE_CPU_ARM
++
++/* Define if the target CPU is a CRIS */
++#undef HAVE_CPU_CRIS
++
++/* Define if the target CPU is a CRISv32 */
++#undef HAVE_CPU_CRISV32
++
++/* Define if the target CPU is a HPPA */
++#undef HAVE_CPU_HPPA
++
++/* Define if the target CPU is an x86 */
++#define HAVE_CPU_I386 1
++
++/* Define if the target CPU is a IA64 */
++#undef HAVE_CPU_IA64
++
++/* Define if the target CPU is a M68K */
++#undef HAVE_CPU_M68K
++
++/* Define if the target CPU is a MIPS */
++#undef HAVE_CPU_MIPS
++
++/* Define if the target CPU is a PowerPC */
++#undef HAVE_CPU_PPC
++
++/* Define if the target CPU is a 64 bit PowerPC */
++#undef HAVE_CPU_PPC64
++
++/* Define if the target CPU is a S390 */
++#undef HAVE_CPU_S390
++
++/* Define if the target CPU is a SPARC */
++#undef HAVE_CPU_SPARC
++
++/* Define if the target CPU is a x86_64 */
++#undef HAVE_CPU_X86_64
++
++/* Define if the GNU dcgettext() function is already present or preinstalled.
++   */
++#undef HAVE_DCGETTEXT
++
++/* Define to 1 if you have the declaration of `alarm', and to 0 if you don't.
++   */
++#undef HAVE_DECL_ALARM
++
++/* Define to 1 if you have the declaration of `localtime_r', and to 0 if you
++   don't. */
++#undef HAVE_DECL_LOCALTIME_R
++
++/* Define to 1 if you have the declaration of `strdup', and to 0 if you don't.
++   */
++#undef HAVE_DECL_STRDUP
++
++/* Define to 1 if you have the declaration of `strsignal', and to 0 if you
++   don't. */
++#undef HAVE_DECL_STRSIGNAL
++
++/* Defined if we have dladdr () */
++#undef HAVE_DLADDR
++
++/* Define to 1 if you have the <dlfcn.h> header file. */
++#undef HAVE_DLFCN_H
++
++/* libdw available */
++#undef HAVE_DW
++
++/* Define to 1 if you have the <execinfo.h> header file. */
++#undef HAVE_EXECINFO_H
++
++/* Define to 1 if you have the `fgetpos' function. */
++#define HAVE_FGETPOS 1
++
++/* Define to 1 if you have the `fork' function. */
++#undef HAVE_FORK
++
++/* Define to 1 if fseeko (and presumably ftello) exists and is declared. */
++#define HAVE_FSEEKO 1
++
++/* Define to 1 if you have the `fsetpos' function. */
++#define HAVE_FSETPOS 1
++
++/* Define to 1 if you have the `ftello' function. */
++#define HAVE_FTELLO 1
++
++/* defined if the compiler implements __func__ */
++#undef HAVE_FUNC
++
++/* defined if the compiler implements __FUNCTION__ */
++#undef HAVE_FUNCTION
++
++/* getifaddrs() and AF_LINK is available */
++#undef HAVE_GETIFADDRS_AF_LINK
++
++/* Define to 1 if you have the `getline' function. */
++#undef HAVE_GETLINE
++
++/* Define to 1 if you have the `getpagesize' function. */
++#undef HAVE_GETPAGESIZE
++
++/* Define to 1 if you have the `getpid' function. */
++#undef HAVE_GETPID
++
++/* Define to 1 if you have the `getrusage' function. */
++#undef HAVE_GETRUSAGE
++
++/* Define if the GNU gettext() function is already present or preinstalled. */
++#undef HAVE_GETTEXT
++
++/* Define to 1 if you have the `gettimeofday' function. */
++#undef HAVE_GETTIMEOFDAY
++
++/* Have GMP library */
++#undef HAVE_GMP
++
++/* Define to 1 if you have the `gmtime_r' function. */
++#define HAVE_GMTIME_R 1
++
++/* Have GSL library */
++#undef HAVE_GSL
++
++/* Define if you have the iconv() function and it works. */
++#undef HAVE_ICONV
++
++/* Define to 1 if the system has the type `intmax_t'. */
++#define HAVE_INTMAX_T 1
++
++/* Define to 1 if you have the <inttypes.h> header file. */
++#define HAVE_INTTYPES_H 1
++
++/* Define if <inttypes.h> exists, doesn't clash with <sys/types.h>, and
++   declares uintmax_t. */
++#define HAVE_INTTYPES_H_WITH_UINTMAX 1
++
++/* Define to 1 if you have the `rt' library (-lrt). */
++#undef HAVE_LIBRT
++
++/* Define to 1 if you have the `localtime_r' function. */
++#define HAVE_LOCALTIME_R 1
++
++/* Define to 1 if the system has the type long long */
++#define HAVE_LONG_LONG 1
++
++/* Define to 1 if the system has the type `long long int'. */
++#define HAVE_LONG_LONG_INT 1
++
++/* Define to 1 if you have the <memory.h> header file. */
++#define HAVE_MEMORY_H 1
++
++/* Define to 1 if you have the `mkstemp' function. */
++#undef HAVE_MKSTEMP
++
++/* Have a monotonic clock */
++#define HAVE_MONOTONIC_CLOCK 1
++
++/* Defined if compiling for OSX */
++#undef HAVE_OSX
++
++/* Define to 1 if you have the `poll' function. */
++#define HAVE_POLL 1
++
++/* Define to 1 if you have the <poll.h> header file. */
++#define HAVE_POLL_H 1
++
++/* Have posix timers */
++#define HAVE_POSIX_TIMERS 1
++
++/* Define to 1 if you have the `ppoll' function. */
++/* URE's C library has no ppoll: GStreamer makes one of poll (gstpoll.c). */
++#undef HAVE_PPOLL
++
++/* defined if the compiler implements __PRETTY_FUNCTION__ */
++#define HAVE_PRETTY_FUNCTION 1
++
++/* Define to 1 if you have the <process.h> header file. */
++#undef HAVE_PROCESS_H
++
++/* Define to 1 if you have the `pselect' function. */
++#define HAVE_PSELECT 1
++
++#define HAVE_PTHREAD_CONDATTR_SETCLOCK 1
++
++/* PTP support available */
++#undef HAVE_PTP
++
++/* Use capabilities for permissions in PTP helper */
++#undef HAVE_PTP_HELPER_CAPABILITIES
++
++/* Use setuid-root for permissions in PTP helper */
++#undef HAVE_PTP_HELPER_SETUID
++
++/* PTP helper setuid group */
++#undef HAVE_PTP_HELPER_SETUID_GROUP
++
++/* PTP helper setuid user */
++#undef HAVE_PTP_HELPER_SETUID_USER
++
++/* Define to 1 if the system has the type `ptrdiff_t'. */
++#define HAVE_PTRDIFF_T 1
++
++/* Define if RDTSC is available */
++#undef HAVE_RDTSC
++
++/* Define to 1 if you have the `setitimer' function. */
++#undef HAVE_SETITIMER
++
++/* Define to 1 if you have the `sigaction' function. */
++#define HAVE_SIGACTION 1
++
++/* SIOCGIFCONF, SIOCGIFFLAGS and SIOCGIFHWADDR is available */
++#undef HAVE_SIOCGIFCONF_SIOCGIFFLAGS_SIOCGIFHWADDR
++
++/* Define to 1 if you have the <stdint.h> header file. */
++#define HAVE_STDINT_H 1
++
++/* Define if <stdint.h> exists, doesn't clash with <sys/types.h>, and declares
++   uintmax_t. */
++#define HAVE_STDINT_H_WITH_UINTMAX 1
++
++/* Define to 1 if you have the <stdio_ext.h> header file. */
++#define HAVE_STDIO_EXT_H 1
++
++/* Define to 1 if you have the <stdlib.h> header file. */
++#define HAVE_STDLIB_H 1
++
++/* Define to 1 if you have the `strcasestr' function. */
++#undef HAVE_STRCASESTR
++
++/* Define to 1 if you have the <strings.h> header file. */
++#define HAVE_STRINGS_H 1
++
++/* Define to 1 if you have the <string.h> header file. */
++#define HAVE_STRING_H 1
++
++/* Define to 1 if you have the `strsignal' function. */
++#undef HAVE_STRSIGNAL
++
++/* Define to 1 if `it_interval' is a member of `struct itimerspec'. */
++#undef HAVE_STRUCT_ITIMERSPEC_IT_INTERVAL
++
++/* Define to 1 if `it_value' is a member of `struct itimerspec'. */
++#undef HAVE_STRUCT_ITIMERSPEC_IT_VALUE
++
++/* Define to 1 if `tv_nsec' is a member of `struct timespec'. */
++#undef HAVE_STRUCT_TIMESPEC_TV_NSEC
++
++/* Define to 1 if `tv_sec' is a member of `struct timespec'. */
++#undef HAVE_STRUCT_TIMESPEC_TV_SEC
++
++/* Define to 1 if you have the <sys/poll.h> header file. */
++#define HAVE_SYS_POLL_H 1
++
++/* Define to 1 if you have the <sys/prctl.h> header file. */
++/* URE: no prctl */
++#undef HAVE_SYS_PRCTL_H
++
++/* Define to 1 if you have the <sys/resource.h> header file. */
++#undef HAVE_SYS_RESOURCE_H
++
++/* Define to 1 if you have the <sys/socket.h> header file. */
++#define HAVE_SYS_SOCKET_H 1
++
++/* Define to 1 if you have the <sys/stat.h> header file. */
++#define HAVE_SYS_STAT_H 1
++
++/* Define to 1 if you have the <sys/times.h> header file. */
++#define HAVE_SYS_TIMES_H 1
++
++/* Define to 1 if you have the <sys/time.h> header file. */
++#define HAVE_SYS_TIME_H 1
++
++/* Define to 1 if you have the <sys/types.h> header file. */
++#define HAVE_SYS_TYPES_H 1
++
++/* Define to 1 if you have the <sys/uio.h> header file. */
++#undef HAVE_SYS_UIO_H
++
++/* Define to 1 if you have the <sys/utsname.h> header file. */
++#define HAVE_SYS_UTSNAME_H 1
++
++/* Define to 1 if you have the <sys/wait.h> header file. */
++#define HAVE_SYS_WAIT_H 1
++
++/* Define to 1 if you have the <time.h> header file. */
++#undef HAVE_TIME_H
++
++/* Have tm_gmtoff field in struct tm */
++#define HAVE_TM_GMTOFF 1
++
++/* Define to 1 if you have the <ucontext.h> header file. */
++#define HAVE_UCONTEXT_H 1
++
++/* Have __uint128_t type */
++#undef HAVE_UINT128_T
++
++/* Define to 1 if you have the <unistd.h> header file. */
++#define HAVE_UNISTD_H 1
++
++/* Define to 1 if the system has the type `unsigned long long int'. */
++#define HAVE_UNSIGNED_LONG_LONG_INT 1
++
++/* libunwind available */
++#undef HAVE_UNWIND
++
++/* Define if valgrind should be used */
++#undef HAVE_VALGRIND
++
++/* Define to 1 if you have the <valgrind/valgrind.h> header file. */
++#undef HAVE_VALGRIND_VALGRIND_H
++
++/* Defined if compiling for Windows */
++#undef HAVE_WIN32
++
++/* Define to 1 if you have the <winsock2.h> header file. */
++#undef HAVE_WINSOCK2_H
++
++/* Define to 1 if you have the `_getpid' function. */
++#undef HAVE__GETPID
++
++/* Define to 1 if you have the `_strdup' function. */
++#undef HAVE__STRDUP
++
++/* the host CPU */
++#define HOST_CPU "i686"
++
++/* library dir */
++#undef LIBDIR
++
++/* gettext locale dir */
++#undef LOCALEDIR
++
++/* Define to the sub-directory where libtool stores uninstalled libraries. */
++#undef LT_OBJDIR
++
++/* Memory alignment to use */
++#undef MEMORY_ALIGNMENT
++
++/* Memory alignment by malloc default */
++#define MEMORY_ALIGNMENT_MALLOC 1
++
++/* Memory alignment by pagesize */
++#undef MEMORY_ALIGNMENT_PAGESIZE
++
++/* Name of package */
++#define PACKAGE "gstreamer"
++
++/* Define to the address where bug reports for this package should be sent. */
++#define PACKAGE_BUGREPORT "http://bugzilla.gnome.org/enter_bug.cgi?product=GStreamer"
++
++/* Define to the full name of this package. */
++#define PACKAGE_NAME "GStreamer"
++
++/* Define to the full name and version of this package. */
++#define PACKAGE_STRING "GStreamer 1.28.3"
++
++/* Define to the one symbol short name of this package. */
++#define PACKAGE_TARNAME "gstreamer"
++
++/* Define to the home page for this package. */
++#undef PACKAGE_URL
++
++/* Define to the version of this package. */
++#define PACKAGE_VERSION "1.28.3"
++
++/* directory where plugins are located */
++#undef PLUGINDIR
++
++/* Define to necessary symbol if this constant uses a non-standard name on
++   your system. */
++#undef PTHREAD_CREATE_JOINABLE
++
++/* The size of `char', as computed by sizeof. */
++#undef SIZEOF_CHAR
++
++/* The size of `int', as computed by sizeof. */
++#undef SIZEOF_INT
++
++/* The size of `long', as computed by sizeof. */
++#undef SIZEOF_LONG
++
++/* The size of `short', as computed by sizeof. */
++#undef SIZEOF_SHORT
++
++/* The size of `void*', as computed by sizeof. */
++#undef SIZEOF_VOIDP
++
++/* Define to 1 if you have the ANSI C header files. */
++#define STDC_HEADERS 1
++
++/* Need to define the itimerspec structure */
++#undef STRUCT_ITIMERSPEC_DEFINITION_MISSING
++
++/* Need to define the timespec structure */
++#undef STRUCT_TIMESPEC_DEFINITION_MISSING
++
++/* the target CPU */
++#define TARGET_CPU "x86_64"
++
++/* Define if we should poison deallocated memory */
++#undef USE_POISONING
++
++/* Version number of package */
++#define VERSION "1.28.3"
++
++/* Define WORDS_BIGENDIAN to 1 if your processor stores words with the most
++   significant byte first (like Motorola and SPARC, unlike Intel). */
++#if defined AC_APPLE_UNIVERSAL_BUILD
++# if defined __BIG_ENDIAN__
++#  define WORDS_BIGENDIAN 1
++# endif
++#else
++# ifndef WORDS_BIGENDIAN
++#  undef WORDS_BIGENDIAN
++# endif
++#endif
++
++/* Enable large inode numbers on Mac OS X 10.5.  */
++#ifndef _DARWIN_USE_64_BIT_INODE
++# define _DARWIN_USE_64_BIT_INODE 1
++#endif
++
++/* Number of bits in a file offset, on hosts where this is settable. */
++#undef _FILE_OFFSET_BITS
++
++/* Define to 1 to make fseeko visible on some hosts (e.g. glibc 2.2). */
++#undef _LARGEFILE_SOURCE
++
++/* Define for large files, on AIX-style hosts. */
++#undef _LARGE_FILES
++
++/* We need at least WinXP SP2 for __stat64 */
++#undef __MSVCRT_VERSION__
++
++/* clockid_t */
++#undef clockid_t
++
++/* Define to the widest signed integer type if <stdint.h> and <inttypes.h> do
++   not define. */
++#undef intmax_t
++
++/* Define to `unsigned int' if <sys/types.h> does not define. */
++#undef size_t
++
++/* timer_t */
++#undef timer_t
++
++#ifdef GSTREAMER_LITE
++#define DISABLE_ORC
++#endif // GSTREAMER_LITE
+\ No newline at end of file
+--- a/modules/javafx.media/src/main/native/gstreamer/gstreamer-lite/projects/plugins/gstplugins-lite.c
++++ b/modules/javafx.media/src/main/native/gstreamer/gstreamer-lite/projects/plugins/gstplugins-lite.c
+@@ -58,7 +58,11 @@
+ 
+ #ifdef LINUX
+   if (!plugin_init_audiofx(plugin) ||
++#ifdef URE
++      !plugin_init_uresink(plugin) ||
++#else
+       !plugin_init_alsa(plugin) ||
++#endif
+       !plugin_init_volume(plugin))
+     return FALSE;
+ #endif
+--- a/modules/javafx.media/src/main/native/gstreamer/gstreamer-lite/projects/plugins/gstplugins-lite.h
++++ b/modules/javafx.media/src/main/native/gstreamer/gstreamer-lite/projects/plugins/gstplugins-lite.h
+@@ -54,6 +54,7 @@
+ #ifdef LINUX
+ gboolean plugin_init_audiofx (GstPlugin * plugin);
+ gboolean plugin_init_alsa (GstPlugin * plugin);
++gboolean plugin_init_uresink (GstPlugin * plugin);
+ gboolean plugin_init_volume (GstPlugin * plugin);
+ #endif
+ 
+--- a/modules/javafx.media/src/main/native/gstreamer/projects/ure/fxplugins/Makefile
++++ b/modules/javafx.media/src/main/native/gstreamer/projects/ure/fxplugins/Makefile
+@@ -0,0 +1,46 @@
++#
++# URE's fxplugins makefile (URE's ADR 0027): Linux's, with glib-lite.
++# The compilers are URE's (sdk/javafx/ure.gradle); CC links WebAssembly libraries as `cc -shared` does in URE.
++#
++
++BUILD_DIR = $(OUTPUT_DIR)/$(BUILD_TYPE)
++TARGET = $(BUILD_DIR)/lib$(BASE_NAME).so
++
++BASE_DIR = ../../..
++SRCBASE_DIR = $(BASE_DIR)/plugins
++OBJBASE_DIR = $(BUILD_DIR)/obj/plugins
++GLIB_DIR = $(BASE_DIR)/3rd_party/glib
++
++CFLAGS = -Os -U__linux__ -fbuiltin -DHAVE_STDINT_H -DLINUX -DURE -DENABLE_PULL_MODE -DENABLE_SOURCE_SEEKING -D__MEDIALIB_OLD_NAMES \
++         -DGST_DISABLE_LOADSAVE -DGST_DISABLE_GST_DEBUG -DGSTREAMER_LITE -DGLIB_VERSION_MIN_REQUIRED=GLIB_VERSION_2_48 \
++         -DGLIB_VERSION_MAX_ALLOWED=GLIB_VERSION_2_48 -ffunction-sections -fdata-sections -w
++
++INCLUDES = -I$(SRCBASE_DIR) -I$(SRCBASE_DIR)/progressbuffer -I$(SRCBASE_DIR)/javasource \
++           -I$(BASE_DIR)/gstreamer-lite/gstreamer -I$(BASE_DIR)/gstreamer-lite/gstreamer/libs \
++           -I$(GLIB_DIR) -I$(GLIB_DIR)/glib -I$(GLIB_DIR)/gmodule -I$(GLIB_DIR)/build/ure
++
++LDFLAGS = -L$(BUILD_DIR) -lgstreamer-lite -lglib-lite
++
++SOURCES = fxplugins.c \
++          progressbuffer/progressbuffer.c \
++          progressbuffer/hlsprogressbuffer.c \
++          progressbuffer/posix/filecache.c \
++          javasource/javasource.c \
++          javasource/marshal.c
++
++OBJECTS = $(patsubst %.c,$(OBJBASE_DIR)/%.o,$(filter %.c,$(SOURCES))) $(patsubst %.cpp,$(OBJBASE_DIR)/%.o,$(filter %.cpp,$(SOURCES)))
++
++.PHONY: default
++default: $(TARGET)
++
++$(OBJBASE_DIR)/%.o: $(SRCBASE_DIR)/%.c
++	@mkdir -p $(dir $@)
++	$(CC) $(CFLAGS) $(INCLUDES) -c $< -o $@
++
++$(OBJBASE_DIR)/%.o: $(SRCBASE_DIR)/%.cpp
++	@mkdir -p $(dir $@)
++	$(CXX) $(CFLAGS) $(CPPFLAGS) $(INCLUDES) -c $< -o $@
++
++$(TARGET): $(OBJECTS)
++	@mkdir -p $(BUILD_DIR)
++	$(LINKER) -shared $(OBJECTS) $(LDFLAGS) -o $@
+--- a/modules/javafx.media/src/main/native/gstreamer/projects/ure/glib-lite/Makefile
++++ b/modules/javafx.media/src/main/native/gstreamer/projects/ure/glib-lite/Makefile
+@@ -0,0 +1,149 @@
++#
++# URE's glib-lite makefile (URE's ADR 0027): GLib as JavaFX bundles it for macOS and Windows, with the
++# configuration in build/ure. libffi is the one in `java`, which loads this library.
++# The compilers are URE's (sdk/javafx/ure.gradle); CC links WebAssembly libraries as `cc -shared` does in URE.
++#
++
++BUILD_DIR = $(OUTPUT_DIR)/$(BUILD_TYPE)
++TARGET = $(BUILD_DIR)/lib$(BASE_NAME).so
++
++SRCBASE_DIR = ../../../3rd_party/glib
++OBJBASE_DIR = $(BUILD_DIR)/obj/glib-lite
++
++# Its configuration is macOS's, so it takes no Linux-only paths (the systemd journal, futexes, getdents64).
++CFLAGS = -Os -U__linux__ -DHAVE_CONFIG_H -DG_DISABLE_CAST_CHECKS -DGLIB_COMPILATION -DGOBJECT_COMPILATION \
++         -DLIBDIR=\"/irrelevant/lib\" -DG_LOG_DOMAIN=\"GLib\" -DGSTREAMER_LITE -DG_DISABLE_DEPRECATED -DG_DISABLE_ASSERT \
++         -DLINK_SIZE=2 -DMAX_NAME_SIZE=32 -DMAX_NAME_COUNT=10000 -DNEWLINE=-1 -DPOSIX_MALLOC_THRESHOLD=10 \
++         -DMATCH_LIMIT=10000000 -DMATCH_LIMIT_RECURSION=10000000 -ffunction-sections -fdata-sections -w
++
++INCLUDES = -I$(SRCBASE_DIR) -I$(SRCBASE_DIR)/glib -I$(SRCBASE_DIR)/build/ure
++
++LDFLAGS =
++
++# libffi, for GObject's closures: URE's (sdk/libc/ffi.c), which URE's build puts among its tools, URE_TOOLS.
++FFI = $(OBJBASE_DIR)/ffi.o
++
++SOURCES = glib/garcbox.c \
++          glib/garray.c \
++          glib/gasyncqueue.c \
++          glib/gatomic.c \
++          glib/gbacktrace.c \
++          glib/gbase64.c \
++          glib/gbytes.c \
++          glib/gbitlock.c \
++          glib/gcharset.c \
++          glib/gchecksum.c \
++          glib/gconvert.c \
++          glib/gdataset.c \
++          glib/gdate.c \
++          glib/gdatetime.c \
++          glib/gdatetime-private.c \
++          glib/gdir.c \
++          glib/gerror.c \
++          glib/genviron.c \
++          glib/ghmac.c \
++          glib/gfileutils.c \
++          glib/ghash.c \
++          glib/ghook.c \
++          glib/giochannel.c \
++          glib/giounix.c \
++          glib/glib-init.c \
++          glib/glib-private.c \
++          glib/glist.c \
++          glib/gmain.c \
++          glib/gmappedfile.c \
++          glib/gmarkup.c \
++          glib/gmem.c \
++          glib/gmessages.c \
++          glib/ggettext.c \
++          glib/gnode.c \
++          glib/goption.c \
++          glib/gpattern.c \
++          glib/gpoll.c \
++          glib/gprimes.c \
++          glib/gprintf.c \
++          glib/gqsort.c \
++          glib/gquark.c \
++          glib/gqueue.c \
++          glib/grand.c \
++          glib/grcbox.c \
++          glib/grefcount.c \
++          glib/gscanner.c \
++          glib/gsequence.c \
++          glib/gspawn.c \
++          glib/gspawn-posix.c \
++          glib/gshell.c \
++          glib/gslice.c \
++          glib/gslist.c \
++          glib/gstdio.c \
++          glib/gstrfuncs.c \
++          glib/gstring.c \
++          glib/gstringchunk.c \
++          glib/gtestutils.c \
++          glib/gthread.c \
++          glib/gthreadpool.c \
++          glib/gtimer.c \
++          glib/gtimezone.c \
++          glib/gtrashstack.c \
++          glib/gtranslit.c \
++          glib/gtree.c \
++          glib/gunibreak.c \
++          glib/gunidecomp.c \
++          glib/guri.c \
++          glib/gutf8.c \
++          glib/gutils.c \
++          glib/ghostutils.c \
++          glib/gvarianttype.c \
++          glib/gvariant.c \
++          glib/gvariant-core.c \
++          glib/gvariant-serialiser.c \
++          glib/gvarianttypeinfo.c \
++          glib/gwakeup.c \
++          glib/glib-unix.c \
++          glib/libcharset/localcharset.c \
++          glib/gnulib/asnprintf.c \
++          glib/gnulib/printf-args.c \
++          glib/gnulib/printf-parse.c \
++          glib/gnulib/printf.c \
++          glib/gnulib/vasnprintf.c \
++          gobject/gatomicarray.c \
++          gobject/gboxed.c \
++          gobject/gclosure.c \
++          gobject/genums.c \
++          gobject/gobject.c \
++          gobject/gparam.c \
++          gobject/gparamspecs.c \
++          gobject/gsignal.c \
++          gobject/gsourceclosure.c \
++          gobject/gtype.c \
++          gobject/gtypemodule.c \
++          gobject/gtypeplugin.c \
++          gobject/gvalue.c \
++          gobject/gvaluearray.c \
++          gobject/gvaluetransform.c \
++          gobject/gvaluetypes.c \
++          gobject/gmarshal.c \
++          gthread/gthread-impl.c \
++          gmodule/gmodule-deprecated.c \
++          gmodule/gmodule.c
++
++OBJECTS = $(patsubst %.c,$(OBJBASE_DIR)/%.o,$(filter %.c,$(SOURCES))) $(patsubst %.cpp,$(OBJBASE_DIR)/%.o,$(filter %.cpp,$(SOURCES)))
++
++.PHONY: default
++default: $(TARGET)
++
++$(OBJBASE_DIR)/%.o: $(SRCBASE_DIR)/%.c
++	@mkdir -p $(dir $@)
++	$(CC) $(CFLAGS) $(INCLUDES) -c $< -o $@
++
++$(OBJBASE_DIR)/%.o: $(SRCBASE_DIR)/%.cpp
++	@mkdir -p $(dir $@)
++	$(CXX) $(CFLAGS) $(CPPFLAGS) $(INCLUDES) -c $< -o $@
++
++$(FFI): $(URE_TOOLS)/ffi/ffi.c
++	@mkdir -p $(dir $@)
++	$(CC) -Os -c $< -o $@
++
++$(TARGET): $(OBJECTS) $(FFI)
++	@mkdir -p $(BUILD_DIR)
++	$(LINKER) -shared $(OBJECTS) $(FFI) $(LDFLAGS) -o $@
+--- a/modules/javafx.media/src/main/native/gstreamer/projects/ure/gstreamer-lite/Makefile
++++ b/modules/javafx.media/src/main/native/gstreamer/projects/ure/gstreamer-lite/Makefile
+@@ -0,0 +1,226 @@
++#
++# URE's gstreamer-lite makefile (URE's ADR 0027): Linux's, with URE's audio sink in place of ALSA's and
++# glib-lite in place of the system's GLib.
++# The compilers are URE's (sdk/javafx/ure.gradle); CC links WebAssembly libraries as `cc -shared` does in URE.
++#
++
++BUILD_DIR = $(OUTPUT_DIR)/$(BUILD_TYPE)
++TARGET = $(BUILD_DIR)/lib$(BASE_NAME).so
++
++BASE_DIR = ../../..
++SRCBASE_DIR = $(BASE_DIR)/gstreamer-lite
++OBJBASE_DIR = $(BUILD_DIR)/obj/gstreamer-lite
++GLIB_DIR = $(BASE_DIR)/3rd_party/glib
++
++CFLAGS = -Os -U__linux__ -D_GNU_SOURCE -DGST_REMOVE_DEPRECATED -DGSTREAMER_LITE -DHAVE_CONFIG_H -DOUTSIDE_SPEEX -DLINUX -DURE \
++         -DGST_DISABLE_GST_DEBUG -DGST_DISABLE_LOADSAVE -DGLIB_VERSION_MIN_REQUIRED=GLIB_VERSION_2_48 \
++         -DGLIB_VERSION_MAX_ALLOWED=GLIB_VERSION_2_48 -Werror=implicit-function-declaration -ffunction-sections -fdata-sections -w
++
++INCLUDES = -I$(BASE_DIR)/plugins -I$(SRCBASE_DIR)/projects/build/ure/common -I$(SRCBASE_DIR)/gstreamer \
++           -I$(SRCBASE_DIR)/gstreamer/libs -I$(SRCBASE_DIR)/gstreamer/gst/parse -I$(SRCBASE_DIR)/gst-plugins-base \
++           -I$(SRCBASE_DIR)/gst-plugins-base/gst-libs -I$(SRCBASE_DIR)/projects/plugins -I$(SRCBASE_DIR)/gst-plugins-good/gst-libs \
++           -I$(SRCBASE_DIR)/gst-plugins-good/gst/isomp4 -I$(SRCBASE_DIR)/gst-plugins-bad/gst-libs \
++           -I$(GLIB_DIR) -I$(GLIB_DIR)/glib -I$(GLIB_DIR)/gmodule -I$(GLIB_DIR)/build/ure
++
++LDFLAGS = -L$(BUILD_DIR) -lglib-lite
++
++SOURCES = gstreamer/gst/gst.c \
++          gstreamer/gst/gstallocator.c \
++          gstreamer/gst/gstatomicqueue.c \
++          gstreamer/gst/gstbin.c \
++          gstreamer/gst/gstbuffer.c \
++          gstreamer/gst/gstbufferlist.c \
++          gstreamer/gst/gstbufferpool.c \
++          gstreamer/gst/gstbus.c \
++          gstreamer/gst/gstcaps.c \
++          gstreamer/gst/gstcapsfeatures.c \
++          gstreamer/gst/gstchildproxy.c \
++          gstreamer/gst/gstclock.c \
++          gstreamer/gst/gstcontext.c \
++          gstreamer/gst/gstcontrolbinding.c \
++          gstreamer/gst/gstcontrolsource.c \
++          gstreamer/gst/gstdatetime.c \
++          gstreamer/gst/gstdebugutils.c \
++          gstreamer/gst/gstdynamictypefactory.c \
++          gstreamer/gst/gstelement.c \
++          gstreamer/gst/gstelementfactory.c \
++          gstreamer/gst/gstenumtypes.c \
++          gstreamer/gst/gsterror.c \
++          gstreamer/gst/gstevent.c \
++          gstreamer/gst/gstformat.c \
++          gstreamer/gst/gstghostpad.c \
++          gstreamer/gst/gstidstr.c \
++          gstreamer/gst/gstinfo.c \
++          gstreamer/gst/gstiterator.c \
++          gstreamer/gst/gstmemory.c \
++          gstreamer/gst/gstmessage.c \
++          gstreamer/gst/gstmeta.c \
++          gstreamer/gst/gstminiobject.c \
++          gstreamer/gst/gstobject.c \
++          gstreamer/gst/gstpad.c \
++          gstreamer/gst/gstpadtemplate.c \
++          gstreamer/gst/gstparamspecs.c \
++          gstreamer/gst/gstparse.c \
++          gstreamer/gst/gstpipeline.c \
++          gstreamer/gst/gstplugin.c \
++          gstreamer/gst/gstpluginfeature.c \
++          gstreamer/gst/gstpoll.c \
++          gstreamer/gst/gstprotection.c \
++          gstreamer/gst/gstquark.c \
++          gstreamer/gst/gstquery.c \
++          gstreamer/gst/gstregistry.c \
++          gstreamer/gst/gstregistrybinary.c \
++          gstreamer/gst/gstregistrychunks.c \
++          gstreamer/gst/gstsample.c \
++          gstreamer/gst/gstsegment.c \
++          gstreamer/gst/gststructure.c \
++          gstreamer/gst/gstsystemclock.c \
++          gstreamer/gst/gststreamcollection.c \
++          gstreamer/gst/gststreams.c \
++          gstreamer/gst/gsttaglist.c \
++          gstreamer/gst/gsttagsetter.c \
++          gstreamer/gst/gsttask.c \
++          gstreamer/gst/gsttaskpool.c \
++          gstreamer/gst/gsttoc.c \
++          gstreamer/gst/gsttocsetter.c \
++          gstreamer/gst/gsttracer.c \
++          gstreamer/gst/gsttracerfactory.c \
++          gstreamer/gst/gsttracerrecord.c \
++          gstreamer/gst/gsttracerutils.c \
++          gstreamer/gst/gsttypefind.c \
++          gstreamer/gst/gsttypefindfactory.c \
++          gstreamer/gst/gsturi.c \
++          gstreamer/gst/gstutils.c \
++          gstreamer/gst/gstvalue.c \
++          gstreamer/gst/gstvecdeque.c \
++          gstreamer/libs/gst/base/gstadapter.c \
++          gstreamer/libs/gst/base/gstbaseparse.c \
++          gstreamer/libs/gst/base/gstbasesink.c \
++          gstreamer/libs/gst/base/gstbasesrc.c \
++          gstreamer/libs/gst/base/gstbasetransform.c \
++          gstreamer/libs/gst/base/gstbitreader.c \
++          gstreamer/libs/gst/base/gstbytereader.c \
++          gstreamer/libs/gst/base/gstbytewriter.c \
++          gstreamer/libs/gst/base/gstcollectpads.c \
++          gstreamer/libs/gst/base/gstdataqueue.c \
++          gstreamer/libs/gst/base/gstflowcombiner.c \
++          gstreamer/libs/gst/base/gstpushsrc.c \
++          gstreamer/libs/gst/base/gstqueuearray.c \
++          gstreamer/libs/gst/base/gsttypefindhelper.c \
++          gst-plugins-base/gst-libs/gst/app/app-enumtypes.c \
++          gst-plugins-base/gst-libs/gst/app/gstapp-marshal.c \
++          gst-plugins-base/gst-libs/gst/app/gstappsink.c \
++          gst-plugins-base/gst-libs/gst/app/gstapputils.c \
++          gst-plugins-base/gst-libs/gst/audio/audio.c \
++          gst-plugins-base/gst-libs/gst/audio/audio-channels.c \
++          gst-plugins-base/gst-libs/gst/audio/audio-channel-mixer.c \
++          gst-plugins-base/gst-libs/gst/audio/audio-buffer.c \
++          gst-plugins-base/gst-libs/gst/audio/audio-converter.c \
++          gst-plugins-base/gst-libs/gst/audio/audio-resampler.c \
++          gst-plugins-base/gst-libs/gst/audio/audio-enumtypes.c \
++          gst-plugins-base/gst-libs/gst/audio/audio-quantize.c \
++          gst-plugins-base/gst-libs/gst/audio/audio-format.c \
++          gst-plugins-base/gst-libs/gst/audio/audio-info.c \
++          gst-plugins-base/gst-libs/gst/audio/gstaudiobasesink.c \
++          gst-plugins-base/gst-libs/gst/audio/gstaudiobasesrc.c \
++          gst-plugins-base/gst-libs/gst/audio/gstaudioclock.c \
++          gst-plugins-base/gst-libs/gst/audio/gstaudiodecoder.c \
++          gst-plugins-base/gst-libs/gst/audio/gstaudioencoder.c \
++          gst-plugins-base/gst-libs/gst/audio/gstaudiofilter.c \
++          gst-plugins-base/gst-libs/gst/audio/gstaudioiec61937.c \
++          gst-plugins-base/gst-libs/gst/audio/gstaudiometa.c \
++          gst-plugins-base/gst-libs/gst/audio/gstaudiopack-dist.c \
++          gst-plugins-base/gst-libs/gst/audio/gstaudioringbuffer.c \
++          gst-plugins-base/gst-libs/gst/audio/gstaudiosink.c \
++          gst-plugins-base/gst-libs/gst/audio/gstaudiosrc.c \
++          gst-plugins-base/gst-libs/gst/audio/gstaudioutilsprivate.c \
++          gst-plugins-base/gst-libs/gst/audio/streamvolume.c \
++          gst-plugins-base/gst-libs/gst/fft/gstfft.c \
++          gst-plugins-base/gst-libs/gst/fft/gstfftf32.c \
++          gst-plugins-base/gst-libs/gst/fft/kiss_fft_f32.c \
++          gst-plugins-base/gst-libs/gst/fft/kiss_fftr_f32.c \
++          gst-plugins-base/gst-libs/gst/pbutils/codec-utils.c \
++          gst-plugins-base/gst-libs/gst/pbutils/descriptions.c \
++          gst-plugins-base/gst-libs/gst/pbutils/gstpluginsbaseversion.c \
++          gst-plugins-base/gst-libs/gst/pbutils/missing-plugins.c \
++          gst-plugins-base/gst-libs/gst/pbutils/pbutils.c \
++          gst-plugins-base/gst-libs/gst/pbutils/pbutils-enumtypes.c \
++          gst-plugins-base/gst-libs/gst/riff/riff-media.c \
++          gst-plugins-base/gst-libs/gst/riff/riff-read.c \
++          gst-plugins-base/gst-libs/gst/riff/riff.c \
++          gst-plugins-base/gst-libs/gst/tag/gstid3tag.c \
++          gst-plugins-base/gst-libs/gst/tag/gsttagdemux.c \
++          gst-plugins-base/gst-libs/gst/tag/id3v2.c \
++          gst-plugins-base/gst-libs/gst/tag/id3v2frames.c \
++          gst-plugins-base/gst-libs/gst/tag/lang.c \
++          gst-plugins-base/gst-libs/gst/tag/tags.c \
++          gst-plugins-base/gst-libs/gst/tag/tag-enumtypes.c \
++          gst-plugins-base/gst-libs/gst/video/gstvideometa.c \
++          gst-plugins-base/gst-libs/gst/video/gstvideopool.c \
++          gst-plugins-base/gst-libs/gst/video/gstvideotimecode.c \
++          gst-plugins-base/gst-libs/gst/video/video.c \
++          gst-plugins-base/gst-libs/gst/video/video-chroma.c \
++          gst-plugins-base/gst-libs/gst/video/video-color.c \
++          gst-plugins-base/gst-libs/gst/video/video-converter.c \
++          gst-plugins-base/gst-libs/gst/video/video-format.c \
++          gst-plugins-base/gst-libs/gst/video/video-frame.c \
++          gst-plugins-base/gst-libs/gst/video/video-hdr.c \
++          gst-plugins-base/gst-libs/gst/video/video-enumtypes.c \
++          gst-plugins-base/gst-libs/gst/video/video-info.c \
++          gst-plugins-base/gst-libs/gst/video/video-multiview.c \
++          gst-plugins-base/gst-libs/gst/video/video-orc-dist.c \
++          gst-plugins-base/gst-libs/gst/video/video-tile.c \
++          gst-plugins-good/gst/audiofx/audiofx.c \
++          gst-plugins-good/gst/audiofx/audiopanorama.c \
++          gst-plugins-good/gst/audiofx/audiopanoramaorc.c \
++          gst-plugins-base/gst/audioconvert/plugin.c \
++          gst-plugins-base/gst/audioconvert/gstaudioconvert.c \
++          gst-plugins-bad/gst/aiff/aiff.c \
++          gst-plugins-bad/gst/aiff/aiffparse.c \
++          gst-plugins-bad/gst/aiff/gstaiffelement.c \
++          gst-plugins-base/gst/app/gstapp.c \
++          gst-plugins-base/gst/app/gstappsink.c \
++          gst-plugins-base/gst/typefind/gsttypefindfunctions.c \
++          gst-plugins-base/gst/typefind/gsttypefindfunctionsplugin.c \
++          gst-plugins-good/gst/audioparsers/gstmpegaudioparse.c \
++          gst-plugins-good/gst/audioparsers/gstaacparse.c \
++          gst-plugins-good/gst/audioparsers/parsersplugin.c \
++          gst-plugins-good/gst/equalizer/gstiirequalizer.c \
++          gst-plugins-good/gst/equalizer/gstiirequalizernbands.c \
++          gst-plugins-good/gst/equalizer/gstiirequalizerplugin.c \
++          gst-plugins-good/gst/isomp4/isomp4-plugin.c \
++          gst-plugins-good/gst/isomp4/gstisomp4element.c \
++          gst-plugins-good/gst/isomp4/qtdemux-webvtt.c \
++          gst-plugins-good/gst/isomp4/qtdemux.c \
++          gst-plugins-good/gst/isomp4/gstisoff.c \
++          gst-plugins-good/gst/isomp4/qtdemux_dump.c \
++          gst-plugins-good/gst/isomp4/qtdemux_lang.c \
++          gst-plugins-good/gst/isomp4/qtdemux_tags.c \
++          gst-plugins-good/gst/isomp4/qtdemux_tree.c \
++          gst-plugins-good/gst/isomp4/qtdemux_types.c \
++          gst-plugins-good/gst/spectrum/gstspectrum.c \
++          gst-plugins-good/gst/wavparse/gstwavparse.c \
++          gstreamer/plugins/elements/gstcoreelementsplugin.c \
++          gstreamer/plugins/elements/gstqueue.c \
++          gstreamer/plugins/elements/gsttypefindelement.c \
++          gst-plugins-base/gst/volume/gstvolume.c \
++          gst-plugins-base/gst/volume/gstvolumeorc-dist.c \
++          projects/plugins/gstplugins-lite.c \
++          gst-plugins-base/ext/ure/gsturesink.c
++
++OBJECTS = $(patsubst %.c,$(OBJBASE_DIR)/%.o,$(filter %.c,$(SOURCES))) $(patsubst %.cpp,$(OBJBASE_DIR)/%.o,$(filter %.cpp,$(SOURCES)))
++
++.PHONY: default
++default: $(TARGET)
++
++$(OBJBASE_DIR)/%.o: $(SRCBASE_DIR)/%.c
++	@mkdir -p $(dir $@)
++	$(CC) $(CFLAGS) $(INCLUDES) -c $< -o $@
++
++$(OBJBASE_DIR)/%.o: $(SRCBASE_DIR)/%.cpp
++	@mkdir -p $(dir $@)
++	$(CXX) $(CFLAGS) $(CPPFLAGS) $(INCLUDES) -c $< -o $@
++
++$(TARGET): $(OBJECTS)
++	@mkdir -p $(BUILD_DIR)
++	$(LINKER) -shared $(OBJECTS) $(LDFLAGS) -o $@
+--- a/modules/javafx.media/src/main/native/jfxmedia/platform/gstreamer/GstPipelineFactory.cpp
++++ b/modules/javafx.media/src/main/native/jfxmedia/platform/gstreamer/GstPipelineFactory.cpp
+@@ -354,6 +354,8 @@
+     return CreateElement("directsoundsink");
+ #elif  TARGET_OS_MAC
+     return CreateElement("osxaudiosink");
++#elif  TARGET_OS_LINUX && defined(URE)
++    return CreateElement("uresink");
+ #elif  TARGET_OS_LINUX
+     return CreateElement("alsasink");
+ #else
+--- a/modules/javafx.media/src/main/native/jfxmedia/projects/ure/Makefile
++++ b/modules/javafx.media/src/main/native/jfxmedia/projects/ure/Makefile
+@@ -0,0 +1,82 @@
++#
++# URE's jfxmedia makefile (URE's ADR 0027): Linux's, with glib-lite. It needs gstreamer-lite, which
++# URE loads from beside it, as Linux does with $ORIGIN.
++# The compilers are URE's (sdk/javafx/ure.gradle); CC links WebAssembly libraries as `cc -shared` does in URE.
++#
++
++BUILD_DIR = $(OUTPUT_DIR)/$(BUILD_TYPE)
++TARGET = $(BUILD_DIR)/lib$(BASE_NAME).so
++
++SRCBASE_DIR = ../..
++OBJBASE_DIR = $(BUILD_DIR)/obj/jfxmedia
++GSTREAMER_LITE_DIR = ../../../gstreamer/gstreamer-lite
++PLUGINS_DIR = ../../../gstreamer/plugins
++GLIB_DIR = ../../../gstreamer/3rd_party/glib
++CXX = $(dir $(CC))cxx
++
++CFLAGS = -Os -DTARGET_OS_LINUX=1 -D_GNU_SOURCE -DGST_REMOVE_DEPRECATED -DGST_DISABLE_GST_DEBUG -DGST_DISABLE_LOADSAVE \
++         -DGST_DISABLE_XML -DHAVE_CONFIG_H -DJFXMEDIA_JNI_EXPORTS -DLINUX -DURE -DGSTREAMER_LITE \
++         -DGLIB_VERSION_MIN_REQUIRED=GLIB_VERSION_2_48 -DGLIB_VERSION_MAX_ALLOWED=GLIB_VERSION_2_48 \
++         -ffunction-sections -fdata-sections -w
++CPPFLAGS = -fno-rtti
++
++INCLUDES = -I$(SRCBASE_DIR) -I$(GENERATED_HEADERS_DIR) -I$(GSTREAMER_LITE_DIR)/gstreamer \
++           -I$(GSTREAMER_LITE_DIR)/gst-plugins-base/gst-libs -I$(GSTREAMER_LITE_DIR)/gstreamer/libs -I$(PLUGINS_DIR) \
++           -I$(GLIB_DIR) -I$(GLIB_DIR)/glib -I$(GLIB_DIR)/gmodule -I$(GLIB_DIR)/build/ure
++
++LDFLAGS = -L$(BUILD_DIR) -lgstreamer-lite -lglib-lite
++
++SOURCES = jni/com_sun_media_jfxmedia_logging_Logger.c \
++          jni/JavaBandsHolder.c \
++          jni/JavaMediaWarningListener.c \
++          jni/JavaPlayerEventDispatcher.c \
++          jni/JniUtils.c \
++          jni/Logger.c \
++          jni/NativeVideoBuffer.c \
++          jni/NativeAudioEqualizer.c \
++          jni/NativeAudioSpectrum.c \
++          jni/NativeEqualizerBand.c \
++          jni/JavaInputStreamCallbacks.c \
++          PipelineManagement/AudioTrack.c \
++          PipelineManagement/Pipeline.c \
++          PipelineManagement/PipelineFactory.c \
++          PipelineManagement/Track.c \
++          PipelineManagement/VideoFrame.c \
++          PipelineManagement/VideoTrack.c \
++          PipelineManagement/SubtitleTrack.c \
++          MediaManagement/Media.c \
++          MediaManagement/MediaManager.c \
++          Locator/Locator.c \
++          Locator/LocatorStream.c \
++          Utils/MediaWarningDispatcher.c \
++          Utils/posix/posix_critical_section.c \
++          platform/gstreamer/GstMedia.c \
++          platform/gstreamer/GstMediaPlayer.c \
++          platform/gstreamer/GstPlatform.c \
++          platform/gstreamer/GstAudioEqualizer.c \
++          platform/gstreamer/GstAudioPlaybackPipeline.c \
++          platform/gstreamer/GstAudioSpectrum.c \
++          platform/gstreamer/GstAVPlaybackPipeline.c \
++          platform/gstreamer/GstElementContainer.c \
++          platform/gstreamer/GstJniUtils.c \
++          platform/gstreamer/GstMediaManager.c \
++          platform/gstreamer/GstPipelineFactory.c \
++          platform/gstreamer/GstVideoFrame.c \
++          Utils/ColorConverter.c
++
++OBJECTS = $(patsubst %.c,$(OBJBASE_DIR)/%.o,$(filter %.c,$(SOURCES))) $(patsubst %.cpp,$(OBJBASE_DIR)/%.o,$(filter %.cpp,$(SOURCES)))
++
++.PHONY: default
++default: $(TARGET)
++
++$(OBJBASE_DIR)/%.o: $(SRCBASE_DIR)/%.c
++	@mkdir -p $(dir $@)
++	$(CC) $(CFLAGS) $(INCLUDES) -c $< -o $@
++
++$(OBJBASE_DIR)/%.o: $(SRCBASE_DIR)/%.cpp
++	@mkdir -p $(dir $@)
++	$(CXX) $(CFLAGS) $(CPPFLAGS) $(INCLUDES) -c $< -o $@
++
++$(TARGET): $(OBJECTS)
++	@mkdir -p $(BUILD_DIR)
++	$(LINKER) -shared $(OBJECTS) $(LDFLAGS) -o $@

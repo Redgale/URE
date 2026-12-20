@@ -46,6 +46,8 @@ setuptools brings its own copies of other packages, with their licences. One of 
 
 The package `rust.urepkg`, which is made only on request, contains [Rust](https://github.com/rust-lang/rust) 1.83.0-dev with LLVM (MIT OR Apache-2.0, Apache-2.0 WITH LLVM-exception), built by [oligamiq/rust_wasm](https://github.com/oligamiq/rust_wasm). It installs Rust's copyright file and the licences in `/usr/share/licenses/rust`. The texts of the crates inside the compiler are not collected yet, so collect them before giving this package to others.
 
+The package `javafx.urepkg`, which is made only on request, contains [OpenJFX](https://github.com/openjdk/jfx) 27 (GPL-2.0 WITH Classpath-exception-2.0), built by its own Gradle build with URE's changes (`sdk/javafx/ure.patch`, `ure.gradle`), and FreeType as OpenJDK bundles it (FTL). Its media libraries contain the parts of [GLib](https://gitlab.gnome.org/GNOME/glib) and [GStreamer](https://gstreamer.freedesktop.org) that OpenJFX carries, under the **LGPL-2.1-or-later**; they stay separate shared libraries (`libglib-lite.so`, `libgstreamer-lite.so`), which can be replaced, and their source is OpenJFX's tag with URE's patch. The package installs OpenJFX's licence files and notices, those of GLib, GStreamer and libffi included, and where its source comes from, in `/usr/share/licenses/javafx`.
+
 Everything linked into URE itself uses permissive licences. GNU make, GNU Bash and Python are separate programs that the HTML files carry along, together with their source code. `cargo metadata` and the file above are authoritative.
 
 Not shipped: [wasi-testsuite](https://github.com/WebAssembly/wasi-testsuite) (`tests/conformance`, licence included there), playwright-core (Apache-2.0), wabt (Apache-2.0).

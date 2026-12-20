@@ -8,7 +8,7 @@ import { BUILDS, ROOT, boot, screen, sh, tempFolder, terminal, until, win } from
 const have = ['java', 'javafx'].every(p => fs.existsSync(path.join(ROOT, `dist/${p}.urepkg`)));
 const LIB = '/usr/share/openjfx/lib';
 // JavaFX's version, then each native library, loaded as JavaFX loads them: found next to the jars of the module path.
-const LIBRARIES = ['prism_common', 'prism_sw', 'prism_es2', 'decora_sse', 'javafx_font', 'javafx_font_freetype', 'javafx_iio'];
+const LIBRARIES = ['prism_common', 'prism_sw', 'prism_es2', 'decora_sse', 'javafx_font', 'javafx_font_freetype', 'javafx_iio', 'glib-lite', 'gstreamer-lite', 'fxplugins', 'jfxmedia'];
 const LOADS = `public class Loads {
   public static void main(String[] args) {
     System.out.println(com.sun.javafx.runtime.VersionInfo.getRuntimeVersion().split("[-+]")[0]);
@@ -50,11 +50,31 @@ public class Hello extends Application {
 }
 `;
 const FX = `java --module-path ${LIB} --add-modules javafx.controls --enable-native-access=javafx.graphics`;
+// One second of a 440 Hz tone, 44,100 stereo frames a second in 16 bits, louder on the left: a WAV file.
+const wav = () => {
+  const rate = 44100, frames = rate, data = Buffer.alloc(frames * 4), head = Buffer.alloc(44);
+  for (let i = 0; i < frames; i++) { const v = Math.sin(2 * Math.PI * 440 * i / rate); data.writeInt16LE(Math.round(v * 16384), i * 4); data.writeInt16LE(Math.round(v * 8192), i * 4 + 2); }
+  head.write('RIFF', 0); head.writeUInt32LE(36 + data.length, 4); head.write('WAVEfmt ', 8); head.writeUInt32LE(16, 16); head.writeUInt16LE(1, 20); head.writeUInt16LE(2, 22);
+  head.writeUInt32LE(rate, 24); head.writeUInt32LE(rate * 4, 28); head.writeUInt16LE(4, 32); head.writeUInt16LE(16, 34); head.write('data', 36); head.writeUInt32LE(data.length, 40);
+  return Buffer.concat([head, data]);
+};
+// What the page gives the browser's sound, as in toolchain.test.mjs: every buffer started.
+const HEAR = () => {
+  const heard = window.heardByTest = [], start = AudioBufferSourceNode.prototype.start;
+  AudioBufferSourceNode.prototype.start = function (...a) { const b = this.buffer; if (b) heard.push({ rate: b.sampleRate, channels: b.numberOfChannels, left: Array.from(b.getChannelData(0)), right: Array.from(b.getChannelData(b.numberOfChannels - 1)) }); return start.apply(this, a); };
+};
+// Its rates and channels, how much was not silence, the tone's frequency from the commonest distance between upward crossings of zero, and how loud each side was.
+const heard = page => page.evaluate(() => {
+  const h = window.heardByTest.splice(0), left = h.flatMap(b => b.left), right = h.flatMap(b => b.right), rate = h[0]?.rate ?? 0, periods = new Map();
+  let last = -1; for (let i = 1; i < left.length; i++) if (left[i - 1] < 0 && left[i] >= 0) { if (last >= 0) periods.set(i - last, (periods.get(i - last) ?? 0) + 1); last = i; }
+  const period = [...periods].sort((a, b) => b[1] - a[1])[0]?.[0] ?? 0, peak = a => Math.round(a.reduce((m, v) => Math.max(m, Math.abs(v)), 0) * 100) / 100;
+  return { rates: [...new Set(h.map(b => b.rate))], channels: [...new Set(h.map(b => b.channels))], sounding: left.filter(v => v !== 0).length, hz: period && Math.round(rate / period / 10) * 10, left: peak(left), right: peak(right) };
+});
 
 for (const build of Object.keys(BUILDS)) describe(`JavaFX, ${build}`, { timeout: 1800000, skip: have ? false : 'dist/java.urepkg or dist/javafx.urepkg was not built' }, () => {
   let b, folder; const user = (...p) => path.join(folder, 'home/user', ...p);
   before(async () => {
-    folder = tempFolder(); b = await boot({ build, folder, packages: true }); await terminal(b.page);
+    folder = tempFolder(); b = await boot({ build, folder, packages: true, init: HEAR }); await terminal(b.page);
     for (const p of ['java', 'javafx']) { fs.copyFileSync(path.join(ROOT, `dist/${p}.urepkg`), user(`${p}.urepkg`)); assert.match(await sh(b.page, `pkg install ${p}.urepkg`, 300000), new RegExp(`^Installed ${p} `, 'm')); }
   });
   after(async () => { await b?.close(); fs.rmSync(folder, { recursive: true, force: true }); });
@@ -201,6 +221,27 @@ for (const build of Object.keys(BUILDS)) describe(`JavaFX, ${build}`, { timeout:
   test('Prism draws with OpenGL ES over WebGL2 by default, and its picture is close to the software one', async () => {
     copy(); fs.writeFileSync(user('es2.sh'), `${PIPELINE} && ${FX} ${PICTURE} es2.png 2>&1 && ${FX} -Dprism.order=sw ${PICTURE} sw.png 2>&1 && java Compare.java es2.png sw.png 32 2>&1\n`);
     assert.equal(await sh(b.page, 'sh es2.sh', 600000), 'ES2Pipeline\npicture 320x240\npicture 320x240\nclose 320x240');
+  });
+  // javafx.media (ADR 0027): GStreamer, as on Linux, with URE's sound in place of ALSA.
+  const sound = async how => {
+    fs.copyFileSync(path.join(ROOT, 'tests/browser/javafx/Sound.java'), user('Sound.java')); fs.writeFileSync(user('tone.wav'), wav());
+    fs.writeFileSync(user('sound.sh'), `java --module-path ${LIB} --add-modules javafx.media --enable-native-access=javafx.graphics,javafx.media Sound.java tone.wav "$1" 2>&1\n`);
+    await b.page.evaluate(() => window.heardByTest.splice(0));
+    const said = await sh(b.page, `sh sound.sh ${how}`, 600000), h = await heard(b.page);
+    assert.deepEqual({ ...h, sounding: undefined }, { rates: [44100], channels: [2], sounding: undefined, hz: 440, left: 0.5, right: 0.25 });
+    return [said, h.sounding];
+  };
+  test('media: AudioClip plays a WAV file, all of it, and the page plays what it decoded', async () => {
+    const [said, sounding] = await sound('clip');
+    assert.equal(said, 'AudioClip played');
+    // The tone's 44,100 frames, perhaps with a frame of its edge more: GStreamer writes whole segments.
+    assert.ok(sounding >= 44100 * 0.99 && sounding <= 44100 * 1.01, `${sounding} frames sounded`);
+  });
+  test('media: MediaPlayer plays a WAV file at its pace, pauses, goes on, and is disposed of', async () => {
+    const [said, sounding] = await sound('player');
+    assert.equal(said, 'duration 1000 ms\nMediaPlayer paused, then played the rest, for as long as the sound: yes');
+    // When it goes on, JavaFX's GStreamer-lite clears what waits in its ring buffer (up to 200 ms, gstaudiobasesink.c): ADR 0027.
+    assert.ok(sounding >= 44100 * 0.74 && sounding <= 44100 * 1.01, `${sounding} frames sounded`);
   });
   // Last: the same folder, in a browser without WebGL2.
   test('without WebGL2, JavaFX draws in software, as on Linux', async () => {

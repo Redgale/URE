@@ -2,6 +2,7 @@
 //! headers that the multithreaded build needs. `cargo xtask packages rust` makes the experimental
 //! package for Rust in dist/, and `cargo xtask packages python` the one for Python that the HTML files contain, and
 //! `cargo xtask packages java` the optional one for Java, `cargo xtask packages maven` Maven, `cargo xtask packages jedit` jEdit.
+mod casts;
 mod cxx;
 mod image;
 mod java;
@@ -32,6 +33,8 @@ fn main() {
         Some("build") => build(args.iter().any(|a| a == "--testing")),
         Some("packages") => packages::build(args.get(1).map(String::as_str)),
         Some("frames") if args.len() == 3 => fs::read(&args[1]).map_err(Into::into).and_then(|b| stack::show_frames(&b)).and_then(|b| Ok(fs::write(&args[2], b)?)),
+        // For the compilers of the JavaFX build (javafx.rs): a library as URE's cc leaves it, whose calls through pointers forgive as native ones do.
+        Some("finish-library") if args.len() == 2 => fs::read(&args[1]).map_err(Into::into).and_then(|b| casts::forgive(&b)).and_then(|mut b| { usi::module::own_variables(&mut b); Ok(fs::write(&args[1], b)?) }),
         Some("serve") => serve::serve(args.get(1).and_then(|p| p.parse().ok()).unwrap_or(8787)),
         _ => Err("usage: cargo xtask build [--testing] | packages rust|python|java|maven|jedit | serve [port]".into()),
     };

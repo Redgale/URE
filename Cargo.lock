@@ -1617,6 +1617,7 @@ dependencies = [
  "wasm-bindgen",
  "wasm-bindgen-futures",
  "wasmi",
+ "wat",
  "web-sys",
 ]
 
