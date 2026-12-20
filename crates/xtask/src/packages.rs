@@ -234,6 +234,9 @@ fn clang(sdk: &Sdk) -> Res<(Manifest, Files)> {
     f.push(("/usr/lib/wasm32-wasip1/ure-start.o".into(), fs::read(crate::image::start_object()?)?));
     f.push(("/usr/include/wasm32-wasip1/ure.h".into(), fs::read(root().join("sdk/c/ure.h"))?));
     f.push(("/usr/share/ure/examples/paint.c".into(), fs::read(root().join("sdk/c/paint.c"))?));
+    // OpenGL ES and EGL (ADR 0025). Their licences are in the headers.
+    add(&mut f, &root().join("sdk/c/khronos"), "/usr/include/wasm32-wasip1", &|p| p.ends_with(".h"))?;
+    f.push(("/usr/share/ure/examples/triangle.c".into(), fs::read(root().join("sdk/c/triangle.c"))?));
     for (name, from) in [("libure.a", "libure-only.a"), ("liburemain.a", "liburemain.a"), ("libc-all.a", "libc-all.a"), ("libunwind.a", "libunwind.a"), ("libffi.a", "libffi.a")] { f.push((format!("/usr/lib/wasm32-wasip1/{name}"), fs::read(sdk.ours.with_file_name(from))?)); }
     add(&mut f, &sdk.headers[0], "/usr/include/ure", &|_| true)?;
     for n in ["LLVM.txt", "wasi-libc.txt"] { f.push((format!("/usr/share/licenses/clang/{n}"), fs::read(root().join("crates/xtask/licenses").join(n))?)); }

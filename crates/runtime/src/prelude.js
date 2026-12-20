@@ -10,7 +10,7 @@ onmessage = async e => {
   const threaded = needs.some(i => i.module === 'ure_v0' && i.name.startsWith('thread_')), suspend = !shared || (threaded && !!WebAssembly.Suspending);
   // Libraries whose thread-local variables each thread has its own copy of (dl.js, threads.js).
   const tls = [], own = threaded && suspend ? threads(() => x, proc, tls) : null, lone = alone(proc);
-  let x, dl, ffi, forking = 0, forked = 0, handling = 0;
+  let x, dl, ffi, gpu, forking = 0, forked = 0, handling = 0;
   // Fork: the program's calls return one by one, which Asyncify records at `at`. Then both processes call everything again.
   // Where the program was not built for this (no Asyncify), or a signal handler asks, there is no way back to the same point.
   const fork = at => {
@@ -39,6 +39,13 @@ onmessage = async e => {
     if (module === 'ure_v0' && name.startsWith('dl_')) return (...args) => (dl ??= libraries(x, host, tls))[name](...args);
     if (module === 'ure_v0' && name.startsWith('ffi_')) return (...args) => (ffi ??= foreign(x, memory ?? x.memory))[name](...args);
     const pausing = f => suspend ? new WebAssembly.Suspending(f) : f;
+    // OpenGL ES and EGL (gl.js). Only showing a picture waits, for the page; GL's other calls are the worker's own.
+    if (module === 'ure_gl') {
+      const g = gpu ??= graphics(() => memory ?? x.memory, proc, () => own?.current() ?? 0), f = g[name];
+      if (!f) return () => g.missing(name);
+      if (name !== 'eglSwapBuffers') return f;
+      return pausing((...args) => { const r = f(...args); return r instanceof Promise && own?.several() ? own.during(r, 10) : r; });
+    }
     if (module === 'ure_v0' && name in lone) { const f = (own?.calls ?? lone)[name]; return name === 'thread_start' || name === 'thread_wake' ? f : pausing(f); }
     const id = proc.import_id(module, name), patience = PATIENCE[name];
     if (id < 0) return null;

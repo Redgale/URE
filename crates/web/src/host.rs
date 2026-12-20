@@ -148,9 +148,11 @@ impl Host for BrowserHost {
             WindowChange::Close => WindowMsg::Close,
             // Pixels pass through without being copied.
             WindowChange::Frame { width, height, pixels } => {
-                let Some(pixels) = pixels.downcast_ref::<JsValue>().and_then(|p| p.dyn_ref::<Uint8Array>()) else { return };
+                // RGBA bytes, or GL's picture (ADR 0025).
+                let Some(pixels) = pixels.downcast_ref::<JsValue>() else { return };
+                let moved: JsValue = match pixels.dyn_ref::<Uint8Array>() { Some(b) => b.buffer().into(), None if pixels.is_instance_of::<web_sys::ImageBitmap>() => pixels.clone(), None => return };
                 let b = Uint8Array::from(&usi::encode(&FromKernel::Window { window, change: WindowMsg::Frame { width, height } })[..]);
-                scope().post_message_with_transfer(&Array::of2(&b, pixels), &Array::of1(&pixels.buffer())).ok();
+                scope().post_message_with_transfer(&Array::of2(&b, pixels), &Array::of1(&moved)).ok();
                 return;
             }
         };

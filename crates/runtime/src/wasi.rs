@@ -2,7 +2,7 @@
 use crate::{Core, unit};
 use usi::{RIGHT_READ, RIGHT_WRITE};
 use std::{future::Future, pin::Pin, rc::Rc};
-use usi::{At, Code, Error, Fd, FdInfo, FdKind, NodeKind, OpenFlags, Req, Result, Val, Want, Whence, WindowSetting, ChooseKind, Choosing};
+use usi::{At, Code, Error, Fd, FdInfo, FdKind, NodeKind, OpenFlags, Req, Result, Val, Want, Whence, WindowEvent, WindowSetting, ChooseKind, Choosing};
 use wasm_bindgen::{JsCast, JsValue, prelude::wasm_bindgen};
 
 const P1: &str = "wasi_snapshot_preview1";
@@ -65,12 +65,14 @@ pub fn dispatch(c: Rc<Core>, id: u32, a: Vec<i64>) -> Pin<Box<dyn Future<Output 
 async fn window(c: &Core, id: u32, a: &[i64]) -> Result<i32> {
     let fd = u(a, 0);
     match id {
-        62 => { let title = c.memory.text(u(a, 0), u(a, 1))?; Ok(c.sys(Req::WindowOpen { title, width: u(a, 2), height: u(a, 3), options: usi::WindowOptions::default() }).await?.num()? as i32) }
+        62 => { let title = c.memory.text(u(a, 0), u(a, 1))?; let fd = c.sys(Req::WindowOpen { title, width: u(a, 2), height: u(a, 3), options: usi::WindowOptions::default() }).await?.num()? as Fd; c.sizes.borrow_mut().insert(fd, (u(a, 2), u(a, 3))); Ok(fd as i32) }
         100 => {
             let (title, flags, owner) = (c.memory.text(u(a, 0), u(a, 1))?, u(a, 5), u(a, 4) as i32);
             let options = usi::WindowOptions { owner: (owner >= 0).then_some(owner as usi::Fd), popup: flags & 1 != 0, transparent: flags & 2 != 0, at: (flags & 4 != 0).then_some((u(a, 6) as i32, u(a, 7) as i32)) };
             if flags & !7 != 0 { return Err(Code::EINVAL.into()); }
-            Ok(c.sys(Req::WindowOpen { title, width: u(a, 2), height: u(a, 3), options }).await?.num()? as i32)
+            let fd = c.sys(Req::WindowOpen { title, width: u(a, 2), height: u(a, 3), options }).await?.num()? as Fd;
+            c.sizes.borrow_mut().insert(fd, (u(a, 2), u(a, 3)));
+            Ok(fd as i32)
         }
         101 => {
             let (x, y) = (u(a, 2) as i32, u(a, 3) as i32);
@@ -95,12 +97,15 @@ async fn window(c: &Core, id: u32, a: &[i64]) -> Result<i32> {
             let (width, height) = (u(a, 2), u(a, 3));
             let bytes = width.checked_mul(height).and_then(|n| n.checked_mul(4)).filter(|_| width.max(height) <= usi::MAX_WINDOW).ok_or(Code::EINVAL)?;
             let pixels = c.memory.copy(u(a, 1), bytes)?;
-            usi::decode::<usi::Reply>(&c.raw_with(&usi::encode(&Req::WindowPresent { fd, width, height }), Some(pixels)).await)?.map(|_| 0)
+            usi::decode::<usi::Reply>(&c.raw_with(&usi::encode(&Req::WindowPresent { fd, width, height }), Some(pixels.into())).await)?.map(|_| 0)
         }
         _ => {
             let timeout = u(a, 2) as i32;
             if timeout != 0 { c.sys(Req::Poll { subs: vec![(fd, Want::Read)], timeout_ms: (timeout > 0).then_some(timeout as f64) }).await?; }
-            match c.sys(Req::WindowEvent { fd }).await?.window_event()? { Some(e) => c.memory.put(u(a, 1), &e.to_c()).map(|_| 1), None => Ok(0) }
+            match c.sys(Req::WindowEvent { fd }).await?.window_event()? {
+                Some(e) => { if let WindowEvent::Resize { width, height, .. } = e { c.sizes.borrow_mut().insert(fd, (width, height)); } c.memory.put(u(a, 1), &e.to_c()).map(|_| 1) }
+                None => Ok(0)
+            }
         }
     }
 }

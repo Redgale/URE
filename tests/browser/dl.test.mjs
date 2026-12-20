@@ -81,6 +81,13 @@ for (const build of ['st', 'mt']) describe(`shared libraries (${build})`, () => 
     fs.writeFileSync(home('cxx.sh'), 'c++ -shared -fPIC cxx.cc -o libcxx.so && cc -rdynamic cxxmain.c -o cxxmain && ./cxxmain\n');
     assert.equal(await sh(page, 'sh cxx.sh', 60000), 'libcxx 42 -1');
   });
+  // Built with headers other than URE's, a library asks for GL's and EGL's functions by name alone (ADR 0025).
+  test('a library built with other GL headers gets them from URE', async () => {
+    fs.writeFileSync(home('gl.c'), 'extern int eglGetError(void); extern unsigned glGetError(void);\nint probe(void) { return eglGetError() * 10 + (int)glGetError(); }\n');
+    fs.writeFileSync(home('glmain.c'), '#include <dlfcn.h>\n#include <stdio.h>\nint main(void) { void *h = dlopen("./libgl-user.so", 2); if (!h) { printf("%s\\n", dlerror()); return 1; } int (*probe)(void) = dlsym(h, "probe"); printf("%d\\n", probe()); }\n');
+    fs.writeFileSync(home('gl.sh'), 'cc -shared -fPIC gl.c -o libgl-user.so && cc -rdynamic glmain.c -o glmain && ./glmain\n');
+    assert.equal(await sh(page, 'sh gl.sh', 60000), String(0x3000 * 10));
+  });
   test('an ordinary program says why it cannot load any', async () => {
     fs.writeFileSync(home('plain.c'), '#include <dlfcn.h>\n#include <stdio.h>\nint main(void) { void *h = dlopen("./libbase.so", 2); printf("%d %s\\n", h == NULL, dlerror()); }\n');
     assert.match(await sh(page, 'cc plain.c -o plain && ./plain', 30000), /^1 \.\/libbase\.so: .*-rdynamic/);

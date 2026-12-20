@@ -35,7 +35,7 @@ const without = () => light ??= (() => {
   for (const f of Object.values(BUILDS)) fs.writeFileSync(path.join(dir, f), fs.readFileSync(path.join(ROOT, 'dist', f), 'utf8').replace(/(<script [^>]*id="packages" data-id=")[^"]+(">)[^<]+/, '$1$2'));
   return dir;
 })();
-export async function launch({ build, packages = false, dir = packages ? path.join(ROOT, 'dist') : without(), folder, profile, port, init, http: overHttp = false, viewport = { width: 1280, height: 800 }, headless = true, env }) {
+export async function launch({ build, packages = false, dir = packages ? path.join(ROOT, 'dist') : without(), folder, profile, port, init, http: overHttp = false, viewport = { width: 1280, height: 800 }, headless = true, env, args = [] }) {
   const server = build === 'mt' || overHttp ? await serve(dir, port) : null;
   const url = server ? `${server.origin}/${BUILDS[build]}` : pathToFileURL(path.join(dir, BUILDS.st)).href;
   const user = profile ?? fs.mkdtempSync(path.join(os.tmpdir(), 'ure-profile-'));
@@ -48,7 +48,7 @@ export async function launch({ build, packages = false, dir = packages ? path.jo
     fs.mkdirSync(path.dirname(prefs), { recursive: true });
     fs.writeFileSync(prefs, JSON.stringify(p));
   }
-  const context = await chromium.launchPersistentContext(user, { executablePath: chrome(), headless, env, viewport: headless ? viewport : null });
+  const context = await chromium.launchPersistentContext(user, { executablePath: chrome(), headless, env, args, viewport: headless ? viewport : null });
   const page = context.pages()[0] ?? await context.newPage();
   const errors = [];
   page.on('console', m => { if (m.type() === 'error') errors.push(m.text()); });

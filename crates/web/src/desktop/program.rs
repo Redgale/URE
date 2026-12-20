@@ -172,8 +172,15 @@ impl Program {
         let shown = || {
             if self.canvas.width() != w { self.canvas.set_width(w); }
             if self.canvas.height() != h { self.canvas.set_height(h); }
-            let data = js::Pixels::new(&Uint8ClampedArray::new(&pixels.unchecked_into::<Uint8Array>().buffer()), w, h).ok()?;
             let ctx: CanvasRenderingContext2d = self.canvas.get_context("2d").ok()??.unchecked_into();
+            // GL's pictures come drawn (ADR 0025).
+            if let Some(b) = pixels.dyn_ref::<web_sys::ImageBitmap>() {
+                ctx.clear_rect(0.0, 0.0, w as f64, h as f64);
+                let r = ctx.draw_image_with_image_bitmap(b, 0.0, 0.0).ok();
+                b.close();
+                return r;
+            }
+            let data = js::Pixels::new(&Uint8ClampedArray::new(&pixels.unchecked_into::<Uint8Array>().buffer()), w, h).ok()?;
             ctx.put_image_data(data.unchecked_ref(), 0.0, 0.0).ok()
         };
         shown();

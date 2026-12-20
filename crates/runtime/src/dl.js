@@ -115,7 +115,13 @@ const libraries = (x, host, tls = []) => {
         else if (name === '__memory_base') into[name] = constant(base);
         else if (name === '__table_base') into[name] = constant(first);
         else if (kind === 'tag') into[name] = find(lib, name)?.symbols[name] ?? (tags[name] ??= new WebAssembly.Tag({ parameters: ['i32'] }));
-        else { const l = find(lib, name); if (l) into[name] = l.symbols[name]; else if (own.has(name)) selves.push(name); else { weak(name); into[name] = () => { throw new Error(`${name} is not there`); }; } }
+        else {
+          const l = find(lib, name);
+          if (l) into[name] = l.symbols[name]; else if (own.has(name)) selves.push(name);
+          // Built with GL headers other than URE's, a library asks for OpenGL ES and EGL by name alone (ADR 0025).
+          else if (kind === 'function' && /^e?gl[A-Z]/.test(name)) into[name] = host('ure_gl', name);
+          else { weak(name); into[name] = () => { throw new Error(`${name} is not there`); }; }
+        }
       }
       const fail = () => { if (missing.size) { libs[id] = { needs: [] }; throw new Error(`undefined symbol: ${[...missing].join(', ')}`); } };
       fail();
