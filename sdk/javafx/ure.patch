@@ -1,0 +1,38 @@
+--- a/build.gradle
++++ b/build.gradle
+@@ -5784,7 +5784,7 @@
+             if (IS_COMPILE_PANGO) {
+                 libs += ['fontFreetype', 'fontPango'];
+             }
+-            libs.each { lib ->
++            libs.findAll { targetProperties.containsKey(it) }.each { lib ->
+                 def variants = targetProperties[lib].containsKey('variants') && !useLipo ? targetProperties[lib].variants : [null]
+                 variants.each { variant ->
+                     def variantProperties = variant ? targetProperties[lib][variant] : targetProperties[lib]
+--- a/modules/javafx.base/src/main/java/com/sun/javafx/PlatformUtil.java
++++ b/modules/javafx.base/src/main/java/com/sun/javafx/PlatformUtil.java
+@@ -56,7 +56,9 @@
+     private static final boolean ANDROID = "android".equals(javafxPlatform) || "Dalvik".equals(System.getProperty("java.vm.name"));
+     private static final boolean WINDOWS = os.startsWith("Windows");
+     private static final boolean MAC = os.startsWith("Mac");
+-    private static final boolean LINUX = os.startsWith("Linux") && !ANDROID;
++    /** URE (os.name "wasi"), where JavaFX is its Linux code, compiled for WebAssembly, with Glass for URE. */
++    private static final boolean URE = "wasi".equals(os);
++    private static final boolean LINUX = (os.startsWith("Linux") || URE) && !ANDROID;
+     private static final boolean SOLARIS = os.startsWith("SunOS");
+     private static final boolean IOS = os.startsWith("iOS");
+     private static final boolean STATIC_BUILD = "Substrate VM".equals(System.getProperty("java.vm.name"));
+@@ -83,6 +85,13 @@
+         return LINUX;
+     }
+ 
++    /**
++     * Returns true in URE, which is also a form of Linux here.
++     */
++    public static boolean isURE(){
++        return URE;
++    }
++
+     public static boolean useEGL() {
+         return useEGL;
+     }

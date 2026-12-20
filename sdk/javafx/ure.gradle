@@ -1,0 +1,33 @@
+// URE as a JavaFX target (ADR 0022): JavaFX's Java, and its native libraries compiled to WebAssembly libraries for URE.
+// The compilers are scripts that URE's build writes (crates/xtask/src/javafx.rs); URE_TOOLS names their directory.
+// The build runs with -PCOMPILE_PANGO=true -PINCLUDE_ES2=false: the first makes it build fontFreetype, which needs no Pango here
+// (fontPango is not defined, so it is left out), and ES2 waits for URE's OpenGL ES over WebGL2 (ADR 0024).
+ext.URE = [:]
+URE.canBuild = true
+URE.compileSwing = true
+URE.compileSWT = false
+URE.includeSWT = false
+URE.includeGTK = false
+URE.includeMonocle = false
+URE.includeEGL = false
+URE.compileWebnodeNative = false
+URE.compileMediaNative = false
+URE.libDest = "lib"
+URE.library = { name -> return "lib${name}.so" as String }
+
+def tools = System.getenv("URE_TOOLS")
+def cc = "${tools}/cc", cxx = "${tools}/cxx"
+def flags = ["-c", "-O2", "-DNDEBUG", "-fno-strict-aliasing", "-ffunction-sections", "-fdata-sections", "-Wno-unused", "-Wno-parentheses"]
+def cFlags = [flags, "-Werror=implicit-function-declaration"].flatten()
+def linkFlags = ["-shared"]
+
+URE.decora = [compiler: cxx, ccFlags: [flags, "-ffast-math"].flatten(), linker: cxx, linkFlags: linkFlags, lib: "decora_sse"]
+URE.prism = [nativeSource: file("${project(":graphics").projectDir}/src/main/native-prism"), compiler: cc, ccFlags: [cFlags, "-DINLINE=inline"].flatten(), linker: cc, linkFlags: linkFlags, lib: "prism_common"]
+URE.prismSW = [nativeSource: file("${project(":graphics").projectDir}/src/main/native-prism-sw"), compiler: cc, ccFlags: [cFlags, "-DINLINE=inline"].flatten(), linker: cc, linkFlags: linkFlags, lib: "prism_sw"]
+URE.iio = [nativeSource: [file("${project(":graphics").projectDir}/src/main/native-iio"), file("${project(":graphics").projectDir}/src/main/native-iio/libjpeg")], compiler: cc, ccFlags: [cFlags, "-fvisibility=hidden"].flatten(), linker: cc, linkFlags: linkFlags, lib: "javafx_iio"]
+URE.font = [nativeSource: [file("${project(":graphics").projectDir}/src/main/native-font")], compiler: cc, ccFlags: ["-DJFXFONT_PLUS", flags].flatten(), linker: cc, linkFlags: linkFlags, lib: "javafx_font"]
+// FreeType as OpenJDK bundles it (URE_FREETYPE: its libfreetype directory), inside the library. JavaFX shapes simple text itself;
+// without Pango it has no complex-text shaping on Linux either.
+def freetype = System.getenv("URE_FREETYPE")
+URE.fontFreetype = [nativeSource: ["src/main/native-font/freetype.c", fileTree("${freetype}/src").include("**/*.c").files].flatten(), compiler: cc,
+    ccFlags: ["-DJFXFONT_PLUS", "-D_ENABLE_HARFBUZZ", "-DFT2_BUILD_LIBRARY", "-I${freetype}/include", cFlags].flatten(), linker: cc, linkFlags: linkFlags, lib: "javafx_font_freetype"]

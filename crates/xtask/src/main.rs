@@ -5,6 +5,7 @@
 mod cxx;
 mod image;
 mod java;
+mod javafx;
 mod jedit;
 mod maven;
 mod packages;
