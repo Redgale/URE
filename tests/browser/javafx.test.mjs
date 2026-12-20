@@ -8,7 +8,7 @@ import { BUILDS, ROOT, boot, screen, sh, tempFolder, terminal, until, win } from
 const have = ['java', 'javafx'].every(p => fs.existsSync(path.join(ROOT, `dist/${p}.urepkg`)));
 const LIB = '/usr/share/openjfx/lib';
 // JavaFX's version, then each native library, loaded as JavaFX loads them: found next to the jars of the module path.
-const LIBRARIES = ['prism_common', 'prism_sw', 'decora_sse', 'javafx_font', 'javafx_font_freetype', 'javafx_iio'];
+const LIBRARIES = ['prism_common', 'prism_sw', 'prism_es2', 'decora_sse', 'javafx_font', 'javafx_font_freetype', 'javafx_iio'];
 const LOADS = `public class Loads {
   public static void main(String[] args) {
     System.out.println(com.sun.javafx.runtime.VersionInfo.getRuntimeVersion().split("[-+]")[0]);
@@ -191,9 +191,21 @@ for (const build of Object.keys(BUILDS)) describe(`JavaFX, ${build}`, { timeout:
   });
 
   // linux.png is the same scene drawn by JavaFX 27 on Linux (tests/browser/javafx/reference.mjs).
-  test('pixels: shapes, text, an image, CSS and an effect are drawn as JavaFX draws them on Linux', async () => {
-    for (const f of ['Picture.java', 'Compare.java', 'picture.png', 'linux.png']) fs.copyFileSync(path.join(ROOT, 'tests/browser/javafx', f), user(f));
-    fs.writeFileSync(user('picture.sh'), `${FX} Picture.java /usr/lib/jvm/java-25-openjdk/lib/fonts/DejaVuSans.ttf picture.png ure.png 2>&1 && java Compare.java ure.png linux.png 2>&1\n`);
+  const PICTURE = 'Picture.java /usr/lib/jvm/java-25-openjdk/lib/fonts/DejaVuSans.ttf picture.png', PIPELINE = `java --module-path ${LIB} --add-modules javafx.graphics --enable-native-access=javafx.graphics --add-exports javafx.graphics/com.sun.prism=ALL-UNNAMED Pipeline.java 2>&1`;
+  const copy = () => { for (const f of ['Picture.java', 'Compare.java', 'Pipeline.java', 'picture.png', 'linux.png']) fs.copyFileSync(path.join(ROOT, 'tests/browser/javafx', f), user(f)); };
+  test('pixels: shapes, text, an image, CSS and an effect are drawn by the software pipeline as JavaFX draws them on Linux', async () => {
+    copy(); fs.writeFileSync(user('picture.sh'), `${FX} -Dprism.order=sw ${PICTURE} ure.png 2>&1 && java Compare.java ure.png linux.png 2>&1\n`);
     assert.equal(await sh(b.page, 'sh picture.sh', 600000), 'picture 320x240\nsame 320x240');
+  });
+  // ADR 0025. A GPU draws edges and gradients a little differently from software, as on Linux.
+  test('Prism draws with OpenGL ES over WebGL2 by default, and its picture is close to the software one', async () => {
+    copy(); fs.writeFileSync(user('es2.sh'), `${PIPELINE} && ${FX} ${PICTURE} es2.png 2>&1 && ${FX} -Dprism.order=sw ${PICTURE} sw.png 2>&1 && java Compare.java es2.png sw.png 32 2>&1\n`);
+    assert.equal(await sh(b.page, 'sh es2.sh', 600000), 'ES2Pipeline\npicture 320x240\npicture 320x240\nclose 320x240');
+  });
+  // Last: the same folder, in a browser without WebGL2.
+  test('without WebGL2, JavaFX draws in software, as on Linux', async () => {
+    await b.close(); b = await boot({ build, folder, packages: true, args: ['--disable-gpu', '--disable-software-rasterizer'] }); await terminal(b.page);
+    copy(); fs.writeFileSync(user('nogpu.sh'), `${PIPELINE} && ${FX} ${PICTURE} nogpu.png 2>&1 && java Compare.java nogpu.png linux.png 2>&1\n`);
+    assert.equal(await sh(b.page, 'sh nogpu.sh', 600000), 'SWPipeline\npicture 320x240\nsame 320x240');
   });
 });

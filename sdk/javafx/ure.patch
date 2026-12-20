@@ -918,7 +918,7 @@
 +}
 --- a/modules/javafx.graphics/src/main/java/com/sun/glass/ui/ure/UreWindow.java
 +++ b/modules/javafx.graphics/src/main/java/com/sun/glass/ui/ure/UreWindow.java
-@@ -0,0 +1,353 @@
+@@ -0,0 +1,360 @@
 +/*
 + * A JavaFX stage as a URE window (URE's ADRs 0008 and 0023). It opens when shown and closes when hidden. A popup (a menu, a list,
 + * a tooltip) is a URE popup of its owner: no frame, never the keyboard, which JavaFX passes on from the owner itself. A stage with
@@ -960,6 +960,13 @@
 +    }
 +
 +    int descriptor() {
++        return fd;
++    }
++
++    /** For Prism's ES2 pipeline, EGL's native window: the URE window's descriptor, or -1 while it is not open. */
++    @Override
++    public long getNativeWindow() {
++        super.getNativeWindow();
 +        return fd;
 +    }
 +
@@ -1365,6 +1372,195 @@
                      }
                      if (debugFonts) {
                          System.err.println("Using fallback implied logicalfonts.properties");
+--- a/modules/javafx.graphics/src/main/java/com/sun/prism/es2/GLFactory.java
++++ b/modules/javafx.graphics/src/main/java/com/sun/prism/es2/GLFactory.java
+@@ -60,7 +60,9 @@
+     static {
+ 
+         final String factoryClassName;
+-        if (PlatformUtil.isUnix()) {
++        if (PlatformUtil.isURE()) {
++            factoryClassName = "com.sun.prism.es2.UreGLFactory";
++        } else if (PlatformUtil.isUnix()) {
+             if ("monocle".equals(PlatformUtil.getEmbeddedType()))
+                 factoryClassName = "com.sun.prism.es2.MonocleGLFactory";
+             else
+--- a/modules/javafx.graphics/src/main/java/com/sun/prism/es2/UreGLContext.java
++++ b/modules/javafx.graphics/src/main/java/com/sun/prism/es2/UreGLContext.java
+@@ -0,0 +1,30 @@
++/*
++ * An EGL context of URE's (UreGLFactory).
++ * GPL version 2 with the Classpath Exception, as the rest of OpenJFX.
++ */
++package com.sun.prism.es2;
++
++class UreGLContext extends GLContext {
++
++    private static native long nInitialize(long nativeDInfo, long nativePFInfo, boolean vSyncRequest);
++    private static native long nGetNativeHandle(long nativeCtxInfo);
++    private static native void nMakeCurrent(long nativeCtxInfo, long nativeDInfo);
++
++    UreGLContext(long nativeCtxInfo) {
++        this.nativeCtxInfo = nativeCtxInfo;
++    }
++
++    UreGLContext(GLDrawable drawable, GLPixelFormat pixelFormat, boolean vSyncRequest) {
++        nativeCtxInfo = nInitialize(drawable.getNativeDrawableInfo(), pixelFormat.getNativePFInfo(), vSyncRequest);
++    }
++
++    @Override
++    long getNativeHandle() {
++        return nGetNativeHandle(nativeCtxInfo);
++    }
++
++    @Override
++    void makeCurrent(GLDrawable drawable) {
++        nMakeCurrent(nativeCtxInfo, drawable.getNativeDrawableInfo());
++    }
++}
+--- a/modules/javafx.graphics/src/main/java/com/sun/prism/es2/UreGLDrawable.java
++++ b/modules/javafx.graphics/src/main/java/com/sun/prism/es2/UreGLDrawable.java
+@@ -0,0 +1,34 @@
++/*
++ * An EGL surface of URE's: a URE window's, whose descriptor is the native window, or a small pbuffer (UreGLFactory).
++ * GPL version 2 with the Classpath Exception, as the rest of OpenJFX.
++ */
++package com.sun.prism.es2;
++
++class UreGLDrawable extends GLDrawable {
++
++    private static native long nCreateDrawable(long nativeWindow, long nativePFInfo);
++    private static native long nGetDummyDrawable(long nativePFInfo);
++    private static native boolean nSwapBuffers(long nativeDInfo);
++    private static native void nReleaseDrawable(long nativeDInfo);
++
++    UreGLDrawable(GLPixelFormat pixelFormat) {
++        super(0L, pixelFormat);
++        setNativeDrawableInfo(nGetDummyDrawable(pixelFormat.getNativePFInfo()));
++    }
++
++    UreGLDrawable(long nativeWindow, GLPixelFormat pixelFormat) {
++        super(nativeWindow, pixelFormat);
++        setNativeDrawableInfo(nCreateDrawable(nativeWindow, pixelFormat.getNativePFInfo()));
++    }
++
++    @Override
++    boolean swapBuffers(GLContext glCtx) {
++        return nSwapBuffers(getNativeDrawableInfo());
++    }
++
++    @Override
++    public void dispose() {
++        nReleaseDrawable(nativeDrawableInfo);
++        nativeDrawableInfo = 0;
++    }
++}
+--- a/modules/javafx.graphics/src/main/java/com/sun/prism/es2/UreGLFactory.java
++++ b/modules/javafx.graphics/src/main/java/com/sun/prism/es2/UreGLFactory.java
+@@ -0,0 +1,85 @@
++/*
++ * Prism's ES2 pipeline in URE: OpenGL ES and EGL over WebGL2 (URE's ADR 0025). One context draws all windows; a window's
++ * drawable is an EGL window surface on its URE window.
++ * GPL version 2 with the Classpath Exception, as the rest of OpenJFX.
++ */
++package com.sun.prism.es2;
++
++import com.sun.prism.es2.GLPixelFormat.Attributes;
++import java.util.HashMap;
++
++class UreGLFactory extends GLFactory {
++
++    private static native long nInitialize(int[] attrArr);
++
++    @Override
++    GLGPUInfo[] getPreQualificationFilter() {
++        return null;
++    }
++
++    @Override
++    GLGPUInfo[] getRejectList() {
++        return null;
++    }
++
++    @Override
++    GLContext createGLContext(long nativeCtxInfo) {
++        return new UreGLContext(nativeCtxInfo);
++    }
++
++    @Override
++    GLContext createGLContext(GLDrawable drawable, GLPixelFormat pixelFormat, GLContext shareCtx, boolean vSyncRequest) {
++        // WebGL contexts cannot share objects, and Prism needs only one.
++        return new UreGLContext(drawable, pixelFormat, vSyncRequest);
++    }
++
++    @Override
++    GLDrawable createDummyGLDrawable(GLPixelFormat pixelFormat) {
++        return new UreGLDrawable(pixelFormat);
++    }
++
++    @Override
++    GLDrawable createGLDrawable(long nativeWindow, GLPixelFormat pixelFormat) {
++        return new UreGLDrawable(nativeWindow, pixelFormat);
++    }
++
++    @Override
++    GLPixelFormat createGLPixelFormat(long nativeScreen, Attributes attributes) {
++        return new UreGLPixelFormat(nativeScreen, attributes);
++    }
++
++    static int[] attributes(Attributes attrs) {
++        int[] a = new int[Attributes.NUM_ITEMS];
++        a[Attributes.RED_SIZE] = attrs.getRedSize();
++        a[Attributes.GREEN_SIZE] = attrs.getGreenSize();
++        a[Attributes.BLUE_SIZE] = attrs.getBlueSize();
++        a[Attributes.ALPHA_SIZE] = attrs.getAlphaSize();
++        a[Attributes.DEPTH_SIZE] = attrs.getDepthSize();
++        a[Attributes.DOUBLEBUFFER] = attrs.isDoubleBuffer() ? 1 : 0;
++        a[Attributes.ONSCREEN] = attrs.isOnScreen() ? 1 : 0;
++        return a;
++    }
++
++    /** Fails where the browser has no WebGL2: then Prism draws in software. */
++    @Override
++    boolean initialize(Class psClass, Attributes attrs) {
++        nativeCtxInfo = nInitialize(attributes(attrs));
++        // OpenGL ES, not desktop OpenGL.
++        gl2 = false;
++        return nativeCtxInfo != 0;
++    }
++
++    @Override
++    int getAdapterCount() {
++        return 1;
++    }
++
++    @Override
++    int getAdapterOrdinal(long nativeScreen) {
++        return 0;
++    }
++
++    @Override
++    void updateDeviceDetails(HashMap deviceDetails) {
++    }
++}
+--- a/modules/javafx.graphics/src/main/java/com/sun/prism/es2/UreGLPixelFormat.java
++++ b/modules/javafx.graphics/src/main/java/com/sun/prism/es2/UreGLPixelFormat.java
+@@ -0,0 +1,15 @@
++/*
++ * An EGL config of URE's (UreGLFactory).
++ * GPL version 2 with the Classpath Exception, as the rest of OpenJFX.
++ */
++package com.sun.prism.es2;
++
++class UreGLPixelFormat extends GLPixelFormat {
++
++    private static native long nCreatePixelFormat(long nativeScreen, int[] attrArr);
++
++    UreGLPixelFormat(long nativeScreen, Attributes attrs) {
++        super(nativeScreen, attrs);
++        setNativePFInfo(nCreatePixelFormat(nativeScreen, UreGLFactory.attributes(attrs)));
++    }
++}
 --- a/modules/javafx.graphics/src/main/native-glass/ure/ure_glass.c
 +++ b/modules/javafx.graphics/src/main/native-glass/ure/ure_glass.c
 @@ -0,0 +1,187 @@
@@ -1554,4 +1750,327 @@
 +  for (int i = 0; i < 4; i++) free(p[i]);
 +  free(buf);
 +  return r;
++}
+--- a/modules/javafx.graphics/src/main/native-prism-es2/PrismES2Defs.h
++++ b/modules/javafx.graphics/src/main/native-prism-es2/PrismES2Defs.h
+@@ -38,7 +38,7 @@
+ 
+ #include <limits.h>
+ 
+-#ifndef ANDROID_NDK
++#if !defined(ANDROID_NDK) && !defined(URE)
+ #include <X11/X.h>
+ #include <X11/Xlib.h>
+ #include <X11/Xutil.h>
+@@ -61,8 +61,11 @@
+ 
+ #ifdef IS_EGL
+ #include <EGL/egl.h>
++/* URE calls its EGL directly, without loading a libEGL. */
++#ifndef URE
+ #include "eglWrapper/eglWrapper.h"
+ #endif
++#endif
+ 
+ #endif /* SOLARIS || LINUX */
+ 
+@@ -125,6 +128,15 @@
+ #define ONSCREEN        com_sun_prism_es2_GLPixelFormat_Attributes_ONSCREEN
+ #define NUM_ITEMS       com_sun_prism_es2_GLPixelFormat_Attributes_NUM_ITEMS
+ 
++#ifdef URE
++/* URE (its ADR 0025): EGL's own types where X11's were. The native window is a URE window's descriptor. */
++typedef EGLNativeDisplayType Display;
++typedef EGLNativeWindowType  Window;
++typedef EGLConfig            GLXFBConfig;
++typedef unsigned long        Colormap;
++typedef unsigned long        PFNGLXSWAPINTERVALSGIPROC;
++#endif
++
+ #ifdef ANDROID_NDK
+ 
+ #include "com_sun_prism_es2_GLPixelFormat_Attributes.h"
+--- a/modules/javafx.graphics/src/main/native-prism-es2/ure/UreGL.c
++++ b/modules/javafx.graphics/src/main/native-prism-es2/ure/UreGL.c
+@@ -0,0 +1,281 @@
++/*
++ * Prism's ES2 pipeline in URE (URE's ADR 0025): the natives of UreGLFactory, UreGLContext, UreGLDrawable and UreGLPixelFormat,
++ * as x11/ has for X11, over URE's EGL, which draws with WebGL2. A window surface's native window is the URE window's
++ * descriptor; a pbuffer stands in for windows that are not open.
++ * GPL version 2 with the Classpath Exception, as the rest of OpenJFX.
++ */
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include <jni.h>
++
++#include "../PrismES2Defs.h"
++
++static EGLDisplay display = EGL_NO_DISPLAY;
++
++/* EGL, initialized once. EGL_NO_DISPLAY where the browser has no WebGL2. */
++static EGLDisplay ready(void) {
++    if (display == EGL_NO_DISPLAY) {
++        EGLint major, minor;
++        EGLDisplay d = eglGetDisplay(EGL_DEFAULT_DISPLAY);
++        if (d == EGL_NO_DISPLAY || !eglInitialize(d, &major, &minor)) {
++            return EGL_NO_DISPLAY;
++        }
++        display = d;
++    }
++    return display;
++}
++
++static EGLConfig choose(const jint *attrs) {
++    const EGLint wanted[] = {
++        EGL_RED_SIZE, attrs[RED_SIZE], EGL_GREEN_SIZE, attrs[GREEN_SIZE], EGL_BLUE_SIZE, attrs[BLUE_SIZE],
++        EGL_ALPHA_SIZE, attrs[ALPHA_SIZE], EGL_DEPTH_SIZE, attrs[DEPTH_SIZE],
++        EGL_SURFACE_TYPE, EGL_WINDOW_BIT | EGL_PBUFFER_BIT, EGL_RENDERABLE_TYPE, EGL_OPENGL_ES2_BIT, EGL_NONE
++    };
++    EGLConfig config;
++    EGLint n = 0;
++    if (!eglChooseConfig(display, wanted, &config, 1, &n) || n < 1) {
++        return NULL;
++    }
++    return config;
++}
++
++static EGLSurface pbuffer(EGLConfig config) {
++    const EGLint size[] = { EGL_WIDTH, 1, EGL_HEIGHT, 1, EGL_NONE };
++    return eglCreatePbufferSurface(display, config, size);
++}
++
++static EGLContext context(EGLConfig config) {
++    const EGLint version[] = { EGL_CONTEXT_CLIENT_VERSION, 2, EGL_NONE };
++    return eglCreateContext(display, config, EGL_NO_CONTEXT, version);
++}
++
++/* What the current context is, and its functions: Prism calls some through ContextInfo. NULL if it is not OpenGL ES 2 or later. */
++static ContextInfo *describe(EGLContext ctx) {
++    const char *version = (const char *) glGetString(GL_VERSION), *vendor = (const char *) glGetString(GL_VENDOR);
++    const char *renderer = (const char *) glGetString(GL_RENDERER), *extensions = (const char *) glGetString(GL_EXTENSIONS);
++    int numbers[2] = { -1, -1 };
++    if (version == NULL || extensions == NULL) {
++        return NULL;
++    }
++    /* "OpenGL ES N.M ..." */
++    char *numeral = strdup(strncmp(version, "OpenGL ES ", 10) == 0 ? version + 10 : version);
++    extractVersionInfo(numeral, numbers);
++    free(numeral);
++    if (numbers[0] < 2) {
++        fprintf(stderr, "Prism-ES2 Error : GL_VERSION %s\n", version);
++        return NULL;
++    }
++    ContextInfo *c = (ContextInfo *) malloc(sizeof (ContextInfo));
++    if (c == NULL) {
++        return NULL;
++    }
++    initializeCtxInfo(c);
++    c->versionStr = strdup(version);
++    c->vendorStr = strdup(vendor ? vendor : "<UNKNOWN>");
++    c->rendererStr = strdup(renderer ? renderer : "<UNKNOWN>");
++    c->glExtensionStr = strdup(extensions);
++    c->glxExtensionStr = strdup("");
++    c->versionNumbers[0] = numbers[0];
++    c->versionNumbers[1] = numbers[1];
++    c->display = (Display *) display;
++    c->egldisplay = (EGLDisplay *) display;
++    c->context = ctx;
++    c->gl2 = JNI_FALSE;
++
++    c->glActiveTexture = (PFNGLACTIVETEXTUREPROC) glActiveTexture;
++    c->glAttachShader = (PFNGLATTACHSHADERPROC) glAttachShader;
++    c->glBindAttribLocation = (PFNGLBINDATTRIBLOCATIONPROC) glBindAttribLocation;
++    c->glBindFramebuffer = (PFNGLBINDFRAMEBUFFERPROC) glBindFramebuffer;
++    c->glBindRenderbuffer = (PFNGLBINDRENDERBUFFERPROC) glBindRenderbuffer;
++    c->glCheckFramebufferStatus = (PFNGLCHECKFRAMEBUFFERSTATUSPROC) glCheckFramebufferStatus;
++    c->glCreateProgram = (PFNGLCREATEPROGRAMPROC) glCreateProgram;
++    c->glCreateShader = (PFNGLCREATESHADERPROC) glCreateShader;
++    c->glCompileShader = (PFNGLCOMPILESHADERPROC) glCompileShader;
++    c->glDeleteBuffers = (PFNGLDELETEBUFFERSPROC) glDeleteBuffers;
++    c->glDeleteFramebuffers = (PFNGLDELETEFRAMEBUFFERSPROC) glDeleteFramebuffers;
++    c->glDeleteProgram = (PFNGLDELETEPROGRAMPROC) glDeleteProgram;
++    c->glDeleteRenderbuffers = (PFNGLDELETERENDERBUFFERSPROC) glDeleteRenderbuffers;
++    c->glDeleteShader = (PFNGLDELETESHADERPROC) glDeleteShader;
++    c->glDetachShader = (PFNGLDETACHSHADERPROC) glDetachShader;
++    c->glDisableVertexAttribArray = (PFNGLDISABLEVERTEXATTRIBARRAYPROC) glDisableVertexAttribArray;
++    c->glEnableVertexAttribArray = (PFNGLENABLEVERTEXATTRIBARRAYPROC) glEnableVertexAttribArray;
++    c->glFramebufferRenderbuffer = (PFNGLFRAMEBUFFERRENDERBUFFERPROC) glFramebufferRenderbuffer;
++    c->glFramebufferTexture2D = (PFNGLFRAMEBUFFERTEXTURE2DPROC) glFramebufferTexture2D;
++    c->glGenFramebuffers = (PFNGLGENFRAMEBUFFERSPROC) glGenFramebuffers;
++    c->glGenRenderbuffers = (PFNGLGENRENDERBUFFERSPROC) glGenRenderbuffers;
++    c->glGetProgramiv = (PFNGLGETPROGRAMIVPROC) glGetProgramiv;
++    c->glGetShaderiv = (PFNGLGETSHADERIVPROC) glGetShaderiv;
++    c->glGetUniformLocation = (PFNGLGETUNIFORMLOCATIONPROC) glGetUniformLocation;
++    c->glLinkProgram = (PFNGLLINKPROGRAMPROC) glLinkProgram;
++    c->glRenderbufferStorage = (PFNGLRENDERBUFFERSTORAGEPROC) glRenderbufferStorage;
++    c->glShaderSource = (PFNGLSHADERSOURCEPROC) glShaderSource;
++    c->glUniform1f = (PFNGLUNIFORM1FPROC) glUniform1f;
++    c->glUniform2f = (PFNGLUNIFORM2FPROC) glUniform2f;
++    c->glUniform3f = (PFNGLUNIFORM3FPROC) glUniform3f;
++    c->glUniform4f = (PFNGLUNIFORM4FPROC) glUniform4f;
++    c->glUniform4fv = (PFNGLUNIFORM4FVPROC) glUniform4fv;
++    c->glUniform1i = (PFNGLUNIFORM1IPROC) glUniform1i;
++    c->glUniform2i = (PFNGLUNIFORM2IPROC) glUniform2i;
++    c->glUniform3i = (PFNGLUNIFORM3IPROC) glUniform3i;
++    c->glUniform4i = (PFNGLUNIFORM4IPROC) glUniform4i;
++    c->glUniform4iv = (PFNGLUNIFORM4IVPROC) glUniform4iv;
++    c->glUniformMatrix4fv = (PFNGLUNIFORMMATRIX4FVPROC) glUniformMatrix4fv;
++    c->glUseProgram = (PFNGLUSEPROGRAMPROC) glUseProgram;
++    c->glValidateProgram = (PFNGLVALIDATEPROGRAMPROC) glValidateProgram;
++    c->glVertexAttribPointer = (PFNGLVERTEXATTRIBPOINTERPROC) glVertexAttribPointer;
++    c->glGenBuffers = (PFNGLGENBUFFERSPROC) glGenBuffers;
++    c->glBindBuffer = (PFNGLBINDBUFFERPROC) glBindBuffer;
++    c->glBufferData = (PFNGLBUFFERDATAPROC) glBufferData;
++    c->glBufferSubData = (PFNGLBUFFERSUBDATAPROC) glBufferSubData;
++    c->glGetShaderInfoLog = (PFNGLGETSHADERINFOLOGPROC) glGetShaderInfoLog;
++    c->glGetProgramInfoLog = (PFNGLGETPROGRAMINFOLOGPROC) glGetProgramInfoLog;
++    /* Not in OpenGL ES 3.0. */
++    c->glTexImage2DMultisample = NULL;
++    c->glRenderbufferStorageMultisample = (PFNGLRENDERBUFFERSTORAGEMULTISAMPLEPROC) glRenderbufferStorageMultisample;
++    c->glBlitFramebuffer = (PFNGLBLITFRAMEBUFFERPROC) glBlitFramebuffer;
++    return c;
++}
++
++JNIEXPORT jlong JNICALL Java_com_sun_prism_es2_UreGLFactory_nInitialize(JNIEnv *env, jclass class, jintArray attrArr) {
++    if (attrArr == NULL || ready() == EGL_NO_DISPLAY) {
++        return 0;
++    }
++    jint *attrs = (*env)->GetIntArrayElements(env, attrArr, NULL);
++    EGLConfig config = choose(attrs);
++    (*env)->ReleaseIntArrayElements(env, attrArr, attrs, JNI_ABORT);
++    if (config == NULL) {
++        return 0;
++    }
++    /* A context to learn what there is, which Prism does not keep: it makes its own (UreGLContext). */
++    EGLSurface surface = pbuffer(config);
++    EGLContext ctx = context(config);
++    ContextInfo *c = NULL;
++    if (surface != EGL_NO_SURFACE && ctx != EGL_NO_CONTEXT && eglMakeCurrent(display, surface, surface, ctx)) {
++        c = describe(EGL_NO_CONTEXT);
++        eglMakeCurrent(display, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
++    }
++    if (ctx != EGL_NO_CONTEXT) {
++        eglDestroyContext(display, ctx);
++    }
++    if (surface != EGL_NO_SURFACE) {
++        eglDestroySurface(display, surface);
++    }
++    return ptr_to_jlong(c);
++}
++
++JNIEXPORT jlong JNICALL Java_com_sun_prism_es2_UreGLContext_nInitialize(JNIEnv *env, jclass class, jlong nativeDInfo, jlong nativePFInfo, jboolean vSyncRequested) {
++    DrawableInfo *dInfo = (DrawableInfo *) jlong_to_ptr(nativeDInfo);
++    PixelFormatInfo *pfInfo = (PixelFormatInfo *) jlong_to_ptr(nativePFInfo);
++    if (dInfo == NULL || pfInfo == NULL) {
++        return 0;
++    }
++    EGLContext ctx = context(pfInfo->fbConfig);
++    if (ctx == EGL_NO_CONTEXT) {
++        fprintf(stderr, "Prism-ES2 Error : eglCreateContext: 0x%x\n", eglGetError());
++        return 0;
++    }
++    if (!eglMakeCurrent(display, dInfo->eglsurface, dInfo->eglsurface, ctx)) {
++        fprintf(stderr, "Prism-ES2 Error : eglMakeCurrent: 0x%x\n", eglGetError());
++        eglDestroyContext(display, ctx);
++        return 0;
++    }
++    ContextInfo *c = describe(ctx);
++    if (c == NULL) {
++        eglMakeCurrent(display, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
++        eglDestroyContext(display, ctx);
++        return 0;
++    }
++    /* Pictures are shown when the page is ready for them, whatever is asked. */
++    c->state.vSyncEnabled = JNI_FALSE;
++    c->vSyncRequested = vSyncRequested;
++    initState(c);
++    eglMakeCurrent(display, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
++    return ptr_to_jlong(c);
++}
++
++JNIEXPORT jlong JNICALL Java_com_sun_prism_es2_UreGLContext_nGetNativeHandle(JNIEnv *env, jclass class, jlong nativeCtxInfo) {
++    ContextInfo *c = (ContextInfo *) jlong_to_ptr(nativeCtxInfo);
++    return c == NULL ? 0 : ptr_to_jlong(c->context);
++}
++
++JNIEXPORT void JNICALL Java_com_sun_prism_es2_UreGLContext_nMakeCurrent(JNIEnv *env, jclass class, jlong nativeCtxInfo, jlong nativeDInfo) {
++    ContextInfo *c = (ContextInfo *) jlong_to_ptr(nativeCtxInfo);
++    DrawableInfo *dInfo = (DrawableInfo *) jlong_to_ptr(nativeDInfo);
++    if (c == NULL || dInfo == NULL) {
++        return;
++    }
++    if (!eglMakeCurrent(display, dInfo->eglsurface, dInfo->eglsurface, c->context)) {
++        fprintf(stderr, "Prism-ES2 Error : eglMakeCurrent: 0x%x\n", eglGetError());
++    }
++}
++
++JNIEXPORT jlong JNICALL Java_com_sun_prism_es2_UreGLPixelFormat_nCreatePixelFormat(JNIEnv *env, jclass class, jlong nativeScreen, jintArray attrArr) {
++    if (attrArr == NULL || ready() == EGL_NO_DISPLAY) {
++        return 0;
++    }
++    jint *attrs = (*env)->GetIntArrayElements(env, attrArr, NULL);
++    EGLConfig config = choose(attrs);
++    (*env)->ReleaseIntArrayElements(env, attrArr, attrs, JNI_ABORT);
++    if (config == NULL) {
++        return 0;
++    }
++    PixelFormatInfo *pfInfo = (PixelFormatInfo *) malloc(sizeof (PixelFormatInfo));
++    if (pfInfo == NULL) {
++        return 0;
++    }
++    initializePixelFormatInfo(pfInfo);
++    pfInfo->display = (Display *) display;
++    pfInfo->fbConfig = config;
++    return ptr_to_jlong(pfInfo);
++}
++
++static jlong drawable(EGLSurface surface, jboolean onScreen) {
++    if (surface == EGL_NO_SURFACE) {
++        fprintf(stderr, "Prism-ES2 Error : EGL surface: 0x%x\n", eglGetError());
++        return 0;
++    }
++    DrawableInfo *dInfo = (DrawableInfo *) calloc(1, sizeof (DrawableInfo));
++    if (dInfo == NULL) {
++        eglDestroySurface(display, surface);
++        return 0;
++    }
++    dInfo->egldisplay = (EGLDisplay *) display;
++    dInfo->eglsurface = surface;
++    dInfo->onScreen = onScreen;
++    return ptr_to_jlong(dInfo);
++}
++
++JNIEXPORT jlong JNICALL Java_com_sun_prism_es2_UreGLDrawable_nCreateDrawable(JNIEnv *env, jclass class, jlong nativeWindow, jlong nativePFInfo) {
++    PixelFormatInfo *pfInfo = (PixelFormatInfo *) jlong_to_ptr(nativePFInfo);
++    if (pfInfo == NULL) {
++        return 0;
++    }
++    /* A window that is not open has no surface yet: Prism makes a new drawable when it opens. */
++    if (nativeWindow < 0) {
++        return drawable(pbuffer(pfInfo->fbConfig), JNI_FALSE);
++    }
++    return drawable(eglCreateWindowSurface(display, pfInfo->fbConfig, (EGLNativeWindowType) nativeWindow, NULL), JNI_TRUE);
++}
++
++JNIEXPORT jlong JNICALL Java_com_sun_prism_es2_UreGLDrawable_nGetDummyDrawable(JNIEnv *env, jclass class, jlong nativePFInfo) {
++    PixelFormatInfo *pfInfo = (PixelFormatInfo *) jlong_to_ptr(nativePFInfo);
++    return pfInfo == NULL ? 0 : drawable(pbuffer(pfInfo->fbConfig), JNI_FALSE);
++}
++
++JNIEXPORT jboolean JNICALL Java_com_sun_prism_es2_UreGLDrawable_nSwapBuffers(JNIEnv *env, jclass class, jlong nativeDInfo) {
++    DrawableInfo *dInfo = (DrawableInfo *) jlong_to_ptr(nativeDInfo);
++    if (dInfo == NULL) {
++        return JNI_FALSE;
++    }
++    return dInfo->onScreen ? (eglSwapBuffers(display, dInfo->eglsurface) ? JNI_TRUE : JNI_FALSE) : JNI_TRUE;
++}
++
++JNIEXPORT void JNICALL Java_com_sun_prism_es2_UreGLDrawable_nReleaseDrawable(JNIEnv *env, jclass class, jlong nativeDInfo) {
++    DrawableInfo *dInfo = (DrawableInfo *) jlong_to_ptr(nativeDInfo);
++    if (dInfo == NULL) {
++        return;
++    }
++    eglDestroySurface(display, dInfo->eglsurface);
++    free(dInfo);
 +}

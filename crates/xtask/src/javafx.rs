@@ -17,11 +17,11 @@ fn compilers(sdk: &Sdk, dir: &Path, jni: &Path, include: &Path) -> Res {
         let at = dir.join(name);
         fs::write(&at, format!(r#"#!/bin/sh
 for a; do case $a in -c|-E|-S|-M|-MM) compile=1;; esac; done
-set -- --target=wasm32-wasip1 -D_WASI_EMULATED_SIGNAL -D_WASI_EMULATED_PROCESS_CLOCKS -D_WASI_EMULATED_MMAN -D_GNU_SOURCE -D__linux__ -matomics -fPIC -fvisibility=default -nostdlibinc -I'{jni}' -I'{jni}/linux' {first} -isystem '{include}' -isystem '{libc_h}' -isystem '{wasi_h}' -mllvm -wasm-enable-sjlj -mllvm -wasm-use-legacy-eh=false {extra} "$@"
+set -- --target=wasm32-wasip1 -D_WASI_EMULATED_SIGNAL -D_WASI_EMULATED_PROCESS_CLOCKS -D_WASI_EMULATED_MMAN -D_GNU_SOURCE -D__linux__ -matomics -fPIC -fvisibility=default -nostdlibinc -I'{jni}' -I'{jni}/linux' {first} -isystem '{include}' -isystem '{libc_h}' -isystem '{wasi_h}' -isystem '{khronos}' -mllvm -wasm-enable-sjlj -mllvm -wasm-use-legacy-eh=false {extra} "$@"
 [ "$compile" ] && exec {compiler} "$@"
 # As crates/cc links a library: no start, and each kind of data in a segment of its own (llvm/llvm-project#127355).
 exec clang++ -B '{ld}' --ld-path='{ld}/wasm-ld' -nostdlib -nostartfiles -Wl,--no-entry,--experimental-pic,--unresolved-symbols=import-dynamic,--export-if-defined=__tls_base,--extra-features=extended-const "$@" -L'{pic}' -lc++ -lc++abi -lunwind '{rt}'
-"#, jni = jni.display(), include = include.display(), libc_h = sdk.headers[0].display(), wasi_h = wasi_h.display(), ld = ld.display(), pic = pic.display(), rt = sdk.builtins.display()))?;
+"#, jni = jni.display(), include = include.display(), libc_h = sdk.headers[0].display(), wasi_h = wasi_h.display(), ld = ld.display(), pic = pic.display(), rt = sdk.builtins.display(), khronos = root().join("sdk/c/khronos").display()))?;
         fs::set_permissions(&at, fs::Permissions::from_mode(0o755))?;
     }
     Ok(())
@@ -32,7 +32,7 @@ fn javafx_files() -> Res<std::path::PathBuf> {
     let sdk = Sdk::get()?;
     let (ours, java) = (root().join("sdk/javafx"), crate::java::java_files()?);
     let version = Command::new("clang").arg("--version").output()?.stdout;
-    kept("javafx", &[SOURCE.sha256.as_bytes(), FONTCONFIG.sha256.as_bytes(), crate::java::SOURCE.sha256.as_bytes(), &contents(&ours)?, &contents(&root().join("sdk/libc"))?, java.to_string_lossy().as_bytes(), &version, include_bytes!("javafx.rs")], |dir| {
+    kept("javafx", &[SOURCE.sha256.as_bytes(), FONTCONFIG.sha256.as_bytes(), crate::java::SOURCE.sha256.as_bytes(), &contents(&ours)?, &contents(&root().join("sdk/libc"))?, &contents(&root().join("sdk/c/khronos"))?, java.to_string_lossy().as_bytes(), &version, include_bytes!("javafx.rs")], |dir| {
         let (tools, include, jdk, files) = (dir.join("tools"), dir.join("tools/include"), dir.join("jdk"), dir.join("files"));
         unpack(&SOURCE, dir)?;
         let source = dir.join("jfx-27-ga");
@@ -51,7 +51,7 @@ fn javafx_files() -> Res<std::path::PathBuf> {
         // Gradle and the build's dependencies, pinned by hash in the source (gradle/wrapper, gradle/verification-metadata.xml).
         let home = root().join("target/downloads/gradle");
         let mut c = Command::new("sh");
-        c.args(["./gradlew", "--no-daemon", "--console=plain", "-PCOMPILE_TARGETS=ure", "-PCOMPILE_PANGO=true", "-PINCLUDE_ES2=false", "sdk"])
+        c.args(["./gradlew", "--no-daemon", "--console=plain", "-PCOMPILE_TARGETS=ure", "-PCOMPILE_PANGO=true", "-PINCLUDE_ES2=true", "sdk"])
             .env("JAVA_HOME", &boot).env("GRADLE_USER_HOME", &home).env("URE_TOOLS", &tools).env("URE_FREETYPE", jdk.join("src/java.desktop/share/native/libfreetype"));
         quiet(&mut c, &source)?;
 
@@ -92,7 +92,7 @@ pub fn javafx() -> Res<(Manifest, Files)> {
     add(&mut f, &dir.join("files"), "", &|_| true)?;
     Ok((Manifest {
         name: "javafx".into(), version: "27".into(), title: "JavaFX 27 (OpenJFX)".into(),
-        description: format!("JavaFX's modules and native libraries in {LIB}, for java --module-path {LIB} --add-modules javafx.controls, or the class path. Needs the java package. Drawn by Prism's software pipeline."),
+        description: format!("JavaFX's modules and native libraries in {LIB}, for java --module-path {LIB} --add-modules javafx.controls, or the class path. Needs the java package. Drawn by Prism's ES2 pipeline over WebGL2 where the browser has it, and in software otherwise."),
         license: "GPL-2.0-only WITH Classpath-exception-2.0 AND FTL AND MIT AND Apache-2.0 WITH LLVM-exception".into(), homepage: "https://openjfx.io/".into(), ..Manifest::default()
     }, f))
 }

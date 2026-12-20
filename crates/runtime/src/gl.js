@@ -40,7 +40,8 @@ const graphics = (memory, proc, thread) => {
   const size = s => (s.window >= 0 && proc.window_size(s.window)) || [s.width, s.height];
   // A window surface is as big as the window when a frame starts: at the first drawing after eglMakeCurrent or a swap.
   // Resizing the canvas clears it, so it happens only then.
-  const fit = c => { const s = c.draw; c.fresh = false; if (!s) return; const [w, h] = size(s); if (c.canvas.width !== w) c.canvas.width = w; if (c.canvas.height !== h) c.canvas.height = h; };
+  // A pbuffer leaves a canvas that has drawn windows as it is: Prism, for one, makes one current between frames.
+  const fit = c => { const s = c.draw; c.fresh = false; if (!s || (s.window < 0 && c.windowed)) return; if (s.window >= 0) c.windowed = true; const [w, h] = size(s); if (c.canvas.width !== w) c.canvas.width = w; if (c.canvas.height !== h) c.canvas.height = h; };
   const display = d => d === 1 || fail(E.BAD_DISPLAY, false);
   const ready = d => display(d) && (initialized || fail(E.NOT_INITIALIZED, false));
   const surfaceFor = (d, cfg, window, attribs) => {
@@ -98,7 +99,7 @@ const graphics = (memory, proc, thread) => {
       if (version > 3) return fail(E.BAD_MATCH);
       const canvas = new OffscreenCanvas(1, 1), gl = canvas.getContext('webgl2', { alpha: c.alpha > 0, depth: c.depth > 0, stencil: c.stencil > 0, antialias: false, preserveDrawingBuffer: false, powerPreference: 'high-performance' });
       if (!gl) return fail(E.BAD_ALLOC);
-      const k = { id: nextContext++, gl, canvas, config: c, version, draw: null, read: null, error: 0, names: {}, next: {}, program: null, unpack: { 0x0CF5: 4, 0x0CF2: 0, 0x806E: 0 }, pack: { 0x0D05: 4, 0x0D02: 0 }, arrays: [], scratch: [], indices: null, bound: { 0x8892: null, 0x8893: null, 0x88EB: null, 0x88EC: null }, vao: null };
+      const k = { id: nextContext++, gl, canvas, config: c, version, draw: null, read: null, error: 0, names: {}, next: {}, program: null, unpack: { 0x0CF5: 4, 0x0CF2: 0, 0x806E: 0, 0x0CF3: 0, 0x0CF4: 0, 0x806D: 0 }, pack: { 0x0D05: 4, 0x0D02: 0, 0x0D03: 0, 0x0D04: 0 }, arrays: [], scratch: [], indices: null, bound: { 0x8892: null, 0x8893: null, 0x88EB: null, 0x88EC: null }, vao: null };
       contexts.set(k.id, k); return ok(k.id);
     },
     eglDestroyContext: (d, id) => { if (!ready(d)) return 0; const k = contexts.get(id); if (!k) return fail(E.BAD_CONTEXT); contexts.delete(id); k.gl.getExtension('WEBGL_lose_context')?.loseContext(); return ok(); },
@@ -161,9 +162,19 @@ const graphics = (memory, proc, thread) => {
     return row * ((imageHeight || h) * (d - 1) + h - 1) + w * px;
   };
   const View = t => ({ 0x1400: Int8Array, 0x1401: Uint8Array, 0x1402: Int16Array, 0x1403: Uint16Array, 0x1404: Int32Array, 0x1405: Uint32Array, 0x1406: Float32Array, 0x140B: Uint16Array, 0x8D61: Uint16Array })[t] ?? (PACKED2.includes(t) ? Uint16Array : PACKED4.includes(t) || t === 0x8DAD ? Uint32Array : Uint8Array);
+  // Where the first pixel used is, past those glPixelStorei says to skip. URE skips them itself: WebGL is given only what is used.
+  const skipped = (w, h, format, type, align, rowLength, imageHeight, rows, columns, images) => {
+    const px = pixelBytes(format, type), row = Math.ceil((rowLength || w) * px / align) * align;
+    return images * row * (imageHeight || h) + rows * row + columns * px;
+  };
+  const SKIPS = [0x0CF3, 0x0CF4, 0x806D, 0x0D03, 0x0D04];
+  // BGRA (GL_EXT_texture_format_BGRA8888), which WebGL does not have, becomes RGBA on its way out of the program's memory.
+  const BGRA = 0x80E1, rgba = format => format === BGRA ? 0x1908 : format, inner = f => f === BGRA ? 0x1908 : f === 0x93A1 ? 0x8058 : f;
+  const swap = b => { for (let i = 0; i + 3 < b.length; i += 4) { const t = b[i]; b[i] = b[i + 2]; b[i + 2] = t; } return b; };
   const pixels = (k, w, h, d, format, type, at) => {
     const u = k.unpack, n = imageBytes(w, h, d, format, type, u[0x0CF5], u[0x0CF2], u[0x806E]), V = View(type), e = V.BYTES_PER_ELEMENT;
-    return new V(copy(at, Math.ceil(n / e) * e).buffer);
+    const b = copy(at + skipped(w, h, format, type, u[0x0CF5], u[0x0CF2], u[0x806E], u[0x0CF3], u[0x0CF4], u[0x806D]), Math.ceil(n / e) * e);
+    return new V((format === BGRA && type === 0x1401 ? swap(b) : b).buffer);
   };
   const values = (V, at, n) => new V(copy(at, n * V.BYTES_PER_ELEMENT).buffer);
   // Client-side vertex arrays, which WebGL does not have: what a draw needs is copied into buffers of URE's first.
@@ -215,7 +226,7 @@ const graphics = (memory, proc, thread) => {
     const list = ArrayBuffer.isView(v) || Array.isArray(v) ? [...v] : [v];
     list.forEach((x, i) => setter(at + i * size, typeof x === 'boolean' ? +x : x));
   };
-  const extensions = k => k.extensions ??= ['GL_OES_texture_npot', 'GL_OES_element_index_uint', 'GL_OES_depth24', 'GL_OES_rgb8_rgba8', 'GL_OES_packed_depth_stencil', 'GL_OES_standard_derivatives', 'GL_OES_depth_texture', ...(k.gl.getExtension('EXT_color_buffer_float') ? ['GL_EXT_color_buffer_float'] : [])];
+  const extensions = k => k.extensions ??= ['GL_EXT_texture_format_BGRA8888', 'GL_OES_texture_npot', 'GL_OES_element_index_uint', 'GL_OES_depth24', 'GL_OES_rgb8_rgba8', 'GL_OES_packed_depth_stencil', 'GL_OES_standard_derivatives', 'GL_OES_depth_texture', ...(k.gl.getExtension('EXT_color_buffer_float') ? ['GL_EXT_color_buffer_float'] : [])];
   const program = n => shader(n);
   const uniform = (f, n, V) => (l, count, at) => { const k = ctx(), loc = location(l); if (k && loc) k.gl[f](loc, values(V, at, count * n)); };
   const matrix = (f, n) => (l, count, transpose, at) => { const k = ctx(), loc = location(l); if (k && loc) k.gl[f](loc, !!transpose, values(Float32Array, at, count * n)); };
@@ -243,12 +254,12 @@ const graphics = (memory, proc, thread) => {
     glScissor: call('scissor'), glViewport: call('viewport'),
     glBlendFunc: call('blendFunc'), glBlendFuncSeparate: call('blendFuncSeparate'), glBlendEquation: call('blendEquation'), glBlendEquationSeparate: call('blendEquationSeparate'), glBlendColor: call('blendColor'),
     glStencilFunc: call('stencilFunc'), glStencilFuncSeparate: call('stencilFuncSeparate'), glStencilMask: call('stencilMask'), glStencilMaskSeparate: call('stencilMaskSeparate'), glStencilOp: call('stencilOp'), glStencilOpSeparate: call('stencilOpSeparate'),
-    glPixelStorei: (p, v) => { const k = ctx(); if (!k) return; if (p in k.unpack) k.unpack[p] = v; if (p in k.pack) k.pack[p] = v; k.gl.pixelStorei(p, v); },
+    glPixelStorei: (p, v) => { const k = ctx(); if (!k) return; if (p in k.unpack) k.unpack[p] = v; if (p in k.pack) k.pack[p] = v; if (!SKIPS.includes(p)) k.gl.pixelStorei(p, v); },
     glReadPixels: (x, y, w, h, format, type, at) => {
       const k = ctx(); if (!k) return;
       if (k.bound[0x88EB]) return k.gl.readPixels(x, y, w, h, format, type, at);
-      const n = imageBytes(w, h, 1, format, type, k.pack[0x0D05], k.pack[0x0D02], 0), V = View(type), e = V.BYTES_PER_ELEMENT, into = new V(Math.ceil(n / e));
-      k.gl.readPixels(x, y, w, h, format, type, into); u8(at, n).set(new Uint8Array(into.buffer, 0, n));
+      const p = k.pack, n = imageBytes(w, h, 1, format, type, p[0x0D05], p[0x0D02], 0), V = View(type), e = V.BYTES_PER_ELEMENT, into = new V(Math.ceil(n / e));
+      k.gl.readPixels(x, y, w, h, format, type, into); u8(at + skipped(w, h, format, type, p[0x0D05], p[0x0D02], 0, p[0x0D03], p[0x0D04], 0), n).set(new Uint8Array(into.buffer, 0, n));
     },
     glReadBuffer: call('readBuffer'),
     glDrawBuffers: (n, at) => ctx()?.gl.drawBuffers(counted(n, at)),
@@ -299,14 +310,14 @@ const graphics = (memory, proc, thread) => {
     glTexParameteri: call('texParameteri'), glTexParameterf: call('texParameterf'),
     glTexParameteriv: (t, p, at) => ctx()?.gl.texParameteri(t, p, geti(at)), glTexParameterfv: (t, p, at) => ctx()?.gl.texParameterf(t, p, dv().getFloat32(at >>> 0, true)),
     glGetTexParameteriv: (t, p, at) => seti(at, Number(ctx()?.gl.getTexParameter(t, p) ?? 0)), glGetTexParameterfv: (t, p, at) => setf(at, Number(ctx()?.gl.getTexParameter(t, p) ?? 0)),
-    glTexImage2D: (t, level, inner, w, h, border, format, type, at) => {
+    glTexImage2D: (t, level, i, w, h, border, format, type, at) => {
       const k = ctx(); if (!k) return;
-      if (k.bound[0x88EC]) k.gl.texImage2D(t, level, inner, w, h, border, format, type, at);
-      else k.gl.texImage2D(t, level, inner, w, h, border, format, type, at ? pixels(k, w, h, 1, format, type, at) : null);
+      if (k.bound[0x88EC]) k.gl.texImage2D(t, level, inner(i), w, h, border, rgba(format), type, at);
+      else k.gl.texImage2D(t, level, inner(i), w, h, border, rgba(format), type, at ? pixels(k, w, h, 1, format, type, at) : null);
     },
     glTexSubImage2D: (t, level, x, y, w, h, format, type, at) => {
       const k = ctx(); if (!k) return;
-      if (k.bound[0x88EC]) k.gl.texSubImage2D(t, level, x, y, w, h, format, type, at); else k.gl.texSubImage2D(t, level, x, y, w, h, format, type, pixels(k, w, h, 1, format, type, at));
+      if (k.bound[0x88EC]) k.gl.texSubImage2D(t, level, x, y, w, h, rgba(format), type, at); else k.gl.texSubImage2D(t, level, x, y, w, h, rgba(format), type, pixels(k, w, h, 1, format, type, at));
     },
     glTexImage3D: (t, level, inner, w, h, d, border, format, type, at) => {
       const k = ctx(); if (!k) return;
@@ -317,7 +328,7 @@ const graphics = (memory, proc, thread) => {
       const k = ctx(); if (!k) return;
       if (k.bound[0x88EC]) k.gl.texSubImage3D(t, level, x, y, z, w, h, d, format, type, at); else k.gl.texSubImage3D(t, level, x, y, z, w, h, d, format, type, pixels(k, w, h, d, format, type, at));
     },
-    glTexStorage2D: call('texStorage2D'), glTexStorage3D: call('texStorage3D'),
+    glTexStorage2D: (t, levels, f, w, h) => ctx()?.gl.texStorage2D(t, levels, inner(f), w, h), glTexStorage3D: call('texStorage3D'),
     glCopyTexImage2D: call('copyTexImage2D'), glCopyTexSubImage2D: call('copyTexSubImage2D'), glCopyTexSubImage3D: call('copyTexSubImage3D'),
     glCompressedTexImage2D: (t, level, inner, w, h, border, n, at) => ctx()?.gl.compressedTexImage2D(t, level, inner, w, h, border, copy(at, n)),
     glCompressedTexSubImage2D: (t, level, x, y, w, h, format, n, at) => ctx()?.gl.compressedTexSubImage2D(t, level, x, y, w, h, format, copy(at, n)),

@@ -1,7 +1,7 @@
 // URE as a JavaFX target (ADR 0022): JavaFX's Java, and its native libraries compiled to WebAssembly libraries for URE.
 // The compilers are scripts that URE's build writes (crates/xtask/src/javafx.rs); URE_TOOLS names their directory.
-// The build runs with -PCOMPILE_PANGO=true -PINCLUDE_ES2=false: the first makes it build fontFreetype, which needs no Pango here
-// (fontPango is not defined, so it is left out), and ES2 waits for URE's OpenGL ES over WebGL2 (ADR 0024).
+// The build runs with -PCOMPILE_PANGO=true -PINCLUDE_ES2=true: the first makes it build fontFreetype, which needs no Pango here
+// (fontPango is not defined, so it is left out); the second builds Prism's ES2 pipeline over URE's OpenGL ES (ADR 0025).
 ext.URE = [:]
 URE.canBuild = true
 URE.compileSwing = true
@@ -25,6 +25,9 @@ URE.decora = [compiler: cxx, ccFlags: [flags, "-ffast-math"].flatten(), linker: 
 URE.prism = [nativeSource: file("${project(":graphics").projectDir}/src/main/native-prism"), compiler: cc, ccFlags: [cFlags, "-DINLINE=inline"].flatten(), linker: cc, linkFlags: linkFlags, lib: "prism_common"]
 // Glass for URE: its Java is com.sun.glass.ui.ure, and this library calls URE's windows.
 URE.glass = [nativeSource: file("${project(":graphics").projectDir}/src/main/native-glass/ure"), compiler: cc, ccFlags: cFlags, linker: cc, linkFlags: linkFlags, lib: "glass"]
+// Prism's ES2 code as for EGL, with URE's EGL (native-prism-es2/ure); GL/ holds the desktop GL headers it includes.
+def es2 = "${project(":graphics").projectDir}/src/main/native-prism-es2"
+URE.prismES2 = [nativeSource: [file(es2), file("${es2}/GL"), file("${es2}/ure")], compiler: cc, ccFlags: [cFlags, "-DLINUX", "-DIS_EGLFB", "-DURE"].flatten(), linker: cc, linkFlags: linkFlags, lib: "prism_es2"]
 URE.prismSW = [nativeSource: file("${project(":graphics").projectDir}/src/main/native-prism-sw"), compiler: cc, ccFlags: [cFlags, "-DINLINE=inline"].flatten(), linker: cc, linkFlags: linkFlags, lib: "prism_sw"]
 URE.iio = [nativeSource: [file("${project(":graphics").projectDir}/src/main/native-iio"), file("${project(":graphics").projectDir}/src/main/native-iio/libjpeg")], compiler: cc, ccFlags: [cFlags, "-fvisibility=hidden"].flatten(), linker: cc, linkFlags: linkFlags, lib: "javafx_iio"]
 URE.font = [nativeSource: [file("${project(":graphics").projectDir}/src/main/native-font")], compiler: cc, ccFlags: ["-DJFXFONT_PLUS", flags].flatten(), linker: cc, linkFlags: linkFlags, lib: "javafx_font"]
