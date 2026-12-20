@@ -1,6 +1,6 @@
 --- a/build.gradle
 +++ b/build.gradle
-@@ -3847,6 +3847,19 @@
+@@ -3847,6 +3847,33 @@
                      }
                  }
                  buildGStreamer.dependsOn buildGlib
@@ -17,10 +17,24 @@
 +                    }
 +                }
 +                buildGStreamer.dependsOn buildGlib
++
++                // avplugin as on Linux, against the FFmpeg URE's build makes in URE_TOOLS/ffmpeg.
++                def buildAVPlugin = task("buildAVPlugin", dependsOn: [buildPlugins]) {
++                    enabled = IS_COMPILE_MEDIA
++                    doLast {
++                        execOps.exec { spec ->
++                            commandLine ("make", "${makeJobsFlag}", "-C", "${nativeSrcDir}/gstreamer/projects/${projectDir}/avplugin")
++                            args("CC=${mediaProperties.compiler}", "LINKER=${mediaProperties.linker}",
++                                 "OUTPUT_DIR=${nativeOutputDir}", "BUILD_TYPE=${buildType}",
++                                 "BASE_NAME=avplugin", "LIBAV_DIR=${System.getenv("URE_TOOLS")}/ffmpeg")
++                        }
++                    }
++                }
++                buildNative.dependsOn buildAVPlugin
              }
          }
  
-@@ -5784,7 +5797,7 @@
+@@ -5784,7 +5811,7 @@
              if (IS_COMPILE_PANGO) {
                  libs += ['fontFreetype', 'fontPango'];
              }
@@ -29,6 +43,18 @@
                  def variants = targetProperties[lib].containsKey('variants') && !useLipo ? targetProperties[lib].variants : [null]
                  variants.each { variant ->
                      def variantProperties = variant ? targetProperties[lib][variant] : targetProperties[lib]
+@@ -5859,7 +5886,10 @@
+                         from ("${mediaProject.buildDir}/native/${t.name}/${mediaBuildType}/${library(name)}") }
+                 } else if (t.name == "linux") {
+                     from("${mediaProject.buildDir}/native/${t.name}/${mediaBuildType}") { include "libavplugin*.so" }
+-                } else from ("${mediaProject.buildDir}/native/${t.name}/${mediaBuildType}/${library("glib-lite")}")
++                } else {
++                    from ("${mediaProject.buildDir}/native/${t.name}/${mediaBuildType}/${library("glib-lite")}")
++                    if (t.name == "ure") from ("${mediaProject.buildDir}/native/${t.name}/${mediaBuildType}/${library("avplugin")}")
++                }
+             } else {
+                 if (t.name != "android"  && t.name != "dalvik" ) {
+                     [ "fxplugins", "gstreamer-lite", "jfxmedia" ].each { name ->
 --- a/modules/javafx.base/src/main/java/com/sun/javafx/PlatformUtil.java
 +++ b/modules/javafx.base/src/main/java/com/sun/javafx/PlatformUtil.java
 @@ -56,7 +56,9 @@
@@ -3454,7 +3480,20 @@
  #endif // GSTREAMER_LITE && LINUX
  
  /* Use a toolchain-dependent suffix on Windows */
-@@ -2097,6 +2101,21 @@
+@@ -1487,7 +1491,12 @@
+       int vi = (sizeof(AVCODEC_EXPLICIT_VERSIONS)/sizeof(AVCODEC_EXPLICIT_VERSIONS[0]));
+       while(!avcHandle && --vi >= 0) {
+         int version = AVCODEC_EXPLICIT_VERSIONS[vi];
++#ifdef URE
++        /* URE's folders hold no links, so its FFmpeg's libraries have no versions in their names (URE's ADR 0027). */
++        gchar* libname = g_strdup("libavcodec.so");
++#else
+         gchar* libname = g_strdup_printf("libavcodec.so.%d", version);
++#endif
+         avcHandle = dlopen(libname, RTLD_NOW);
+         g_free(libname);
+       }
+@@ -2097,6 +2106,21 @@
          changed |= gst_registry_scan_path (default_registry, pBasePath);
      }
    }
@@ -4086,6 +4125,51 @@
  gboolean plugin_init_volume (GstPlugin * plugin);
  #endif
  
+--- a/modules/javafx.media/src/main/native/gstreamer/projects/ure/avplugin/Makefile
++++ b/modules/javafx.media/src/main/native/gstreamer/projects/ure/avplugin/Makefile
+@@ -0,0 +1,42 @@
++#
++# URE's avplugin makefile (URE's ADR 0027): Linux's, with glib-lite, against the FFmpeg that URE's build makes (LIBAV_DIR).
++# The compilers are URE's (sdk/javafx/ure.gradle); CC links WebAssembly libraries as `cc -shared` does in URE.
++#
++
++BUILD_DIR = $(OUTPUT_DIR)/$(BUILD_TYPE)
++TARGET = $(BUILD_DIR)/lib$(BASE_NAME).so
++
++BASE_DIR = ../../..
++SRCBASE_DIR = $(BASE_DIR)/plugins
++OBJBASE_DIR = $(BUILD_DIR)/obj/plugins/avplugin
++GLIB_DIR = $(BASE_DIR)/3rd_party/glib
++
++CFLAGS = -Os -U__linux__ -fbuiltin -DHAVE_STDINT_H -DLINUX -DURE -DGST_DISABLE_LOADSAVE -DGST_DISABLE_GST_DEBUG -DGSTREAMER_LITE \
++         -DGLIB_VERSION_MIN_REQUIRED=GLIB_VERSION_2_48 -DGLIB_VERSION_MAX_ALLOWED=GLIB_VERSION_2_48 -ffunction-sections -fdata-sections -w
++
++INCLUDES = -I$(SRCBASE_DIR) -I$(SRCBASE_DIR)/av \
++           -I$(BASE_DIR)/gstreamer-lite/gstreamer -I$(BASE_DIR)/gstreamer-lite/gstreamer/libs \
++           -I$(GLIB_DIR) -I$(GLIB_DIR)/glib -I$(GLIB_DIR)/gmodule -I$(GLIB_DIR)/build/ure \
++           -I$(LIBAV_DIR)/include
++
++LDFLAGS = -L$(BUILD_DIR) -lgstreamer-lite -lglib-lite -L$(LIBAV_DIR)/lib -lavcodec -lavformat -lavutil -lswscale
++
++SOURCES = av/fxavcodecplugin.c \
++          av/avelement.c \
++          av/decoder.c \
++          av/audiodecoder.c \
++          av/videodecoder.c \
++          av/mpegtsdemuxer.c
++
++OBJECTS = $(patsubst %.c,$(OBJBASE_DIR)/%.o,$(SOURCES))
++
++.PHONY: default
++default: $(TARGET)
++
++$(OBJBASE_DIR)/%.o: $(SRCBASE_DIR)/%.c
++	@mkdir -p $(dir $@)
++	$(CC) $(CFLAGS) $(INCLUDES) -c $< -o $@
++
++$(TARGET): $(OBJECTS)
++	@mkdir -p $(BUILD_DIR)
++	$(LINKER) -shared $(OBJECTS) $(LDFLAGS) -o $@
 --- a/modules/javafx.media/src/main/native/gstreamer/projects/ure/fxplugins/Makefile
 +++ b/modules/javafx.media/src/main/native/gstreamer/projects/ure/fxplugins/Makefile
 @@ -0,0 +1,46 @@

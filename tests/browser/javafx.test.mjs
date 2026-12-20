@@ -8,7 +8,7 @@ import { BUILDS, ROOT, boot, screen, sh, tempFolder, terminal, until, win } from
 const have = ['java', 'javafx'].every(p => fs.existsSync(path.join(ROOT, `dist/${p}.urepkg`)));
 const LIB = '/usr/share/openjfx/lib';
 // JavaFX's version, then each native library, loaded as JavaFX loads them: found next to the jars of the module path.
-const LIBRARIES = ['prism_common', 'prism_sw', 'prism_es2', 'decora_sse', 'javafx_font', 'javafx_font_freetype', 'javafx_iio', 'glib-lite', 'gstreamer-lite', 'fxplugins', 'jfxmedia'];
+const LIBRARIES = ['prism_common', 'prism_sw', 'prism_es2', 'decora_sse', 'javafx_font', 'javafx_font_freetype', 'javafx_iio', 'glib-lite', 'gstreamer-lite', 'fxplugins', 'jfxmedia', 'avplugin'];
 const LOADS = `public class Loads {
   public static void main(String[] args) {
     System.out.println(com.sun.javafx.runtime.VersionInfo.getRuntimeVersion().split("[-+]")[0]);
@@ -223,12 +223,17 @@ for (const build of Object.keys(BUILDS)) describe(`JavaFX, ${build}`, { timeout:
     assert.equal(await sh(b.page, 'sh es2.sh', 600000), 'ES2Pipeline\npicture 320x240\npicture 320x240\nclose 320x240');
   });
   // javafx.media (ADR 0027): GStreamer, as on Linux, with URE's sound in place of ALSA.
-  const sound = async how => {
+  // The same tone in each file: tone.wav from wav(); tone.mp3 made from it by LAME 4.0 on Linux (`lame -b 128 --noreplaygain`), whose
+  // header says how much of the start and end is the encoder's padding, and tone.m4a (AAC) by FFmpeg 9.1 (`-c:a aac -b:a 128k`).
+  const sound = async (how, file = 'tone.wav') => {
     fs.copyFileSync(path.join(ROOT, 'tests/browser/javafx/Sound.java'), user('Sound.java')); fs.writeFileSync(user('tone.wav'), wav());
-    fs.writeFileSync(user('sound.sh'), `java --module-path ${LIB} --add-modules javafx.media --enable-native-access=javafx.graphics,javafx.media Sound.java tone.wav "$1" 2>&1\n`);
+    for (const f of ['tone.mp3', 'tone.m4a']) fs.copyFileSync(path.join(ROOT, 'tests/browser/javafx', f), user(f));
+    fs.writeFileSync(user('sound.sh'), `java --module-path ${LIB} --add-modules javafx.media --enable-native-access=javafx.graphics,javafx.media Sound.java "$1" "$2" 2>&1\n`);
     await b.page.evaluate(() => window.heardByTest.splice(0));
-    const said = await sh(b.page, `sh sound.sh ${how}`, 600000), h = await heard(b.page);
-    assert.deepEqual({ ...h, sounding: undefined }, { rates: [44100], channels: [2], sounding: undefined, hz: 440, left: 0.5, right: 0.25 });
+    const said = await sh(b.page, `sh sound.sh ${file} ${how}`, 600000), h = await heard(b.page);
+    // Each side as loud as FFmpeg 9.1 on Linux decodes it (`-f f32le`): lossy formats change the peaks a little.
+    const [left, right] = { 'tone.wav': [0.5, 0.25], 'tone.mp3': [0.48, 0.24], 'tone.m4a': [0.53, 0.26] }[file];
+    assert.deepEqual({ ...h, sounding: undefined }, { rates: [44100], channels: [2], sounding: undefined, hz: 440, left, right });
     return [said, h.sounding];
   };
   test('media: AudioClip plays a WAV file, all of it, and the page plays what it decoded', async () => {
@@ -236,6 +241,17 @@ for (const build of Object.keys(BUILDS)) describe(`JavaFX, ${build}`, { timeout:
     assert.equal(said, 'AudioClip played');
     // The tone's 44,100 frames, perhaps with a frame of its edge more: GStreamer writes whole segments.
     assert.ok(sounding >= 44100 * 0.99 && sounding <= 44100 * 1.01, `${sounding} frames sounded`);
+  });
+  // MP3 and AAC through JavaFX's avplugin and FFmpeg's decoders, as on Linux.
+  for (const [file, kind] of [['tone.mp3', 'an MP3'], ['tone.m4a', 'an AAC (MP4)']]) test(`media: AudioClip plays ${kind} file, all of it`, async () => {
+    const [said, sounding] = await sound('clip', file);
+    assert.equal(said, 'AudioClip played');
+    // The decoder's start may add a little that is not quite silence.
+    assert.ok(sounding >= 44100 * 0.99 && sounding <= 44100 * 1.05, `${sounding} frames sounded`);
+  });
+  test('media: MediaPlayer plays an MP3 file, knows its length, and ends', async () => {
+    const [said] = await sound('player', 'tone.mp3');
+    assert.equal(said, 'duration 1000 ms\nMediaPlayer paused, then played the rest, for as long as the sound: yes');
   });
   test('media: MediaPlayer plays a WAV file at its pace, pauses, goes on, and is disposed of', async () => {
     const [said, sounding] = await sound('player');

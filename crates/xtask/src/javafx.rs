@@ -7,6 +7,10 @@ use std::{fs, os::unix::fs::PermissionsExt, path::Path, process::Command};
 const SOURCE: Source = Source { url: "https://github.com/openjdk/jfx/archive/refs/tags/27-ga.tar.gz", sha256: "7c8ec112b1959e659773605d51a960d8fb94edd856e98657f3c1b3081e4607b9" };
 /// Only its header: JavaFX looks for fontconfig with dlopen, finds none in URE, and uses its own fonts' list.
 const FONTCONFIG: Source = Source { url: "https://www.freedesktop.org/software/fontconfig/release/fontconfig-2.15.0.tar.xz", sha256: "63a0658d0e06e0fa886106452b58ef04f21f58202ea02a94c39de0d3335d7c0e" };
+/// FFmpeg's decoders for JavaFX's avplugin (ADR 0027), signed by FFmpeg's release key (FCF9 86EA 15E6 E293 A564 4F10 B432 2F04 D676 58D8).
+const FFMPEG: Source = Source { url: "https://ffmpeg.org/releases/ffmpeg-8.1.tar.xz", sha256: "b072aed6871998cce9b36e7774033105ca29e33632be5b6347f3206898e0756a" };
+/// What JavaFX plays through FFmpeg: MP3 and AAC sound, and H.264 and H.265 video, in MP4 files and HTTP live streams.
+const DECODERS: &str = "--enable-decoder=mp3,mp3float,aac,h264,hevc";
 pub const LIB: &str = "/usr/share/openjfx/lib";
 
 /// The compilers that the URE target names: Clang for WebAssembly with URE's C library, linking libraries as `cc -shared` does in
@@ -31,12 +35,55 @@ clang++ -B '{ld}' --ld-path='{ld}/wasm-ld' -nostdlib -nostartfiles -Wl,--no-entr
     Ok(())
 }
 
+/// FFmpeg's libraries as JavaFX's avplugin uses them on Linux, built by the compilers above into tools/ffmpeg and installed in
+/// /usr/lib of the package, where Linux has them too. URE's folders hold no links, so their names have no versions. Only what
+/// is under the LGPL: no `--enable-gpl` or `--enable-nonfree`.
+fn ffmpeg(sdk: &Sdk, dir: &Path, tools: &Path, files: &Path) -> Res {
+    unpack(&FFMPEG, dir)?;
+    let source = dir.join("ffmpeg-8.1");
+    // configure finds out what the C library has by linking programs, which must fail where the C library lacks something; a library
+    // links whatever it lacks as imports, to be found when it is loaded, and its math is in the C library it is loaded with. Its
+    // memory is the process's, which threads share by taking turns (ADR 0018): `-pthread` would make it a shared memory.
+    let ld = tools.join("ffld");
+    fs::write(&ld, format!(r#"#!/bin/sh
+case " $* " in *" -shared "*)
+  for a; do shift; case $a in -lm|-pthread) ;; *) set -- "$@" "$a";; esac; done
+  exec '{cc}' "$@";;
+esac
+exec clang --target=wasm32-wasip1 -B '{wl}' --ld-path='{wl}/wasm-ld' -nostdlib -Wl,--no-check-features '{libs}/crt1-command.o' "$@" '{ours}' -L'{libs}' -lc -lwasi-emulated-signal -lwasi-emulated-process-clocks -lwasi-emulated-mman '{rt}'
+"#, cc = tools.join("cc").display(), wl = linker()?.display(), libs = sdk.libraries.display(), ours = sdk.ours.display(), rt = sdk.builtins.display()))?;
+    fs::set_permissions(&ld, fs::Permissions::from_mode(0o755))?;
+    let out = tools.join("ffmpeg");
+    let mut c = Command::new("sh");
+    c.arg("configure").arg(format!("--prefix={}", out.display())).args(["--enable-cross-compile", "--target-os=linux", "--arch=wasm32", "--host-cc=cc"])
+        .arg(format!("--cc={}", tools.join("cc").display())).arg(format!("--cxx={}", tools.join("cxx").display())).arg(format!("--ld={}", ld.display()))
+        .args(["--ar=llvm-ar", "--ranlib=llvm-ranlib", "--nm=llvm-nm", "--enable-shared", "--disable-static", "--enable-pic", "--disable-programs", "--disable-doc",
+            "--disable-avdevice", "--disable-avfilter", "--disable-swresample", "--disable-network", "--disable-autodetect", "--disable-everything", "--disable-asm",
+            // With threads, as JavaFX calls it from several. It decodes on one, as avplugin asks for no more.
+            "--disable-debug", "--disable-stripping", DECODERS, "--enable-parser=mpegaudio,aac,h264,hevc", "--enable-demuxer=mpegts", "--enable-swscale"]);
+    quiet(&mut c, &source)?;
+    quiet(Command::new("make").arg(format!("-j{}", std::thread::available_parallelism()?)).arg("install"), &source)?;
+    let lib = files.join("usr/lib");
+    fs::create_dir_all(&lib)?;
+    for name in ["avutil", "avcodec", "avformat", "swscale"] { fs::copy(out.join(format!("lib/lib{name}.so")), lib.join(format!("lib{name}.so")))?; }
+    let licenses = files.join("usr/share/licenses/ffmpeg");
+    fs::create_dir_all(&licenses)?;
+    for n in ["LICENSE.md", "COPYING.LGPLv2.1"] { fs::copy(source.join(n), licenses.join(n))?; }
+    fs::write(licenses.join("SOURCE.txt"), format!("This is FFmpeg, built for URE from
+  {}
+  (SHA-256 {})
+unchanged, by the steps in javafx.rs (URE's crates/xtask/src/javafx.rs), with only these decoders: {DECODERS}.
+", FFMPEG.url, FFMPEG.sha256))?;
+    fs::remove_dir_all(&source)?;
+    Ok(())
+}
+
 /// files/ is what the package puts into URE.
 fn javafx_files() -> Res<std::path::PathBuf> {
     let sdk = Sdk::get()?;
     let (ours, java) = (root().join("sdk/javafx"), crate::java::java_files()?);
     let version = Command::new("clang").arg("--version").output()?.stdout;
-    kept("javafx", &[SOURCE.sha256.as_bytes(), FONTCONFIG.sha256.as_bytes(), crate::java::SOURCE.sha256.as_bytes(), &contents(&ours)?, &contents(&root().join("sdk/libc"))?, &contents(&root().join("sdk/c/khronos"))?, &fs::read(root().join("sdk/c/ure.h"))?, java.to_string_lossy().as_bytes(), &version, include_bytes!("javafx.rs"), include_bytes!("../../usi/src/module.rs"), include_bytes!("casts.rs")], |dir| {
+    kept("javafx", &[SOURCE.sha256.as_bytes(), FONTCONFIG.sha256.as_bytes(), FFMPEG.sha256.as_bytes(), crate::java::SOURCE.sha256.as_bytes(), &contents(&ours)?, &contents(&root().join("sdk/libc"))?, &contents(&root().join("sdk/c/khronos"))?, &fs::read(root().join("sdk/c/ure.h"))?, java.to_string_lossy().as_bytes(), &version, include_bytes!("javafx.rs"), include_bytes!("../../usi/src/module.rs"), include_bytes!("casts.rs")], |dir| {
         let (tools, include, jdk, files) = (dir.join("tools"), dir.join("tools/include"), dir.join("jdk"), dir.join("files"));
         unpack(&SOURCE, dir)?;
         let source = dir.join("jfx-27-ga");
@@ -54,6 +101,7 @@ fn javafx_files() -> Res<std::path::PathBuf> {
         run(Command::new("tar").arg("xzf").arg(download(crate::java::SOURCE.url, crate::java::SOURCE.sha256)?).arg("-C").arg(&jdk).args(["--wildcards", "*/src/java.desktop/share/native/libfreetype/*", "*/src/java.desktop/share/legal/freetype.md"]))?;
         let jdk = only_entry(&jdk)?;
         compilers(&sdk, &tools, &java.join("files").join(&crate::java::HOME[1..]).join("include"), &include)?;
+        ffmpeg(&sdk, dir, &tools, &files)?;
 
         let boot = only_entry(&fetch(&crate::java::BOOT)?)?;
         // Gradle and the build's dependencies, pinned by hash in the source (gradle/wrapper, gradle/verification-metadata.xml).
