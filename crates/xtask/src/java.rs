@@ -4,7 +4,7 @@ use pkg::Manifest;
 use std::{fs, os::unix::fs::PermissionsExt, path::Path, process::Command};
 
 /// The tag is the same commit as jdk-25.0.5.1+2, hence build 2.
-const SOURCE: Source = Source { url: "https://github.com/openjdk/jdk25u/archive/refs/tags/jdk-25.0.5.1-ga.tar.gz", sha256: "b4a28f325bc5f38f87c13489a5825613bba78a0e55ebe4202a993e982c62922e" };
+pub(crate) const SOURCE: Source = Source { url: "https://github.com/openjdk/jdk25u/archive/refs/tags/jdk-25.0.5.1-ga.tar.gz", sha256: "b4a28f325bc5f38f87c13489a5825613bba78a0e55ebe4202a993e982c62922e" };
 /// The JDK that builds it, and that runs its tools during the build.
 pub(crate) const BOOT: Source = Source { url: "https://github.com/adoptium/temurin25-binaries/releases/download/jdk-25.0.5.1%2B2/OpenJDK25U-jdk_x64_linux_hotspot_25.0.5.1_2.tar.gz", sha256: "760f91b22c3efc9bd1b64ff950598231be82928cc807e30691a0e7a2995a62c0" };
 pub const HOME: &str = "/usr/lib/jvm/java-25-openjdk";
@@ -24,14 +24,18 @@ const TOOLS: [(&str, &str, &str); 16] = [
     ("jnativescan", "jdk.jdeps/com.sun.tools.jnativescan.Main", ""), ("jrunscript", "java.scripting/com.sun.tools.script.shell.Main", "--add-modules ALL-DEFAULT"), ("jwebserver", "jdk.httpserver/sun.net.httpserver.simpleserver.JWebServer", ""),
     ("keytool", "java.base/sun.security.tools.keytool.Main", ""), ("rmiregistry", "java.rmi/sun.rmi.registry.RegistryImpl", ""), ("serialver", "jdk.compiler/sun.tools.serialver.SerialVer", ""),
 ];
-/// Functions of the C library that the JDK looks up by name at run time, which the linker would otherwise leave out or hide.
-const LOOKED_UP: &str = "sched_getcpu,fdopendir,renameat,unlinkat,openat,fstatat,sigaction,signal,pthread_setname_np,pthread_condattr_setclock";
 
 fn executable(at: &Path, text: &str) -> Res { fs::write(at, text)?; Ok(fs::set_permissions(at, fs::Permissions::from_mode(0o755))?) }
 
 /// The compilers that the JDK's build calls: Clang for WebAssembly with URE's C library, which link commands as `cc` in URE does.
+/// `java` is linked as `cc -rdynamic` links a program: JNI libraries that it loads use its C library, all of which it contains and exports.
 fn compilers(sdk: &Sdk, dir: &Path) -> Res {
     let (ld, start, ours) = (linker()?, crate::image::start_object()?, sdk.ours.parent().expect("target/system"));
+    let archives = ["libsetjmp.a", "libwasi-emulated-signal.a", "libwasi-emulated-mman.a", "libwasi-emulated-process-clocks.a", "libc.a"].map(|n| sdk.libraries.join(n)).into_iter().chain([ours.join("libure-only.a")]);
+    let names = Command::new("llvm-nm").args(["--defined-only", "--extern-only", "--just-symbol-name", "--quiet"]).args(archives).output()?;
+    let names: std::collections::BTreeSet<String> = String::from_utf8(names.stdout)?.lines().filter(|l| !l.is_empty() && !l.ends_with(':') && !l.contains(' ')).map(|l| format!("--export-if-defined={l}\n")).collect();
+    let exports = dir.join("exports");
+    fs::write(&exports, names.into_iter().collect::<String>())?;
     let (java_h, libc_h, wasi_h, lib) = (root().join("sdk/java/include"), &sdk.headers[0], &sdk.headers[1], &sdk.libraries);
     // C++ finds its own headers first, which then include those of C.
     let cxx_h = format!("-isystem '{}' -isystem '{}'", wasi_h.join("eh/c++/v1").display(), wasi_h.join("c++/v1").display());
@@ -44,10 +48,10 @@ set -- --target=wasm32-wasip1 -D_WASI_EMULATED_SIGNAL -D_WASI_EMULATED_PROCESS_C
 [ "$compile" ] && exec {compiler} "$@"
 set -- -B '{ld}' --ld-path='{ld}/wasm-ld' -nostdlib "$@"
 [ "$partial" ] && exec clang++ "$@"
-exec clang++ -Wl,-z,stack-size=8388608 -Wl,--stack-first -Wl,--export=__stack_pointer,--export-table,--growable-table,--export={looked_up} -Wl,--export-if-defined=__tls_base '{lib}/crt1-command.o' '{start}' "$@" -x none \
-  -L'{ours}' -L'{lib}/eh' -L'{lib}' -lc++ -lc++abi -lunwind -lsetjmp -luremain -lure -lc-printscan-long-double -lwasi-emulated-signal -lwasi-emulated-mman -lwasi-emulated-process-clocks -lc '{rt}'
+exec clang++ -Wl,-z,stack-size=8388608 -Wl,--stack-first -Wl,--export=__stack_pointer,--export-table,--growable-table,--export-dynamic,--allow-multiple-definition,@'{exports}' -Wl,--export-if-defined=__tls_base '{lib}/crt1-command.o' '{start}' "$@" -x none \
+  -L'{ours}' -L'{lib}/eh' -L'{lib}' -lc++ -lc++abi -lunwind -Wl,--whole-archive -lure-only -lsetjmp -lwasi-emulated-signal -lwasi-emulated-mman -lwasi-emulated-process-clocks -lc-all -Wl,--no-whole-archive -luremain -lc-printscan-long-double -lc '{rt}'
 "#, java_h = java_h.display(), libc_h = libc_h.display(), wasi_h = wasi_h.display(), ld = ld.display(), lib = lib.display(), start = start.display(), ours = ours.display(), rt = sdk.builtins.display(),
-            looked_up = LOOKED_UP.replace(',', ",--export=")))?;
+            exports = exports.display()))?;
     }
     // libffi is URE's (sdk/libc/ffi.c). The build asks for CUPS and fontconfig, which java.desktop does not use in URE.
     for d in ["ffi/include", "ffi/lib", "stubs/include/cups", "stubs/include/fontconfig"] { fs::create_dir_all(dir.join(d))?; }
@@ -58,7 +62,7 @@ exec clang++ -Wl,-z,stack-size=8388608 -Wl,--stack-first -Wl,--export=__stack_po
 }
 
 /// files/ is what the package puts into URE.
-fn java_files() -> Res<std::path::PathBuf> {
+pub(crate) fn java_files() -> Res<std::path::PathBuf> {
     let sdk = Sdk::get()?;
     let ours = root().join("sdk/java");
     let fingerprint = [contents(&root().join("sdk/libc"))?, Command::new("clang").arg("--version").output()?.stdout].concat();
@@ -124,6 +128,8 @@ fn java_files() -> Res<std::path::PathBuf> {
         for f in table.lines().filter_map(|l| l.split_once("=$JRE_LIB_FONTS/")).map(|(_, f)| f) { fs::copy(dejavu.join("ttf").join(f), home.join("lib/fonts").join(f))?; }
         fs::write(home.join("lib/fontconfig.properties"), table)?;
         fs::copy(build.join("support/static-native/launcher/java"), home.join("bin/java"))?;
+        // For JNI libraries of one's own.
+        run(Command::new("cp").arg("-r").arg(build.join("jdk/include")).arg(&home))?;
         for (name, main, options) in TOOLS {
             let options = if options.is_empty() { String::new() } else { format!("{options} ") };
             executable(&home.join("bin").join(name), &format!("#!/bin/sh\n# The JDK's {name}: the launcher with its main class. Options that start with -J are the virtual machine's.\nvm=\nfor a do shift; case $a in -J*) vm=\"$vm ${{a#-J}}\";; *) set -- \"$@\" \"$a\";; esac; done\nexec \"${{0%/*}}/java\" $vm {options}-m {main} \"$@\"\n"))?;

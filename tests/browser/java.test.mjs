@@ -357,6 +357,57 @@ const WAIT = `public class Wait {
 }
 `;
 
+// JNI libraries of one's own, in C and C++, built in URE.
+const JNI = {
+  'Native.java': `public class Native {
+  static native String greet(String who, int times);
+  static native long sum(int[] numbers);
+  static native int parse(String number);
+  public static void main(String[] args) {
+    System.loadLibrary("greet"); System.loadLibrary("parse");
+    System.out.println(greet("URE", 2) + ", sum " + sum(new int[] {1, 2, 3, 40}) + ", parse " + parse("123"));
+    try { parse("x"); } catch (IllegalArgumentException e) { System.out.println("thrown: " + e.getMessage()); }
+  }
+}
+`,
+  'greet.c': `#include <stdio.h>
+#include <stdlib.h>
+#include "Native.h"
+JNIEXPORT jstring JNICALL Java_Native_greet(JNIEnv *env, jclass c, jstring who, jint times) {
+  const char *w = (*env)->GetStringUTFChars(env, who, NULL);
+  char *b = malloc(64);
+  snprintf(b, 64, "hello %s x%d", w, (int)times);
+  (*env)->ReleaseStringUTFChars(env, who, w);
+  jstring s = (*env)->NewStringUTF(env, b);
+  free(b);
+  return s;
+}
+JNIEXPORT jlong JNICALL Java_Native_sum(JNIEnv *env, jclass c, jintArray numbers) {
+  jsize n = (*env)->GetArrayLength(env, numbers); jint *p = (*env)->GetIntArrayElements(env, numbers, NULL); jlong s = 0;
+  for (jsize i = 0; i < n; i++) s += p[i];
+  (*env)->ReleaseIntArrayElements(env, numbers, p, JNI_ABORT);
+  return s;
+}
+`,
+  'parse.cc': `#include <stdexcept>
+#include <string>
+#include "Native.h"
+static int parse(const std::string &s) { size_t end; int v = std::stoi(s, &end); if (end != s.size()) throw std::invalid_argument("trailing"); return v; }
+extern "C" JNIEXPORT jint JNICALL Java_Native_parse(JNIEnv *env, jclass, jstring text) {
+  const char *t = env->GetStringUTFChars(text, nullptr); std::string s(t); env->ReleaseStringUTFChars(text, t);
+  try { return parse(s); }
+  catch (const std::exception &e) { env->ThrowNew(env->FindClass("java/lang/IllegalArgumentException"), (std::string("not a number: ") + s).c_str()); return 0; }
+}
+`,
+  'jni.sh': `set -e
+J=/usr/lib/jvm/java-25-openjdk
+javac -h . Native.java
+cc -shared -fPIC -I$J/include -I$J/include/linux greet.c -o libgreet.so
+c++ -shared -fPIC -I$J/include -I$J/include/linux parse.cc -o libparse.so
+java --enable-native-access=ALL-UNNAMED -Djava.library.path=. Native
+`,
+};
+
 const have = fs.existsSync(path.join(ROOT, 'dist/java.urepkg'));
 for (const build of Object.keys(BUILDS)) describe(`Java, ${build}`, { timeout: 900000, skip: have ? false : 'dist/java.urepkg was not built' }, () => {
   let b, folder; const user = (...p) => path.join(folder, 'home/user', ...p);
@@ -366,7 +417,7 @@ for (const build of Object.keys(BUILDS)) describe(`Java, ${build}`, { timeout: 9
     folder = tempFolder(); b = await boot({ build, folder, packages: true, viewport: { width: 1200, height: 800 } }); await terminal(b.page);
     fs.copyFileSync(path.join(ROOT, 'dist/java.urepkg'), user('java.urepkg'));
     assert.match(await sh(b.page, 'pkg install java.urepkg', 300000), /^Installed java /m);
-    for (const [n, t] of Object.entries({ 'Basics.java': BASICS, 'Spawn.java': SPAWN, 'Wait.java': WAIT, 'Deeper.java': DEEPER, 'Busy.java': BUSY, 'Pictures.java': PICTURES, 'Shown.java': SHOWN, 'Input.java': INPUT, 'Windows.java': WINDOWS, 'Features.java': FEATURES, 'Zone.java': ZONE, 'Shaping.java': SHAPING })) fs.writeFileSync(user(n), t);
+    for (const [n, t] of Object.entries({ 'Basics.java': BASICS, 'Spawn.java': SPAWN, 'Wait.java': WAIT, 'Deeper.java': DEEPER, 'Busy.java': BUSY, 'Pictures.java': PICTURES, 'Shown.java': SHOWN, 'Input.java': INPUT, 'Windows.java': WINDOWS, 'Features.java': FEATURES, 'Zone.java': ZONE, 'Shaping.java': SHAPING, ...JNI })) fs.writeFileSync(user(n), t);
     for (const [n, t] of Object.entries(PROJECT)) { fs.mkdirSync(path.dirname(user('p', n)), { recursive: true }); fs.writeFileSync(user('p', n), t); }
   });
   after(async () => { await b?.close(); fs.rmSync(folder, { recursive: true, force: true }); });
@@ -421,6 +472,9 @@ for (const build of Object.keys(BUILDS)) describe(`Java, ${build}`, { timeout: 9
   test('the time zone is the browser\'s', async () => {
     const ahead = -await b.page.evaluate(() => new Date().getTimezoneOffset()), hm = `${ahead < 0 ? '-' : '+'}${String(Math.trunc(Math.abs(ahead) / 60)).padStart(2, '0')}:${String(Math.abs(ahead) % 60).padStart(2, '0')}`;
     assert.deepEqual(await run('java Zone.java'), { code: 0, out: ahead ? `GMT${hm} ${hm}\n` : 'GMT Z\n', err: '' });
+  });
+  test('JNI libraries of one\'s own: built with cc and c++ in URE, loaded by System.loadLibrary', async () => {
+    assert.deepEqual(await run('sh jni.sh'), { code: 0, out: 'hello URE x2, sum 46, parse 123\nthrown: not a number: x\n', err: '' });
   });
   test('pictures: Java 2D, fonts and image files', async () => {
     assert.deepEqual(await run('java Pictures.java'), { code: 0, out: 'shapes cc6e0d55\ntext drawn true, as wide as true, sansserif is true\npng the same true, jpeg true, formats true\n', err: '' });

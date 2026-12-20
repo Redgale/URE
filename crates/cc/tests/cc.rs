@@ -34,7 +34,13 @@ Build config: +assertions
 }
 #[test] fn symbols_are_visible_as_on_linux() { assert!(defaults(&v("a.c"), None).contains(&"-fvisibility=default".into())); assert!(!defaults(&v("a.c -fvisibility=hidden"), None).contains(&"-fvisibility=default".into())); }
 #[test] fn shared_libraries_leave_the_c_library_to_the_program() {
-    let l = link_line(v("wasm-ld -m wasm32 -L/x crt1-reactor.o --entry _initialize -shared a.o -lfoo -ldl -lm -lc /usr/lib/builtins.a -o a.so")); assert_eq!(l.join(" "), "wasm-ld --experimental-pic --unresolved-symbols=import-dynamic --export-if-defined=__tls_base -m wasm32 -L/x -shared a.o -lfoo /usr/lib/builtins.a -o a.so");
+    let l = link_line(v("wasm-ld -m wasm32 -L/x crt1-reactor.o --entry _initialize -shared a.o -lfoo -ldl -lm -lc /usr/lib/builtins.a -o a.so")); assert_eq!(l.join(" "), "wasm-ld --experimental-pic --unresolved-symbols=import-dynamic --export-if-defined=__tls_base --extra-features=extended-const -L/usr/lib/wasm32-wasip1/pic -m wasm32 -L/x -shared a.o -lfoo /usr/lib/builtins.a -o a.so");
+    // A C++ library has its own C++ runtime, which must be code for libraries: the one for programs cannot be linked into one.
+    let l = link_line(v("wasm-ld -shared -L/usr/lib/wasm32-wasip1/eh -L/usr/lib/wasm32-wasip1 a.o -lc++ -lc++abi -lunwind -o a.so"));
+    assert!(l.iter().position(|a| a == "-L/usr/lib/wasm32-wasip1/pic") < l.iter().position(|a| a == "-L/usr/lib/wasm32-wasip1/eh"), "{l:?}");
+    // Its exceptions need the unwinder too, which Clang names only for programs.
+    let l = link_line(v("wasm-ld -shared a.o -lc++ -lc++abi -o a.so"));
+    assert_eq!(l[l.len() - 5..].join(" "), "-lc++ -lc++abi -lunwind -o a.so", "{l:?}");
     let l = link_line(v("wasm-ld crt1-command.o --export-dynamic a.o -lc b.a -o a")).join(" "); assert!(l.contains("--export-all --export-table --growable-table --export=__stack_pointer") && l.contains("--whole-archive -lure") && l.contains("-lc-all --no-whole-archive"), "libraries can ask for any function: {l}");
 }
 #[test] fn finds_the_library_it_made() { assert_eq!(cc::library(&v("wasm-ld -shared a.o -o a.so")), Some("a.so")); assert_eq!(cc::library(&v("wasm-ld a.o -o a")), None); assert_eq!(cc::library(&v("clang -cc1 -shared -o a.o")), None); }

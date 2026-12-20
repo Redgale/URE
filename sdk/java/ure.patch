@@ -89,7 +89,19 @@
          if (slack >= 0) {
            log_info(os, thread)("Thread \"%s\" (pthread id: %zu) timer slack: %dns",
                                 thread->name(), (uintx) tid, slack);
-@@ -1700,6 +1708,10 @@
+@@ -1648,7 +1656,11 @@
+   // guard pages will be lost. We need a safepoint to fix this.
+   //
+   // See Linux man page execstack(8) for more info.
++#ifndef __wasm__ // URE: WebAssembly has no executable data, so no library can make the stack executable; nor are libraries ELF files.
+   if (os::uses_stack_guard_pages() && !os::Linux::_stack_is_executable) {
++#else
++  if (false) {
++#endif
+     if (!ElfFile::specifies_noexecstack(filename)) {
+       if (!is_init_completed()) {
+         os::Linux::_stack_is_executable = true;
+@@ -1700,6 +1712,10 @@
      // Successful loading
      return result;
    }
@@ -100,7 +112,7 @@
  
    Elf32_Ehdr elf_head;
    size_t prefix_len = strlen(ebuf);
-@@ -1889,6 +1901,7 @@
+@@ -1889,6 +1905,7 @@
    }
  
    return nullptr;
@@ -108,7 +120,7 @@
  }
  
  void * os::Linux::dlopen_helper(const char *filename, char *ebuf, int ebuflen) {
-@@ -2010,10 +2023,14 @@
+@@ -2010,10 +2027,14 @@
    const char* l_path = nullptr;
    assert(lib != nullptr, "dll_path parameter must not be null");
  
@@ -123,7 +135,7 @@
    return l_path;
  }
  
-@@ -2084,6 +2101,7 @@
+@@ -2084,6 +2105,7 @@
    void *param;
  };
  
@@ -131,7 +143,7 @@
  static int dl_iterate_callback(struct dl_phdr_info *info, size_t size, void *data) {
    if ((info->dlpi_name == nullptr) || (*info->dlpi_name == '\0')) {
      return 0;
-@@ -2111,10 +2129,15 @@
+@@ -2111,10 +2133,15 @@
  
    return callback_param->callback(info->dlpi_name, base, top, callback_param->param);
  }
@@ -147,7 +159,7 @@
  }
  
  void os::print_os_info_brief(outputStream* st) {
-@@ -3044,7 +3067,8 @@
+@@ -3044,7 +3071,8 @@
  //       left at the time of mmap(). This could be a potential
  //       problem.
  int os::Linux::commit_memory_impl(char* addr, size_t size, bool exec) {
@@ -157,7 +169,7 @@
    uintptr_t res = (uintptr_t) ::mmap(addr, size, prot,
                                       MAP_PRIVATE|MAP_FIXED|MAP_ANONYMOUS, -1, 0);
    if (res != (uintptr_t) MAP_FAILED) {
-@@ -3329,7 +3353,7 @@
+@@ -3329,7 +3357,7 @@
  // Handle request to load libnuma symbol version 1.1 (API v1). If it fails
  // load symbol from base version instead.
  void* os::Linux::libnuma_dlsym(void* handle, const char *name) {
@@ -166,7 +178,7 @@
    if (f == nullptr) {
      f = dlsym(handle, name);
    }
-@@ -3339,7 +3363,7 @@
+@@ -3339,7 +3367,7 @@
  // Handle request to load libnuma symbol version 1.2 (API v2) only.
  // Return null if the symbol is not defined in this particular version.
  void* os::Linux::libnuma_v2_dlsym(void* handle, const char* name) {
@@ -175,7 +187,7 @@
  }
  
  // Check numa dependent syscalls
-@@ -3683,6 +3707,8 @@
+@@ -3683,6 +3711,8 @@
  // mapping. This only affects the main/primordial thread
  
  bool os::pd_create_stack_guard_pages(char* addr, size_t size) {
@@ -184,7 +196,7 @@
    if (os::is_primordial_thread()) {
      // As we manually grow stack up to bottom inside create_attached_thread(),
      // it's likely that os::Linux::initial_thread_stack_bottom is mapped and
-@@ -3716,6 +3742,7 @@
+@@ -3716,6 +3746,7 @@
  // always place it right after end of the mapped region.
  
  bool os::remove_stack_guard_pages(char* addr, size_t size) {
@@ -192,7 +204,7 @@
    uintptr_t stack_extent, stack_base;
  
    if (os::is_primordial_thread()) {
-@@ -3867,7 +3894,7 @@
+@@ -3867,7 +3898,7 @@
    case MEM_PROT_NONE: p = PROT_NONE; break;
    case MEM_PROT_READ: p = PROT_READ; break;
    case MEM_PROT_RW:   p = PROT_READ|PROT_WRITE; break;
@@ -201,7 +213,7 @@
    default:
      ShouldNotReachHere();
    }
-@@ -4181,7 +4208,8 @@
+@@ -4181,7 +4212,8 @@
    assert(is_aligned(req_addr, page_size), "Unaligned address");
    assert(req_addr != nullptr, "Must have a requested address for special mappings");
  
@@ -211,7 +223,7 @@
    int flags = MAP_PRIVATE|MAP_ANONYMOUS|MAP_FIXED;
  
    // For large pages additional flags are required.
-@@ -4848,7 +4876,7 @@
+@@ -4848,7 +4880,7 @@
    // thread will establish the setting for child threads, which would be
    // most threads in JDK/JVM.
    if (TimerSlack >= 0) {
@@ -220,7 +232,7 @@
        vm_exit_during_initialization("Setting timer slack failed: %s", os::strerror(errno));
      }
    }
-@@ -4858,7 +4886,7 @@
+@@ -4858,7 +4890,7 @@
  
  // older glibc versions don't have this macro (which expands to
  // an optimized bit-counting function) so we have to roll our own
@@ -229,7 +241,7 @@
  
  static int _cpu_count(const cpu_set_t* cpus) {
    int count = 0;
-@@ -4883,6 +4911,9 @@
+@@ -4883,6 +4915,9 @@
  // If anything goes wrong we fallback to returning the number of online
  // processors - which can be greater than the number available to the process.
  static int get_active_processor_count() {
@@ -239,7 +251,7 @@
    // Note: keep this function, with its CPU_xx macros, *outside* the os namespace (see JDK-8289477).
    cpu_set_t cpus;  // can represent at most 1024 (CPU_SETSIZE) processors
    cpu_set_t* cpus_p = &cpus;
-@@ -4953,6 +4984,7 @@
+@@ -4953,6 +4988,7 @@
  
    assert(cpu_count > 0 && cpu_count <= os::processor_count(), "sanity check");
    return cpu_count;
@@ -247,7 +259,7 @@
  }
  
  int os::Linux::active_processor_count() {
-@@ -5188,6 +5220,9 @@
+@@ -5188,6 +5224,9 @@
  // time (as mandated by the POSIX standard POSIX.1-2024/IEEE Std 1003.1-2024
  // §3.90).
  static bool get_thread_clockid(Thread* thread, clockid_t* clockid, bool total) {
@@ -257,7 +269,7 @@
    constexpr clockid_t CLOCK_TYPE_MASK = 3;
    constexpr clockid_t CPUCLOCK_VIRT = 1;
  
-@@ -5206,6 +5241,7 @@
+@@ -5206,6 +5245,7 @@
    }
  
    return true;
@@ -265,7 +277,7 @@
  }
  
  static jlong user_thread_cpu_time(Thread *thread);
-@@ -5225,7 +5261,7 @@
+@@ -5225,7 +5265,7 @@
  // the fast estimate available on the platform.
  
  jlong os::current_thread_cpu_time() {
@@ -274,7 +286,7 @@
  }
  
  jlong os::thread_cpu_time(Thread* thread) {
-@@ -5234,7 +5270,7 @@
+@@ -5234,7 +5274,7 @@
  
  jlong os::current_thread_cpu_time(bool user_sys_cpu_time) {
    if (user_sys_cpu_time) {
@@ -283,7 +295,7 @@
    } else {
      return user_thread_cpu_time(Thread::current());
    }
-@@ -5270,14 +5306,14 @@
+@@ -5270,14 +5310,14 @@
  }
  
  bool os::is_thread_cpu_time_supported() {

@@ -59,6 +59,28 @@ for (const build of ['st', 'mt']) describe(`shared libraries (${build})`, () => 
     fs.writeFileSync(home('tls.sh'), 'cc -shared -fPIC lib.c -o lib.so && cc -fPIC -c part.c && cc -rdynamic -pthread tls.c part.o -o tls && ./tls\n');
     assert.equal(await sh(page, 'sh tls.sh', 60000), '42 42\n1\n42 42\n1\n43 43\nearly 42');
   });
+  // As on Linux: a weak function, such as an inline one in C++, is the library's own unless the program or an earlier library has it.
+  // It may wait, as a call into Java from JNI code may.
+  test("a library's weak functions: its own, unless the program has one", async () => {
+    fs.writeFileSync(home('weak.c'), '#include <unistd.h>\n__attribute__((weak)) int helper(void) { usleep(1000); return 7; } __attribute__((weak)) int twice(int a) { return -1; }\nint (*where(void))(void) { return helper; } int use_weak(void) { return helper() * 100 + twice(3); }\n');
+    fs.writeFileSync(home('weakmain.c'), '#include <dlfcn.h>\n#include <stdio.h>\nint twice(int a) { return 2 * a; }\nint main(void) { void *h = dlopen("./weak.so", 2); if (!h) { printf("%s\\n", dlerror()); return 1; } int (*use)(void) = dlsym(h, "use_weak"); void *(*where)(void) = dlsym(h, "where"); printf("%d %d\\n", use(), where() == dlsym(h, "helper")); }\n');
+    fs.writeFileSync(home('weak.sh'), 'cc -shared -fPIC weak.c -o weak.so && cc -rdynamic weakmain.c -o weakmain && ./weakmain\n');
+    assert.equal(await sh(page, 'sh weak.sh', 60000), '706 1');
+  });
+  // The linker in URE (LLD 22) misplaces a library's constants when thread-local variables that start at zero come first in its data.
+  test('a library whose thread-local variables all start at zero reads its own constants', async () => {
+    fs.writeFileSync(home('zero.c'), 'static _Thread_local int calls; const char *f(void) { calls++; return calls == 1 ? "first" : "again"; }\n');
+    fs.writeFileSync(home('zeromain.c'), '#include <dlfcn.h>\n#include <stdio.h>\nint main(void) { void *h = dlopen("./zero.so", 2); const char *(*f)(void) = dlsym(h, "f"); printf("%s ", f()); printf("%s\\n", f()); }\n');
+    fs.writeFileSync(home('zero.sh'), 'cc -shared -fPIC zero.c -o zero.so && cc -rdynamic zeromain.c -o zeromain && ./zeromain\n');
+    assert.equal(await sh(page, 'sh zero.sh', 60000), 'first again');
+  });
+  // Each C++ library contains its own copy of the C++ runtime, made for libraries.
+  test('a C++ library: strings, and exceptions it throws and catches itself', async () => {
+    fs.writeFileSync(home('cxx.cc'), '#include <stdexcept>\n#include <string>\nextern "C" int parse(const char *s) { try { return std::stoi(s); } catch (const std::invalid_argument &e) { return -1; } }\nextern "C" const char *name(void) { static std::string n = std::string("lib") + "cxx"; return n.c_str(); }\n');
+    fs.writeFileSync(home('cxxmain.c'), '#include <dlfcn.h>\n#include <stdio.h>\nint main(void) { void *h = dlopen("./libcxx.so", 2); if (!h) { printf("%s\\n", dlerror()); return 1; } int (*parse)(const char *) = dlsym(h, "parse"); const char *(*name)(void) = dlsym(h, "name"); printf("%s %d %d\\n", name(), parse("42"), parse("x")); }\n');
+    fs.writeFileSync(home('cxx.sh'), 'c++ -shared -fPIC cxx.cc -o libcxx.so && cc -rdynamic cxxmain.c -o cxxmain && ./cxxmain\n');
+    assert.equal(await sh(page, 'sh cxx.sh', 60000), 'libcxx 42 -1');
+  });
   test('an ordinary program says why it cannot load any', async () => {
     fs.writeFileSync(home('plain.c'), '#include <dlfcn.h>\n#include <stdio.h>\nint main(void) { void *h = dlopen("./libbase.so", 2); printf("%d %s\\n", h == NULL, dlerror()); }\n');
     assert.match(await sh(page, 'cc plain.c -o plain && ./plain', 30000), /^1 \.\/libbase\.so: .*-rdynamic/);

@@ -68,7 +68,12 @@ pub fn link_line(mut l: Vec<String>) -> Vec<String> {
         // The program that loads it brings the C library, of which there must be only one.
         if let Some(e) = l.iter().position(|a| a == "--entry") { l.drain(e..e + 2); }
         l.retain(|a| !a.ends_with("crt1-reactor.o") && !["-lc", "-lm", "-ldl", "-lpthread"].contains(&a.as_str()));
-        l.splice(1..1, ["--experimental-pic", "--unresolved-symbols=import-dynamic", "--export-if-defined=__tls_base"].map(String::from));
+        // A C++ library contains its own C++ runtime, built as code for libraries (crates/xtask/src/cxx.rs). Each kind of data gets its
+        // own segment: when LLD 22 puts them in one, and thread-local variables come first, everything after them is misplaced
+        // (llvm/llvm-project#127355). With extended-const each segment says where it goes; dl.js reads that.
+        l.splice(1..1, ["--experimental-pic".into(), "--unresolved-symbols=import-dynamic".into(), "--export-if-defined=__tls_base".into(), "--extra-features=extended-const".into(), format!("-L{LIBRARIES}/pic")]);
+        // Its exceptions need the unwinder, which Clang names only for programs.
+        if !l.iter().any(|a| a == "-lunwind") && let Some(at) = l.iter().position(|a| a == "-lc++abi") { l.insert(at + 1, "-lunwind".into()); }
         return l;
     }
     let emulated = || EMULATED.map(|(_, lib)| lib);

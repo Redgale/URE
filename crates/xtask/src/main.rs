@@ -2,6 +2,7 @@
 //! headers that the multithreaded build needs. `cargo xtask packages rust` makes the experimental
 //! package for Rust in dist/, and `cargo xtask packages python` the one for Python that the HTML files contain, and
 //! `cargo xtask packages java` the optional one for Java, `cargo xtask packages maven` Maven, `cargo xtask packages jedit` jEdit.
+mod cxx;
 mod image;
 mod java;
 mod jedit;

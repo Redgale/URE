@@ -30,6 +30,43 @@ const libraries = (x, host, tls = []) => {
     }
     return d;
   };
+  // The type of each function that a module imports, by name, as the bytes that encode it: 0x60, parameters, results.
+  const importTypes = b => {
+    const types = [], out = new Map(); let i = 8;
+    const leb = () => { let v = 0, s = 0, c; do { c = b[i++]; v |= (c & 127) << s; s += 7; } while (c & 128); return v >>> 0; };
+    const name = () => { const n = leb(); return text.decode(b.subarray(i, i += n)); }, limits = () => { const f = b[i++]; leb(); if (f & 1) leb(); };
+    // A value type: one byte, or a reference type with a heap type after it.
+    const value = () => { const t = b[i++]; if (t === 0x63 || t === 0x64) leb(); };
+    while (i < b.length) {
+      const id = b[i++], end = leb() + i;
+      if (id === 1) for (let n = leb(); n--;) { const from = i++; for (let k = 2; k--;) for (let m = leb(); m--;) value(); types.push(b.subarray(from, i)); }
+      else if (id === 2) for (let n = leb(); n--;) {
+        const module = name(), field = name(), kind = b[i++];
+        if (kind === 0) { const t = leb(); if (module === 'env') out.set(field, types[t]); } else if (kind === 1) { value(); limits(); } else if (kind === 2) limits(); else if (kind === 3) { value(); i++; } else if (kind === 4) { i++; leb(); }
+      }
+      else if (id > 2) break;
+      i = end;
+    }
+    return out;
+  };
+  // Functions that call, through the table, the functions that will be at these places in it: all in WebAssembly, as a call through
+  // JavaScript could not wait (JSPI). `list` is [type, place] for each.
+  const through = list => {
+    const bytes = [], uleb = v => { do { let c = v & 127; v >>>= 7; if (v) c |= 128; bytes.push(c); } while (v); };
+    const sleb = v => { for (;;) { const c = v & 127; v >>= 7; if ((v === 0 && !(c & 64)) || (v === -1 && c & 64)) { bytes.push(c); return; } bytes.push(c | 128); } };
+    const section = (id, fill) => { const at = bytes.length; fill(); const body = bytes.splice(at); bytes.push(id); uleb(body.length); bytes.push(...body); };
+    const params = t => { let i = 1, n = 0, s = 0, c; do { c = t[i++]; n |= (c & 127) << s; s += 7; } while (c & 128); return n; };
+    bytes.push(0, 0x61, 0x73, 0x6d, 1, 0, 0, 0);
+    section(1, () => { uleb(list.length); for (const [t] of list) bytes.push(...t); });
+    section(2, () => { uleb(1); for (const s of ['e', 't']) { uleb(1); bytes.push(s.charCodeAt(0)); } bytes.push(1, 0x70, 0, 0); });
+    section(3, () => { uleb(list.length); list.forEach((_, k) => uleb(k)); });
+    section(7, () => { uleb(list.length); list.forEach((_, k) => { const n = String(k); uleb(n.length); bytes.push(...[...n].map(c => c.charCodeAt(0))); bytes.push(0); uleb(k); }); });
+    section(10, () => { uleb(list.length); list.forEach(([t, place], k) => {
+      const at = bytes.length; uleb(0); for (let p = 0, n = params(t); p < n; p++) { bytes.push(0x20); uleb(p); } bytes.push(0x41); sleb(place); bytes.push(0x11); uleb(k); uleb(0); bytes.push(0x0b);
+      const body = bytes.splice(at); uleb(body.length); bytes.push(...body);
+    }); });
+    return new WebAssembly.Instance(new WebAssembly.Module(new Uint8Array(bytes)), { e: { t: table } }).exports;
+  };
   // Where the module's data segments go, relative to the library's place in memory: [start, length].
   const segments = b => {
     const out = []; let i = 8;
@@ -53,7 +90,7 @@ const libraries = (x, host, tls = []) => {
       const b = bytes(at, n).slice();
       if (n < 8 || new DataView(b.buffer).getUint32(0) !== 0x0061736d) throw new Error(n > 4 && b[0] === 0x7f && b[1] === 0x45 ? 'this is native machine code for Linux, which URE never emulates; it must be rebuilt for WebAssembly' : 'not a WebAssembly library');
       const module = new WebAssembly.Module(b), d = describe(module);
-      d.segments = segments(b);
+      d.segments = segments(b); d.types = importTypes(b);
       words(out, [d.size, d.align, d.needed.length]);
       return libs.push({ module, ...d, needs: [], global: false }) - 1;
     }),
@@ -66,6 +103,8 @@ const libraries = (x, host, tls = []) => {
       if (places.size === 0) scan(0, table.length);
       const first = lib.table ? table.grow(lib.table) : 0, constant = value => new WebAssembly.Global({ value: 'i32' }, value);
       lib.base = base;
+      // The linker makes a library ask for its own weak functions, such as C++'s inline ones, in case something earlier has them.
+      const own = new Set(WebAssembly.Module.exports(lib.module).filter(e => e.kind === 'function').map(e => e.name)), selves = [];
       for (const { module, name, kind } of WebAssembly.Module.imports(lib.module)) {
         const into = imports[module] ??= {};
         if (module.startsWith('GOT.')) { into[name] = new WebAssembly.Global({ value: 'i32', mutable: true }, 0); later.push([name, into[name]]); }
@@ -76,11 +115,14 @@ const libraries = (x, host, tls = []) => {
         else if (name === '__memory_base') into[name] = constant(base);
         else if (name === '__table_base') into[name] = constant(first);
         else if (kind === 'tag') into[name] = find(lib, name)?.symbols[name] ?? (tags[name] ??= new WebAssembly.Tag({ parameters: ['i32'] }));
-        else { const l = find(lib, name); if (l) into[name] = l.symbols[name]; else { weak(name); into[name] = () => { throw new Error(`${name} is not there`); }; } }
+        else { const l = find(lib, name); if (l) into[name] = l.symbols[name]; else if (own.has(name)) selves.push(name); else { weak(name); into[name] = () => { throw new Error(`${name} is not there`); }; } }
       }
       const fail = () => { if (missing.size) { libs[id] = { needs: [] }; throw new Error(`undefined symbol: ${[...missing].join(', ')}`); } };
       fail();
+      const slots = selves.length ? table.grow(selves.length) : 0, calls = selves.length ? through(selves.map((n, k) => [lib.types.get(n), slots + k])) : {};
+      selves.forEach((n, k) => { imports.env[n] = calls[k]; });
       lib.symbols = new WebAssembly.Instance(lib.module, imports).exports;
+      selves.forEach((n, k) => table.set(slots + k, lib.symbols[n]));
       lib.module = null;
       let tlsAt = 0, tlsSize = 0;
       if (has(lib, '__tls_base')) {
@@ -93,7 +135,7 @@ const libraries = (x, host, tls = []) => {
       fail();
       lib.global = !!global;
       words(out, [...['__wasm_apply_data_relocs', '__wasm_call_ctors'].map(n => has(lib, n) ? place(lib.symbols[n]) : 0), tlsAt, tlsSize]);
-      lib.segments = null;
+      lib.segments = lib.types = null;
       return 0;
     }),
     // The library's thread-local variables are now each thread's own, number `n` in threads.c.
