@@ -227,12 +227,13 @@ for (const build of Object.keys(BUILDS)) describe(`JavaFX, ${build}`, { timeout:
   // header says how much of the start and end is the encoder's padding, and tone.m4a (AAC) by FFmpeg 9.1 (`-c:a aac -b:a 128k`).
   const sound = async (how, file = 'tone.wav') => {
     fs.copyFileSync(path.join(ROOT, 'tests/browser/javafx/Sound.java'), user('Sound.java')); fs.writeFileSync(user('tone.wav'), wav());
-    for (const f of ['tone.mp3', 'tone.m4a']) fs.copyFileSync(path.join(ROOT, 'tests/browser/javafx', f), user(f));
-    fs.writeFileSync(user('sound.sh'), `java --module-path ${LIB} --add-modules javafx.media --enable-native-access=javafx.graphics,javafx.media Sound.java "$1" "$2" 2>&1\n`);
+    for (const f of ['Video.java', 'tone.mp3', 'tone.m4a', 'tone.mp4', 'tone-hevc.mp4']) fs.copyFileSync(path.join(ROOT, 'tests/browser/javafx', f), user(f));
+    fs.writeFileSync(user('sound.sh'), `java --module-path ${LIB} --add-modules javafx.media --enable-native-access=javafx.graphics,javafx.media $1 "$2" "$3" 2>&1\n`);
     await b.page.evaluate(() => window.heardByTest.splice(0));
-    const said = await sh(b.page, `sh sound.sh ${file} ${how}`, 600000), h = await heard(b.page);
+    const program = { video: 'Video.java', 'video in software': '"-Dprism.order=sw Video.java"' }[how] ?? 'Sound.java';
+    const said = await sh(b.page, `sh sound.sh ${program} ${file} '${how}'`, 600000), h = await heard(b.page);
     // Each side as loud as FFmpeg 9.1 on Linux decodes it (`-f f32le`): lossy formats change the peaks a little.
-    const [left, right] = { 'tone.wav': [0.5, 0.25], 'tone.mp3': [0.48, 0.24], 'tone.m4a': [0.53, 0.26] }[file];
+    const [left, right] = { 'tone.wav': [0.5, 0.25], 'tone.mp3': [0.48, 0.24], 'tone.m4a': [0.53, 0.26], 'tone.mp4': [0.52, 0.26], 'tone-hevc.mp4': [0.52, 0.26] }[file];
     assert.deepEqual({ ...h, sounding: undefined }, { rates: [44100], channels: [2], sounding: undefined, hz: 440, left, right });
     return [said, h.sounding];
   };
@@ -252,6 +253,14 @@ for (const build of Object.keys(BUILDS)) describe(`JavaFX, ${build}`, { timeout:
   test('media: MediaPlayer plays an MP3 file, knows its length, and ends', async () => {
     const [said] = await sound('player', 'tone.mp3');
     assert.equal(said, 'duration 1000 ms\nMediaPlayer paused, then played the rest, for as long as the sound: yes');
+  });
+  // tone.mp4: H.264 (Main profile, by x264 0.165 through FFmpeg 9.1: `-c:v libx264 -crf 30 -g 10`), 320x240 at 10 frames a second,
+  // red for half a second and then blue, with the tone in AAC (64 kbit/s); tone-hevc.mp4 the same in H.265 (x265 4.3, `-tag:v hvc1`).
+  // FFmpeg on Linux decodes the middle of their frames as (253, 0, 0) and (0, 0, 254).
+  for (const [how, file, kind] of [['video', 'tone.mp4', 'an H.264'], ['video in software', 'tone.mp4', 'an H.264'], ['video', 'tone-hevc.mp4', 'an H.265']]) test(`media: a MediaView shows ${kind} video as it plays, and its sound is heard${how === 'video' ? '' : ', drawn in software'}`, async () => {
+    const [said, sounding] = await sound(how, file);
+    assert.equal(said, 'size 320x240\nfirst half red\nsecond half blue');
+    assert.ok(sounding >= 44100 * 0.99 && sounding <= 44100 * 1.05, `${sounding} frames sounded`);
   });
   test('media: MediaPlayer plays a WAV file at its pace, pauses, goes on, and is disposed of', async () => {
     const [said, sounding] = await sound('player');
