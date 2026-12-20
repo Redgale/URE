@@ -44,6 +44,15 @@ pub fn listen(desk: &Rc<Desktop>) {
             WindowMsg::Close => { let p = a.borrow_mut().remove(&id); if let Some(p) = p { p.close() } }
         }
     });
+    // Programs asking for files get the file manager as a chooser over their window (ADR 0024).
+    { let (d, a) = (Rc::downgrade(desk), all.clone()); desk.client.on_choose(move |choice, ask, owner| {
+        let Some(d) = d.upgrade() else { return };
+        // A popup's chooser belongs to the framed window it belongs to.
+        let mut p = owner.and_then(|id| a.borrow().get(&id).cloned());
+        while let Some(q) = p.clone() && q.frame.is_none() { p = q.owner.as_ref().and_then(Weak::upgrade); }
+        let frame = p.and_then(|p| p.frame.clone());
+        spawn_local(async move { let paths = super::files::choose(&d, ask, frame).await; d.client.tell(ToKernel::Chosen { choice, paths }); });
+    }); }
     // A press anywhere but a grabbing window's inside and its popups ends the grab.
     desk.scope.on_capture(&dom::window(), "pointerdown", move |e: PointerEvent| {
         let target = e.target().and_then(|t| t.dyn_into::<web_sys::Node>().ok());

@@ -1,5 +1,5 @@
 //! Opens a window, fills it with a colour and prints every event. Arguments: `deaf` never reads events, `frames` counts pictures,
-//! `placed` also opens a popup over it and acts on keys: g grabs, c sets the pointer's shape, m moves and resizes, r fixes the size,
+//! `placed` also opens a popup over it and acts on keys: g grabs, c sets the pointer's shape, m moves and resizes, o moves it far off the desktop, r fixes the size,
 //! d opens a dialog. Events are printed as `main`, `popup` or `dialog` and the event.
 use std::{io::Write, time::{Duration, Instant}};
 use ure_sys::{Req, Want, WindowEvent, WindowSetting, sys, window::{Options, Window}};
@@ -43,6 +43,7 @@ fn placed(main: Window) -> Result<(), ure_sys::Error> {
                         6 => w.cursor("crosshair")?,
                         16 => { w.set(WindowSetting::Position { x: 300, y: 200 })?; w.set(WindowSetting::Size { width: 500, height: 300 })?; }
                         21 => w.set(WindowSetting::Resizable(false))?,
+                        18 => w.set(WindowSetting::Position { x: 100_000, y: 100_000 })?,
                         7 => opened.push(("dialog", Window::create("Ask", 200, 100, Options { owner: Some(w.fd()), ..Options::default() })?)),
                         _ => {}
                     },

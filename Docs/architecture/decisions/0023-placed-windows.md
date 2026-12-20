@@ -39,6 +39,8 @@ Status: accepted, 2026-12-20.
 - A main window always has URE's frame; there are no windows without a frame other than popups.
 - The program cannot minimize or maximize its windows. It also cannot set the order of its main windows, or take the keyboard from another program.
 - Popups get no keys. A toolkit that wants keys in a menu reads them from the window that has the keyboard, as JavaFX, Swing and GTK do.
+- URE gives framed windows a smallest size; a program that asks for less gets more and hears it as a resize. A window that a program places is kept whole on the desktop where it fits, so it may not be exactly where the program asked: the program hears where it is.
+- A transparent window with a frame shows the frame's background where its pixels are clear.
 
 **Alternatives.**
 - Positions relative to the owner, as in Wayland, where programs never learn where they are. Java and JavaFX compute in screen positions and would have to guess the screen. Relative positions can be computed from these.

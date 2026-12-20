@@ -13,7 +13,8 @@ impl Clock for TokioClock {
 }
 /// Starts nothing: tests act as the process by calling the kernel with its pid.
 #[derive(Default)]
-pub struct FakeHost { pub started: RefCell<Vec<ProcessInit>>, pub stopped: Rc<RefCell<Vec<Pid>>>, pub threads: bool, pub images: RefCell<Vec<&'static str>>, pub windows: RefCell<Vec<(u32, String)>> }
+pub struct FakeHost { pub started: RefCell<Vec<ProcessInit>>, pub stopped: Rc<RefCell<Vec<Pid>>>, pub threads: bool, pub images: RefCell<Vec<&'static str>>, pub windows: RefCell<Vec<(u32, String)>>,
+    /** What the user chooses, what was asked, and whether the user never answers. */ pub chosen: RefCell<Option<Vec<String>>>, pub asked: RefCell<Vec<(Pid, String)>>, pub waits: std::cell::Cell<bool> }
 struct FakeWorker(Pid, Rc<RefCell<Vec<Pid>>>);
 impl Worker for FakeWorker { fn start_thread(&self, _: ProcessInit) -> Result<()> { Ok(()) } fn terminate(&self) { self.1.borrow_mut().push(self.0) } }
 #[async_trait::async_trait(?Send)]
@@ -23,6 +24,12 @@ impl Host for FakeHost {
     fn start(&self, i: ProcessInit, _: &Module, image: Option<Box<dyn Any>>) -> Result<Box<dyn Worker>> { self.images.borrow_mut().extend(image.map(|i| *i.downcast_ref::<&str>().unwrap())); let p = i.pid; self.started.borrow_mut().push(i); Ok(Box::new(FakeWorker(p, self.stopped.clone()))) }
     fn threads(&self) -> bool { self.threads }
     fn changed(&self) {}
+    async fn choose(&self, pid: Pid, c: Choosing, owner: Option<u32>) -> Option<Vec<String>> {
+        let filters = c.filters.iter().map(|(n, p)| format!("{n}: {}", p.join(" "))).collect::<Vec<_>>().join("; ");
+        self.asked.borrow_mut().push((pid, format!("{:?} {} in {} as {}, {filters}, of {}", c.kind, c.title, c.folder, c.name, owner.map_or("none".into(), |o| o.to_string()))));
+        if self.waits.get() { futures::future::pending::<()>().await; }
+        self.chosen.borrow().clone()
+    }
     fn window(&self, id: u32, c: WindowChange) { self.windows.borrow_mut().push((id, match c { WindowChange::Open { pid, title, width, height, owner, popup, transparent, at } => format!("open {pid} {title} {width}x{height}{}{}{}{}", if popup { " popup" } else { "" }, if transparent { " transparent" } else { "" }, owner.map_or(String::new(), |o| format!(" of {o}")), at.map_or(String::new(), |(x, y)| format!(" at {x},{y}"))), WindowChange::Title(t) => format!("title {t}"),
         WindowChange::Set(s) => match s { WindowSetting::Position { x, y } => format!("position {x},{y}"), WindowSetting::Size { width, height } => format!("size {width}x{height}"), WindowSetting::Resizable(r) => format!("resizable {r}"), WindowSetting::Grab(g) => format!("grab {g}"), WindowSetting::Cursor(c) => format!("cursor {c}") }, WindowChange::Frame { width, height, pixels } => format!("frame {width}x{height} {}", pixels.downcast_ref::<&str>().unwrap()), WindowChange::Close => "close".into() })); }
 }

@@ -229,6 +229,11 @@ impl Kernel {
             }
             Req::WindowTitle { fd, title } => { window(p, fd)?.set_title(title); Ok(Val::Unit) }
             Req::WindowSet { fd, change } => window(p, fd)?.set(change).map(|_| Val::Unit),
+            Req::Choose(ask) => {
+                let owner = ask.owner.map(|fd| window(p, fd).map(|w| w.id)).transpose()?;
+                let paths = self.interruptible(p, self.host.choose(p.pid, ask, owner)).await?;
+                Ok(Val::Text(paths.unwrap_or_default().iter().map(|p| format!("{p}\0")).collect()))
+            }
             Req::WindowPresent { fd, width, height } => { let w = window(p, fd)?; let pixels = attached.ok_or(Code::EINVAL)?; self.interruptible(p, w.present((width, height), pixels)).await?.map(|_| Val::Unit) }
             Req::WindowEvent { fd } => Ok(Val::WindowEvent(window(p, fd)?.next())),
             Req::Dup { fd, to } => {

@@ -120,6 +120,19 @@ t!(owned_windows_popups_and_settings_reach_the_desktop, |t| {
     for x in [1, 2] { t.k.window_event(pid, WindowEvent::Move { x, y: 0, desktop_width: 900, desktop_height: 700, left: 1, top: 35 }); } t.k.window_event(pid, WindowEvent::Outside);
     assert_eq!(t.event(a, fd).await, Some(WindowEvent::Move { x: 2, y: 0, desktop_width: 900, desktop_height: 700, left: 1, top: 35 })); assert_eq!(t.event(a, fd).await, Some(WindowEvent::Outside));
 });
+t!(programs_ask_the_desktop_to_choose_files, |t| {
+    let a = t.spawn(&["/bin/cat"], |_| {}).await.unwrap(); let main = t.window(a).await.unwrap(); let id = t.seen()[0].0;
+    let ask = |kind, owner| Req::Choose(Choosing { kind, title: "Pick".into(), folder: "/home/a".into(), name: "new.txt".into(), filters: vec![("Text".into(), vec!["*.txt".into(), "*.md".into()])], owner });
+    *t.h.chosen.borrow_mut() = Some(vec!["/home/a/x.txt".into(), "/home/a/y.txt".into()]);
+    // The paths come as one text, each followed by a zero byte; the desktop knows the owner as a window.
+    assert_eq!(t.k.call(a, ask(ChooseKind::OpenMany, Some(main))).await.unwrap(), Val::Text("/home/a/x.txt\0/home/a/y.txt\0".into()));
+    assert_eq!(t.h.asked.borrow_mut().pop(), Some((a, format!("OpenMany Pick in /home/a as new.txt, Text: *.txt *.md, of {id}"))));
+    *t.h.chosen.borrow_mut() = None; assert_eq!(t.k.call(a, ask(ChooseKind::Save, None)).await.unwrap(), Val::Text(String::new()), "cancelled");
+    err!(t.k.call(a, ask(ChooseKind::Folder, Some(0))), EINVAL);
+    // A program that ends while the user is choosing stops waiting.
+    t.h.waits.set(true); let mut waiting = Box::pin(t.k.call(a, ask(ChooseKind::Open, None))); assert!(blocked(&mut waiting).await);
+    t.c(Req::Kill { pid: a, signal: Signal::Kill }).await.unwrap(); assert!(waiting.await.is_err());
+});
 t!(frames_wait_until_the_screen_has_shown_the_previous_one, |t| {
     let a = t.spawn(&["/bin/cat"], |_| {}).await.unwrap(); let fd = t.window(a).await.unwrap(); let id = t.seen()[0].0;
     let show = |width, what: &'static str| t.k.call_with(a, Req::WindowPresent { fd, width, height: 2 }, Some(Box::new(what)));

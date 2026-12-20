@@ -175,6 +175,9 @@ pub enum Req {
     WindowOpen { title: String, width: u32, height: u32, options: WindowOptions },
     /// Changes an open window. Events say what it became.
     WindowSet { fd: Fd, change: WindowSetting },
+    /// Asks the user, through the desktop, for files or a folder (ADR 0024). Returns the paths, each followed by a zero byte;
+    /// nothing when the user cancels.
+    Choose(Choosing),
     WindowTitle { fd: Fd, title: String },
     /// Shows a picture, stretched to the window. Its RGBA pixels travel beside the message, so only the `present` import can send this.
     WindowPresent { fd: Fd, width: u32, height: u32 },
@@ -270,6 +273,21 @@ pub enum WindowSetting {
     Grab(bool),
     /// One of `CURSORS`.
     Cursor(String),
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ChooseKind { Open, OpenMany, Save, Folder }
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Choosing {
+    pub kind: ChooseKind,
+    pub title: String,
+    /// Where it starts; empty for the home folder.
+    pub folder: String,
+    /// The name it suggests when saving.
+    pub name: String,
+    /// Names and patterns such as `*.java`, which limit the files shown. The first is chosen at the start.
+    pub filters: Vec<(String, Vec<String>)>,
+    /// The window it belongs to.
+    pub owner: Option<Fd>,
 }
 /// The pointer's shapes: CSS's keywords.
 pub const CURSORS: [&str; 36] = ["default", "none", "context-menu", "help", "pointer", "progress", "wait", "cell", "crosshair", "text", "vertical-text", "alias", "copy", "move", "no-drop", "not-allowed", "grab", "grabbing", "all-scroll", "col-resize", "row-resize", "n-resize", "e-resize", "s-resize", "w-resize", "ne-resize", "nw-resize", "se-resize", "sw-resize", "ew-resize", "ns-resize", "nesw-resize", "nwse-resize", "zoom-in", "zoom-out", "auto"];

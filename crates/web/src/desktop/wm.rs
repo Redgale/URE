@@ -133,11 +133,15 @@ impl Win {
         ((x, y), (x - rx, y - ry))
     }
     /// Puts the inside here, as far as the window stays reachable.
+    /// Where a program puts its window. The whole window stays on the desktop where it fits, as window managers keep
+    /// windows that programs place: a program does not know the sizes URE gives windows at least.
     pub fn move_inside(&self, x: f64, y: f64) {
         let ((ix, iy), _) = self.inside();
         let r = self.rect.get();
+        let (bw, bh) = self.wm.upgrade().map_or((f64::MAX, f64::MAX), |wm| wm.bounds());
+        let keep = |v: f64, size: f64, room: f64| if size <= room { v.clamp(0.0, room - size) } else { 0.0 };
         self.mode.set(Mode::Normal);
-        self.rect.set(Rect { x: r.x + x - ix, y: r.y + y - iy, ..r });
+        self.rect.set(Rect { x: keep(r.x + x - ix, r.w, bw), y: keep(r.y + y - iy, r.h, bh), ..r });
         self.place();
     }
     pub fn set_resizable(&self, on: bool) { self.resizable.set(on); set_class(&self.root, "fixed", !on); if on { self.max.remove_attribute("hidden").ok(); } else { self.max.set_attribute("hidden", "").ok(); self.set_mode(Mode::Normal); } }
@@ -227,6 +231,8 @@ impl Win {
         // Keeps this window alive until we are done with it.
         let Some(me) = ({ let mut w = wm.wins.borrow_mut(); w.iter().position(|w| w.id == self.id).map(|i| w.remove(i)) }) else { return };
         for f in me.on_close.take() { f(); }
+        // Owned windows go with their owner, as a program's do.
+        for w in me.owned.take().iter().filter_map(Weak::upgrade) { w.close_now(); }
         me.guard.take();
         me.scope.clear();
         me.root.remove(); me.task.remove();

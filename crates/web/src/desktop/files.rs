@@ -7,6 +7,7 @@ use std::{cell::{Cell, RefCell}, rc::{Rc, Weak}};
 use vfs::path::{basename, dirname};
 use wasm_bindgen::JsCast;
 use wasm_bindgen_futures::spawn_local;
+use usi::{ChooseKind, Choosing};
 use web_sys::{ClipboardEvent, Event, HtmlElement, HtmlInputElement, KeyboardEvent, MouseEvent};
 
 pub const HOME: &str = "/home/user";
@@ -25,16 +26,30 @@ struct Files {
     back_button: HtmlElement, forward_button: HtmlElement, icons_button: HtmlElement, details_button: HtmlElement,
     crumbs: HtmlElement, address: HtmlInputElement, filter: HtmlInputElement, places: HtmlElement, columns: HtmlElement, status: HtmlElement,
     all: RefCell<Vec<Shown>>, loading: Cell<bool>, again: Cell<bool>,
-    /// Gets the chosen file when this window is asking for one.
-    asked: RefCell<Option<futures::channel::oneshot::Sender<String>>>,
+    /// What this window is asking the user for, when it is a chooser (ADR 0024).
+    asked: Option<Asked>,
 }
+/// A chooser's part: what it asks for, its filters and its own controls.
+struct Asked { kind: ChooseKind, filters: Vec<(String, Vec<String>)>, filter: Cell<usize>, name: HtmlInputElement, tx: RefCell<Option<Answer>> }
+type Answer = futures::channel::oneshot::Sender<Option<Vec<String>>>;
 
 pub fn open(desk: &Rc<Desktop>, path: &str) { start(desk, path, None); }
 /// Asks for a file in a window of its own. None when the window is closed instead.
-pub async fn pick(desk: &Rc<Desktop>, path: &str) -> Option<String> { let (tx, rx) = futures::channel::oneshot::channel(); start(desk, path, Some(tx)); rx.await.ok() }
+pub async fn pick(desk: &Rc<Desktop>, path: &str) -> Option<String> {
+    let ask = Choosing { kind: ChooseKind::Open, title: "Choose a file".into(), folder: path.into(), name: String::new(), filters: vec![], owner: None };
+    choose(desk, ask, None).await?.into_iter().next()
+}
+/// Asks the user for files or a folder, for a program (ADR 0024) or the desktop itself. None when cancelled.
+pub async fn choose(desk: &Rc<Desktop>, ask: Choosing, owner: Option<Rc<Win>>) -> Option<Vec<String>> {
+    let (tx, rx) = futures::channel::oneshot::channel();
+    let path = if ask.folder.is_empty() { HOME.to_string() } else { ask.folder.clone() };
+    start(desk, &path, Some((ask, owner, tx)));
+    rx.await.ok().flatten()
+}
 
-fn start(desk: &Rc<Desktop>, path: &str, asked: Option<futures::channel::oneshot::Sender<String>>) {
-    let win = desk.wm.open("files", "Files", (820.0, 520.0));
+fn start(desk: &Rc<Desktop>, path: &str, chooser: Option<(Choosing, Option<Rc<Win>>, Answer)>) {
+    let title = chooser.as_ref().map(|(a, ..)| if !a.title.is_empty() { a.title.clone() } else { match a.kind { ChooseKind::Save => "Save as", ChooseKind::Folder => "Choose a folder", ChooseKind::OpenMany => "Choose files", ChooseKind::Open => "Choose a file" }.into() });
+    let win = desk.wm.open_owned("files", title.as_deref().unwrap_or("Files"), (820.0, 520.0), chooser.as_ref().and_then(|c| c.1.as_ref()));
     let tool = |i: &str, label: &str| button("tool", "").attr("aria-label", label).attr("title", label).with(&[&icon(i)]);
     let (back, forward, up, icons, details, search, more) = (tool("back", "Back"), tool("forward", "Forward"), tool("up", "Parent folder"), tool("icons", "Icons"), tool("details", "Details"), tool("search", "Filter"), tool("more", "Menu"));
     let input = |class: &str, label: &str| el("input", class).attr("type", "text").attr("aria-label", label).attr("spellcheck", "false").attr("hidden", "").unchecked_into::<HtmlInputElement>();
@@ -54,8 +69,31 @@ fn start(desk: &Rc<Desktop>, path: &str, asked: Option<futures::channel::oneshot
         &el("div", "split").with(&[&places, &el("div", "main").with(&[&columns, &view.root])]),
         &el("div", "footer").with(&[&status, &size]),
     ]);
+    // A chooser: the name, the filters, and its buttons, under the rest.
+    let asked = chooser.map(|(ask, _, tx)| {
+        let name: HtmlInputElement = el("input", "chosen-name").attr("type", "text").attr("aria-label", "Name").attr("spellcheck", "false").unchecked_into();
+        name.set_value(&ask.name);
+        name.set_hidden(ask.kind == ChooseKind::Folder);
+        let select = el("select", "filters").attr("aria-label", "Show");
+        select.set_inner_html(&ask.filters.iter().enumerate().map(|(i, (n, p))| format!("<option value=\"{i}\">{} ({})</option>", dom::escape(n), dom::escape(&p.join(" ")))).collect::<String>());
+        select.set_hidden(ask.filters.is_empty());
+        let verb = match ask.kind { ChooseKind::Save => "Save", ChooseKind::Folder => "Choose", _ => "Open" };
+        let (cancel, choose) = (button("cancel", "Cancel"), button("choose primary", verb));
+        win.body.append_child(&el("div", "choosebar").with(&[&name, &select, &cancel, &choose])).ok();
+        (Asked { kind: ask.kind, filters: ask.filters, filter: Cell::new(0), name, tx: RefCell::new(Some(tx)) }, select, cancel, choose)
+    });
+    let parts = asked.as_ref().map(|(_, s, c, o)| (s.clone(), c.clone(), o.clone()));
     let f = Rc::new_cyclic(|this| Files { this: this.clone(), desk: desk.clone(), win: win.clone(), view: view.clone(), path: RefCell::default(), back: RefCell::default(), forward: RefCell::default(), look: RefCell::new(look), back_button: back.clone(), forward_button: forward.clone(), icons_button: icons.clone(), details_button: details.clone(),
-        crumbs: crumbs.clone(), address, filter, places: places.clone(), columns: columns.clone(), status, all: RefCell::default(), loading: Cell::default(), again: Cell::default(), asked: RefCell::new(asked) });
+        crumbs: crumbs.clone(), address, filter, places: places.clone(), columns: columns.clone(), status, all: RefCell::default(), loading: Cell::default(), again: Cell::default(), asked: asked.map(|a| a.0) });
+    if let Some((select, cancel, choose)) = parts {
+        { let g = Rc::downgrade(&f); win.scope.on(&select, "change", move |e: Event| if let Some(f) = g.upgrade() && let Some(a) = &f.asked { a.filter.set(e.target().and_then(|t| t.dyn_into::<web_sys::HtmlSelectElement>().ok()).map_or(0, |s| s.selected_index().max(0) as usize)); f.arrange(); }); }
+        { let g = Rc::downgrade(&f); win.scope.click(&cancel, move || if let Some(f) = g.upgrade() { f.answer(None) }); }
+        { let g = Rc::downgrade(&f); win.scope.click(&choose, move || if let Some(f) = g.upgrade() { f.choose_button() }); }
+        { let g = Rc::downgrade(&f); win.scope.on(&f.asked.as_ref().expect("a chooser").name, "keydown", move |e: KeyboardEvent| if e.key() == "Enter" && let Some(f) = g.upgrade() { e.prevent_default(); f.choose_button(); }); }
+        // Closing the window is cancelling.
+        let g = Rc::downgrade(&f);
+        win.on_close(move || if let Some(f) = g.upgrade() && let Some(a) = &f.asked && let Some(tx) = a.tx.take() { tx.send(None).ok(); });
+    }
     let owner: Rc<dyn Owner> = f.clone();
     view.own(Rc::downgrade(&owner));
     let on = |e: &HtmlElement, g: fn(&Rc<Files>)| { let f = Rc::downgrade(&f); win.scope.click(e, move || if let Some(f) = f.upgrade() { g(&f) }); };
@@ -78,7 +116,6 @@ fn start(desk: &Rc<Desktop>, path: &str, asked: Option<futures::channel::oneshot
     // Files change through other programs and outside URE, so the visible folder is read again regularly.
     { let g = Rc::downgrade(&f); win.keep(desk.every(2500.0, move || if let Some(f) = g.upgrade() && f.win.visible() { f.reload() })); }
     { let g = Rc::downgrade(&f); win.keep(desk.on_files(move || if let Some(f) = g.upgrade() { f.draw_places(); f.reload() })); }
-    if f.asked.borrow().is_some() { win.set_title("Choose a file"); }
     win.focus_on(&view.root);
     f.apply_look();
     f.draw_places();
@@ -106,7 +143,7 @@ impl Files {
     fn show(self: &Rc<Self>, to: String) {
         let to = match vfs::path::normalize(&to) { Ok(p) => p, Err(e) => { self.desk.notify(&format!("Opening {to} failed: {e}"), true); return } };
         let name = match to.as_str() { "/" => "Whole system", HOME => "Home", launch::TRASH => "Trash", p => basename(p) }.to_string();
-        if self.asked.borrow().is_none() { self.win.set_title(&format!("{name} — Files")); }
+        if self.asked.is_none() { self.win.set_title(&format!("{name} — Files")); }
         if to != *self.path.borrow() { self.filter.set_value(""); self.filter.set_hidden(true); self.view.select(Default::default()); self.all.borrow_mut().clear(); }
         self.view.root.set_attribute("data-drop", &to).ok();
         *self.path.borrow_mut() = to;
@@ -168,7 +205,9 @@ impl Files {
     /// Shows what was read last, sorted and filtered.
     fn arrange(&self) {
         let (look, filter) = (self.look.borrow().clone(), self.filter.value().to_lowercase());
-        let mut l: Vec<Shown> = self.all.borrow().iter().filter(|s| (look.hidden || !s.item.name.starts_with('.')) && (filter.is_empty() || s.known.label.to_lowercase().contains(&filter))).cloned().collect();
+        // A chooser shows the files its filter lets through, and for a folder, only folders.
+        let passes = |s: &Shown| s.item.dir || self.asked.as_ref().is_none_or(|a| a.kind != ChooseKind::Folder && a.filters.get(a.filter.get()).is_none_or(|(_, p)| p.iter().any(|p| matches(p, &s.item.name))));
+        let mut l: Vec<Shown> = self.all.borrow().iter().filter(|s| (look.hidden || !s.item.name.starts_with('.')) && (filter.is_empty() || s.known.label.to_lowercase().contains(&filter)) && passes(s)).cloned().collect();
         l.sort_by(|a, b| compare(&a.item, &b.item, look.sort, look.descending));
         self.view.show(l);
         self.summary();
@@ -214,6 +253,35 @@ impl Files {
         }
         true
     }
+    // ---- Choosing ----
+    /// Gives the program its answer and closes the chooser.
+    fn answer(&self, paths: Option<Vec<String>>) {
+        if let Some(tx) = self.asked.as_ref().and_then(|a| a.tx.take()) { tx.send(paths).ok(); }
+        self.win.close_now();
+    }
+    fn choose_button(self: &Rc<Self>) {
+        let Some(a) = &self.asked else { return };
+        let (here, chosen) = (self.path.borrow().clone(), self.view.chosen());
+        let named = || { let n = a.name.value(); let n = n.trim(); (!n.is_empty()).then(|| if n.starts_with('/') { n.to_string() } else { vfs::path::join(&here, n) }) };
+        match a.kind {
+            ChooseKind::Folder => self.answer(Some(vec![match &chosen[..] { [s] if s.item.dir => s.path.clone(), _ => here }])),
+            // A folder that is chosen is opened instead, as in other choosers.
+            _ if matches!(&chosen[..], [s] if s.item.dir) => self.go(chosen[0].path.clone()),
+            ChooseKind::OpenMany if chosen.iter().any(|s| !s.item.dir) => self.answer(Some(chosen.iter().filter(|s| !s.item.dir).map(|s| s.path.clone()).collect())),
+            ChooseKind::Open | ChooseKind::OpenMany => if let Some(p) = named() { self.answer(Some(vec![p])) },
+            ChooseKind::Save => if let Some(p) = named() { self.choose_file(p) },
+        }
+    }
+    /// A file to open, or to save as, which asks before replacing one that exists.
+    fn choose_file(self: &Rc<Self>, path: String) {
+        if self.asked.as_ref().is_none_or(|a| a.kind != ChooseKind::Save) { self.answer(Some(vec![path])); return; }
+        let f = self.clone();
+        spawn_local(async move {
+            let exists = f.desk.client.call(usi::Req::Stat { at: path.as_str().into() }).await.is_ok();
+            let text = format!("{} already exists. Replacing it loses what it holds now.", basename(&path));
+            if !exists || dom::dialog(&format!("Replace {}?", basename(&path)), &[&el("p", "").text(&text)], &["Cancel", "Replace"]).await == Some(1) { f.answer(Some(vec![path])); }
+        });
+    }
     fn paste_outside(&self, e: &ClipboardEvent) {
         let Some(l) = e.clipboard_data().and_then(|d| d.files()).filter(|l| l.length() > 0) else { return };
         e.prevent_default();
@@ -226,7 +294,7 @@ impl Owner for Files {
     fn activate(&self, items: Vec<Shown>) {
         if let [s] = &items[..] {
             if s.item.dir { let f = self.me(); if let Some(f) = f { f.go(s.path.clone()); } return; }
-            if let Some(tx) = self.asked.take() { tx.send(s.path.clone()).ok(); self.win.close_now(); return; }
+            if let Some(a) = &self.asked { if a.kind != ChooseKind::Folder && let Some(f) = self.me() { f.choose_file(s.path.clone()); } return; }
         }
         let d = self.desk.clone();
         spawn_local(async move { for i in items { launch::open_path(&d, &i.path).await; } });
@@ -235,11 +303,38 @@ impl Owner for Files {
         let more = self.me().map(|f| { let mut o = f.options(); o.truncate(4); o.push(line()); o }).unwrap_or_default();
         filemenu::show(&self.desk, &self.view, &self.path.borrow(), at, more);
     }
-    fn selection_changed(&self) { self.summary(); }
+    fn selection_changed(&self) {
+        self.summary();
+        // The name shows the file chosen, as other choosers do.
+        if let Some(a) = &self.asked && a.kind != ChooseKind::Folder && let [s] = &self.view.chosen()[..] && !s.item.dir { a.name.set_value(&s.item.name); }
+    }
     fn renamed(&self, s: Shown, name: String) { let (d, v) = (self.desk.clone(), self.view.clone()); spawn_local(async move { if !s.known.shortcut { v.select_new(vec![name.clone()]); } filemenu::renamed(&d, &s, name).await; }); }
     fn key(&self, e: &KeyboardEvent) -> bool {
         let Some(f) = self.me() else { return false };
         if e.key() == "Backspace" { f.up(); return true; }
         f.window_key(e) || filemenu::key(&self.desk, &self.view, &self.path.borrow(), e)
+    }
+}
+
+/// Whether a name matches a pattern of a chooser's filter, such as `*.java`: `*` stands for any text, `?` for one character.
+/// Letters match in either case, as extensions are written both ways.
+fn matches(pattern: &str, name: &str) -> bool {
+    fn go(p: &[char], n: &[char]) -> bool {
+        match (p.first(), n.first()) {
+            (None, None) => true,
+            (Some('*'), _) => go(&p[1..], n) || (!n.is_empty() && go(p, &n[1..])),
+            (Some('?'), Some(_)) => go(&p[1..], &n[1..]),
+            (Some(a), Some(b)) => a.to_lowercase().eq(b.to_lowercase()) && go(&p[1..], &n[1..]),
+            _ => false,
+        }
+    }
+    go(&pattern.chars().collect::<Vec<_>>(), &name.chars().collect::<Vec<_>>())
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn filter_patterns() {
+        for (p, n, want) in [("*.java", "A.java", true), ("*.java", "A.JAVA", true), ("*.java", "A.javas", false), ("*", ".x", true), ("a?c", "abc", true), ("a?c", "ac", false), ("*.tar.*", "x.tar.gz", true), ("", "", true), ("x*", "", false)] { assert_eq!(super::matches(p, n), want, "{p} {n}"); }
     }
 }

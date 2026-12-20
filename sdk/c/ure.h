@@ -52,6 +52,16 @@ int ure_window_present(int window, const void *pixels, uint32_t width, uint32_t 
 int ure_window_event(int window, ure_event *event, int timeout_ms) URE_IMPORT(window_event);
 
 static inline int ure_window_open(const char *title, uint32_t width, uint32_t height) { return ure_window_open_n(title, (uint32_t)__builtin_strlen(title), width, height); }
+/* Asks the user, through the desktop, for files or a folder (ADR 0024), and waits for the answer. `window` is the window the
+   chooser belongs to, or -1. `filters` has a line for each: its name, a tab, then patterns such as *.c with spaces between them.
+   Writes the chosen paths to `out`, each followed by a zero byte, and returns their length: 0 when the user cancelled, -ERANGE
+   when they do not fit. */
+enum { URE_CHOOSE_OPEN, URE_CHOOSE_MANY, URE_CHOOSE_SAVE, URE_CHOOSE_FOLDER };
+int ure_choose_n(int window, uint32_t kind, const char *title, uint32_t title_length, const char *folder, uint32_t folder_length,
+                 const char *name, uint32_t name_length, const char *filters, uint32_t filters_length, char *out, uint32_t room) URE_IMPORT(choose);
+static inline int ure_choose(int window, uint32_t kind, const char *title, const char *folder, const char *name, const char *filters, char *out, uint32_t room) {
+  return ure_choose_n(window, kind, title, (uint32_t)__builtin_strlen(title), folder, (uint32_t)__builtin_strlen(folder), name, (uint32_t)__builtin_strlen(name), filters, (uint32_t)__builtin_strlen(filters), out, room);
+}
 static inline int ure_window_create(const char *title, uint32_t width, uint32_t height, int owner, uint32_t flags, int32_t x, int32_t y) { return ure_window_create_n(title, (uint32_t)__builtin_strlen(title), width, height, owner, flags, x, y); }
 static inline int ure_window_cursor(int window, const char *name) { return ure_window_cursor_n(window, name, (uint32_t)__builtin_strlen(name)); }
 static inline int ure_window_title(int window, const char *title) { return ure_window_title_n(window, title, (uint32_t)__builtin_strlen(title)); }

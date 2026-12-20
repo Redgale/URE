@@ -20,7 +20,7 @@ pub use pipe::Pipe;
 pub use tty::Tty;
 
 use std::{any::Any, cell::{Cell, RefCell}, collections::{BTreeMap, BTreeSet, HashMap}, rc::{Rc, Weak}};
-use usi::{Access, Code, Error, ExitStatus, Fd, FdFlags, Grant, Pid, ProcInfo, ProcessInit, Reply, Req, Result, Signal, SpawnArgs, Val, WindowEvent, WindowSetting};
+use usi::{Access, Choosing, Code, Error, ExitStatus, Fd, FdFlags, Grant, Pid, ProcInfo, ProcessInit, Reply, Req, Result, Signal, SpawnArgs, Val, WindowEvent, WindowSetting};
 use vfs::{Clock, NodeRef, Vfs, path};
 use wait::Waiters;
 use window::Window;
@@ -38,6 +38,8 @@ pub trait Host {
     /// The process table changed.
     fn changed(&self);
     fn window(&self, id: u32, change: WindowChange);
+    /// Asks the user for files (ADR 0024). `owner` is a window's id. None when the user cancels.
+    async fn choose(&self, pid: Pid, ask: Choosing, owner: Option<u32>) -> Option<Vec<String>>;
 }
 /// What the desktop has to do to a window.
 pub enum WindowChange { /** `owner` is a window's id. */ Open { pid: Pid, title: String, width: u32, height: u32, owner: Option<u32>, popup: bool, transparent: bool, at: Option<(i32, i32)> }, Title(String), Set(WindowSetting), /** Pixels in whatever form the host uses. */ Frame { width: u32, height: u32, pixels: Box<dyn Any> }, Close }

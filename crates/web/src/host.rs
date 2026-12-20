@@ -24,6 +24,8 @@ struct State {
     backend: RefCell<Option<(Rc<dyn Backend>, bool)>>, kernel: RefCell<Option<Rc<Kernel>>>, desktop: Cell<Pid>, terms: RefCell<HashMap<u32, Rc<Terminal>>>,
     /// A process table update is already on its way.
     announcing: Cell<bool>,
+    /// Programs waiting for the user to choose files.
+    choosing: RefCell<HashMap<u32, futures::channel::oneshot::Sender<Option<Vec<String>>>>>, next_choice: Cell<u32>,
 }
 struct Thread { worker: web_sys::Worker, port: MessagePort, #[cfg(feature = "threads")] shared: JsValue, _closures: (Closure<dyn Fn(MessageEvent)>, Closure<dyn Fn(web_sys::Event)>) }
 struct BrowserWorker { state: Shared, pid: Pid, module: JsValue, memory: JsValue, threads: RefCell<Vec<Thread>> }
@@ -154,6 +156,12 @@ impl Host for BrowserHost {
         };
         send(&FromKernel::Window { window, change });
     }
+    async fn choose(&self, pid: Pid, ask: usi::Choosing, owner: Option<u32>) -> Option<Vec<String>> {
+        let (choice, (tx, rx)) = (self.0.next_choice.replace(self.0.next_choice.get() + 1), futures::channel::oneshot::channel());
+        self.0.choosing.borrow_mut().insert(choice, tx);
+        send(&FromKernel::Choose { choice, pid, ask, owner });
+        rx.await.ok().flatten()
+    }
     fn changed(&self) {
         if self.0.announcing.replace(true) { return; }
         let s = self.0.clone();
@@ -232,6 +240,7 @@ async fn handle(s: Shared, id: u32, m: ToKernel, attached: JsValue) {
         ToKernel::TermAck { term: t, bytes } => if let Some(t) = term(t) { t.tty.ack(bytes as usize) },
         ToKernel::WindowEvent { window, event } => if let Ok(k) = s.kernel() { k.window_event(window, event) },
         ToKernel::WindowShown { window } => if let Ok(k) = s.kernel() { k.window_shown(window) },
+        ToKernel::Chosen { choice, paths } => { let tx = s.choosing.borrow_mut().remove(&choice); if let Some(tx) = tx { tx.send(paths).ok(); } }
         ToKernel::TermClose { term: t } => { let t = s.terms.borrow_mut().remove(&t); if let Some(t) = t { t.close() } }
     }
 }
@@ -239,7 +248,7 @@ async fn handle(s: Shared, id: u32, m: ToKernel, attached: JsValue) {
 /// Entry point of the kernel worker.
 #[wasm_bindgen]
 pub fn start_kernel(runtime: JsValue, process_script: String) {
-    let s: Shared = Rc::new(State { runtime, script: process_script, spare: RefCell::default(), backend: RefCell::default(), kernel: RefCell::default(), desktop: Cell::default(), terms: RefCell::default(), announcing: Cell::default() });
+    let s: Shared = Rc::new(State { runtime, script: process_script, spare: RefCell::default(), backend: RefCell::default(), kernel: RefCell::default(), desktop: Cell::default(), terms: RefCell::default(), announcing: Cell::default(), choosing: RefCell::default(), next_choice: Cell::default() });
     let on_message = Closure::<dyn Fn(MessageEvent)>::new(move |e: MessageEvent| {
         let a: Array = e.data().unchecked_into();
         let Ok(m) = usi::decode::<ToKernel>(&a.get(1).unchecked_into::<Uint8Array>().to_vec()) else { return };

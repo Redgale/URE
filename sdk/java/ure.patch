@@ -677,9 +677,10 @@
  
 --- a/src/java.desktop/unix/classes/sun/awt/ure/UreCursorManager.java
 +++ b/src/java.desktop/unix/classes/sun/awt/ure/UreCursorManager.java
-@@ -0,0 +1,26 @@
+@@ -0,0 +1,54 @@
 +/*
-+ * URE windows have no cursor shapes yet (URE's ADR 0008), so cursors are remembered and not shown.
++ * Pointer shapes (URE's ADR 0023): AWT's cursors as CSS keywords on the window under the pointer. Pictures of one's own are not
++ * possible yet and show the default.
 + * GPL version 2 with the Classpath Exception, as the rest of OpenJDK.
 + */
 +package sun.awt.ure;
@@ -691,8 +692,11 @@
 +final class UreCursorManager extends LWCursorManager {
 +    static final UreCursorManager INSTANCE = new UreCursorManager();
 +    private volatile Point at = new Point(0, 0);
++    private volatile UrePlatformWindow over;
 +
-+    void moved(int x, int y) {
++    /** The pointer is over this window, at this place on the screen. */
++    void moved(UrePlatformWindow w, int x, int y) {
++        over = w;
 +        at = new Point(x, y);
 +    }
 +
@@ -702,7 +706,31 @@
 +    }
 +
 +    @Override
-+    protected void setCursor(Cursor cursor) {}
++    protected void setCursor(Cursor cursor) {
++        UrePlatformWindow w = over;
++        if (w != null) {
++            w.cursor(css(cursor));
++        }
++    }
++
++    static String css(Cursor c) {
++        return switch (c == null ? Cursor.DEFAULT_CURSOR : c.getType()) {
++            case Cursor.CROSSHAIR_CURSOR -> "crosshair";
++            case Cursor.TEXT_CURSOR -> "text";
++            case Cursor.WAIT_CURSOR -> "wait";
++            case Cursor.SW_RESIZE_CURSOR -> "sw-resize";
++            case Cursor.SE_RESIZE_CURSOR -> "se-resize";
++            case Cursor.NW_RESIZE_CURSOR -> "nw-resize";
++            case Cursor.NE_RESIZE_CURSOR -> "ne-resize";
++            case Cursor.N_RESIZE_CURSOR -> "n-resize";
++            case Cursor.S_RESIZE_CURSOR -> "s-resize";
++            case Cursor.W_RESIZE_CURSOR -> "w-resize";
++            case Cursor.E_RESIZE_CURSOR -> "e-resize";
++            case Cursor.HAND_CURSOR -> "pointer";
++            case Cursor.MOVE_CURSOR -> "move";
++            default -> "default";
++        };
++    }
 +}
 --- a/src/java.desktop/unix/classes/sun/awt/ure/UreGraphicsConfig.java
 +++ b/src/java.desktop/unix/classes/sun/awt/ure/UreGraphicsConfig.java
@@ -764,7 +792,7 @@
 +
 +    @Override
 +    public Rectangle getBounds() {
-+        return new Rectangle(0, 0, UreGraphicsDevice.WIDTH, UreGraphicsDevice.HEIGHT);
++        return new Rectangle(0, 0, UreGraphicsDevice.width, UreGraphicsDevice.height);
 +    }
 +
 +    @Override
@@ -824,9 +852,9 @@
 +}
 --- a/src/java.desktop/unix/classes/sun/awt/ure/UreGraphicsDevice.java
 +++ b/src/java.desktop/unix/classes/sun/awt/ure/UreGraphicsDevice.java
-@@ -0,0 +1,50 @@
+@@ -0,0 +1,58 @@
 +/*
-+ * URE's desktop as a screen. Programs cannot learn its size, so it is said to be 1920 by 1080.
++ * URE's desktop as a screen, of the size URE reports with a window's position.
 + * GPL version 2 with the Classpath Exception, as the rest of OpenJDK.
 + */
 +package sun.awt.ure;
@@ -838,7 +866,15 @@
 +
 +final class UreGraphicsDevice extends GraphicsDevice {
 +    static final UreGraphicsDevice SCREEN = new UreGraphicsDevice();
-+    static final int WIDTH = 1920, HEIGHT = 1080;
++    /** The desktop's size, from a window's first URE_MOVE (URE's ADR 0023); until then it is said to be 1920 by 1080. */
++    static volatile int width = 1920, height = 1080;
++
++    static void desktop(int w, int h) {
++        if (w > 0 && h > 0) {
++            width = w;
++            height = h;
++        }
++    }
 +    private final UreGraphicsConfig config = new UreGraphicsConfig(this);
 +
 +    @Override
@@ -863,7 +899,7 @@
 +
 +    @Override
 +    public DisplayMode getDisplayMode() {
-+        return new DisplayMode(WIDTH, HEIGHT, 32, 60);
++        return new DisplayMode(width, height, 32, 60);
 +    }
 +
 +    @Override
@@ -1008,10 +1044,12 @@
 +}
 --- a/src/java.desktop/unix/classes/sun/awt/ure/UrePlatformWindow.java
 +++ b/src/java.desktop/unix/classes/sun/awt/ure/UrePlatformWindow.java
-@@ -0,0 +1,388 @@
+@@ -0,0 +1,424 @@
 +/*
-+ * A top-level Java window as a URE window. URE places and decorates it, so its insets are 0, and it keeps
-+ * the size that URE gave it. Its picture is a BufferedImage, which the toolkit shows after drawing.
++ * A top-level Java window as a URE window. URE decorates it, so its insets are 0: its bounds are its inside, on URE's desktop
++ * (URE's ADR 0023). A window without decorations that has an owner, such as Swing's menus, lists and tooltips that reach past
++ * their window, is a URE popup: no frame, never the keyboard. Other windows with an owner are owned windows. A frame that the
++ * program did not place is placed by URE. Its picture is a BufferedImage, which the toolkit shows after drawing.
 + * GPL version 2 with the Classpath Exception, as the rest of OpenJDK.
 + */
 +package sun.awt.ure;
@@ -1038,6 +1076,7 @@
 +import sun.font.FontDesignMetrics;
 +import sun.java2d.SurfaceData;
 +import sun.lwawt.LWWindowPeer;
++import sun.lwawt.LWWindowPeer.PeerType;
 +import sun.lwawt.PlatformWindow;
 +
 +final class UrePlatformWindow implements PlatformWindow {
@@ -1048,6 +1087,8 @@
 +    private final UreToolkit toolkit;
 +    private Window target;
 +    private LWWindowPeer peer;
++    private UrePlatformWindow owner;
++    private volatile String cursor = "default";
 +    private volatile int fd = -1;
 +    private volatile boolean active, under, blocked;
 +    private int x, y, width = 1, height = 1;
@@ -1068,6 +1109,7 @@
 +    public void initialize(Window target, LWWindowPeer peer, PlatformWindow owner) {
 +        this.target = target;
 +        this.peer = peer;
++        this.owner = owner instanceof UrePlatformWindow o ? o : null;
 +    }
 +
 +    int descriptor() {
@@ -1082,13 +1124,19 @@
 +    @Override
 +    public void setVisible(boolean visible) {
 +        if (visible && fd < 0) {
-+            int w, h;
-+            synchronized (this) { w = width; h = height; }
-+            int opened = UreWindows.open(title(), Math.max(w, 1), Math.max(h, 1));
++            int w, h, xx, yy;
++            synchronized (this) { w = width; h = height; xx = x; yy = y; }
++            int ownerFd = owner != null ? owner.fd : -1;
++            boolean popup = ownerFd >= 0 && peer.getPeerType() == PeerType.SIMPLEWINDOW;
++            // AWT cannot tell a place the program chose from the default one, which is the corner.
++            int flags = (popup ? UreWindows.POPUP : 0) | (popup || xx != 0 || yy != 0 ? UreWindows.PLACED : 0);
++            int opened = UreWindows.create(title(), Math.max(w, 1), Math.max(h, 1), ownerFd, flags, xx, yy);
 +            if (opened < 0) {
 +                throw new java.awt.AWTError("URE has no window for Java: error " + -opened);
 +            }
 +            fd = opened;
++            if (!cursor.equals("default")) UreWindows.cursor(opened, cursor);
++            if (!resizable) UreWindows.set(opened, UreWindows.SET_RESIZABLE, 0, 0);
 +            toolkit.opened(this);
 +        } else if (!visible && fd >= 0) {
 +            int was = fd;
@@ -1113,20 +1161,31 @@
 +
 +    @Override
 +    public void setBounds(int x, int y, int w, int h) {
-+        boolean shown = fd >= 0, other;
++        int f = fd;
++        boolean moved, resized;
 +        synchronized (this) {
++            moved = x != this.x || y != this.y;
++            resized = w != width || h != height;
 +            this.x = x;
 +            this.y = y;
-+            other = w != width || h != height;
-+            if (!shown) {
++            if (f < 0) {
 +                width = w;
 +                height = h;
 +            }
 +        }
-+        // A window that URE shows keeps the size that URE gave it.
-+        if (shown && other) {
-+            toolkit.later(() -> { int ww, hh, xx, yy; synchronized (this) { ww = width; hh = height; xx = this.x; yy = this.y; } peer.notifyReshape(xx, yy, ww, hh); });
++        // URE says what the window became.
++        if (f >= 0 && moved) UreWindows.set(f, UreWindows.SET_POSITION, x, y);
++        if (f >= 0 && resized) UreWindows.set(f, UreWindows.SET_SIZE, Math.max(w, 1), Math.max(h, 1));
++    }
++
++    /** The pointer's shape over this window. */
++    void cursor(String name) {
++        if (name.equals(cursor)) {
++            return;
 +        }
++        cursor = name;
++        int f = fd;
++        if (f >= 0) UreWindows.cursor(f, name);
 +    }
 +
 +    @Override
@@ -1234,6 +1293,12 @@
 +                peer.notifyReshape(xx, yy, w, h);
 +                drawing();
 +            }
++            case UreWindows.MOVE -> {
++                UreGraphicsDevice.desktop(e[UreWindows.WIDTH], e[UreWindows.HEIGHT]);
++                int xx = e[UreWindows.X], yy = e[UreWindows.Y], w, h;
++                synchronized (this) { x = xx; y = yy; w = width; h = height; }
++                peer.notifyReshape(xx, yy, w, h);
++            }
 +            case UreWindows.FOCUS -> { active = true; peer.notifyActivation(true, null); }
 +            case UreWindows.BLUR -> { active = false; peer.notifyActivation(false, null); }
 +            case UreWindows.KEY_DOWN, UreWindows.KEY_UP -> {
@@ -1282,6 +1347,7 @@
 +    private void pointer(int type, int[] e, long when, int modifiers) {
 +        int px = e[UreWindows.X], py = e[UreWindows.Y], buttons = e[UreWindows.BUTTONS];
 +        int held = modifiers | UreKeys.buttons(buttons);
++        UreCursorManager.INSTANCE.moved(this, x + px, y + py);
 +        if (!under) {
 +            under = true;
 +            peer.notifyMouseEvent(MouseEvent.MOUSE_ENTERED, when, MouseEvent.NOBUTTON, px, py, x + px, y + py, held, 0, false, null);
@@ -1354,7 +1420,13 @@
 +    }
 +
 +    @Override
-+    public void setResizable(boolean resizable) {}
++    public void setResizable(boolean resizable) {
++        this.resizable = resizable;
++        int f = fd;
++        if (f >= 0) UreWindows.set(f, UreWindows.SET_RESIZABLE, resizable ? 1 : 0, 0);
++    }
++
++    private volatile boolean resizable = true;
 +
 +    @Override
 +    public void setSizeConstraints(int minW, int minH, int maxW, int maxH) {}
@@ -1609,7 +1681,7 @@
 +
 +    @Override
 +    public java.awt.Dimension getScreenSize() {
-+        return new java.awt.Dimension(UreGraphicsDevice.WIDTH, UreGraphicsDevice.HEIGHT);
++        return new java.awt.Dimension(UreGraphicsDevice.width, UreGraphicsDevice.height);
 +    }
 +
 +    @Override
@@ -1667,9 +1739,10 @@
 +}
 --- a/src/java.desktop/unix/classes/sun/awt/ure/UreWindows.java
 +++ b/src/java.desktop/unix/classes/sun/awt/ure/UreWindows.java
-@@ -0,0 +1,32 @@
+@@ -0,0 +1,42 @@
 +/*
-+ * URE's windows (URE's ADR 0008): a window is a descriptor that shows RGBA pictures and gives events.
++ * URE's windows (URE's ADRs 0008 and 0023): a window is a descriptor that shows RGBA pictures and gives events. Popups and owned
++ * windows belong to another window; positions are those of a window's inside on URE's desktop.
 + * GPL version 2 with the Classpath Exception, as the rest of OpenJDK.
 + */
 +package sun.awt.ure;
@@ -1679,7 +1752,11 @@
 +
 +    /** Events, as URE numbers them. */
 +    static final int CLOSE = 1, RESIZE = 2, FOCUS = 3, BLUR = 4, KEY_DOWN = 5, KEY_UP = 6, TEXT = 7,
-+            POINTER_MOVE = 8, POINTER_DOWN = 9, POINTER_UP = 10, POINTER_LEAVE = 11, WHEEL = 12;
++            POINTER_MOVE = 8, POINTER_DOWN = 9, POINTER_UP = 10, POINTER_LEAVE = 11, WHEEL = 12, MOVE = 13, OUTSIDE = 14;
++    /** Kinds of window for {@link #create}. */
++    static final int POPUP = 1, PLACED = 4;
++    /** What {@link #set} changes. */
++    static final int SET_POSITION = 1, SET_SIZE = 2, SET_RESIZABLE = 3;
 +    /** Where each field of an event is in the array that {@link #event} fills. */
 +    static final int TYPE = 0, MODIFIERS = 1, X = 2, Y = 3, WIDTH = 4, HEIGHT = 5, DX = 6, DY = 7, SCALE = 8,
 +            BUTTON = 9, BUTTONS = 10, KEY = 11, SYMBOL = 12, REPEAT = 13, FIELDS = 14, TEXT_BYTES = 40;
@@ -1687,6 +1764,11 @@
 +
 +    /** Opens a window with this much room inside. Returns its descriptor, or -errno. */
 +    static native int open(String title, int width, int height);
++    /** The same, owned by another window (-1: none), with the kinds above, at x, y if PLACED. */
++    static native int create(String title, int width, int height, int owner, int flags, int x, int y);
++    static native int set(int window, int what, int a, int b);
++    /** The pointer's shape over the window, as a CSS keyword. */
++    static native int cursor(int window, String name);
 +    static native int title(int window, String title);
 +    /** Shows pixels 0xRRGGBB, a row every {@code stride} ints from {@code offset}. Returns when the screen is ready for more. */
 +    static native int present(int window, int[] pixels, int offset, int stride, int width, int height);
@@ -1903,9 +1985,9 @@
 +#endif
 --- a/src/java.desktop/unix/native/libawt_headless/ure/ure_windows.c
 +++ b/src/java.desktop/unix/native/libawt_headless/ure/ure_windows.c
-@@ -0,0 +1,112 @@
+@@ -0,0 +1,135 @@
 +/*
-+ * The natives of sun.awt.ure.UreWindows: URE's window calls (URE's sdk/c/ure.h).
++ * The natives of sun.awt.ure.UreWindows: URE's window calls (URE's sdk/c/ure.h, ADRs 0008 and 0023).
 + * GPL version 2 with the Classpath Exception, as the rest of OpenJDK.
 + */
 +#ifdef __wasm__
@@ -1929,6 +2011,29 @@
 +int ure_window_title_n(int window, const char *title, uint32_t length) URE_IMPORT(window_title);
 +int ure_window_present(int window, const void *pixels, uint32_t width, uint32_t height) URE_IMPORT(window_present);
 +int ure_window_event(int window, ure_event *event, int timeout_ms) URE_IMPORT(window_event);
++int ure_window_create_n(const char *title, uint32_t length, uint32_t width, uint32_t height, int owner, uint32_t flags, int32_t x, int32_t y) URE_IMPORT(window_create);
++int ure_window_set(int window, uint32_t what, int32_t a, int32_t b) URE_IMPORT(window_set);
++int ure_window_cursor_n(int window, const char *name, uint32_t length) URE_IMPORT(window_cursor);
++
++JNIEXPORT jint JNICALL Java_sun_awt_ure_UreWindows_create(JNIEnv *env, jclass c, jstring title, jint width, jint height, jint owner, jint flags, jint x, jint y) {
++  const char *t = (*env)->GetStringUTFChars(env, title, NULL);
++  if (!t) return -ENOMEM;
++  jint fd = ure_window_create_n(t, (uint32_t)strlen(t), (uint32_t)width, (uint32_t)height, owner, (uint32_t)flags, x, y);
++  (*env)->ReleaseStringUTFChars(env, title, t);
++  return fd;
++}
++
++JNIEXPORT jint JNICALL Java_sun_awt_ure_UreWindows_set(JNIEnv *env, jclass c, jint window, jint what, jint a, jint b) {
++  return ure_window_set(window, (uint32_t)what, a, b);
++}
++
++JNIEXPORT jint JNICALL Java_sun_awt_ure_UreWindows_cursor(JNIEnv *env, jclass c, jint window, jstring name) {
++  const char *n = (*env)->GetStringUTFChars(env, name, NULL);
++  if (!n) return -ENOMEM;
++  jint r = ure_window_cursor_n(window, n, (uint32_t)strlen(n));
++  (*env)->ReleaseStringUTFChars(env, name, n);
++  return r;
++}
 +
 +JNIEXPORT jint JNICALL Java_sun_awt_ure_UreWindows_open(JNIEnv *env, jclass c, jstring title, jint width, jint height) {
 +  const char *t = (*env)->GetStringUTFChars(env, title, NULL);

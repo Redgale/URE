@@ -21,6 +21,8 @@ pub enum ToKernel {
     WindowEvent { window: u32, event: WindowEvent },
     /// The window's latest picture is on the screen.
     WindowShown { window: u32 },
+    /// The user's answer to `FromKernel::Choose`: None when cancelled.
+    Chosen { choice: u32, paths: Option<Vec<String>> },
 }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum RootState { Empty, Foreign { files: usize }, Ready { version: String }, Incomplete, Newer { format: u32 }, Damaged }
@@ -44,4 +46,6 @@ pub enum FromKernel {
     Window { window: u32, change: WindowMsg },
     /// Something went wrong that no call is waiting for.
     Problem(String),
+    /// A program asks the user for files (ADR 0024). `owner` is a window's id. Answered with `ToKernel::Chosen`.
+    Choose { choice: u32, pid: Pid, ask: usi::Choosing, owner: Option<u32> },
 }
