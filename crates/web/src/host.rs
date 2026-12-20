@@ -1,8 +1,8 @@
 //! The kernel worker: connects the kernel crate to workers, storage and the page.
-use crate::{idb::IdbJournal, js::{self, BrowserClock, DirHandle}, proto::{FromKernel, Opened, RootState, ToKernel, UnsavedInfo, WindowMsg}, storage::HandleBackend};
+use crate::{idb::IdbJournal, js::{self, BrowserClock, DirHandle}, proto::{FromKernel, Opened, RootState, ToKernel, SoundMsg, UnsavedInfo, WindowMsg}, storage::HandleBackend};
 use async_trait::async_trait;
 use js_sys::{Array, Function, Uint8Array, WebAssembly};
-use kernel::{Host, Kernel, Module, Terminal, WindowChange, Worker, root::{self, Image, Root}};
+use kernel::{Host, Kernel, Module, SoundChange, Terminal, WindowChange, Worker, root::{self, Image, Root}};
 use std::{cell::{Cell, RefCell}, collections::HashMap, rc::Rc};
 use usi::{Code, Error, ExitStatus, Grant, Pid, ProcessInit, Req, Result};
 use vfs::{Backend, JournalStore, MemoryBackend, MemoryJournal, Options, Vfs};
@@ -158,6 +158,21 @@ impl Host for BrowserHost {
         };
         send(&FromKernel::Window { window, change });
     }
+    fn sound(&self, sound: u32, change: SoundChange) {
+        let change = match change {
+            SoundChange::Open { pid, rate, channels, format } => SoundMsg::Open { pid, rate, channels, format },
+            SoundChange::Pause(p) => SoundMsg::Pause(p),
+            SoundChange::Drop { generation } => SoundMsg::Drop { generation },
+            SoundChange::Close => SoundMsg::Close,
+            // The PCM is copied once, into a buffer that then moves to the page.
+            SoundChange::Play { generation, pcm } => {
+                let (b, pcm) = (Uint8Array::from(&usi::encode(&FromKernel::Sound { sound, change: SoundMsg::Play { generation } })[..]), Uint8Array::from(&pcm[..]));
+                scope().post_message_with_transfer(&Array::of2(&b, &pcm), &Array::of1(&pcm.buffer())).ok();
+                return;
+            }
+        };
+        send(&FromKernel::Sound { sound, change });
+    }
     async fn choose(&self, pid: Pid, ask: usi::Choosing, owner: Option<u32>) -> Option<Vec<String>> {
         let (choice, (tx, rx)) = (self.0.next_choice.replace(self.0.next_choice.get() + 1), futures::channel::oneshot::channel());
         self.0.choosing.borrow_mut().insert(choice, tx);
@@ -242,6 +257,7 @@ async fn handle(s: Shared, id: u32, m: ToKernel, attached: JsValue) {
         ToKernel::TermAck { term: t, bytes } => if let Some(t) = term(t) { t.tty.ack(bytes as usize) },
         ToKernel::WindowEvent { window, event } => if let Ok(k) = s.kernel() { k.window_event(window, event) },
         ToKernel::WindowShown { window } => if let Ok(k) = s.kernel() { k.window_shown(window) },
+        ToKernel::SoundPlayed { sound, generation, frames } => if let Ok(k) = s.kernel() { k.sound_played(sound, generation, frames) },
         ToKernel::Chosen { choice, paths } => { let tx = s.choosing.borrow_mut().remove(&choice); if let Some(tx) = tx { tx.send(paths).ok(); } }
         ToKernel::TermClose { term: t } => { let t = s.terms.borrow_mut().remove(&t); if let Some(t) = t { t.close() } }
     }

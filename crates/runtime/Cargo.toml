@@ -23,6 +23,7 @@ web-sys = { workspace = true, features = ["MessagePort", "MessageEvent", "Worker
 
 [dev-dependencies]
 wasmi = "2"
+wat = "1"
 
 [lints]
 workspace = true

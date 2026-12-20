@@ -81,6 +81,15 @@ for (const build of ['st', 'mt']) describe(`shared libraries (${build})`, () => 
     fs.writeFileSync(home('cxx.sh'), 'c++ -shared -fPIC cxx.cc -o libcxx.so && cc -rdynamic cxxmain.c -o cxxmain && ./cxxmain\n');
     assert.equal(await sh(page, 'sh cxx.sh', 60000), 'libcxx 42 -1');
   });
+  // A C++ library has thread-local variables of its own (its exceptions are one), and so may a library it is linked with: the linker
+  // must not take the other's for its own, and each thread has its own in both.
+  test('a C++ library linked with a library: both have thread-local variables, which are each thread\'s own', async () => {
+    fs.writeFileSync(home('count.c'), '__thread int counted = 100;\nint count(void) { return ++counted; }\n');
+    fs.writeFileSync(home('counter.cc'), '#include <stdexcept>\nextern "C" int count(void);\nstatic thread_local int mine = 5;\nextern "C" int both(void) { try { if (count() < 0) throw std::runtime_error("no"); return ++mine * 1000 + count(); } catch (const std::exception &) { return -1; } }\n');
+    fs.writeFileSync(home('countmain.c'), '#include <dlfcn.h>\n#include <pthread.h>\n#include <stdio.h>\nstatic int (*both)(void);\nstatic void *run(void *a) { printf("thread %d\\n", both()); return a; }\nint main(void) { void *h = dlopen("./libcounter.so", 2); if (!h) { printf("%s\\n", dlerror()); return 1; } both = dlsym(h, "both"); printf("main %d\\n", both()); pthread_t t; pthread_create(&t, 0, run, 0); pthread_join(t, 0); printf("main %d\\n", both()); }\n');
+    fs.writeFileSync(home('count.sh'), 'cc -shared -fPIC count.c -o libcount.so && c++ -shared -fPIC counter.cc -L. -lcount -o libcounter.so && cc -rdynamic -pthread countmain.c -o countmain && ./countmain\n');
+    assert.equal(await sh(page, 'sh count.sh', 120000), 'main 6102\nthread 6102\nmain 7104');
+  });
   // Built with headers other than URE's, a library asks for GL's and EGL's functions by name alone (ADR 0025).
   // Taking a function's address, as GL loaders do, needs a place for it in the program's table.
   test('a library built with other GL headers gets them from URE, by call and by address', async () => {

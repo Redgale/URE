@@ -63,12 +63,50 @@ int main(int argc, char **argv) {
 `;
 const line = s => s.replaceAll('\n', '');
 
+// A second of a 440 Hz tone, louder on the left, written as fast as the sound lets the program (ADR 0026).
+const TONE = String.raw`#include <ure.h>
+#include <math.h>
+#include <stdio.h>
+#include <time.h>
+#include <unistd.h>
+static double now(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return t.tv_sec + t.tv_nsec / 1e9; }
+int main(void) {
+  int s = ure_sound_open(48000, 2, URE_SOUND_S16);
+  if (s < 0) { printf("no sound: %d\n", s); return 1; }
+  static int16_t pcm[2 * 1000]; long frame = 0; double start = now();
+  for (int piece = 0; piece < 48; piece++) {
+    for (int f = 0; f < 1000; f++, frame++) { double v = sin(2 * M_PI * 440 * frame / 48000.0); pcm[2 * f] = (int16_t) (v * 16384); pcm[2 * f + 1] = (int16_t) (v * 8192); }
+    for (const char *p = (const char *) pcm, *end = p + sizeof pcm; p < end; ) { ssize_t n = write(s, p, end - p); if (n <= 0) { perror("write"); return 1; } p += n; }
+  }
+  double wrote = now() - start; int queued = ure_sound_control(s, URE_SOUND_QUEUED, 0);
+  printf("ahead by a quarter second at most: %s\n", queued > 0 && queued <= 12000 ? "yes" : "no");
+  if (ure_sound_control(s, URE_SOUND_DRAIN, 0) < 0) return 2;
+  double heard = now() - start;
+  fprintf(stderr, "wrote in %.3f s, heard in %.3f s\n", wrote, heard);
+  printf("the writes took as long as the sound: %s\n", wrote > 0.7 && heard >= 0.95 ? "yes" : "no");
+  printf("left after draining: %d\n", ure_sound_control(s, URE_SOUND_QUEUED, 0));
+  return close(s);
+}
+`;
+// What the page gives the browser's sound: every buffer started, as the program's sound reaches the speakers.
+const HEAR = () => {
+  const heard = window.heardByTest = [], start = AudioBufferSourceNode.prototype.start;
+  AudioBufferSourceNode.prototype.start = function (...a) { const b = this.buffer; if (b) heard.push({ rate: b.sampleRate, channels: b.numberOfChannels, left: Array.from(b.getChannelData(0)), right: Array.from(b.getChannelData(1)) }); return start.apply(this, a); };
+};
+const heard = page => page.evaluate(() => {
+  const h = window.heardByTest, left = h.flatMap(b => b.left), right = h.flatMap(b => b.right);
+  // The tone's frequency, from the time between its first and last upward crossings of zero.
+  const rising = []; for (let i = 1; i < left.length; i++) if (left[i - 1] < 0 && left[i] >= 0) rising.push(i);
+  const peak = a => Math.round(a.reduce((m, v) => Math.max(m, Math.abs(v)), 0) * 100) / 100;
+  return { rates: [...new Set(h.map(b => b.rate))], channels: [...new Set(h.map(b => b.channels))], frames: left.length, hz: Math.round((rising.length - 1) * 48000 / (rising.at(-1) - rising[0])), left: peak(left), right: peak(right) };
+});
+
 for (const build of ['st', 'mt']) describe(`C and C++, ${build}`, { timeout: 400000 }, () => {
   let b, folder;
   const disk = (...p) => path.join(folder, ...p), put = (files, dir) => { fs.mkdirSync(disk('home/user', dir), { recursive: true }); for (const [n, s] of Object.entries(files)) fs.writeFileSync(disk('home/user', dir, n), s); };
   const timed = async (what, f) => { const t = Date.now(), r = await f(); console.log(`${build}: ${what}: ${Date.now() - t} ms`); return r; };
   before(async () => {
-    folder = tempFolder(); b = await boot({ build, folder, packages: true, viewport: { width: 1500, height: 900 } }); const { page } = b;
+    folder = tempFolder(); b = await boot({ build, folder, packages: true, viewport: { width: 1500, height: 900 }, init: HEAR }); const { page } = b;
     await terminal(page); await page.keyboard.press('Alt+Shift+ArrowUp');
   });
   after(async () => { await b?.close(); fs.rmSync(folder, { recursive: true, force: true }); });
@@ -166,6 +204,21 @@ int main(void) {
 }
 ` }, 'gl');
     assert.equal(await sh(b.page, 'cd gl; clang -Wall -Werror bgra.c -o bgra && ./bgra; cd ..', 60000), 'BGRA: yes\n0,0,0,0 3,2,1,255 30,20,10,255\nerror 0x0');
+  });
+  test('sound: a program plays a tone at the pace it is heard, and the page plays what it wrote', async () => {
+    put({ 'tone.c': TONE }, 'sound');
+    assert.equal(await sh(b.page, 'cd sound; clang -Wall -Werror tone.c -o tone && ./tone 2>time.txt; echo "exit $?"; cd ..', 60000), 'ahead by a quarter second at most: yes\nthe writes took as long as the sound: yes\nleft after draining: 0\nexit 0');
+    console.log(`${build}: ${fs.readFileSync(disk('home/user/sound/time.txt'), 'utf8').trim()}`);
+    assert.deepEqual(await heard(b.page), { rates: [48000], channels: [2], frames: 48000, hz: 440, left: 0.5, right: 0.25 });
+  });
+  // Browsers start sound only once the user has touched the page; until then programs must not stop.
+  test('sound: where the browser will not play, a program still keeps time, silently', async () => {
+    const never = () => { const Real = AudioContext; window.AudioContext = function () { const c = new Real(); c.suspend(); c.resume = () => Promise.resolve(); Object.defineProperty(c, 'state', { get: () => 'suspended' }); return c; }; };
+    const other = tempFolder(), n = await boot({ build, folder: other, init: never });
+    try {
+      await terminal(n.page); fs.mkdirSync(path.join(other, 'home/user/sound')); fs.copyFileSync(disk('home/user/sound/tone'), path.join(other, 'home/user/sound/tone'));
+      assert.equal(await sh(n.page, 'sound/tone 2>/dev/null; echo "exit $?"', 30000), 'ahead by a quarter second at most: yes\nthe writes took as long as the sound: yes\nleft after draining: 0\nexit 0');
+    } finally { await n.close(); fs.rmSync(other, { recursive: true, force: true }); }
   });
   test('without WebGL2 the example is told there is no GPU', async () => {
     const other = tempFolder(), n = await boot({ build, folder: other, args: ['--disable-gpu', '--disable-software-rasterizer'] });

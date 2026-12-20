@@ -22,16 +22,27 @@ impl<'a> Reader<'a> {
     }
     pub fn limits(&mut self) -> Option<(u8, u64, u64)> { let f = self.byte()?; let min = self.leb()?; Some((f, min, if f & 1 != 0 { self.leb()? } else { min })) }
 }
+/// What a library exports its `__tls_base` as. A linker that reads a library's exports, as it does when something is linked against
+/// the library, takes every global there for an address in its data: under its own name, it would clash with the `__tls_base` of what
+/// is being linked, if that has thread-local variables too. The name has the same length, so nothing else in the file moves.
+pub const LIBRARY_TLS: &[u8; 10] = b"__tls_ours";
 /// Gives threads their own variables (sdk/libc/threads.c). Compiled code finds such variables relative to `__tls_base`, which the linker makes
 /// a constant in programs without shared memory. Here it becomes a variable, for the runtime to set when another thread has its turn.
-pub fn own_variables(wasm: &mut [u8]) { if let Some(at) = mutability(wasm, b"__tls_base") { wasm[at] = 1; } }
-/// Where a module says whether the global that it exports under this name can change.
-fn mutability(wasm: &[u8], name: &[u8]) -> Option<usize> {
-    let (mut r, mut imported, mut globals) = (Reader(wasm.get(8..)?), 0, None);
+/// A library (one with a dylink.0 section) exports it as [`LIBRARY_TLS`] from then on.
+pub fn own_variables(wasm: &mut [u8]) {
+    let Some((mutable, name)) = variables(wasm) else { return };
+    wasm[mutable] = 1;
+    if let Some(at) = name { wasm[at..at + LIBRARY_TLS.len()].copy_from_slice(LIBRARY_TLS); }
+}
+/// Where a module says whether its thread-local variables' base can change, and in a library, where the name it exports it under is.
+fn variables(wasm: &[u8]) -> Option<(usize, Option<usize>)> {
+    let (mut r, mut imported, mut globals, mut library) = (Reader(wasm.get(8..)?), 0, None, false);
+    let at = |s: &[u8]| s.as_ptr() as usize - wasm.as_ptr() as usize;
     loop {
         let (id, len) = (r.byte()?, r.leb()? as usize);
         let mut s = Reader(r.take(len)?);
         match id {
+            0 => library |= s.name()? == b"dylink.0",
             2 => for _ in 0..s.leb()? {
                 s.name()?; s.name()?;
                 match s.byte()? { 0 => { s.leb()?; } 1 => { s.byte()?; s.limits()?; } 2 => { s.limits()?; } 3 => { s.take(2)?; imported += 1; } 4 => { s.byte()?; s.leb()?; } _ => return None }
@@ -39,12 +50,13 @@ fn mutability(wasm: &[u8], name: &[u8]) -> Option<usize> {
             6 => globals = Some(s),
             7 => for _ in 0..s.leb()? {
                 let (n, kind, index) = (s.name()?, s.byte()?, s.leb()?);
-                if n != name || kind != 3 { continue; }
+                if !(n == b"__tls_base" || library && n == LIBRARY_TLS) || kind != 3 { continue; }
                 let mut g = globals?;
                 g.leb()?;
                 for _ in imported..index { g.take(2)?; g.constant()?; }
                 // What is left of the section says where this entry starts. After its type comes the byte in question.
-                return Some(g.0.as_ptr() as usize - wasm.as_ptr() as usize + 1).filter(|at| *at < wasm.len());
+                let mutable = Some(at(g.0) + 1).filter(|m| *m < wasm.len())?;
+                return Some((mutable, library.then(|| at(n))));
             },
             10 => return None,
             _ => {}

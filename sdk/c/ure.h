@@ -1,4 +1,4 @@
-/* Windows for C and C++ programs in URE. Everything here is a system call; there is nothing to link.
+/* Windows and sound for C and C++ programs in URE. Everything here is a system call; there is nothing to link.
    Compile with `clang paint.c -o paint`. Functions return a negative WASI error number (-errno) when they fail. */
 #ifndef URE_H
 #define URE_H
@@ -65,6 +65,17 @@ static inline int ure_choose(int window, uint32_t kind, const char *title, const
 static inline int ure_window_create(const char *title, uint32_t width, uint32_t height, int owner, uint32_t flags, int32_t x, int32_t y) { return ure_window_create_n(title, (uint32_t)__builtin_strlen(title), width, height, owner, flags, x, y); }
 static inline int ure_window_cursor(int window, const char *name) { return ure_window_cursor_n(window, name, (uint32_t)__builtin_strlen(name)); }
 static inline int ure_window_title(int window, const char *title) { return ure_window_title_n(window, title, (uint32_t)__builtin_strlen(title)); }
+
+/* Sound (ADR 0026). Opens a sound that plays the PCM written to it with write(): interleaved, little-endian, 8000 to 192000
+   frames a second, 1 to 8 channels. A write waits while a quarter of a second is waiting to be heard, so a program keeps the
+   pace of what is heard; it may take only part of what it is given, and says how much. poll() and O_NONBLOCK work as for pipes.
+   Closing lets what was written finish playing. */
+enum { URE_SOUND_S16 = 1, URE_SOUND_F32 = 2 };
+int ure_sound_open(uint32_t rate, uint32_t channels, uint32_t format) URE_IMPORT(sound_open);
+/* URE_SOUND_QUEUED returns the frames written but not yet heard. URE_SOUND_DRAIN waits until all is heard. URE_SOUND_DROP
+   stops at once and forgets what waits. URE_SOUND_PAUSE pauses when `value` is 1 and goes on when it is 0. */
+enum { URE_SOUND_QUEUED = 0, URE_SOUND_DRAIN, URE_SOUND_DROP, URE_SOUND_PAUSE };
+int ure_sound_control(int sound, uint32_t what, uint32_t value) URE_IMPORT(sound_control);
 #ifdef __cplusplus
 }
 #endif

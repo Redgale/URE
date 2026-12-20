@@ -140,6 +140,34 @@ t!(frames_wait_until_the_screen_has_shown_the_previous_one, |t| {
     t.k.window_shown(id); second.await.unwrap(); assert_eq!(t.seen(), [(id, "frame 2x2 two".into())]);
     err!(show(0, "none"), EINVAL); err!(show(20000, "huge"), EINVAL); err!(t.k.call(a, Req::WindowPresent { fd, width: 2, height: 2 }), EINVAL);
 });
+t!(sound_keeps_the_pace_of_what_is_heard, |t| {
+    let a = t.spawn(&["/bin/cat"], |_| {}).await.unwrap();
+    let open = |rate, channels| t.k.call(a, Req::SoundOpen { rate, channels, format: SoundFormat::S16 });
+    err!(open(100, 2), EINVAL); err!(open(8000, 0), EINVAL); err!(open(8000, 9), EINVAL);
+    // 8,000 stereo frames of 4 bytes a second: a quarter of a second is 2,000 frames.
+    let fd = open(8000, 2).await.unwrap().num().unwrap() as Fd; let sounds = || std::mem::take(&mut *t.h.sounds.borrow_mut());
+    let id = sounds()[0].0; let w = |n: usize| t.k.call(a, Req::Write { fd, data: vec![1; n], at: None }); let ctl = |what| t.k.call(a, Req::SoundControl { fd, what });
+    // A part of a frame waits for the rest; a write that does not fit takes what fits.
+    assert_eq!(w(6).await, Ok(Val::Num(6))); assert_eq!(w(9000).await, Ok(Val::Num(1999 * 4 - 2)));
+    assert_eq!(sounds(), [(id, "play 0, 4 bytes".into()), (id, "play 0, 7996 bytes".into())]); assert_eq!(ctl(SoundControl::Queued).await, Ok(Val::Num(2000)));
+    // Full: a write waits until the page says some was heard; poll and O_NONBLOCK agree.
+    assert_eq!(t.k.call(a, Req::Poll { subs: vec![(fd, Want::Write)], timeout_ms: Some(0.0) }).await, Ok(Val::Ready(vec![])));
+    t.k.call(a, Req::SetFdFlags { fd, append: false, nonblock: true }).await.unwrap(); err!(w(8), EAGAIN); t.k.call(a, Req::SetFdFlags { fd, append: false, nonblock: false }).await.unwrap();
+    let mut more = Box::pin(w(8)); assert!(blocked(&mut more).await); t.k.sound_played(id, 0, 1000); assert_eq!(more.await, Ok(Val::Num(8)));
+    assert_eq!(t.k.call(a, Req::Poll { subs: vec![(fd, Want::Write)], timeout_ms: Some(0.0) }).await, Ok(Val::Ready(vec![0])));
+    assert_eq!(ctl(SoundControl::Queued).await, Ok(Val::Num(1002))); sounds();
+    // Drain waits until everything is heard.
+    let mut drain = Box::pin(ctl(SoundControl::Drain)); assert!(blocked(&mut drain).await); t.k.sound_played(id, 0, 1002); assert_eq!(drain.await, Ok(Val::Unit));
+    // Drop throws away what waits; reports about it that were already on their way count for nothing.
+    w(4000).await.unwrap(); assert_eq!(ctl(SoundControl::Drop).await, Ok(Val::Unit)); assert_eq!(ctl(SoundControl::Queued).await, Ok(Val::Num(0)));
+    t.k.sound_played(id, 0, 1000); w(4).await.unwrap(); assert_eq!(ctl(SoundControl::Queued).await, Ok(Val::Num(1)));
+    assert_eq!(ctl(SoundControl::Pause(true)).await, Ok(Val::Unit)); err!(t.k.call(a, Req::Read { fd, len: 4, at: None }), EBADF);
+    assert_eq!(sounds(), [(id, "play 0, 4000 bytes".into()), (id, "drop 1".into()), (id, "play 1, 4 bytes".into()), (id, "pause true".into())]);
+    // Closing tells the page, which still plays what it has.
+    t.k.call(a, Req::Close { fd }).await.unwrap(); assert_eq!(sounds(), [(id, "close".into())]);
+    err!(t.k.call(a, Req::SoundControl { fd: 1, what: SoundControl::Queued }), EINVAL);
+    for _ in 0..16 { open(48000, 1).await.unwrap(); } err!(open(48000, 1), EMFILE);
+});
 
 // ---- What a shell needs ----
 

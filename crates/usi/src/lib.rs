@@ -26,7 +26,7 @@ pub type Pid = u32;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum NodeKind { File, Dir, /** Like `/dev/null`: there is nothing to keep. */ Device }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum FdKind { File, Dir, Pipe, Tty, Null, Window, Socket, Event }
+pub enum FdKind { File, Dir, Pipe, Tty, Null, Window, Socket, Event, Sound }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Stat { pub kind: NodeKind, pub size: u64, pub mtime_ms: f64, pub ino: u64 }
@@ -183,6 +183,9 @@ pub enum Req {
     WindowPresent { fd: Fd, width: u32, height: u32 },
     /// The next event, if one is waiting. `Poll` waits for events.
     WindowEvent { fd: Fd },
+    /// Opens a sound, which plays the PCM written to it (ADR 0026). Returns its descriptor.
+    SoundOpen { rate: u32, channels: u32, format: SoundFormat },
+    SoundControl { fd: Fd, what: SoundControl },
     Getpid,
     /// Like `Read`, but stops after a line end.
     ReadLine { fd: Fd, len: u32 },
@@ -262,6 +265,22 @@ pub struct WindowOptions {
     pub transparent: bool,
     /// Where it opens. Otherwise the desktop chooses: over the owner, if there is one.
     pub at: Option<(i32, i32)>,
+}
+/// Interleaved, little-endian samples.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SoundFormat { S16, F32 }
+impl SoundFormat { pub fn bytes(self) -> u32 { match self { SoundFormat::S16 => 2, SoundFormat::F32 => 4 } } }
+pub const SOUND_RATES: std::ops::RangeInclusive<u32> = 8000..=192_000;
+pub const MAX_SOUND_CHANNELS: u32 = 8;
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SoundControl {
+    /// How many frames were written and are not yet heard.
+    Queued,
+    /// Waits until everything written is heard.
+    Drain,
+    /// Throws away what has not been heard.
+    Drop,
+    Pause(bool),
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum WindowSetting {

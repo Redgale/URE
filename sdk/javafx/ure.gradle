@@ -1,7 +1,8 @@
 // URE as a JavaFX target (ADR 0022): JavaFX's Java, and its native libraries compiled to WebAssembly libraries for URE.
 // The compilers are scripts that URE's build writes (crates/xtask/src/javafx.rs); URE_TOOLS names their directory.
-// The build runs with -PCOMPILE_PANGO=true -PINCLUDE_ES2=true: the first makes it build fontFreetype, which needs no Pango here
-// (fontPango is not defined, so it is left out); the second builds Prism's ES2 pipeline over URE's OpenGL ES (ADR 0025).
+// The build runs with -PCOMPILE_PANGO=true -PINCLUDE_ES2=true -PCOMPILE_MEDIA=true: the first makes it build fontFreetype, which needs no Pango here
+// (fontPango is not defined, so it is left out); the second builds Prism's ES2 pipeline over URE's OpenGL ES (ADR 0025); the third
+// builds javafx.media's GStreamer with the makefiles in projects/ure of the patch (ADR 0027).
 ext.URE = [:]
 URE.canBuild = true
 URE.compileSwing = true
@@ -11,7 +12,7 @@ URE.includeGTK = false
 URE.includeMonocle = false
 URE.includeEGL = false
 URE.compileWebnodeNative = false
-URE.compileMediaNative = false
+URE.compileMediaNative = true
 URE.libDest = "lib"
 URE.library = { name -> return "lib${name}.so" as String }
 
@@ -21,6 +22,8 @@ def flags = ["-c", "-O2", "-DNDEBUG", "-fno-strict-aliasing", "-ffunction-sectio
 def cFlags = [flags, "-Werror=implicit-function-declaration"].flatten()
 def linkFlags = ["-shared"]
 
+// make runs these for javafx.media (ADR 0027); jfxmedia's makefile takes C++'s compiler, cxx, from beside cc.
+URE.media = [compiler: cc, linker: cc, ar: "llvm-ar"]
 URE.decora = [compiler: cxx, ccFlags: [flags, "-ffast-math"].flatten(), linker: cxx, linkFlags: linkFlags, lib: "decora_sse"]
 URE.prism = [nativeSource: file("${project(":graphics").projectDir}/src/main/native-prism"), compiler: cc, ccFlags: [cFlags, "-DINLINE=inline"].flatten(), linker: cc, linkFlags: linkFlags, lib: "prism_common"]
 // Glass for URE: its Java is com.sun.glass.ui.ure, and this library calls URE's windows.

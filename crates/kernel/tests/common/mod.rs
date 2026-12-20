@@ -1,7 +1,7 @@
 //! A kernel without a browser.
 #![allow(dead_code)]
 use futures::future::LocalBoxFuture;
-use kernel::{Host, Kernel, Module, WindowChange, Worker};
+use kernel::{Host, Kernel, Module, SoundChange, WindowChange, Worker};
 use std::{any::Any, cell::RefCell, future::Future, rc::Rc, time::Duration};
 use usi::*;
 use vfs::{Clock, MemoryBackend, MemoryJournal, Options, Vfs};
@@ -13,7 +13,7 @@ impl Clock for TokioClock {
 }
 /// Starts nothing: tests act as the process by calling the kernel with its pid.
 #[derive(Default)]
-pub struct FakeHost { pub started: RefCell<Vec<ProcessInit>>, pub stopped: Rc<RefCell<Vec<Pid>>>, pub threads: bool, pub images: RefCell<Vec<&'static str>>, pub windows: RefCell<Vec<(u32, String)>>,
+pub struct FakeHost { pub started: RefCell<Vec<ProcessInit>>, pub stopped: Rc<RefCell<Vec<Pid>>>, pub threads: bool, pub images: RefCell<Vec<&'static str>>, pub windows: RefCell<Vec<(u32, String)>>, pub sounds: RefCell<Vec<(u32, String)>>,
     /** What the user chooses, what was asked, and whether the user never answers. */ pub chosen: RefCell<Option<Vec<String>>>, pub asked: RefCell<Vec<(Pid, String)>>, pub waits: std::cell::Cell<bool> }
 struct FakeWorker(Pid, Rc<RefCell<Vec<Pid>>>);
 impl Worker for FakeWorker { fn start_thread(&self, _: ProcessInit) -> Result<()> { Ok(()) } fn terminate(&self) { self.1.borrow_mut().push(self.0) } }
@@ -30,6 +30,9 @@ impl Host for FakeHost {
         if self.waits.get() { futures::future::pending::<()>().await; }
         self.chosen.borrow().clone()
     }
+    fn sound(&self, id: u32, c: SoundChange) { self.sounds.borrow_mut().push((id, match c {
+        SoundChange::Open { pid, rate, channels, format } => format!("open {pid} {rate}x{channels} {format:?}"), SoundChange::Play { generation, pcm } => format!("play {generation}, {} bytes", pcm.len()),
+        SoundChange::Pause(p) => format!("pause {p}"), SoundChange::Drop { generation } => format!("drop {generation}"), SoundChange::Close => "close".into() })); }
     fn window(&self, id: u32, c: WindowChange) { self.windows.borrow_mut().push((id, match c { WindowChange::Open { pid, title, width, height, owner, popup, transparent, at } => format!("open {pid} {title} {width}x{height}{}{}{}{}", if popup { " popup" } else { "" }, if transparent { " transparent" } else { "" }, owner.map_or(String::new(), |o| format!(" of {o}")), at.map_or(String::new(), |(x, y)| format!(" at {x},{y}"))), WindowChange::Title(t) => format!("title {t}"),
         WindowChange::Set(s) => match s { WindowSetting::Position { x, y } => format!("position {x},{y}"), WindowSetting::Size { width, height } => format!("size {width}x{height}"), WindowSetting::Resizable(r) => format!("resizable {r}"), WindowSetting::Grab(g) => format!("grab {g}"), WindowSetting::Cursor(c) => format!("cursor {c}") }, WindowChange::Frame { width, height, pixels } => format!("frame {width}x{height} {}", pixels.downcast_ref::<&str>().unwrap()), WindowChange::Close => "close".into() })); }
 }
