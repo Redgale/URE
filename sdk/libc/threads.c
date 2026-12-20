@@ -32,6 +32,9 @@ struct __pthread {
   struct { void *value; int serial; } values[KEYS];
   void *handling[2];
   char name[16], *block;
+  /* This thread's copies of the thread-local variables of libraries, by their number from __ure_library_tls. */
+  char **libraries;
+  int library_count;
   struct __pthread *next;
   int id;
 };
@@ -62,7 +65,48 @@ __attribute__((export_name("ure_thread_enter"))) char *ure_thread_enter(struct _
   errno = t->error;
   return t->block;
 }
-static void bury(void) { for (struct __pthread *t; (t = dead);) { dead = t->next; free(t->memory); free(t); } }
+static void bury(void) {
+  for (struct __pthread *t; (t = dead);) {
+    dead = t->next;
+    for (int i = 0; i < t->library_count; i++) free(t->libraries[i]);
+    free(t->libraries); free(t->memory); free(t);
+  }
+}
+
+/* Thread-local variables of libraries (dl.c). Each thread gets its own copy of a library's, made from the values that the library
+   was loaded with, the first time that the thread has its turn after that. The runtime then points the library's __tls_base at the
+   copy of whichever thread runs. */
+static struct { const char *image; size_t size, align; } *library_tls;
+static int library_tls_count;
+/* Keeps the first values of a library's variables, which lie at `at`. Returns the library's number for ure_thread_library, or -1. */
+int __ure_library_tls(const char *at, size_t size, size_t align) {
+  void *more = realloc(library_tls, (library_tls_count + 1) * sizeof *library_tls);
+  char *image = malloc(size);
+  if (more) library_tls = more;
+  if (!more || !image) { free(image); return -1; }
+  memcpy(image, at, size);
+  library_tls[library_tls_count].image = image;
+  library_tls[library_tls_count].size = size;
+  library_tls[library_tls_count].align = align;
+  return library_tls_count++;
+}
+/* Where the running thread's copy of library `n`'s variables is. If memory runs out, the thread uses the library's first copy. */
+__attribute__((export_name("ure_thread_library"))) char *ure_thread_library(int n) {
+  if (n < 0 || n >= library_tls_count) return NULL;
+  if (n >= me->library_count) {
+    char **more = realloc(me->libraries, library_tls_count * sizeof *more);
+    if (!more) return (char *)library_tls[n].image;
+    memset(more + me->library_count, 0, (library_tls_count - me->library_count) * sizeof *more);
+    me->libraries = more;
+    me->library_count = library_tls_count;
+  }
+  if (!me->libraries[n]) {
+    size_t align = library_tls[n].align, size = (library_tls[n].size + align - 1) & ~(align - 1);
+    if (!(me->libraries[n] = aligned_alloc(align, size))) return (char *)library_tls[n].image;
+    memcpy(me->libraries[n], library_tls[n].image, library_tls[n].size);
+  }
+  return me->libraries[n];
+}
 static void finish(struct __pthread *t) {
   for (struct __ptcb *c; (c = t->cleanup);) { t->cleanup = c->__next; c->__f(c->__x); }
   for (struct at_exit *e; (e = t->exits);) { t->exits = e->next; e->f(e->object); free(e); }

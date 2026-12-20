@@ -51,12 +51,13 @@ for (const build of ['st', 'mt']) describe(`shared libraries (${build})`, () => 
   test('a program uses what they contain, and they use what the program contains', async () => {
     assert.equal(await sh(page, './main'), ['11', 'text 32 0', '11 11 3 16', '1 x', '0 1', '1 /home/user/plugin.so: undefined symbol: nothing', '1 1', '60', '1', '1 ./none.so: No such file or directory', '1 ./main.c: not a WebAssembly library', '1 ./bad.so: undefined symbol: nobody'].join('\n'));
   });
-  test('thread-local variables: real ones in the program, also in code for libraries, and one for all in a library', async () => {
+  // Each thread starts with the values that the library was loaded with, also when the thread is older than the library.
+  test('thread-local variables: each thread has its own, in the program, in code for libraries, and in a library', async () => {
     const own = 'static int other[3] = {1, 2, 3}; static _Thread_local int big[40], n = 41; _Thread_local int seen = 5; int *NAME(void) { n++; seen++; big[7] = other[1]; return &n; }\n';
     fs.writeFileSync(home('lib.c'), own.replace('NAME', 'next')); fs.writeFileSync(home('part.c'), own.replace('NAME', 'part'));
-    fs.writeFileSync(home('tls.c'), '#include <dlfcn.h>\n#include <pthread.h>\n#include <stdio.h>\nint *part(void); static int *(*next)(void);\nstatic void *run(void *a) { int *p = part(), *q = next(); printf("%d %d\\n", *p, *q); return p; }\nint main(void) { void *h = dlopen("./lib.so", 2), *a = part(), *b; next = dlsym(h, "next"); next(); pthread_t t; for (int i = 0; i < 2; i++) { pthread_create(&t, 0, run, 0); pthread_join(t, &b); printf("%d\\n", a != b); } run(0); }\n');
+    fs.writeFileSync(home('tls.c'), '#include <dlfcn.h>\n#include <pthread.h>\n#include <stdio.h>\n#include <unistd.h>\nint *part(void); static int *(*next)(void), fds[2];\nstatic void *run(void *a) { int *p = part(), *q = next(); printf("%d %d\\n", *p, *q); return p; }\nstatic void *early(void *a) { char c; read(fds[0], &c, 1); printf("early %d\\n", *next()); return 0; }\nint main(void) { pthread_t e, t; pipe(fds); pthread_create(&e, 0, early, 0); void *h = dlopen("./lib.so", 2), *a = part(), *b; next = dlsym(h, "next"); next(); for (int i = 0; i < 2; i++) { pthread_create(&t, 0, run, 0); pthread_join(t, &b); printf("%d\\n", a != b); } run(0); fflush(stdout); write(fds[1], "x", 1); pthread_join(e, 0); }\n');
     fs.writeFileSync(home('tls.sh'), 'cc -shared -fPIC lib.c -o lib.so && cc -fPIC -c part.c && cc -rdynamic -pthread tls.c part.o -o tls && ./tls\n');
-    assert.equal(await sh(page, 'sh tls.sh', 60000), '42 43\n1\n42 44\n1\n43 45');
+    assert.equal(await sh(page, 'sh tls.sh', 60000), '42 42\n1\n42 42\n1\n43 43\nearly 42');
   });
   test('an ordinary program says why it cannot load any', async () => {
     fs.writeFileSync(home('plain.c'), '#include <dlfcn.h>\n#include <stdio.h>\nint main(void) { void *h = dlopen("./libbase.so", 2); printf("%d %s\\n", h == NULL, dlerror()); }\n');

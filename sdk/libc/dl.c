@@ -13,7 +13,12 @@ IMPORT("dl_error") int ure_dl_error(char *to, size_t size);
 IMPORT("dl_open") int ure_dl_open(const void *file, size_t n, int size_alignment_needed[3]);
 IMPORT("dl_needed") int ure_dl_needed(int lib, int i, char *to, size_t size);
 IMPORT("dl_needs") void ure_dl_needs(int lib, int other);
-IMPORT("dl_link") int ure_dl_link(int lib, void *base, int global, void (*functions[2])(void));
+/* What dl_link says of a library: two functions to call, or 0, and where its thread-local variables are, with their size, or 0. */
+struct linked { void (*relocate)(void), (*construct)(void); char *tls; size_t tls_size; };
+IMPORT("dl_link") int ure_dl_link(int lib, void *base, int global, struct linked *out);
+/* The library's thread-local variables are the thread's own (threads.c) from now on. */
+IMPORT("dl_tls") void ure_dl_tls(int lib, int number);
+int __ure_library_tls(const char *at, size_t size, size_t align);
 IMPORT("dl_global") void ure_dl_global(int lib);
 IMPORT("dl_sym") intptr_t ure_dl_sym(int lib, const char *name, size_t n);
 
@@ -80,11 +85,13 @@ static struct library *load(const char *asked, const char *path, int flags) {
   void *base = aligned_alloc(align, size);
   if (!base) { free(l); return fail(asked, "out of memory"); }
   memset(base, 0, size);
-  void (*functions[2])(void);
-  if (ure_dl_link(number, base, !!(flags & RTLD_GLOBAL), functions) < 0) { free(base); free(l); return fail(asked, NULL); }
-  if (functions[0]) functions[0]();
+  struct linked linked;
+  if (ure_dl_link(number, base, !!(flags & RTLD_GLOBAL), &linked) < 0) { free(base); free(l); return fail(asked, NULL); }
+  if (linked.relocate) linked.relocate();
+  /* After the addresses are filled in, before constructors change anything. */
+  if (linked.tls_size) { int n = __ure_library_tls(linked.tls, linked.tls_size, align); if (n >= 0) ure_dl_tls(number, n); }
   l->base = base; l->size = size; l->next = loaded; loaded = l;
-  if (functions[1]) functions[1]();
+  if (linked.construct) linked.construct();
   return l;
 }
 void *dlopen(const char *path, int flags) { return !path ? &program : strchr(path, '/') ? load(path, path, flags) : search(path, NULL, flags); }

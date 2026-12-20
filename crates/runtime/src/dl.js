@@ -1,6 +1,7 @@
 // Shared libraries, as WebAssembly's tool conventions describe them ("dylink.0"). sdk/libc/dl.c finds, reads and initialises them.
 // They work on the program's memory and table. `x` is the program, `host(module, name)` makes the imports that URE provides.
-const libraries = (x, host) => {
+// `tls` lists the libraries whose thread-local variables each thread has its own copy of (sdk/libc/threads.c), for threads.js.
+const libraries = (x, host, tls = []) => {
   const libs = [{ symbols: x, base: 0, global: true, needs: [] }], places = new Map(), tags = {}, text = new TextDecoder();
   const table = x.__indirect_function_table;
   let error = '';
@@ -29,6 +30,20 @@ const libraries = (x, host) => {
     }
     return d;
   };
+  // Where the module's data segments go, relative to the library's place in memory: [start, length].
+  const segments = b => {
+    const out = []; let i = 8;
+    const leb = () => { let v = 0, s = 0, c; do { c = b[i++]; v |= (c & 127) << s; s += 7; } while (c & 128); return v >>> 0; };
+    const sleb = () => { let v = 0, s = 0, c; do { c = b[i++]; v |= (c & 127) << s; s += 7; } while (c & 128); return s < 32 && c & 64 ? v | -1 << s : v; };
+    // global.get of the library's base, an i32.const, or both added.
+    const offset = () => { let at = 0; for (let op; (op = b[i++]) !== 0x0b;) if (op === 0x41) at += sleb(); else if (op === 0x23) leb(); else if (op !== 0x6a) return null; return at; };
+    while (i < b.length) {
+      const id = b[i++], end = leb() + i;
+      if (id === 11) for (let n = leb(); n--;) { const flags = leb(); if (flags === 2) leb(); const at = flags === 1 ? null : offset(), length = leb(); if (at !== null) out.push([at, length]); i += length; }
+      i = end;
+    }
+    return out;
+  };
   return {
     dl_error: (at, size) => put(error, at, size),
     // Returns the library's number. out: the size and alignment of its variables, and how many other libraries it names.
@@ -38,12 +53,14 @@ const libraries = (x, host) => {
       const b = bytes(at, n).slice();
       if (n < 8 || new DataView(b.buffer).getUint32(0) !== 0x0061736d) throw new Error(n > 4 && b[0] === 0x7f && b[1] === 0x45 ? 'this is native machine code for Linux, which URE never emulates; it must be rebuilt for WebAssembly' : 'not a WebAssembly library');
       const module = new WebAssembly.Module(b), d = describe(module);
+      d.segments = segments(b);
       words(out, [d.size, d.align, d.needed.length]);
       return libs.push({ module, ...d, needs: [], global: false }) - 1;
     }),
     dl_needed: (lib, i, at, size) => put(libs[lib].needed[i], at, size),
     dl_needs: (lib, other) => { libs[lib].needs.push(libs[other]); },
-    // Links a library whose variables go to `base`. out: addresses of two functions to call, or 0: one that fills in addresses, then its constructors.
+    // Links a library whose variables go to `base`. out: addresses of two functions to call, or 0: one that fills in addresses, then its
+    // constructors; then where its thread-local variables are, and their size. They lie at the end of the data segment where they start.
     dl_link: (id, base, global, out) => attempt(() => {
       const lib = libs[id], imports = {}, later = [], missing = new Set(), weak = name => { if (!lib.weak.has(name)) missing.add(name); };
       if (places.size === 0) scan(0, table.length);
@@ -65,14 +82,22 @@ const libraries = (x, host) => {
       fail();
       lib.symbols = new WebAssembly.Instance(lib.module, imports).exports;
       lib.module = null;
-      if (has(lib, '__tls_base')) lib.symbols.__tls_base.value += base;
+      let tlsAt = 0, tlsSize = 0;
+      if (has(lib, '__tls_base')) {
+        const at = lib.symbols.__tls_base.value, s = x.ure_thread_library && lib.segments.find(([start, length]) => at >= start && at < start + length);
+        if (s) { tlsAt = base + at; tlsSize = s[0] + s[1] - at; }
+        lib.symbols.__tls_base.value += base;
+      }
       scan(first, first + lib.table);
       for (const [name, g] of later) { const l = find(lib, name); if (l) g.value = address(l, name); else weak(name); }
       fail();
       lib.global = !!global;
-      words(out, ['__wasm_apply_data_relocs', '__wasm_call_ctors'].map(n => has(lib, n) ? place(lib.symbols[n]) : 0));
+      words(out, [...['__wasm_apply_data_relocs', '__wasm_call_ctors'].map(n => has(lib, n) ? place(lib.symbols[n]) : 0), tlsAt, tlsSize]);
+      lib.segments = null;
       return 0;
     }),
+    // The library's thread-local variables are now each thread's own, number `n` in threads.c.
+    dl_tls: (id, n) => { const g = libs[id].symbols.__tls_base; tls.push([g, n]); g.value = x.ure_thread_library(n); },
     dl_global: lib => { libs[lib].global = true; },
     // lib -1: everything that is loaded for everyone.
     dl_sym: (id, at, n) => attempt(() => {

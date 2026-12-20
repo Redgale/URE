@@ -1,10 +1,10 @@
 // Threads that take turns (sdk/libc/threads.c). Each runs on a stack that JSPI can suspend. At most one runs: the one whose `turn` it is.
 // It gives its turn away when it has to wait. What differs between threads in C is the stack
 // pointer and the place of thread-local variables, set here, and what `ure_thread_enter` swaps.
-const threads = (x, proc) => {
+const threads = (x, proc, tls = []) => {
   const main = { id: 0, stack: 0 }, all = new Map([[0, main]]), ready = [], waiting = new Map();
   let turn = main, since = performance.now(), listening = false;
-  const enter = t => { turn = t; since = performance.now(); x().__stack_pointer.value = t.stack; const b = x().ure_thread_enter(t.id); if (x().__tls_base) x().__tls_base.value = b; };
+  const enter = t => { turn = t; since = performance.now(); x().__stack_pointer.value = t.stack; const b = x().ure_thread_enter(t.id); if (x().__tls_base) x().__tls_base.value = b; for (const [g, n] of tls) g.value = x().ure_thread_library(n); };
   const leave = () => { turn.stack = x().__stack_pointer.value; turn = null; const next = ready.shift(); if (next) { enter(next.thread); next.go(); } };
   const take = t => { if (!turn) { enter(t); return; } return new Promise(go => ready.push({ thread: t, go })); };
   // A call that may take long. Others have their turn after `patience` ms.
