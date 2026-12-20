@@ -19,17 +19,21 @@ pub struct Win {
     pub id: u32, pub app: String, pub body: HtmlElement, pub scope: Scope,
     root: HtmlElement, title: HtmlElement, max: HtmlElement, task: HtmlElement, task_label: HtmlElement,
     rect: Cell<Rect>, mode: Cell<Mode>, minimized: Cell<bool>, z: Cell<u32>, wm: Weak<Wm>,
+    /// Owned windows stay above their owner, have no taskbar button and minimize with it.
+    owner: Option<Weak<Win>>, owned: RefCell<Vec<Weak<Win>>>, resizable: Cell<bool>,
+    /// Called whenever the window may have moved, been shown or been hidden.
+    on_place: RefCell<Vec<Rc<dyn Fn()>>>,
     /// Element that takes the keyboard when the window gets focus.
     focus: RefCell<Option<HtmlElement>>,
     /// Returns false to keep the window open (for example to ask about unsaved changes).
     guard: RefCell<Option<Rc<dyn Fn() -> bool>>>,
     on_close: RefCell<Vec<Box<dyn FnOnce()>>>,
 }
-pub struct Wm { area: HtmlElement, tasks: HtmlElement, wins: RefCell<Vec<Rc<Win>>>, next: Cell<u32>, top: Cell<u32>, pub positions: RefCell<Positions>, pub on_moved: RefCell<Option<Box<dyn Fn()>>>, scope: Scope }
+pub struct Wm { pub area: HtmlElement, tasks: HtmlElement, wins: RefCell<Vec<Rc<Win>>>, next: Cell<u32>, top: Cell<u32>, /** The window the user chose last. */ current: Cell<u32>, pub positions: RefCell<Positions>, pub on_moved: RefCell<Option<Box<dyn Fn()>>>, scope: Scope }
 
 impl Wm {
     pub fn new(area: HtmlElement, tasks: HtmlElement) -> Rc<Wm> {
-        let wm = Rc::new(Wm { area, tasks, wins: RefCell::default(), next: Cell::new(1), top: Cell::new(1), positions: RefCell::default(), on_moved: RefCell::default(), scope: Scope::default() });
+        let wm = Rc::new(Wm { area, tasks, wins: RefCell::default(), next: Cell::new(1), top: Cell::new(1), current: Cell::new(0), positions: RefCell::default(), on_moved: RefCell::default(), scope: Scope::default() });
         let w = wm.clone();
         wm.scope.on(&dom::window(), "resize", move |_: Event| for win in w.wins.borrow().iter() { win.place(); });
         let w = wm.clone();
@@ -58,7 +62,13 @@ impl Wm {
         wins[at as usize].show();
         true
     }
-    pub fn active(&self) -> Option<Rc<Win>> { self.wins.borrow().iter().filter(|w| !w.minimized.get()).max_by_key(|w| w.z.get()).cloned() }
+    pub fn active(&self) -> Option<Rc<Win>> {
+        let shown = self.wins.borrow().iter().filter(|w| !w.minimized.get()).cloned().collect::<Vec<_>>();
+        shown.iter().find(|w| w.id == self.current.get()).or_else(|| shown.iter().max_by_key(|w| w.z.get())).cloned()
+    }
+    /// Where something is on the desktop, from the top left of its area.
+    pub fn offset(&self, e: &HtmlElement) -> (f64, f64) { let (a, r) = (self.area.get_bounding_client_rect(), e.get_bounding_client_rect()); (r.x() - a.x(), r.y() - a.y()) }
+    pub fn size(&self) -> (f64, f64) { self.bounds() }
     fn bounds(&self) -> (f64, f64) { (self.area.client_width() as f64, self.area.client_height() as f64) }
     fn refresh(&self) { let a = self.active().map(|w| w.id); for w in self.wins.borrow().iter() { let on = Some(w.id) == a; set_class(&w.root, "active", on); w.task.set_attribute("aria-pressed", if on { "true" } else { "false" }).ok(); } }
 
@@ -73,7 +83,9 @@ impl Wm {
         let left = LEFT.min(right);
         [(left, 12.0), (right, bottom), (right, 12.0), (left, bottom), ((left + right) / 2.0, bottom / 2.0)].into_iter().map(|(x, y)| (covered(x, y), Rect { x, y: y.min(bottom), w, h })).min_by(|a, b| a.0.total_cmp(&b.0)).map_or(Rect { x: 0.0, y: 0.0, w, h }, |p| p.1)
     }
-    pub fn open(self: &Rc<Self>, app: &str, title: &str, size: (f64, f64)) -> Rc<Win> {
+    pub fn open(self: &Rc<Self>, app: &str, title: &str, size: (f64, f64)) -> Rc<Win> { self.open_owned(app, title, size, None) }
+    /// A window that belongs to another one, if `owner` is given.
+    pub fn open_owned(self: &Rc<Self>, app: &str, title: &str, size: (f64, f64), owner: Option<&Rc<Win>>) -> Rc<Win> {
         let id = self.next.replace(self.next.get() + 1);
         let (bw, bh) = self.bounds();
         let same = self.wins.borrow().iter().filter(|w| w.app == app).count() as f64;
@@ -89,9 +101,10 @@ impl Wm {
         let root = el("section", "window").attr("aria-label", title).attr("data-app", app).with(&[&bar, &body]);
         let label = el("span", "").text(title);
         let task = button("task", "").attr("title", title).with(&[&icon(app), &label]);
-        let win = Rc::new(Win { id, app: app.into(), body, scope: Scope::default(), root, title: title_el, max, task, task_label: label, rect: Cell::new(r), mode: Cell::new(Mode::Normal), minimized: Cell::new(false), z: Cell::new(0), wm: Rc::downgrade(self), focus: RefCell::default(), guard: RefCell::default(), on_close: RefCell::default() });
+        let win = Rc::new(Win { id, app: app.into(), body, scope: Scope::default(), root, title: title_el, max, task, task_label: label, rect: Cell::new(r), mode: Cell::new(Mode::Normal), minimized: Cell::new(false), z: Cell::new(0), wm: Rc::downgrade(self), owner: owner.map(Rc::downgrade), owned: RefCell::default(), resizable: Cell::new(true), on_place: RefCell::default(), focus: RefCell::default(), guard: RefCell::default(), on_close: RefCell::default() });
         self.area.append_child(&win.root).ok();
-        self.tasks.append_child(&win.task).ok();
+        // An owned window has no button of its own to come back with, so it minimizes only with its owner.
+        match owner { Some(o) => { o.owned.borrow_mut().push(Rc::downgrade(&win)); min.set_attribute("hidden", "").ok(); } None => { self.tasks.append_child(&win.task).ok(); } }
         self.wins.borrow_mut().push(win.clone());
         let on = |e: &HtmlElement, f: fn(&Rc<Win>)| { let w = Rc::downgrade(&win); win.scope.click(e, move || if let Some(w) = w.upgrade() { f(&w) }); };
         on(&min, |w| w.minimize());
@@ -113,6 +126,23 @@ impl Wm {
 
 impl Win {
     pub fn set_title(&self, t: &str) { self.title.set_text_content(Some(t)); self.task_label.set_text_content(Some(t)); self.task.set_title(t); self.root.set_attribute("aria-label", t).ok(); }
+    /// Where the inside is, from the top left of the desktop's area, and how wide the frame is at the left and at the top.
+    pub fn inside(&self) -> ((f64, f64), (f64, f64)) {
+        let Some(wm) = self.wm.upgrade() else { return ((0.0, 0.0), (0.0, 0.0)) };
+        let ((x, y), (rx, ry)) = (wm.offset(&self.body), wm.offset(&self.root));
+        ((x, y), (x - rx, y - ry))
+    }
+    /// Puts the inside here, as far as the window stays reachable.
+    pub fn move_inside(&self, x: f64, y: f64) {
+        let ((ix, iy), _) = self.inside();
+        let r = self.rect.get();
+        self.mode.set(Mode::Normal);
+        self.rect.set(Rect { x: r.x + x - ix, y: r.y + y - iy, ..r });
+        self.place();
+    }
+    pub fn set_resizable(&self, on: bool) { self.resizable.set(on); set_class(&self.root, "fixed", !on); if on { self.max.remove_attribute("hidden").ok(); } else { self.max.set_attribute("hidden", "").ok(); self.set_mode(Mode::Normal); } }
+    pub fn on_place(&self, f: impl Fn() + 'static) { self.on_place.borrow_mut().push(Rc::new(f)); }
+    fn placed(&self) { let f = self.on_place.borrow().clone(); for f in f { f() } }
     pub fn focus_on(&self, e: &HtmlElement) { *self.focus.borrow_mut() = Some(e.clone()); if self.is_active() { dom::focus(e); } }
     /// Makes the inside this large, as far as there is room.
     pub fn fit(&self, w: f64, h: f64) {
@@ -153,12 +183,20 @@ impl Win {
         let label = if self.mode.get() == Mode::Normal { "Maximize" } else { "Restore" };
         self.max.set_attribute("aria-label", label).ok(); self.max.set_title(label);
         dom::empty(&self.max); self.max.append_child(&icon(if self.mode.get() == Mode::Normal { "max" } else { "restore" })).ok();
+        self.placed();
     }
-    pub fn set_mode(&self, m: Mode) { self.mode.set(m); self.place(); }
-    fn raise(&self) {
+    pub fn set_mode(&self, m: Mode) { if self.resizable.get() || m == Mode::Normal { self.mode.set(m); } self.place(); }
+    /// To the front, without the keyboard, and what it owns above it.
+    fn lift(&self) {
         let Some(wm) = self.wm.upgrade() else { return };
         wm.top.set(wm.top.get() + 1); self.z.set(wm.top.get());
         style(&self.root, "z-index", &self.z.get().to_string());
+        for w in self.owned.borrow().iter().filter_map(Weak::upgrade) { w.lift(); }
+    }
+    fn raise(&self) {
+        let Some(wm) = self.wm.upgrade() else { return };
+        self.lift();
+        wm.current.set(self.id);
         wm.refresh();
         let Some(f) = self.focus.borrow().clone() else { return };
         dom::focus(&f);
@@ -170,9 +208,16 @@ impl Win {
         let root = self.root.clone();
         crate::js::after(0.0, move || { let at = dom::doc().active_element(); if !root.contains(at.as_ref().map(|e| e.as_ref())) && !root.class_list().contains("minimized") && root.class_list().contains("active") { dom::focus(&f); } });
     }
-    pub fn show(&self) { self.minimized.set(false); set_class(&self.root, "minimized", false); self.raise(); }
+    pub fn show(&self) {
+        // An owned window comes back with its owner.
+        if let Some(o) = self.owner.as_ref().and_then(Weak::upgrade).filter(|o| o.minimized.get()) { o.show(); }
+        self.minimized.set(false); set_class(&self.root, "minimized", false);
+        for w in self.owned.borrow().iter().filter_map(Weak::upgrade) { w.minimized.set(false); set_class(&w.root, "minimized", false); w.placed(); }
+        self.raise(); self.placed();
+    }
     pub fn minimize(&self) {
-        self.minimized.set(true); set_class(&self.root, "minimized", true);
+        self.minimized.set(true); set_class(&self.root, "minimized", true); self.placed();
+        for w in self.owned.borrow().iter().filter_map(Weak::upgrade) { w.minimized.set(true); set_class(&w.root, "minimized", true); w.placed(); }
         let Some(wm) = self.wm.upgrade() else { return };
         match wm.active() { Some(next) => next.raise(), None => wm.refresh() }
     }
@@ -195,7 +240,7 @@ impl Win {
         self.scope.on(handle, "pointerdown", move |e: PointerEvent| {
             let Some(w) = w.upgrade() else { return };
             if e.button() != 0 || e.target().is_some_and(|t| wasm_bindgen::JsCast::dyn_ref::<web_sys::Element>(&t).is_some_and(|t| t.closest("button").ok().flatten().is_some())) { return; }
-            if edge != (0, 0) && w.mode.get() != Mode::Normal { return; }
+            if edge != (0, 0) && (w.mode.get() != Mode::Normal || !w.resizable.get()) { return; }
             h.set_pointer_capture(e.pointer_id()).ok();
             s.set(Some((e.client_x() as f64, e.client_y() as f64, w.rect.get())));
         });

@@ -30,7 +30,7 @@ pub struct Opened { pub upgraded: bool, pub restored: Vec<String>, pub conflicts
 pub struct UnsavedInfo { pub files: usize, pub bytes: u64, pub blocked: Option<String> }
 
 #[derive(Debug, Serialize, Deserialize)]
-pub enum WindowMsg { Open { pid: Pid, title: String, width: u32, height: u32 }, Title(String), /** Attachment: the pixels. */ Frame { width: u32, height: u32 }, Close }
+pub enum WindowMsg { /** `owner` is another window's id. */ Open { pid: Pid, title: String, width: u32, height: u32, owner: Option<u32>, popup: bool, transparent: bool, at: Option<(i32, i32)> }, Title(String), Set(usi::WindowSetting), /** Attachment: the pixels. */ Frame { width: u32, height: u32 }, Close }
 
 #[derive(Debug, Serialize, Deserialize)]
 pub enum FromKernel {

@@ -46,16 +46,19 @@ type Listener = (EventTarget, &'static str, Closure<dyn FnMut(Event)>);
 #[derive(Default)]
 pub struct Scope(RefCell<Vec<Listener>>);
 impl Scope {
-    pub fn on<E: JsCast + 'static>(&self, target: &EventTarget, name: &'static str, mut f: impl FnMut(E) + 'static) {
+    pub fn on<E: JsCast + 'static>(&self, target: &EventTarget, name: &'static str, f: impl FnMut(E) + 'static) { self.listen(target, name, false, f) }
+    /// Before the event reaches its target, so that nothing on the way can stop it.
+    pub fn on_capture<E: JsCast + 'static>(&self, target: &EventTarget, name: &'static str, f: impl FnMut(E) + 'static) { self.listen(target, name, true, f) }
+    fn listen<E: JsCast + 'static>(&self, target: &EventTarget, name: &'static str, capture: bool, mut f: impl FnMut(E) + 'static) {
         let c = Closure::<dyn FnMut(Event)>::new(move |e: Event| f(e.unchecked_into()));
         // Wheel and touch listeners are passive by default, which would forbid prevent_default.
-        target.add_event_listener_with_callback_and_bool(name, c.as_ref().unchecked_ref(), false).ok();
+        target.add_event_listener_with_callback_and_bool(name, c.as_ref().unchecked_ref(), capture).ok();
         self.0.borrow_mut().push((target.clone(), name, c));
     }
     pub fn click(&self, target: &EventTarget, mut f: impl FnMut() + 'static) { self.on(target, "click", move |_: Event| f()); }
     pub fn clear(&self) {
         let old = self.0.take();
-        for (t, n, c) in &old { t.remove_event_listener_with_callback(n, c.as_ref().unchecked_ref()).ok(); }
+        for (t, n, c) in &old { for capture in [false, true] { t.remove_event_listener_with_callback_and_bool(n, c.as_ref().unchecked_ref(), capture).ok(); } }
         // One of these may be running right now; free them once it has returned.
         if !old.is_empty() { js::after(0.0, move || drop(old)); }
     }

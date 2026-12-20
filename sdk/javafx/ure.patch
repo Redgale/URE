@@ -67,7 +67,7 @@
                  type = WINDOWS;
 --- a/modules/javafx.graphics/src/main/java/com/sun/glass/ui/ure/UreApplication.java
 +++ b/modules/javafx.graphics/src/main/java/com/sun/glass/ui/ure/UreApplication.java
-@@ -0,0 +1,306 @@
+@@ -0,0 +1,317 @@
 +/*
 + * Glass for URE: JavaFX's stages are URE windows (URE's ADR 0008 and 0022). The event thread waits on the windows and on a pipe
 + * that wakes it for runnables; it runs those, and gives each window its events.
@@ -100,8 +100,8 @@
 +        Application.loadNativeLibrary();
 +    }
 +
-+    /** URE's desktop as a screen. Programs cannot learn its size, so it is said to be 1920 by 1080, as Java's AWT says. */
-+    private static final int WIDTH = 1920, HEIGHT = 1080;
++    /** URE's desktop as a screen. Its size comes with a window's first URE_MOVE; until then it is said to be 1920 by 1080. */
++    private int width = 1920, height = 1080;
 +
 +    private final ConcurrentLinkedQueue<Runnable> queue = new ConcurrentLinkedQueue<>();
 +    /** The open windows; only the event thread uses this. */
@@ -179,6 +179,17 @@
 +
 +    void closed(UreWindow w) {
 +        windows.remove(w);
++    }
++
++    /** The desktop's size, as URE reported it. */
++    void desktop(int w, int h) {
++        if (w <= 0 || h <= 0 || (w == width && h == height)) {
++            return;
++        }
++        width = w;
++        height = h;
++        screens = null;
++        Screen.notifySettingsChanged();
 +    }
 +
 +    @Override
@@ -299,7 +310,7 @@
 +    @Override
 +    protected Screen[] staticScreen_getScreens() {
 +        if (screens == null) {
-+            screens = new Screen[] { new Screen(1L, 24, 0, 0, WIDTH, HEIGHT, 0, 0, WIDTH, HEIGHT, 0, 0, WIDTH, HEIGHT, 96, 96, 1f, 1f, 1f, 1f) };
++            screens = new Screen[] { new Screen(1L, 24, 0, 0, width, height, 0, 0, width, height, 0, 0, width, height, 96, 96, 1f, 1f, 1f, 1f) };
 +        }
 +        return screens;
 +    }
@@ -353,7 +364,7 @@
 +
 +    @Override
 +    protected boolean _supportsTransparentWindows() {
-+        return false;
++        return true;
 +    }
 +
 +    @Override
@@ -376,9 +387,9 @@
 +}
 --- a/modules/javafx.graphics/src/main/java/com/sun/glass/ui/ure/UreCursor.java
 +++ b/modules/javafx.graphics/src/main/java/com/sun/glass/ui/ure/UreCursor.java
-@@ -0,0 +1,23 @@
+@@ -0,0 +1,47 @@
 +/*
-+ * Pointer shapes: URE shows its own pointer for program windows for now (ADR 0023 is to change that).
++ * Pointer shapes: URE takes CSS's keywords (URE's ADR 0023). Pictures of one's own are not possible yet and show the default.
 + * GPL version 2 with the Classpath Exception, as the rest of OpenJFX.
 + */
 +package com.sun.glass.ui.ure;
@@ -398,6 +409,30 @@
 +    @Override
 +    protected long _createCursor(int x, int y, Pixels pixels) {
 +        return 1;
++    }
++
++    static String css(Cursor c) {
++        return switch (c == null ? CURSOR_DEFAULT : c.getType()) {
++            case CURSOR_NONE, CURSOR_DISAPPEAR -> "none";
++            case CURSOR_TEXT -> "text";
++            case CURSOR_CROSSHAIR -> "crosshair";
++            case CURSOR_CLOSED_HAND -> "grabbing";
++            case CURSOR_OPEN_HAND -> "grab";
++            case CURSOR_POINTING_HAND -> "pointer";
++            case CURSOR_RESIZE_LEFT -> "w-resize";
++            case CURSOR_RESIZE_RIGHT -> "e-resize";
++            case CURSOR_RESIZE_UP -> "n-resize";
++            case CURSOR_RESIZE_DOWN -> "s-resize";
++            case CURSOR_RESIZE_LEFTRIGHT -> "ew-resize";
++            case CURSOR_RESIZE_UPDOWN -> "ns-resize";
++            case CURSOR_WAIT -> "wait";
++            case CURSOR_RESIZE_SOUTHWEST -> "sw-resize";
++            case CURSOR_RESIZE_SOUTHEAST -> "se-resize";
++            case CURSOR_RESIZE_NORTHWEST -> "nw-resize";
++            case CURSOR_RESIZE_NORTHEAST -> "ne-resize";
++            case CURSOR_MOVE -> "move";
++            default -> "default";
++        };
 +    }
 +}
 --- a/modules/javafx.graphics/src/main/java/com/sun/glass/ui/ure/UreKeys.java
@@ -730,12 +765,12 @@
 +
 +    @Override
 +    protected int _getX(long ptr) {
-+        return 0;
++        return getWindow() instanceof UreWindow w ? w.side() : 0;
 +    }
 +
 +    @Override
 +    protected int _getY(long ptr) {
-+        return 0;
++        return getWindow() instanceof UreWindow w ? w.top() : 0;
 +    }
 +
 +    @Override
@@ -848,10 +883,12 @@
 +}
 --- a/modules/javafx.graphics/src/main/java/com/sun/glass/ui/ure/UreWindow.java
 +++ b/modules/javafx.graphics/src/main/java/com/sun/glass/ui/ure/UreWindow.java
-@@ -0,0 +1,263 @@
+@@ -0,0 +1,353 @@
 +/*
-+ * A JavaFX stage as a URE window. It opens when shown and closes when hidden. URE decides its size and place: the user can resize
-+ * it, and what it reports is what JavaFX lays out for. The frame is URE's, outside the picture, so the window is its content.
++ * A JavaFX stage as a URE window (URE's ADRs 0008 and 0023). It opens when shown and closes when hidden. A popup (a menu, a list,
++ * a tooltip) is a URE popup of its owner: no frame, never the keyboard, which JavaFX passes on from the owner itself. A stage with
++ * an owner is an owned window, which stays above it. URE draws the frames, so a window is its inside plus URE's frame, whose widths
++ * URE reports; positions on the screen are positions on URE's desktop.
 + * GPL version 2 with the Classpath Exception, as the rest of OpenJFX.
 + */
 +package com.sun.glass.ui.ure;
@@ -868,11 +905,19 @@
 +
 +final class UreWindow extends Window {
 +    private static final AtomicLong COUNT = new AtomicLong();
++    /** The widths of URE's frame at the left (also right and bottom) and at the top, as URE last said. */
++    private static int frameSide = 1, frameTop = 35;
 +
 +    private final UreApplication app;
 +    private int fd = -1;
 +    private String title = "";
 +    private int minWidth, minHeight, maxWidth = -1, maxHeight = -1;
++    /** The size of the inside, which is what URE knows. */
++    private int insideWidth, insideHeight;
++    /** The program said where the window goes, so URE does not choose. */
++    private boolean placed;
++    private boolean resizable = true, grabbed, enabled = true;
++    private String cursor = "default";
 +
 +    UreWindow(UreApplication app, Window owner, Screen screen, int styleMask) {
 +        super(owner, screen, styleMask);
@@ -881,6 +926,23 @@
 +
 +    int descriptor() {
 +        return fd;
++    }
++
++    /** A URE popup: no frame, and placed by the program. Only possible with an open owner. */
++    private boolean popup() {
++        return (getStyleMask() & POPUP) != 0;
++    }
++
++    private UreWindow openOwner() {
++        return getOwner() instanceof UreWindow o && o.fd >= 0 ? o : null;
++    }
++
++    int side() {
++        return popup() ? 0 : frameSide;
++    }
++
++    int top() {
++        return popup() ? 0 : frameTop;
 +    }
 +
 +    @Override
@@ -901,13 +963,14 @@
 +            app.closed(this);
 +            UreWindows.close(fd);
 +            fd = -1;
++            grabbed = false;
 +        }
 +    }
 +
 +    @Override
 +    protected boolean _setView(long ptr, View view) {
-+        if (view != null && fd >= 0) {
-+            ((UreView) view).notifyResize(getWidth(), getHeight());
++        if (view != null && insideWidth > 0) {
++            ((UreView) view).notifyResize(insideWidth, insideHeight);
 +        }
 +        return true;
 +    }
@@ -915,8 +978,8 @@
 +    @Override
 +    protected void _updateViewSize(long ptr) {
 +        UreView view = (UreView) getView();
-+        if (view != null) {
-+            view.notifyResize(getWidth(), getHeight());
++        if (view != null && insideWidth > 0) {
++            view.notifyResize(insideWidth, insideHeight);
 +        }
 +    }
 +
@@ -939,24 +1002,35 @@
 +    @Override
 +    protected void _setBounds(long ptr, int x, int y, boolean xSet, boolean ySet, int w, int h, int cw, int ch, float xGravity, float yGravity) {
 +        if (xSet || ySet) {
-+            notifyMove(xSet ? x : getX(), ySet ? y : getY());
++            int nx = xSet ? x : getX(), ny = ySet ? y : getY();
++            if (fd < 0) {
++                // centerOnScreen() asks with a gravity; then URE chooses, as for windows that say nothing.
++                placed = xGravity == 0 && yGravity == 0;
++                notifyMove(nx, ny);
++            } else if (nx != getX() || ny != getY()) {
++                UreWindows.set(fd, UreWindows.SET_POSITION, nx + side(), ny + top());
++            }
 +        }
-+        // Once open, the window has the size the user gives it.
-+        if (fd >= 0) {
-+            return;
-+        }
-+        int width = w > 0 ? w : cw > 0 ? cw : getWidth(), height = h > 0 ? h : ch > 0 ? ch : getHeight();
++        int width = cw > 0 ? cw : w > 0 ? w - 2 * side() : insideWidth, height = ch > 0 ? ch : h > 0 ? h - top() - side() : insideHeight;
 +        if (maxWidth >= 0) width = Math.min(width, maxWidth);
 +        if (maxHeight >= 0) height = Math.min(height, maxHeight);
-+        width = Math.max(width, minWidth);
-+        height = Math.max(height, minHeight);
-+        if (width != getWidth() || height != getHeight()) {
++        width = Math.max(width, Math.max(minWidth, 1));
++        height = Math.max(height, Math.max(minHeight, 1));
++        if (width == insideWidth && height == insideHeight) {
++            return;
++        }
++        if (fd < 0) {
 +            resized(width, height);
++        } else {
++            // URE says what it became.
++            UreWindows.set(fd, UreWindows.SET_SIZE, width, height);
 +        }
 +    }
 +
 +    private void resized(int width, int height) {
-+        notifyResize(WindowEvent.RESIZE, width, height);
++        insideWidth = width;
++        insideHeight = height;
++        notifyResize(WindowEvent.RESIZE, width + 2 * side(), height + top() + side());
 +        UreView view = (UreView) getView();
 +        if (view != null) {
 +            view.notifyResize(width, height);
@@ -966,11 +1040,16 @@
 +    @Override
 +    protected boolean _setVisible(long ptr, boolean visible) {
 +        if (visible && fd < 0) {
-+            int opened = UreWindows.open(title, Math.max(getWidth(), 1), Math.max(getHeight(), 1));
++            UreWindow owner = openOwner();
++            boolean popup = popup() && owner != null;
++            int flags = (popup ? UreWindows.POPUP : 0) | (isTransparentWindow() ? UreWindows.TRANSPARENT : 0) | (placed || popup ? UreWindows.PLACED : 0);
++            int opened = UreWindows.create(title, Math.max(insideWidth, 1), Math.max(insideHeight, 1), owner != null ? owner.fd : -1, flags, getX() + side(), getY() + top());
 +            if (opened < 0) {
 +                throw new IllegalStateException("URE did not open a window: " + opened);
 +            }
 +            fd = opened;
++            if (!resizable) UreWindows.set(fd, UreWindows.SET_RESIZABLE, 0, 0);
++            if (!cursor.equals("default")) UreWindows.cursor(fd, cursor);
 +            app.opened(this);
 +        } else if (!visible) {
 +            shut();
@@ -980,12 +1059,18 @@
 +
 +    @Override
 +    protected boolean _setResizable(long ptr, boolean resizable) {
++        this.resizable = resizable;
++        if (fd >= 0) UreWindows.set(fd, UreWindows.SET_RESIZABLE, resizable ? 1 : 0, 0);
 +        return true;
 +    }
 +
-+    /** URE gives the keyboard to the window the user chose; JavaFX is told at once that this one has it, and URE says otherwise. */
++    /** URE gives the keyboard to the window the user chose; JavaFX is told at once that this one has it, and URE says otherwise.
++     *  Popups never have it. */
 +    @Override
 +    protected boolean _requestFocus(long ptr, int event) {
++        if (popup()) {
++            return false;
++        }
 +        notifyFocus(event);
 +        return isFocused();
 +    }
@@ -994,13 +1079,24 @@
 +    protected void _setFocusable(long ptr, boolean isFocusable) {
 +    }
 +
++    /** Until the user presses outside this window and its popups: then URE says so, and JavaFX closes its menus. */
 +    @Override
 +    protected boolean _grabFocus(long ptr) {
++        if (fd < 0) {
++            return false;
++        }
++        grabbed = true;
++        UreWindows.set(fd, UreWindows.SET_GRAB, 1, 0);
 +        return true;
 +    }
 +
 +    @Override
 +    protected void _ungrabFocus(long ptr) {
++        if (grabbed) {
++            grabbed = false;
++            if (fd >= 0) UreWindows.set(fd, UreWindows.SET_GRAB, 0, 0);
++            notifyFocusUngrab();
++        }
 +    }
 +
 +    @Override
@@ -1025,21 +1121,23 @@
 +        return true;
 +    }
 +
++    /** A window below a modal dialog gets no input, and a click in it brings the dialog to the front, as JavaFX does it. */
 +    @Override
 +    protected void _setEnabled(long ptr, boolean enabled) {
++        this.enabled = enabled;
 +    }
 +
 +    @Override
 +    protected boolean _setMinimumSize(long ptr, int width, int height) {
-+        minWidth = width;
-+        minHeight = height;
++        minWidth = Math.max(width - 2 * side(), 0);
++        minHeight = Math.max(height - top() - side(), 0);
 +        return true;
 +    }
 +
 +    @Override
 +    protected boolean _setMaximumSize(long ptr, int width, int height) {
-+        maxWidth = width;
-+        maxHeight = height;
++        maxWidth = width < 0 ? -1 : Math.max(width - 2 * side(), 1);
++        maxHeight = height < 0 ? -1 : Math.max(height - top() - side(), 1);
 +        return true;
 +    }
 +
@@ -1049,6 +1147,12 @@
 +
 +    @Override
 +    protected void _setCursor(long ptr, Cursor cursor) {
++        String name = UreCursor.css(cursor);
++        if (name.equals(this.cursor)) {
++            return;
++        }
++        this.cursor = name;
++        if (fd >= 0) UreWindows.cursor(fd, name);
 +    }
 +
 +    @Override
@@ -1077,26 +1181,43 @@
 +        }
 +        IntBuffer ints = (IntBuffer) pixels.getBuffer();
 +        int w = pixels.getWidth(), h = pixels.getHeight();
++        boolean alpha = isTransparentWindow();
 +        if (ints.hasArray()) {
-+            UreWindows.present(fd, ints.array(), ints.arrayOffset(), w, w, h);
++            UreWindows.present(fd, ints.array(), ints.arrayOffset(), w, w, h, alpha);
 +        } else if (ints.isDirect()) {
-+            UreWindows.presentDirect(fd, ints, 0, w, w, h);
++            UreWindows.presentDirect(fd, ints, 0, w, w, h, alpha);
 +        } else {
 +            int[] copy = new int[w * h];
 +            ints.get(0, copy);
-+            UreWindows.present(fd, copy, 0, w, w, h);
++            UreWindows.present(fd, copy, 0, w, w, h, alpha);
 +        }
 +    }
 +
 +    /** One event from URE. Called by the event thread. */
 +    void handle(int[] e, byte[] text) {
 +        UreView view = (UreView) getView();
-+        switch (e[UreWindows.TYPE]) {
++        int type = e[UreWindows.TYPE];
++        switch (type) {
 +            case UreWindows.CLOSE -> notifyClose();
 +            case UreWindows.RESIZE -> {
 +                int w = Math.max(e[UreWindows.WIDTH], 1), h = Math.max(e[UreWindows.HEIGHT], 1);
-+                if (w != getWidth() || h != getHeight() || view == null || view.getWidth() != w || view.getHeight() != h) {
++                if (w != insideWidth || h != insideHeight || view == null || view.getWidth() != w || view.getHeight() != h) {
 +                    resized(w, h);
++                }
++            }
++            case UreWindows.MOVE -> {
++                if (!popup() && (e[UreWindows.DX] != frameSide || e[UreWindows.DY] != frameTop)) {
++                    frameSide = e[UreWindows.DX];
++                    frameTop = e[UreWindows.DY];
++                    resized(insideWidth, insideHeight);
++                }
++                app.desktop(e[UreWindows.WIDTH], e[UreWindows.HEIGHT]);
++                notifyMove(e[UreWindows.X] - side(), e[UreWindows.Y] - top());
++            }
++            case UreWindows.OUTSIDE -> {
++                if (grabbed) {
++                    grabbed = false;
++                    notifyFocusUngrab();
 +                }
 +            }
 +            case UreWindows.FOCUS -> notifyFocus(WindowEvent.FOCUS_GAINED);
@@ -1104,19 +1225,24 @@
 +            case UreWindows.TEXT -> {
 +                int n = 0;
 +                while (n < text.length && text[n] != 0) n++;
-+                if (view != null) view.typed(new String(text, 0, n, StandardCharsets.UTF_8), e);
++                if (view != null && enabled) view.typed(new String(text, 0, n, StandardCharsets.UTF_8), e);
 +            }
 +            default -> {
-+                if (view != null) view.handle(e, getX(), getY());
++                if (!enabled) {
++                    if (type == UreWindows.POINTER_DOWN) notifyFocusDisabled();
++                    return;
++                }
++                if (view != null) view.handle(e, getX() + side(), getY() + top());
 +            }
 +        }
 +    }
 +}
 --- a/modules/javafx.graphics/src/main/java/com/sun/glass/ui/ure/UreWindows.java
 +++ b/modules/javafx.graphics/src/main/java/com/sun/glass/ui/ure/UreWindows.java
-@@ -0,0 +1,37 @@
+@@ -0,0 +1,47 @@
 +/*
-+ * URE's windows (URE's ADR 0008): a window is a descriptor that shows RGBA pictures and gives events.
++ * URE's windows (URE's ADRs 0008 and 0023): a window is a descriptor that shows RGBA pictures and gives events. Popups and owned
++ * windows belong to another window; positions are those of a window's inside on URE's desktop.
 + * GPL version 2 with the Classpath Exception, as the rest of OpenJFX.
 + */
 +package com.sun.glass.ui.ure;
@@ -1128,7 +1254,11 @@
 +
 +    /** Events, as URE numbers them. */
 +    static final int CLOSE = 1, RESIZE = 2, FOCUS = 3, BLUR = 4, KEY_DOWN = 5, KEY_UP = 6, TEXT = 7,
-+            POINTER_MOVE = 8, POINTER_DOWN = 9, POINTER_UP = 10, POINTER_LEAVE = 11, WHEEL = 12;
++            POINTER_MOVE = 8, POINTER_DOWN = 9, POINTER_UP = 10, POINTER_LEAVE = 11, WHEEL = 12, MOVE = 13, OUTSIDE = 14;
++    /** Kinds of window for {@link #create}. */
++    static final int POPUP = 1, TRANSPARENT = 2, PLACED = 4;
++    /** What {@link #set} changes. */
++    static final int SET_POSITION = 1, SET_SIZE = 2, SET_RESIZABLE = 3, SET_GRAB = 4;
 +    /** Where each field of an event is in the array that {@link #event} fills. */
 +    static final int TYPE = 0, MODIFIERS = 1, X = 2, Y = 3, WIDTH = 4, HEIGHT = 5, DX = 6, DY = 7, SCALE = 8,
 +            BUTTON = 9, BUTTONS = 10, KEY = 11, SYMBOL = 12, REPEAT = 13, FIELDS = 14, TEXT_BYTES = 40;
@@ -1136,12 +1266,17 @@
 +
 +    /** Opens a window with this much room inside. Returns its descriptor, or -errno. */
 +    static native int open(String title, int width, int height);
++    /** The same, owned by another window (-1: none), with the kinds above, at x, y if PLACED. */
++    static native int create(String title, int width, int height, int owner, int flags, int x, int y);
++    static native int set(int window, int what, int a, int b);
++    /** The pointer's shape over the window, as a CSS keyword. */
++    static native int cursor(int window, String name);
 +    static native int title(int window, String title);
-+    /** Shows pixels 0xAARRGGBB, a row every {@code stride} ints from {@code offset}, as an opaque picture.
-+     *  Returns when the screen is ready for more. */
-+    static native int present(int window, int[] pixels, int offset, int stride, int width, int height);
++    /** Shows premultiplied pixels 0xAARRGGBB, a row every {@code stride} ints from {@code offset}: as an opaque picture, or with
++     *  their alpha in a transparent window. Returns when the screen is ready for more. */
++    static native int present(int window, int[] pixels, int offset, int stride, int width, int height, boolean alpha);
 +    /** The same, from a direct buffer. */
-+    static native int presentDirect(int window, IntBuffer pixels, int offset, int stride, int width, int height);
++    static native int presentDirect(int window, IntBuffer pixels, int offset, int stride, int width, int height, boolean alpha);
 +    /** Waits until one of the descriptors can be read, or {@code timeout} ms (-1: no limit). Sets {@code ready[i]} to 1 for each that can. */
 +    static native int await(int[] descriptors, int count, int timeout, int[] ready);
 +    /** Takes the next event if there is one: returns 1 and fills the fields and the typed text (UTF-8, ended by 0). */
@@ -1191,9 +1326,9 @@
                          System.err.println("Using fallback implied logicalfonts.properties");
 --- a/modules/javafx.graphics/src/main/native-glass/ure/ure_glass.c
 +++ b/modules/javafx.graphics/src/main/native-glass/ure/ure_glass.c
-@@ -0,0 +1,129 @@
+@@ -0,0 +1,160 @@
 +/*
-+ * The natives of com.sun.glass.ui.ure.UreWindows: URE's window calls (URE's sdk/c/ure.h).
++ * The natives of com.sun.glass.ui.ure.UreWindows: URE's window calls (URE's sdk/c/ure.h, ADRs 0008 and 0023).
 + * GPL version 2 with the Classpath Exception, as the rest of OpenJFX.
 + */
 +#include <errno.h>
@@ -1216,6 +1351,29 @@
 +int ure_window_title_n(int window, const char *title, uint32_t length) URE_IMPORT(window_title);
 +int ure_window_present(int window, const void *pixels, uint32_t width, uint32_t height) URE_IMPORT(window_present);
 +int ure_window_event(int window, ure_event *event, int timeout_ms) URE_IMPORT(window_event);
++int ure_window_create_n(const char *title, uint32_t length, uint32_t width, uint32_t height, int owner, uint32_t flags, int32_t x, int32_t y) URE_IMPORT(window_create);
++int ure_window_set(int window, uint32_t what, int32_t a, int32_t b) URE_IMPORT(window_set);
++int ure_window_cursor_n(int window, const char *name, uint32_t length) URE_IMPORT(window_cursor);
++
++JNIEXPORT jint JNICALL Java_com_sun_glass_ui_ure_UreWindows_create(JNIEnv *env, jclass c, jstring title, jint width, jint height, jint owner, jint flags, jint x, jint y) {
++  const char *t = (*env)->GetStringUTFChars(env, title, NULL);
++  if (!t) return -ENOMEM;
++  jint fd = ure_window_create_n(t, (uint32_t)strlen(t), (uint32_t)width, (uint32_t)height, owner, (uint32_t)flags, x, y);
++  (*env)->ReleaseStringUTFChars(env, title, t);
++  return fd;
++}
++
++JNIEXPORT jint JNICALL Java_com_sun_glass_ui_ure_UreWindows_set(JNIEnv *env, jclass c, jint window, jint what, jint a, jint b) {
++  return ure_window_set(window, (uint32_t)what, a, b);
++}
++
++JNIEXPORT jint JNICALL Java_com_sun_glass_ui_ure_UreWindows_cursor(JNIEnv *env, jclass c, jint window, jstring name) {
++  const char *n = (*env)->GetStringUTFChars(env, name, NULL);
++  if (!n) return -ENOMEM;
++  jint r = ure_window_cursor_n(window, n, (uint32_t)strlen(n));
++  (*env)->ReleaseStringUTFChars(env, name, n);
++  return r;
++}
 +
 +JNIEXPORT jint JNICALL Java_com_sun_glass_ui_ure_UreWindows_open(JNIEnv *env, jclass c, jstring title, jint width, jint height) {
 +  const char *t = (*env)->GetStringUTFChars(env, title, NULL);
@@ -1237,13 +1395,21 @@
 +static uint8_t *rgba;
 +static size_t room;
 +
-+static jint present(int window, const uint32_t *p, jint stride, jint width, jint height) {
++/* URE wants straight alpha; Prism draws premultiplied. */
++static uint8_t straight(uint32_t c, uint32_t a) {
++  if (a == 0) return 0;
++  uint32_t v = (c * 255 + a / 2) / a;
++  return (uint8_t)(v > 255 ? 255 : v);
++}
++
++static jint present(int window, const uint32_t *p, jint stride, jint width, jint height, jboolean alpha) {
 +  uint8_t *o = rgba;
 +  for (jint y = 0; y < height; y++) {
 +    const uint32_t *row = p + (size_t)y * stride;
 +    for (jint x = 0; x < width; x++, o += 4) {
-+      uint32_t v = row[x];
-+      o[0] = (uint8_t)(v >> 16); o[1] = (uint8_t)(v >> 8); o[2] = (uint8_t)v; o[3] = 255;
++      uint32_t v = row[x], a = v >> 24;
++      if (!alpha || a == 255) { o[0] = (uint8_t)(v >> 16); o[1] = (uint8_t)(v >> 8); o[2] = (uint8_t)v; o[3] = 255; }
++      else { o[0] = straight((v >> 16) & 255, a); o[1] = straight((v >> 8) & 255, a); o[2] = straight(v & 255, a); o[3] = (uint8_t)a; }
 +    }
 +  }
 +  return ure_window_present(window, rgba, (uint32_t)width, (uint32_t)height);
@@ -1261,22 +1427,22 @@
 +  return 0;
 +}
 +
-+JNIEXPORT jint JNICALL Java_com_sun_glass_ui_ure_UreWindows_present(JNIEnv *env, jclass c, jint window, jintArray pixels, jint offset, jint stride, jint width, jint height) {
++JNIEXPORT jint JNICALL Java_com_sun_glass_ui_ure_UreWindows_present(JNIEnv *env, jclass c, jint window, jintArray pixels, jint offset, jint stride, jint width, jint height, jboolean alpha) {
 +  int r = fits(width, height);
 +  if (r) return r;
 +  jint *p = (*env)->GetPrimitiveArrayCritical(env, pixels, NULL);
 +  if (!p) return -ENOMEM;
-+  r = present(window, (const uint32_t *)p + offset, stride, width, height);
++  r = present(window, (const uint32_t *)p + offset, stride, width, height, alpha);
 +  (*env)->ReleasePrimitiveArrayCritical(env, pixels, p, JNI_ABORT);
 +  return r;
 +}
 +
-+JNIEXPORT jint JNICALL Java_com_sun_glass_ui_ure_UreWindows_presentDirect(JNIEnv *env, jclass c, jint window, jobject pixels, jint offset, jint stride, jint width, jint height) {
++JNIEXPORT jint JNICALL Java_com_sun_glass_ui_ure_UreWindows_presentDirect(JNIEnv *env, jclass c, jint window, jobject pixels, jint offset, jint stride, jint width, jint height, jboolean alpha) {
 +  int r = fits(width, height);
 +  if (r) return r;
 +  const uint32_t *p = (*env)->GetDirectBufferAddress(env, pixels);
 +  if (!p) return -EINVAL;
-+  return present(window, p + offset, stride, width, height);
++  return present(window, p + offset, stride, width, height, alpha);
 +}
 +
 +JNIEXPORT jint JNICALL Java_com_sun_glass_ui_ure_UreWindows_await(JNIEnv *env, jclass c, jintArray descriptors, jint count, jint timeout, jintArray ready) {

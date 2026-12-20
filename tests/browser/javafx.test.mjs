@@ -95,6 +95,48 @@ for (const build of Object.keys(BUILDS)) describe(`JavaFX, ${build}`, { timeout:
     assert.match(said(), /^shown 320x200\npressed\ntyped: héllo\ntyped: x\nclicks 2 at 200,150\nwheel down\n(Hello \d+x\d+\n)*Hello 350x230\nclosing\n$/);
   });
 
+  // ADR 0023. Places.java prints where its controls are, as "at name x y" in the scene, which is the window's inside.
+  test('windows JavaFX places: a menu, a combo box list, a context menu, a tooltip, a modal dialog, a pointer shape, moving and resizing', async () => {
+    const { page } = b, m = page.mouse;
+    fs.copyFileSync(path.join(ROOT, 'tests/browser/javafx/Places.java'), user('Places.java')); fs.rmSync(user('said.txt'), { force: true });
+    await page.keyboard.type(`clear; ${FX} Places.java > said.txt 2>&1; echo "[$?]"\n`);
+    await until(() => /^at label/m.test(said()), said, 600000);
+    const w = page.locator('.window[data-app=program]:has-text("Places")'), c = w.locator('canvas'), popup = page.locator('.popup'), box = l => l.boundingBox();
+    const at = Object.fromEntries([...said().matchAll(/^at (\w+) (\d+) (\d+)$/gm)].map(r => [r[1], [Number(r[2]), Number(r[3])]]));
+    const step = async (act, want) => { await act(); await until(() => want.test(said()), said, 120000); };
+    let inside = await box(c); const click = (name, o = {}) => m.click(inside.x + at[name][0], inside.y + at[name][1], o);
+    // Each popup opens next to what opened it, without a frame, and the item in its middle is chosen with the pointer.
+    const opened = async () => { await popup.first().waitFor(); await page.waitForTimeout(1500); assert.equal(await popup.locator('.titlebar').count(), 0); return box(popup.first()); };
+    const middle = async p => { await m.click(p.x + p.width / 2, p.y + p.height / 2); };
+    await click('file'); let p = await opened(); assert.ok(Math.abs(p.y - (inside.y + at.file[1] + 12)) < 16 && Math.abs(p.x - (inside.x + at.file[0])) < 60, JSON.stringify([p, inside, at.file]));
+    await step(() => middle(p), /^menu Open$/m); await until(async () => await popup.count() === 0, 'the menu to close');
+    await click('combo'); p = await opened(); assert.ok(p.y > inside.y + at.combo[1] && p.y < inside.y + at.combo[1] + 30, JSON.stringify([p, at.combo]));
+    await step(() => middle(p), /^combo green$/m);
+    // A press outside the program closes a context menu; the keyboard reaches it through its owner.
+    await until(async () => await popup.count() === 0, 'the list to close');
+    await click('label', { button: 'right' }); p = await opened(); assert.ok(Math.abs(p.x - (inside.x + at.label[0])) < 20 && Math.abs(p.y - (inside.y + at.label[1])) < 20, JSON.stringify([p, at.label]));
+    const area = await box(page.locator('main.area'));
+    await step(() => m.click(area.x + area.width - 20, area.y + area.height - 20), /^context hidden$/m); await until(async () => await popup.count() === 0, 'the context menu to close');
+    await click('label', { button: 'right' }); p = await opened(); await step(() => middle(p), /^context Paste$/m);
+    // The label's tooltip, and its pointer shape.
+    await until(async () => await popup.count() === 0, 'the context menu to close');
+    await m.move(inside.x + at.label[0] - 5, inside.y + at.label[1]); await m.move(inside.x + at.label[0], inside.y + at.label[1]);
+    await until(() => /^tooltip shown$/m.test(said()), said, 60000); await popup.first().waitFor();
+    assert.equal(await c.evaluate(e => getComputedStyle(e).cursor), 'pointer');
+    // A modal dialog stays above its stage, has no taskbar button, and the stage gets no input until it is answered.
+    await click('ask'); const dialog = page.locator('.window[data-app=program]:has-text("Confirmation")'); await dialog.waitFor(); await until(() => /^dialog shown$/m.test(said()), said, 120000);
+    assert.equal(await page.locator('.taskbar .task').filter({ hasText: 'Confirmation' }).count(), 0);
+    await click('count'); await page.waitForTimeout(3000); assert.doesNotMatch(said(), /^count$/m);
+    const z = l => l.evaluate(e => Number(getComputedStyle(e).zIndex)); assert.ok(await z(dialog) > await z(w), 'the dialog above its stage');
+    await step(() => dialog.locator('canvas').click({ position: { x: 5, y: 5 } }).then(() => page.keyboard.press('Enter')), /^answer OK$/m);
+    await dialog.waitFor({ state: 'detached' }); await step(() => click('count'), /^count$/m);
+    // The program moves and resizes its stage: positions are the frame's, on URE's desktop.
+    await step(() => click('move'), /^stage 200,150 420 scene 418$/m);
+    await until(async () => { const i = await box(c); return [i.x - area.x, i.y - area.y, i.width].join() === '201,185,418'; }, async () => JSON.stringify([await box(c), area]));
+    await w.locator('.close').click();
+    await until(async () => /^\[0\]$/m.test(await screen(page)), () => screen(page), 120000);
+  });
+
   // linux.png is the same scene drawn by JavaFX 27 on Linux (tests/browser/javafx/reference.mjs).
   test('pixels: shapes, text, an image, CSS and an effect are drawn as JavaFX draws them on Linux', async () => {
     for (const f of ['Picture.java', 'Compare.java', 'picture.png', 'linux.png']) fs.copyFileSync(path.join(ROOT, 'tests/browser/javafx', f), user(f));

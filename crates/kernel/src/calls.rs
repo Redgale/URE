@@ -213,19 +213,22 @@ impl Kernel {
                 p.threads.set(p.threads.get() + 1);
                 Ok(Val::Num(tid as u64))
             }
-            Req::WindowOpen { title, width, height } => {
+            Req::WindowOpen { title, width, height, options } => {
+                if options.popup && options.owner.is_none() { return Err(Error::new(Code::EINVAL, "a popup belongs to a window")); }
+                let owner = options.owner.map(|fd| window(p, fd).map(|w| w.id)).transpose()?;
                 let w = {
                     let mut all = self.windows.borrow_mut();
                     all.retain(|_, w| w.strong_count() > 0);
                     if all.values().filter_map(Weak::upgrade).filter(|w| w.pid == p.pid).count() >= MAX_WINDOWS { return Err(Error::new(Code::EMFILE, "too many windows")); }
                     let id = self.next_window.replace(self.next_window.get() + 1);
-                    let w = Window::open(id, p.pid, title, (width, height), self.host.clone())?;
+                    let w = Window::open(id, p.pid, title, (width, height), owner, &options, self.host.clone())?;
                     all.insert(id, Rc::downgrade(&w));
                     w
                 };
                 Ok(Val::Num(p.add_fd(self.desc(File::Window(w), FdFlags::default(), (0, 0)))? as u64))
             }
             Req::WindowTitle { fd, title } => { window(p, fd)?.set_title(title); Ok(Val::Unit) }
+            Req::WindowSet { fd, change } => window(p, fd)?.set(change).map(|_| Val::Unit),
             Req::WindowPresent { fd, width, height } => { let w = window(p, fd)?; let pixels = attached.ok_or(Code::EINVAL)?; self.interruptible(p, w.present((width, height), pixels)).await?.map(|_| Val::Unit) }
             Req::WindowEvent { fd } => Ok(Val::WindowEvent(window(p, fd)?.next())),
             Req::Dup { fd, to } => {

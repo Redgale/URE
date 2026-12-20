@@ -13,6 +13,6 @@ Status: accepted, 2026-12-16.
 - The program decides what the close button does. If it has not closed after two seconds, a second click offers to stop it.
 - C and C++ use `ure.h` (four imports, nothing to link). Rust uses `ure_sys::window`.
 
-**Limits.** No GPU access, menus, clipboard, cursor shapes, pointer lock, sound or touch gestures yet. Pictures are invisible to screen readers. At most 16 windows per process. A queue holds 1,024 events; after that only a request to close is kept.
+**Limits.** No GPU access, clipboard, pointer lock, sound or touch gestures yet. (Popups, owned windows, positions, transparency and pointer shapes came with ADR 0023.) Pictures are invisible to screen readers. At most 16 windows per process. A queue holds 1,024 events; after that only a request to close is kept.
 
 **Alternatives.** Transferring an `OffscreenCanvas` to the program's worker (cannot arrive in a blocked worker); sending pictures through the normal message encoding (four more copies of every picture); drawing commands instead of pictures (a second graphics API to design, and toolkits bring their own).

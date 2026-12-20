@@ -20,7 +20,7 @@ pub use pipe::Pipe;
 pub use tty::Tty;
 
 use std::{any::Any, cell::{Cell, RefCell}, collections::{BTreeMap, BTreeSet, HashMap}, rc::{Rc, Weak}};
-use usi::{Access, Code, Error, ExitStatus, Fd, FdFlags, Grant, Pid, ProcInfo, ProcessInit, Reply, Req, Result, Signal, SpawnArgs, Val, WindowEvent};
+use usi::{Access, Code, Error, ExitStatus, Fd, FdFlags, Grant, Pid, ProcInfo, ProcessInit, Reply, Req, Result, Signal, SpawnArgs, Val, WindowEvent, WindowSetting};
 use vfs::{Clock, NodeRef, Vfs, path};
 use wait::Waiters;
 use window::Window;
@@ -40,7 +40,7 @@ pub trait Host {
     fn window(&self, id: u32, change: WindowChange);
 }
 /// What the desktop has to do to a window.
-pub enum WindowChange { Open { pid: Pid, title: String, width: u32, height: u32 }, Title(String), /** Pixels in whatever form the host uses. */ Frame { width: u32, height: u32, pixels: Box<dyn Any> }, Close }
+pub enum WindowChange { /** `owner` is a window's id. */ Open { pid: Pid, title: String, width: u32, height: u32, owner: Option<u32>, popup: bool, transparent: bool, at: Option<(i32, i32)> }, Title(String), Set(WindowSetting), /** Pixels in whatever form the host uses. */ Frame { width: u32, height: u32, pixels: Box<dyn Any> }, Close }
 pub trait Worker {
     fn start_thread(&self, init: ProcessInit) -> Result<()>;
     /// Stops all of the process's threads immediately, whatever they are doing.

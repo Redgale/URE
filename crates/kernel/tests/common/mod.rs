@@ -23,7 +23,8 @@ impl Host for FakeHost {
     fn start(&self, i: ProcessInit, _: &Module, image: Option<Box<dyn Any>>) -> Result<Box<dyn Worker>> { self.images.borrow_mut().extend(image.map(|i| *i.downcast_ref::<&str>().unwrap())); let p = i.pid; self.started.borrow_mut().push(i); Ok(Box::new(FakeWorker(p, self.stopped.clone()))) }
     fn threads(&self) -> bool { self.threads }
     fn changed(&self) {}
-    fn window(&self, id: u32, c: WindowChange) { self.windows.borrow_mut().push((id, match c { WindowChange::Open { pid, title, width, height } => format!("open {pid} {title} {width}x{height}"), WindowChange::Title(t) => format!("title {t}"), WindowChange::Frame { width, height, pixels } => format!("frame {width}x{height} {}", pixels.downcast_ref::<&str>().unwrap()), WindowChange::Close => "close".into() })); }
+    fn window(&self, id: u32, c: WindowChange) { self.windows.borrow_mut().push((id, match c { WindowChange::Open { pid, title, width, height, owner, popup, transparent, at } => format!("open {pid} {title} {width}x{height}{}{}{}{}", if popup { " popup" } else { "" }, if transparent { " transparent" } else { "" }, owner.map_or(String::new(), |o| format!(" of {o}")), at.map_or(String::new(), |(x, y)| format!(" at {x},{y}"))), WindowChange::Title(t) => format!("title {t}"),
+        WindowChange::Set(s) => match s { WindowSetting::Position { x, y } => format!("position {x},{y}"), WindowSetting::Size { width, height } => format!("size {width}x{height}"), WindowSetting::Resizable(r) => format!("resizable {r}"), WindowSetting::Grab(g) => format!("grab {g}"), WindowSetting::Cursor(c) => format!("cursor {c}") }, WindowChange::Frame { width, height, pixels } => format!("frame {width}x{height} {}", pixels.downcast_ref::<&str>().unwrap()), WindowChange::Close => "close".into() })); }
 }
 pub struct T { pub k: Rc<Kernel>, pub h: Rc<FakeHost>, pub d: Pid }
 impl T {

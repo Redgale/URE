@@ -1,6 +1,6 @@
 use crate::{Host, WindowChange, wait::Waiters};
 use std::{any::Any, cell::{Cell, RefCell}, collections::VecDeque, rc::Rc};
-use usi::{Code, Error, Pid, PointerAction, Result, WindowEvent};
+use usi::{Code, Error, Pid, PointerAction, Result, WindowEvent, WindowOptions, WindowSetting};
 
 /// Events a program may leave unread. Beyond this it has stopped listening, and only a request to close is still kept.
 const MAX_EVENTS: usize = 1024;
@@ -8,12 +8,21 @@ const MAX_EVENTS: usize = 1024;
 /// A program's window. The host draws it; it closes when its last descriptor goes away.
 pub struct Window { pub id: u32, pub pid: Pid, events: RefCell<VecDeque<WindowEvent>>, /** The screen has not shown the latest frame yet. */ drawing: Cell<bool>, pub changed: Waiters, host: Rc<dyn Host> }
 impl Window {
-    pub fn open(id: u32, pid: Pid, title: String, size: (u32, u32), host: Rc<dyn Host>) -> Result<Rc<Window>> {
+    pub fn open(id: u32, pid: Pid, title: String, size: (u32, u32), owner: Option<u32>, o: &WindowOptions, host: Rc<dyn Host>) -> Result<Rc<Window>> {
         check(size)?;
-        host.window(id, WindowChange::Open { pid, title, width: size.0, height: size.1 });
+        host.window(id, WindowChange::Open { pid, title, width: size.0, height: size.1, owner, popup: o.popup, transparent: o.transparent, at: o.at });
         Ok(Rc::new(Window { id, pid, events: RefCell::default(), drawing: Cell::default(), changed: Waiters::default(), host }))
     }
     pub fn set_title(&self, t: String) { self.host.window(self.id, WindowChange::Title(t)); }
+    pub fn set(&self, change: WindowSetting) -> Result<()> {
+        match &change {
+            WindowSetting::Size { width, height } => check((*width, *height))?,
+            WindowSetting::Cursor(c) if !usi::CURSORS.contains(&c.as_str()) => return Err(Error::new(Code::EINVAL, format!("{c} is not a pointer shape"))),
+            _ => {}
+        }
+        self.host.window(self.id, WindowChange::Set(change));
+        Ok(())
+    }
     pub fn readable(&self) -> bool { !self.events.borrow().is_empty() }
     pub fn next(&self) -> Option<WindowEvent> { self.events.borrow_mut().pop_front() }
     pub fn push(&self, e: WindowEvent) {
@@ -21,7 +30,7 @@ impl Window {
         // A slow program gets the latest position and size instead of every step on the way.
         let room = q.len() < MAX_EVENTS || e == WindowEvent::Close;
         match (q.back_mut(), &e) {
-            (Some(last @ WindowEvent::Pointer { action: PointerAction::Move, .. }), WindowEvent::Pointer { action: PointerAction::Move, .. }) | (Some(last @ WindowEvent::Resize { .. }), WindowEvent::Resize { .. }) => *last = e,
+            (Some(last @ WindowEvent::Pointer { action: PointerAction::Move, .. }), WindowEvent::Pointer { action: PointerAction::Move, .. }) | (Some(last @ WindowEvent::Resize { .. }), WindowEvent::Resize { .. }) | (Some(last @ WindowEvent::Move { .. }), WindowEvent::Move { .. }) => *last = e,
             (Some(WindowEvent::Close), WindowEvent::Close) => {}
             _ if room => q.push_back(e),
             _ => {}

@@ -17,6 +17,8 @@ impl WindowEvent {
             WindowEvent::Text(t) => { f[0] = 7; typed = t; }
             WindowEvent::Pointer { action, x, y, button, buttons, modifiers } => { f[0] = match action { PointerAction::Move => 8, PointerAction::Down => 9, PointerAction::Up => 10, PointerAction::Leave => 11 }; f[1] = *modifiers; f[2] = *x as u32; f[3] = *y as u32; f[9] = *button; f[10] = *buttons; }
             WindowEvent::Wheel { x, y, dx, dy, modifiers } => { f[0] = 12; f[1] = *modifiers; f[2] = *x as u32; f[3] = *y as u32; f[6] = *dx as u32; f[7] = *dy as u32; }
+            WindowEvent::Move { x, y, desktop_width, desktop_height, left, top } => { f[0] = 13; f[2] = *x as u32; f[3] = *y as u32; f[4] = *desktop_width; f[5] = *desktop_height; f[6] = *left; f[7] = *top; }
+            WindowEvent::Outside => f[0] = 14,
         }
         let mut out = [0; EVENT_SIZE];
         for (i, v) in f.iter().enumerate() { out[i * 4..][..4].copy_from_slice(&v.to_le_bytes()); }
@@ -37,6 +39,8 @@ mod tests {
         let header = include_str!("../../../sdk/c/ure.h"); assert!(header.contains("char text[40];"));
         let b = WindowEvent::Wheel { x: -1, y: 2, dx: 3, dy: -4, modifiers: 5 }.to_c(); assert_eq!([0, 1, 2, 3, 6, 7].map(|i| field(&b, i)), [12, 5, -1, 2, 3, -4]);
         let b = WindowEvent::Key { down: false, repeat: true, key: 4, symbol: 97, modifiers: 2 }.to_c(); assert_eq!([0, 1, 11, 12, 13].map(|i| field(&b, i)), [6, 2, 4, 97, 1]);
+        let b = WindowEvent::Move { x: -7, y: 30, desktop_width: 1400, desktop_height: 860, left: 1, top: 35 }.to_c(); assert_eq!([0, 2, 3, 4, 5, 6, 7].map(|i| field(&b, i)), [13, -7, 30, 1400, 860, 1, 35]);
+        assert_eq!(field(&WindowEvent::Outside.to_c(), 0), 14); assert!(header.contains("URE_WHEEL, URE_MOVE, URE_OUTSIDE };"));
         let b = WindowEvent::Text("é".repeat(30)).to_c(); assert_eq!(&b[56..], [&"é".repeat(19).into_bytes()[..], &[0, 0]].concat());
     }
 }

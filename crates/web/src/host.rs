@@ -140,8 +140,9 @@ impl Host for BrowserHost {
     fn threads(&self) -> bool { cfg!(feature = "threads") && js::isolated() }
     fn window(&self, window: u32, change: WindowChange) {
         let change = match change {
-            WindowChange::Open { pid, title, width, height } => WindowMsg::Open { pid, title, width, height },
+            WindowChange::Open { pid, title, width, height, owner, popup, transparent, at } => WindowMsg::Open { pid, title, width, height, owner, popup, transparent, at },
             WindowChange::Title(t) => WindowMsg::Title(t),
+            WindowChange::Set(s) => WindowMsg::Set(s),
             WindowChange::Close => WindowMsg::Close,
             // Pixels pass through without being copied.
             WindowChange::Frame { width, height, pixels } => {
