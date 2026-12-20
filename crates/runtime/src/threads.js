@@ -79,4 +79,4 @@ const alone = proc => ({
 });
 // Calls that wait for something outside the program, so that its other threads run meanwhile. What is written usually goes at once;
 // until then nobody else may touch the buffers of the C library. All other calls are short.
-const PATIENCE = { fd_write: 10, sock_send: 10, fd_read: 0, poll_oneoff: 0, sock_accept: 0, sock_recv: 0, call: 0, spawn: 0, spawn_with: 0, wait: 0, wait_for: 0, pause: 0, lock: 0, connect: 0, accept: 0, window_event: 0, sync: 0, fd_sync: 0 };
+const PATIENCE = { fd_write: 10, sock_send: 10, fd_read: 0, poll_oneoff: 0, sock_accept: 0, sock_recv: 0, call: 0, spawn: 0, spawn_with: 0, wait: 0, wait_for: 0, pause: 0, lock: 0, connect: 0, accept: 0, window_event: 0, choose: 0, sync: 0, fd_sync: 0 };

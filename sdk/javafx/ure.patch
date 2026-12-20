@@ -67,7 +67,7 @@
                  type = WINDOWS;
 --- a/modules/javafx.graphics/src/main/java/com/sun/glass/ui/ure/UreApplication.java
 +++ b/modules/javafx.graphics/src/main/java/com/sun/glass/ui/ure/UreApplication.java
-@@ -0,0 +1,317 @@
+@@ -0,0 +1,352 @@
 +/*
 + * Glass for URE: JavaFX's stages are URE windows (URE's ADR 0008 and 0022). The event thread waits on the windows and on a pipe
 + * that wakes it for runnables; it runs those, and gives each window its events.
@@ -330,15 +330,50 @@
 +        return 1_000_000;
 +    }
 +
++    /** URE's desktop chooses (ADR 0024). The filter chosen at the start comes first, and the result names it: URE does not
++     *  say which one the user ended with. */
 +    @Override
 +    protected CommonDialogs.FileChooserResult staticCommonDialogs_showFileChooser(Window owner, String folder, String filename, String title, int type,
 +            boolean multipleMode, CommonDialogs.ExtensionFilter[] extensionFilters, int defaultFilterIndex) {
-+        throw new UnsupportedOperationException("URE has no file chooser for JavaFX yet");
++        int kind = type == CommonDialogs.Type.SAVE ? UreWindows.CHOOSE_SAVE : multipleMode ? UreWindows.CHOOSE_MANY : UreWindows.CHOOSE_OPEN;
++        List<CommonDialogs.ExtensionFilter> filters = new ArrayList<>(extensionFilters == null ? List.of() : List.of(extensionFilters));
++        CommonDialogs.ExtensionFilter first = defaultFilterIndex >= 0 && defaultFilterIndex < filters.size() ? filters.remove(defaultFilterIndex) : null;
++        if (first != null) filters.add(0, first);
++        StringBuilder lines = new StringBuilder();
++        for (CommonDialogs.ExtensionFilter f : filters) {
++            lines.append(f.getDescription().replace('\t', ' ').replace('\n', ' ')).append('\t').append(String.join(" ", f.getExtensions())).append('\n');
++        }
++        String[] paths = choose(owner, kind, title, folder, filename, lines.toString());
++        if (paths.length == 0) return new CommonDialogs.FileChooserResult();
++        List<File> files = new ArrayList<>();
++        for (String p : paths) files.add(new File(p));
++        return new CommonDialogs.FileChooserResult(files, filters.isEmpty() ? null : filters.get(0));
 +    }
 +
 +    @Override
 +    protected File staticCommonDialogs_showFolderChooser(Window owner, String folder, String title) {
-+        throw new UnsupportedOperationException("URE has no folder chooser for JavaFX yet");
++        String[] paths = choose(owner, UreWindows.CHOOSE_FOLDER, title, folder, "", "");
++        return paths.length == 0 ? null : new File(paths[0]);
++    }
++
++    /** Asks URE's desktop on a thread of its own while this one goes on with the windows' events, as other platforms' nested
++     *  loops do, so the program's windows keep drawing. Returns no paths when the user cancels. */
++    private String[] choose(Window owner, int kind, String title, String folder, String name, String filters) {
++        int window = owner instanceof UreWindow w ? w.descriptor() : -1;
++        java.nio.charset.Charset utf8 = java.nio.charset.StandardCharsets.UTF_8;
++        byte[][] in = { (title == null ? "" : title).getBytes(utf8), (folder == null ? "" : folder).getBytes(utf8), (name == null ? "" : name).getBytes(utf8), filters.getBytes(utf8) };
++        Thread t = new Thread(() -> {
++            byte[] out = new byte[1 << 18];
++            int n = UreWindows.choose(window, kind, in[0], in[1], in[2], in[3], out);
++            Object r = n < 0 ? new RuntimeException("URE could not ask for files: error " + -n)
++                    : n == 0 ? new String[0] : new String(out, 0, n - 1, utf8).split("\0");
++            _invokeLater(() -> _leaveNestedEventLoop(r));
++        }, "URE file chooser");
++        t.setDaemon(true);
++        t.start();
++        Object r = _enterNestedEventLoop();
++        if (r instanceof RuntimeException e) throw e;
++        return (String[]) r;
 +    }
 +
 +    @Override
@@ -1239,7 +1274,7 @@
 +}
 --- a/modules/javafx.graphics/src/main/java/com/sun/glass/ui/ure/UreWindows.java
 +++ b/modules/javafx.graphics/src/main/java/com/sun/glass/ui/ure/UreWindows.java
-@@ -0,0 +1,47 @@
+@@ -0,0 +1,53 @@
 +/*
 + * URE's windows (URE's ADRs 0008 and 0023): a window is a descriptor that shows RGBA pictures and gives events. Popups and owned
 + * windows belong to another window; positions are those of a window's inside on URE's desktop.
@@ -1282,6 +1317,12 @@
 +    /** Takes the next event if there is one: returns 1 and fills the fields and the typed text (UTF-8, ended by 0). */
 +    static native int event(int window, int[] fields, byte[] text);
 +    static native void close(int window);
++    /** The kinds of {@link #choose}. */
++    static final int CHOOSE_OPEN = 0, CHOOSE_MANY = 1, CHOOSE_SAVE = 2, CHOOSE_FOLDER = 3;
++    /** Asks the user, through URE's desktop, for files or a folder (ADR 0024), for a window (-1: none). The texts are UTF-8;
++     *  {@code filters} has a line for each, its name, a tab, then its patterns with spaces between them. Waits for the answer,
++     *  puts the chosen paths in {@code out}, each followed by a 0 byte, and returns their length: 0 when cancelled, or -errno. */
++    static native int choose(int window, int kind, byte[] title, byte[] folder, byte[] name, byte[] filters, byte[] out);
 +    /** A pipe that wakes {@link #await}: returns the end to wait on. */
 +    static native int wakeup();
 +    static native void wake();
@@ -1326,9 +1367,9 @@
                          System.err.println("Using fallback implied logicalfonts.properties");
 --- a/modules/javafx.graphics/src/main/native-glass/ure/ure_glass.c
 +++ b/modules/javafx.graphics/src/main/native-glass/ure/ure_glass.c
-@@ -0,0 +1,160 @@
+@@ -0,0 +1,187 @@
 +/*
-+ * The natives of com.sun.glass.ui.ure.UreWindows: URE's window calls (URE's sdk/c/ure.h, ADRs 0008 and 0023).
++ * The natives of com.sun.glass.ui.ure.UreWindows: URE's window calls (URE's sdk/c/ure.h, ADRs 0008, 0023 and 0024).
 + * GPL version 2 with the Classpath Exception, as the rest of OpenJFX.
 + */
 +#include <errno.h>
@@ -1354,6 +1395,8 @@
 +int ure_window_create_n(const char *title, uint32_t length, uint32_t width, uint32_t height, int owner, uint32_t flags, int32_t x, int32_t y) URE_IMPORT(window_create);
 +int ure_window_set(int window, uint32_t what, int32_t a, int32_t b) URE_IMPORT(window_set);
 +int ure_window_cursor_n(int window, const char *name, uint32_t length) URE_IMPORT(window_cursor);
++int ure_choose_n(int window, uint32_t kind, const char *title, uint32_t title_length, const char *folder, uint32_t folder_length,
++                 const char *name, uint32_t name_length, const char *filters, uint32_t filters_length, char *out, uint32_t room) URE_IMPORT(choose);
 +
 +JNIEXPORT jint JNICALL Java_com_sun_glass_ui_ure_UreWindows_create(JNIEnv *env, jclass c, jstring title, jint width, jint height, jint owner, jint flags, jint x, jint y) {
 +  const char *t = (*env)->GetStringUTFChars(env, title, NULL);
@@ -1486,4 +1529,29 @@
 +JNIEXPORT void JNICALL Java_com_sun_glass_ui_ure_UreWindows_drain(JNIEnv *env, jclass c) {
 +  char b[64];
 +  while (wakeup[0] >= 0 && read(wakeup[0], b, sizeof b) > 0) {}
++}
++
++/* A copy of a Java byte array, which stays valid while the user takes their time. */
++static char *copy(JNIEnv *env, jbyteArray a, uint32_t *length) {
++  jsize n = (*env)->GetArrayLength(env, a);
++  char *p = malloc((size_t)n + 1);
++  if (p) { (*env)->GetByteArrayRegion(env, a, 0, n, (jbyte *)p); *length = (uint32_t)n; }
++  return p;
++}
++
++JNIEXPORT jint JNICALL Java_com_sun_glass_ui_ure_UreWindows_choose(JNIEnv *env, jclass c, jint window, jint kind, jbyteArray title, jbyteArray folder, jbyteArray name, jbyteArray filters, jbyteArray out) {
++  jbyteArray in[4] = { title, folder, name, filters };
++  char *p[4] = { 0 };
++  uint32_t n[4] = { 0 };
++  jsize room = (*env)->GetArrayLength(env, out);
++  char *buf = malloc(room ? (size_t)room : 1);
++  jint r = -ENOMEM;
++  for (int i = 0; i < 4; i++) if (!(p[i] = copy(env, in[i], &n[i]))) goto done;
++  if (!buf) goto done;
++  r = ure_choose_n(window, (uint32_t)kind, p[0], n[0], p[1], n[1], p[2], n[2], p[3], n[3], buf, (uint32_t)room);
++  if (r > 0) (*env)->SetByteArrayRegion(env, out, 0, r, (const jbyte *)buf);
++done:
++  for (int i = 0; i < 4; i++) free(p[i]);
++  free(buf);
++  return r;
 +}

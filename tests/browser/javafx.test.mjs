@@ -137,6 +137,33 @@ for (const build of Object.keys(BUILDS)) describe(`JavaFX, ${build}`, { timeout:
     await until(async () => /^\[0\]$/m.test(await screen(page)), () => screen(page), 120000);
   });
 
+  // ADR 0024. Choosers.java prints what the user chose; ~/pickfx holds a.txt, b.java, c.java and sub/.
+  test('JavaFX file and folder choosers are the desktop\'s: filters, several files, saving over a file, a folder, cancelling', async () => {
+    const { page } = b, m = page.mouse;
+    fs.copyFileSync(path.join(ROOT, 'tests/browser/javafx/Choosers.java'), user('Choosers.java')); fs.rmSync(user('said.txt'), { force: true });
+    fs.mkdirSync(user('pickfx/sub'), { recursive: true }); for (const f of ['a.txt', 'b.java', 'c.java']) fs.writeFileSync(user(`pickfx/${f}`), f);
+    await page.keyboard.type(`clear; ${FX} Choosers.java > said.txt 2>&1; echo "[$?]"\n`);
+    await until(() => /^at folder/m.test(said()), said, 600000);
+    const w = page.locator('.window[data-app=program]:has-text("Choosers")'), inside = await w.locator('canvas').boundingBox();
+    const at = Object.fromEntries([...said().matchAll(/^at (\w+) (\d+) (\d+)$/gm)].map(r => [r[1], [Number(r[2]), Number(r[3])]]));
+    const ticks = () => (said().match(/^tick/gm) || []).length;
+    const ask = async (button, title) => { await m.click(inside.x + at[button][0], inside.y + at[button][1]); const c = page.locator(`.window[data-app=files]:has-text("${title}")`); await c.locator('.item').first().waitFor({ timeout: 120000 }); return c; };
+    const names = async c => (await c.locator('.view .item').evaluateAll(e => e.map(i => i.dataset.name))).sort().join();
+    const got = async want => { const n = said().length; await until(() => said().slice(Math.max(0, n - 200)).includes(want), said, 120000); };
+    // The chooser belongs to the stage and starts with the filter JavaFX chose; the stage goes on meanwhile.
+    let c = await ask('open', 'Open a Java file'); assert.equal(await page.locator('.taskbar .task').filter({ hasText: 'Open a Java file' }).count(), 0);
+    assert.equal(await names(c), 'b.java,c.java,sub'); const t = ticks(); await until(() => ticks() >= t + 4, () => `the program goes on while the user chooses: ${t} ticks, then ${ticks()}`, 20000);
+    await c.locator('.item[data-name="c.java"]').dblclick(); await got('chose /home/user/pickfx/c.java\nfilter Java');
+    c = await ask('many', 'Open files'); await c.locator('.item[data-name="b.java"]').click(); await c.locator('.item[data-name="c.java"]').click({ modifiers: ['Control'] });
+    await c.locator('button.choose').click(); await got('chose /home/user/pickfx/b.java\nchose /home/user/pickfx/c.java');
+    c = await ask('save', 'Save it'); assert.equal(await c.locator('input.chosen-name').inputValue(), 'out.txt'); await c.locator('select.filters').selectOption('1');
+    await c.locator('.item[data-name="a.txt"]').click(); await c.locator('button.choose').click(); await page.locator('dialog button:has-text("Replace")').click(); await got('chose /home/user/pickfx/a.txt');
+    c = await ask('folder', 'Pick a folder'); assert.equal(await names(c), 'sub'); await c.locator('.item[data-name="sub"]').click(); await c.locator('button.choose').click(); await got('chose /home/user/pickfx/sub');
+    c = await ask('open', 'Open a Java file'); await c.locator('button.cancel').click(); await got('nothing');
+    await w.locator('.close').click();
+    await until(async () => /^\[0\]$/m.test(await screen(page)), () => screen(page), 120000);
+  });
+
   // linux.png is the same scene drawn by JavaFX 27 on Linux (tests/browser/javafx/reference.mjs).
   test('pixels: shapes, text, an image, CSS and an effect are drawn as JavaFX draws them on Linux', async () => {
     for (const f of ['Picture.java', 'Compare.java', 'picture.png', 'linux.png']) fs.copyFileSync(path.join(ROOT, 'tests/browser/javafx', f), user(f));
