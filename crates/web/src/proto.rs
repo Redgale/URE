@@ -21,6 +21,8 @@ pub enum ToKernel {
     WindowEvent { window: u32, event: WindowEvent },
     /// The window's latest picture is on the screen.
     WindowShown { window: u32 },
+    /// This many frames of a sound have been played since the drop that began `generation` (ADR 0026).
+    SoundPlayed { sound: u32, generation: u32, frames: u64 },
     /// The user's answer to `FromKernel::Choose`: None when cancelled.
     Chosen { choice: u32, paths: Option<Vec<String>> },
 }
@@ -34,6 +36,10 @@ pub struct UnsavedInfo { pub files: usize, pub bytes: u64, pub blocked: Option<S
 #[derive(Debug, Serialize, Deserialize)]
 pub enum WindowMsg { /** `owner` is another window's id. */ Open { pid: Pid, title: String, width: u32, height: u32, owner: Option<u32>, popup: bool, transparent: bool, at: Option<(i32, i32)> }, Title(String), Set(usi::WindowSetting), /** Attachment: the pixels. */ Frame { width: u32, height: u32 }, Close }
 
+/// What the desktop has to do to a program's sound. `Play`'s interleaved PCM travels beside the message.
+#[derive(Debug, Serialize, Deserialize)]
+pub enum SoundMsg { Open { pid: Pid, rate: u32, channels: u32, format: usi::SoundFormat }, Play { generation: u32 }, Pause(bool), Drop { generation: u32 }, Close }
+
 #[derive(Debug, Serialize, Deserialize)]
 pub enum FromKernel {
     Inspected { id: u32, result: usi::Result<RootState> },
@@ -44,6 +50,7 @@ pub enum FromKernel {
     Processes(Vec<ProcInfo>),
     Unsaved(UnsavedInfo),
     Window { window: u32, change: WindowMsg },
+    Sound { sound: u32, change: SoundMsg },
     /// Something went wrong that no call is waiting for.
     Problem(String),
     /// A program asks the user for files (ADR 0024). `owner` is a window's id. Answered with `ToKernel::Chosen`.

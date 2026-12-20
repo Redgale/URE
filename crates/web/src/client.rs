@@ -1,5 +1,5 @@
 //! The page's connection to the kernel worker.
-use crate::{js, proto::{FromKernel, Opened, RootState, ToKernel, UnsavedInfo, WindowMsg}};
+use crate::{js, proto::{FromKernel, Opened, RootState, ToKernel, SoundMsg, UnsavedInfo, WindowMsg}};
 use futures::channel::oneshot;
 use js_sys::{Array, Uint8Array};
 use std::{cell::{Cell, RefCell}, collections::HashMap, rc::Rc};
@@ -16,6 +16,7 @@ pub struct Client {
     pub processes: RefCell<Vec<ProcInfo>>, pub unsaved: RefCell<UnsavedInfo>,
     listeners: RefCell<Vec<(u32, Listener)>>, on_problem: RefCell<Option<Box<dyn Fn(String)>>>, on_window: RefCell<Option<OnWindow>>, on_message: RefCell<Option<Closure<dyn Fn(MessageEvent)>>>,
     on_choose: RefCell<Option<Box<dyn Fn(u32, usi::Choosing, Option<u32>)>>>,
+    on_sound: RefCell<Option<Box<dyn Fn(u32, SoundMsg, JsValue)>>>,
 }
 /// Stops the notifications when dropped.
 pub struct Subscription(Rc<Client>, u32);
@@ -23,7 +24,7 @@ impl Drop for Subscription { fn drop(&mut self) { self.0.listeners.borrow_mut().
 
 impl Client {
     pub fn new(worker: Worker) -> Rc<Client> {
-        let c = Rc::new(Client { worker, next: Cell::new(1), waiting: RefCell::default(), terms: RefCell::default(), processes: RefCell::default(), unsaved: RefCell::default(), listeners: RefCell::default(), on_problem: RefCell::default(), on_window: RefCell::default(), on_message: RefCell::default(), on_choose: RefCell::default() });
+        let c = Rc::new(Client { worker, next: Cell::new(1), waiting: RefCell::default(), terms: RefCell::default(), processes: RefCell::default(), unsaved: RefCell::default(), listeners: RefCell::default(), on_problem: RefCell::default(), on_window: RefCell::default(), on_message: RefCell::default(), on_choose: RefCell::default(), on_sound: RefCell::default() });
         let me = c.clone();
         let f = Closure::<dyn Fn(MessageEvent)>::new(move |e: MessageEvent| {
             let (bytes, attached) = match e.data().dyn_into::<Array>() { Ok(a) => (a.get(0), a.get(1)), Err(b) => (b, JsValue::UNDEFINED) };
@@ -35,6 +36,7 @@ impl Client {
     }
     pub fn on_problem(&self, f: impl Fn(String) + 'static) { *self.on_problem.borrow_mut() = Some(Box::new(f)); }
     /// Programs asking for files: the choice's number, what they ask and the window it belongs to. Answer with `ToKernel::Chosen`.
+    pub fn on_sound(&self, f: impl Fn(u32, SoundMsg, JsValue) + 'static) { *self.on_sound.borrow_mut() = Some(Box::new(f)); }
     pub fn on_choose(&self, f: impl Fn(u32, usi::Choosing, Option<u32>) + 'static) { *self.on_choose.borrow_mut() = Some(Box::new(f)); }
     pub fn on_window(&self, f: impl Fn(u32, WindowMsg, JsValue) + 'static) { *self.on_window.borrow_mut() = Some(Box::new(f)); }
     fn receive(&self, m: FromKernel, attached: JsValue) {
@@ -45,6 +47,7 @@ impl Client {
             FromKernel::Processes(p) => { *self.processes.borrow_mut() = p; self.notify(); }
             FromKernel::Unsaved(u) => { *self.unsaved.borrow_mut() = u; self.notify(); }
             FromKernel::Window { window, change } => if let Some(f) = &*self.on_window.borrow() { f(window, change, attached) },
+            FromKernel::Sound { sound, change } => if let Some(f) = &*self.on_sound.borrow() { f(sound, change, attached) },
             FromKernel::Problem(p) => if let Some(f) = &*self.on_problem.borrow() { f(p) },
             FromKernel::Choose { choice, ask, owner, .. } => if let Some(f) = &*self.on_choose.borrow() { f(choice, ask, owner) },
         }

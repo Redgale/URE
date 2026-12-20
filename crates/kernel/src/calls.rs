@@ -25,6 +25,7 @@ pub(super) fn working_directory(env: &mut Vec<(String, String)>, cwd: &str, info
 fn usr(path: String) -> String { if path == "/bin" || path.starts_with("/bin/") { format!("/usr{path}") } else { path } }
 fn device(path: &str) -> Option<File> { match path { "/dev/null" => Some(File::Null), "/dev/zero" => Some(File::Zero), "/dev/random" | "/dev/urandom" => Some(File::Random), _ => None } }
 
+fn sound(p: &Proc, fd: Fd) -> Result<Rc<Sound>> { match &p.fd(fd)?.file { File::Sound(s) => Ok(s.clone()), _ => Err(Error::new(Code::EINVAL, "not a sound")) } }
 fn window(p: &Proc, fd: Fd) -> Result<Rc<Window>> { match &p.fd(fd)?.file { File::Window(w) => Ok(w.clone()), _ => Err(Error::new(Code::EINVAL, "not a window")) } }
 
 /// A resolved path. `must_be_dir` records a trailing slash.
@@ -236,6 +237,19 @@ impl Kernel {
             }
             Req::WindowPresent { fd, width, height } => { let w = window(p, fd)?; let pixels = attached.ok_or(Code::EINVAL)?; self.interruptible(p, w.present((width, height), pixels)).await?.map(|_| Val::Unit) }
             Req::WindowEvent { fd } => Ok(Val::WindowEvent(window(p, fd)?.next())),
+            Req::SoundOpen { rate, channels, format } => {
+                let s = {
+                    let mut all = self.sounds.borrow_mut();
+                    all.retain(|_, s| s.strong_count() > 0);
+                    if all.values().filter_map(Weak::upgrade).filter(|s| s.pid == p.pid).count() >= MAX_WINDOWS { return Err(Error::new(Code::EMFILE, "too many sounds")); }
+                    let id = self.next_sound.replace(self.next_sound.get() + 1);
+                    let s = Sound::open(id, p.pid, rate, channels, format, self.host.clone())?;
+                    all.insert(id, Rc::downgrade(&s));
+                    s
+                };
+                Ok(Val::Num(p.add_fd(self.desc(File::Sound(s), FdFlags { write: true, ..FdFlags::default() }, (0, 0)))? as u64))
+            }
+            Req::SoundControl { fd, what } => { let s = sound(p, fd)?; self.interruptible(p, s.control(what)).await?.map(|n| if what == usi::SoundControl::Queued { Val::Num(n) } else { Val::Unit }) }
             Req::Dup { fd, to } => {
                 let d = p.fd(fd)?;
                 let Some(to) = to else { return Ok(Val::Num(p.add_fd(d)? as u64)) };
@@ -342,7 +356,7 @@ impl Kernel {
             File::Zero => Ok(vec![0; len]),
             File::Random => { let mut b = vec![0; len]; self.host.random(&mut b); Ok(b) }
             File::Window(_) => Err(Code::EINVAL.into()),
-            File::PipeWrite(_) => Err(Code::EBADF.into()),
+            File::PipeWrite(_) | File::Sound(_) => Err(Code::EBADF.into()),
             File::Event(e) => self.interruptible(p, e.take()).await.map(|v| v.to_le_bytes().to_vec()),
         }
     }
@@ -370,6 +384,7 @@ impl Kernel {
                 }
             }
             File::Tty(t) => self.interruptible(p, t.write(data)).await??,
+            File::Sound(s) => return Ok(Val::Num((if d.flags.get().nonblock { s.write(data, true).await } else { self.interruptible(p, s.write(data, false)).await? })? as u64)),
             File::Null | File::Zero | File::Random => {}
             File::Event(e) => {
                 let v = u64::from_le_bytes(data.get(..8).ok_or(Code::EINVAL)?.try_into().expect("8 bytes"));
@@ -391,6 +406,7 @@ impl Kernel {
             File::Socket(_) => i.kind = FdKind::Socket,
             File::Tty(_) => i.kind = FdKind::Tty,
             File::Window(_) => i.kind = FdKind::Window,
+            File::Sound(_) => i.kind = FdKind::Sound,
             File::Event(e) => { i.kind = FdKind::Event; i.ino = e.ino; }
             File::Made(_) => i.kind = FdKind::File,
             File::Null | File::Zero | File::Random => {}
@@ -399,7 +415,7 @@ impl Kernel {
     }
 
     fn ready(&self, d: &Desc, want: Want) -> bool {
-        match (&d.file, want) { (File::PipeRead(p), Want::Read) => p.readable(), (File::PipeWrite(p), Want::Write) => p.writable(), (File::PipeWrite(p), Want::Read) => p.reader_gone(), (File::PipeRead(_), Want::Write) => false, (File::Tty(t), Want::Read) => t.readable(), (File::Tty(t), Want::Write) => t.writable(), (File::Window(w), Want::Read) => w.readable(), (File::Socket(s), Want::Read) => s.readable(), (File::Socket(s), Want::Write) => s.writable(), (File::Event(e), Want::Read) => e.readable(), (File::Event(e), Want::Write) => e.writable(), _ => true }
+        match (&d.file, want) { (File::PipeRead(p), Want::Read) => p.readable(), (File::PipeWrite(p), Want::Write) => p.writable(), (File::PipeWrite(p), Want::Read) => p.reader_gone(), (File::PipeRead(_), Want::Write) => false, (File::Tty(t), Want::Read) => t.readable(), (File::Tty(t), Want::Write) => t.writable(), (File::Window(w), Want::Read) => w.readable(), (File::Sound(s), Want::Write) => s.writable(), (File::Sound(_), Want::Read) => false, (File::Socket(s), Want::Read) => s.readable(), (File::Socket(s), Want::Write) => s.writable(), (File::Event(e), Want::Read) => e.readable(), (File::Event(e), Want::Write) => e.writable(), _ => true }
     }
     /// Whether the other end of a pipe has gone. Someone who wants to read from the end for writing waits for just that.
     fn gone(d: &Desc) -> bool { match &d.file { File::PipeRead(p) => p.writer_gone(), File::PipeWrite(p) => p.reader_gone(), _ => false } }
@@ -411,7 +427,7 @@ impl Kernel {
             let ready: Vec<u32> = subs.iter().enumerate().filter(|(_, (d, w))| self.ready(d, *w)).map(|(i, (d, _))| i as u32 | if Self::gone(d) { usi::GONE } else { 0 }).collect();
             if !ready.is_empty() || timer.0.get() { return Poll::Ready(ready); }
             timer.1.add(cx.waker());
-            for (d, _) in &subs { match &d.file { File::PipeRead(p) | File::PipeWrite(p) => p.changed.add(cx.waker()), File::Tty(t) => t.changed.add(cx.waker()), File::Window(w) => w.changed.add(cx.waker()), File::Event(e) => e.changed.add(cx.waker()), File::Socket(s) => { s.changed.add(cx.waker()); if let Ok((a, b)) = s.pipes() { a.changed.add(cx.waker()); b.changed.add(cx.waker()); } } _ => {} } }
+            for (d, _) in &subs { match &d.file { File::PipeRead(p) | File::PipeWrite(p) => p.changed.add(cx.waker()), File::Tty(t) => t.changed.add(cx.waker()), File::Window(w) => w.changed.add(cx.waker()), File::Sound(s) => s.changed.add(cx.waker()), File::Event(e) => e.changed.add(cx.waker()), File::Socket(s) => { s.changed.add(cx.waker()); if let Ok((a, b)) = s.pipes() { a.changed.add(cx.waker()); b.changed.add(cx.waker()); } } _ => {} } }
             Poll::Pending
         });
         self.interruptible(p, wait).await.map(Val::Ready)

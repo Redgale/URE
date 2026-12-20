@@ -2,7 +2,7 @@
 use crate::{Core, unit};
 use usi::{RIGHT_READ, RIGHT_WRITE};
 use std::{future::Future, pin::Pin, rc::Rc};
-use usi::{At, Code, Error, Fd, FdInfo, FdKind, NodeKind, OpenFlags, Req, Result, Val, Want, Whence, WindowEvent, WindowSetting, ChooseKind, Choosing};
+use usi::{At, Code, Error, Fd, FdInfo, FdKind, NodeKind, OpenFlags, Req, Result, Val, Want, Whence, WindowEvent, WindowSetting, ChooseKind, Choosing, SoundControl};
 use wasm_bindgen::{JsCast, JsValue, prelude::wasm_bindgen};
 
 const P1: &str = "wasi_snapshot_preview1";
@@ -35,7 +35,7 @@ imports! {
     72 ure "fork" 73 ure "exec" 74 ure "wait_for" 75 ure "close_on_exec" 76 ure "dup_above" 77 ure "group" 78 ure "signals" 79 ure "take_signals" 80 ure "alarm"
     81 ure "tty_group" 82 ure "tty_mode" 83 ure "tty_size" 84 ure "poll_signals" 85 ure "pause" 86 ure "getppid" 87 ure "sync" 88 ure "fd_path" 89 ure "max_fds" 90 ure "lock" 91 ure "locked_by" 92 ure "spawn_with"
     93 ure "socket" 94 ure "bind" 95 ure "listen" 96 ure "connect" 97 ure "accept" 98 ure "socket_name" 99 ure "eventfd"
-    100 ure "window_create" 101 ure "window_set" 102 ure "window_cursor" 103 ure "choose"
+    100 ure "window_create" 101 ure "window_set" 102 ure "window_cursor" 103 ure "choose" 104 ure "sound_open" 105 ure "sound_control"
 }
 
 #[wasm_bindgen]
@@ -55,7 +55,7 @@ pub fn dispatch(c: Rc<Core>, id: u32, a: Vec<i64>) -> Pin<Box<dyn Future<Output 
             61 => { let r = std::mem::take(&mut *c.reply.borrow_mut()); return c.memory.put(u(&a, 0), &r).map_or(-1, |_| 0); }
             62..=65 => return window(&c, id, &a).await.unwrap_or_else(|e| -(e.code as i32)),
             66..=99 => return process(&c, id, &a).await.unwrap_or_else(|e| -(e.code as i32)),
-            100..=103 => return window(&c, id, &a).await.unwrap_or_else(|e| -(e.code as i32)),
+            100..=105 => return window(&c, id, &a).await.unwrap_or_else(|e| -(e.code as i32)),
             _ => {}
         }
         wasi(&c, id, &a).await.map_or_else(|e| e.code as i32, |_| 0)
@@ -91,6 +91,15 @@ async fn window(c: &Core, id: u32, a: &[i64]) -> Result<i32> {
             if paths.len() > u(a, 11) as usize { return Err(Code::ERANGE.into()); }
             c.memory.put(u(a, 10), paths.as_bytes())?;
             Ok(paths.len() as i32)
+        }
+        // Sound (ADR 0026): rate, channels, format; and sound, what, value.
+        104 => {
+            let format = match u(a, 2) { 1 => usi::SoundFormat::S16, 2 => usi::SoundFormat::F32, _ => return Err(Code::EINVAL.into()) };
+            Ok(c.sys(Req::SoundOpen { rate: u(a, 0), channels: u(a, 1), format }).await?.num()? as i32)
+        }
+        105 => {
+            let what = match u(a, 1) { 0 => SoundControl::Queued, 1 => SoundControl::Drain, 2 => SoundControl::Drop, 3 => SoundControl::Pause(u(a, 2) != 0), _ => return Err(Code::EINVAL.into()) };
+            Ok(match c.sys(Req::SoundControl { fd, what }).await? { Val::Num(n) => n.min(i32::MAX as u64) as i32, _ => 0 })
         }
         63 => { let title = c.memory.text(u(a, 1), u(a, 2))?; c.sys(Req::WindowTitle { fd, title }).await.map(|_| 0) }
         64 => {
@@ -300,14 +309,14 @@ impl Core {
 }
 const DEVICE: u8 = 255;
 fn node_type(k: NodeKind) -> u8 { match k { NodeKind::Dir => 3, NodeKind::File => 4, NodeKind::Device => DEVICE } }
-fn fd_type(k: FdKind) -> u8 { match k { FdKind::Dir => 3, FdKind::File => 4, FdKind::Tty | FdKind::Null => 2, FdKind::Pipe | FdKind::Window | FdKind::Event => 0, FdKind::Socket => 6 } }
+fn fd_type(k: FdKind) -> u8 { match k { FdKind::Dir => 3, FdKind::File => 4, FdKind::Tty | FdKind::Null => 2, FdKind::Pipe | FdKind::Window | FdKind::Event | FdKind::Sound => 0, FdKind::Socket => 6 } }
 fn rights(i: &FdInfo) -> (u64, u64) {
     if i.rights.0 & RIGHTS_SET != 0 { return (i.rights.0 & !RIGHTS_SET, i.rights.1); }
     if i.kind == FdKind::Dir { return (RIGHTS_DIR, RIGHTS_ALL); }
     let mut r = RIGHTS_FILE;
     if !i.flags.read { r &= !RIGHT_READ; }
     if !i.flags.write { r &= !RIGHT_WRITE; }
-    if matches!(i.kind, FdKind::Tty | FdKind::Pipe | FdKind::Window | FdKind::Socket | FdKind::Event) { r &= !(RIGHT_SEEK | RIGHT_TELL); }
+    if matches!(i.kind, FdKind::Tty | FdKind::Pipe | FdKind::Window | FdKind::Socket | FdKind::Event | FdKind::Sound) { r &= !(RIGHT_SEEK | RIGHT_TELL); }
     (r, 0)
 }
 

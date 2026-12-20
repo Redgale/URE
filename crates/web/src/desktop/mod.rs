@@ -14,6 +14,7 @@ mod ops;
 mod program;
 mod properties;
 mod settings;
+mod sound;
 mod start;
 mod term;
 mod view;
@@ -100,6 +101,7 @@ impl Desktop {
         { let d2 = d.clone(); let s = saving; let f = move || d2.show_saving(&s); f(); std::mem::forget(d.client.subscribe(f)); }
         { let d2 = Rc::downgrade(&d); d.client.on_problem(move |p| if let Some(d) = d2.upgrade() { d.notify(&p, true) }); }
         program::listen(&d);
+        sound::listen(&d);
         d.greet(opened);
     }
     /// Reports anything unusual that happened while opening the folder.
