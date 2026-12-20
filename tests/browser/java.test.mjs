@@ -351,6 +351,22 @@ public class Windows {
 `;
 // Swing's menus and lists that reach past their window are windows of their own (URE's ADR 0023): popups of the frame. Things
 // say where they are on the screen, which is URE's desktop, as "at name x y".
+// AWT's FileDialog (ADR 0024): opens one to load and then one to save, from ~/pickawt, and prints what came back.
+const FILES = `import java.awt.*;
+public class Files {
+  public static void main(String[] a) throws Exception {
+    Frame f = new Frame("Files"); f.setSize(240, 100); f.setVisible(true);
+    String home = System.getProperty("user.home") + "/pickawt";
+    FileDialog load = new FileDialog(f, "Load one", FileDialog.LOAD); load.setDirectory(home); load.setVisible(true);
+    System.out.println("load " + load.getDirectory() + " " + load.getFile());
+    FileDialog save = new FileDialog(f, "Save one", FileDialog.SAVE); save.setDirectory(home); save.setFile("new.txt"); save.setVisible(true);
+    System.out.println("save " + save.getDirectory() + " " + save.getFile());
+    FileDialog cancel = new FileDialog(f, "Cancel me", FileDialog.LOAD); cancel.setVisible(true);
+    System.out.println("cancel " + cancel.getFile());
+    f.dispose();
+  }
+}
+`;
 const POPUPS = `import java.awt.*;
 import java.awt.event.*;
 import javax.swing.*;
@@ -461,7 +477,7 @@ for (const build of Object.keys(BUILDS)) describe(`Java, ${build}`, { timeout: 9
     folder = tempFolder(); b = await boot({ build, folder, packages: true, viewport: { width: 1200, height: 800 } }); await terminal(b.page);
     fs.copyFileSync(path.join(ROOT, 'dist/java.urepkg'), user('java.urepkg'));
     assert.match(await sh(b.page, 'pkg install java.urepkg', 300000), /^Installed java /m);
-    for (const [n, t] of Object.entries({ 'Basics.java': BASICS, 'Spawn.java': SPAWN, 'Wait.java': WAIT, 'Deeper.java': DEEPER, 'Busy.java': BUSY, 'Pictures.java': PICTURES, 'Shown.java': SHOWN, 'Input.java': INPUT, 'Windows.java': WINDOWS, 'Popups.java': POPUPS, 'Features.java': FEATURES, 'Zone.java': ZONE, 'Shaping.java': SHAPING, ...JNI })) fs.writeFileSync(user(n), t);
+    for (const [n, t] of Object.entries({ 'Basics.java': BASICS, 'Spawn.java': SPAWN, 'Wait.java': WAIT, 'Deeper.java': DEEPER, 'Busy.java': BUSY, 'Pictures.java': PICTURES, 'Shown.java': SHOWN, 'Input.java': INPUT, 'Windows.java': WINDOWS, 'Popups.java': POPUPS, 'Files.java': FILES, 'Features.java': FEATURES, 'Zone.java': ZONE, 'Shaping.java': SHAPING, ...JNI })) fs.writeFileSync(user(n), t);
     for (const [n, t] of Object.entries(PROJECT)) { fs.mkdirSync(path.dirname(user('p', n)), { recursive: true }); fs.writeFileSync(user('p', n), t); }
   });
   after(async () => { await b?.close(); fs.rmSync(folder, { recursive: true, force: true }); });
@@ -607,6 +623,18 @@ for (const build of Object.keys(BUILDS)) describe(`Java, ${build}`, { timeout: 9
     assert.equal(await page.locator('.taskbar .task').filter({ hasText: 'Tool window' }).count(), 0);
     await m.click(...where('hand')); const z = l => l.evaluate(e => Number(getComputedStyle(e).zIndex)); assert.ok(await z(tool) > await z(f));
     await tool.locator('.close').click(); await tool.waitFor({ state: 'detached', timeout: 60000 }); await f.locator('.close').click();
+    await until(async () => /^\[0\]$/m.test(await screen(page)), () => screen(page), 120000);
+  });
+  test('AWT\'s FileDialog is the desktop\'s chooser, above its frame: loading, saving, cancelling', async () => {
+    const { page } = b;
+    fs.rmSync(user('said.txt'), { force: true }); fs.mkdirSync(user('pickawt'), { recursive: true }); fs.writeFileSync(user('pickawt/x.txt'), 'x');
+    await page.keyboard.type('clear; java Files.java > said.txt 2>&1; echo "[$?]"\n');
+    const chooser = async title => { const c = page.locator(`.window[data-app=files]:has-text("${title}")`); await c.locator('.item').first().waitFor({ timeout: 300000 }); return c; };
+    let c = await chooser('Load one'); assert.equal(await page.locator('.taskbar .task').filter({ hasText: 'Load one' }).count(), 0, 'it belongs to the frame');
+    await c.locator('.item[data-name="x.txt"]').dblclick(); await until(() => /^load \/home\/user\/pickawt\/ x\.txt$/m.test(said()), said, 60000);
+    c = await chooser('Save one'); assert.equal(await c.locator('input.chosen-name').inputValue(), 'new.txt');
+    await c.locator('button.choose').click(); await until(() => /^save \/home\/user\/pickawt\/ new\.txt$/m.test(said()), said, 60000);
+    c = await chooser('Cancel me'); await c.locator('button.cancel').click(); await until(() => /^cancel null$/m.test(said()), said, 60000);
     await until(async () => /^\[0\]$/m.test(await screen(page)), () => screen(page), 120000);
   });
   test('Ctrl-C runs the shutdown hooks and ends it', async () => {

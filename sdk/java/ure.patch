@@ -732,6 +732,348 @@
 +        };
 +    }
 +}
+--- a/src/java.desktop/unix/classes/sun/awt/ure/UreFileDialog.java
++++ b/src/java.desktop/unix/classes/sun/awt/ure/UreFileDialog.java
+@@ -0,0 +1,339 @@
++/*
++ * AWT's FileDialog on URE's desktop (URE's ADR 0024): the desktop's chooser, which the dialog's owner gets above it, after
++ * OpenJDK's CFileDialog for macOS. A FilenameFilter cannot be shown in the chooser, which offers every file.
++ * GPL version 2 with the Classpath Exception, as the rest of OpenJDK.
++ */
++package sun.awt.ure;
++
++import java.awt.AWTEvent;
++import java.awt.AWTException;
++import java.awt.BufferCapabilities;
++import java.awt.BufferCapabilities.FlipContents;
++import java.awt.Color;
++import java.awt.Component;
++import java.awt.Dialog;
++import java.awt.Dimension;
++import java.awt.FileDialog;
++import java.awt.Font;
++import java.awt.FontMetrics;
++import java.awt.Graphics;
++import java.awt.GraphicsConfiguration;
++import java.awt.Image;
++import java.awt.Insets;
++import java.awt.Point;
++import java.awt.Window;
++import java.awt.event.FocusEvent.Cause;
++import java.awt.event.PaintEvent;
++import java.awt.image.ColorModel;
++import java.awt.image.VolatileImage;
++import java.awt.peer.ComponentPeer;
++import java.awt.peer.ContainerPeer;
++import java.awt.peer.FileDialogPeer;
++import java.io.File;
++import java.io.FilenameFilter;
++import java.nio.charset.StandardCharsets;
++import java.util.List;
++import sun.awt.AWTAccessor;
++import sun.java2d.pipe.Region;
++import sun.lwawt.LWWindowPeer;
++
++final class UreFileDialog implements FileDialogPeer {
++    private final FileDialog target;
++
++    UreFileDialog(FileDialog target) {
++        this.target = target;
++    }
++
++    /** Asks URE's desktop, and puts the answer into the dialog, on a thread of its own: Dialog keeps show() modal until the
++     *  dialog is hidden, which this does at the end, as other platforms' peers do. */
++    private void choose() {
++        try {
++            int kind = target.getMode() == FileDialog.SAVE ? UreWindows.CHOOSE_SAVE : target.isMultipleMode() ? UreWindows.CHOOSE_MANY : UreWindows.CHOOSE_OPEN;
++            int owner = -1;
++            if (target.getParent() instanceof Window w && AWTAccessor.getComponentAccessor().getPeer(w) instanceof LWWindowPeer p
++                    && p.getPlatformWindow() instanceof UrePlatformWindow u) {
++                owner = u.descriptor();
++            }
++            byte[] out = new byte[1 << 18];
++            int n = UreWindows.choose(owner, kind, bytes(target.getTitle()), bytes(target.getDirectory()), bytes(target.getFile()), new byte[0], out);
++            File[] files = null;
++            String directory = null, file = null;
++            if (n > 0) {
++                String[] paths = new String(out, 0, n - 1, StandardCharsets.UTF_8).split("\0");
++                files = new File[paths.length];
++                for (int i = 0; i < paths.length; i++) files[i] = new File(paths[i]);
++                directory = files[0].getParent();
++                if (!directory.endsWith(File.separator)) directory += File.separator;
++                file = files[0].getName();
++            }
++            AWTAccessor.FileDialogAccessor accessor = AWTAccessor.getFileDialogAccessor();
++            accessor.setDirectory(target, directory);
++            accessor.setFile(target, file);
++            accessor.setFiles(target, files);
++        } finally {
++            target.dispose();
++        }
++    }
++
++    private static byte[] bytes(String s) {
++        return s == null ? new byte[0] : s.getBytes(StandardCharsets.UTF_8);
++    }
++
++    @Override
++    public void dispose() {
++        UreToolkit.disposed(target, this);
++    }
++
++    @Override
++    public void setVisible(boolean visible) {
++        if (visible) {
++            new Thread(null, this::choose, "URE FileDialog", 0, false).start();
++        }
++    }
++
++    @Override
++    public void setDirectory(String dir) {
++    }
++
++    @Override
++    public void setFile(String file) {
++    }
++
++    @Override
++    public void setFilenameFilter(FilenameFilter filter) {
++    }
++
++    @Override
++    public void blockWindows(List<Window> windows) {
++    }
++
++    @Override
++    public void setResizable(boolean resizeable) {
++    }
++
++    @Override
++    public void setTitle(String title) {
++    }
++
++    @Override
++    public GraphicsConfiguration getAppropriateGraphicsConfiguration(
++            GraphicsConfiguration gc) {
++        return gc;
++    }
++
++    @Override
++    public void updateAlwaysOnTopState() {
++    }
++
++    @Override
++    public void setModalBlocked(Dialog blocker, boolean blocked) {
++    }
++
++    @Override
++    public void setOpacity(float opacity) {
++    }
++
++    @Override
++    public void setOpaque(boolean isOpaque) {
++    }
++
++    @Override
++    public void toBack() {
++    }
++
++    @Override
++    public void toFront() {
++    }
++
++    @Override
++    public void updateFocusableWindowState() {
++    }
++
++    @Override
++    public void updateIconImages() {
++    }
++
++    @Override
++    public void updateMinimumSize() {
++    }
++
++    @Override
++    public void updateWindow() {
++    }
++
++    @Override
++    public void beginLayout() {
++    }
++
++    @Override
++    public void beginValidate() {
++    }
++
++    @Override
++    public void endLayout() {
++    }
++
++    @Override
++    public void endValidate() {
++    }
++
++    @Override
++    public Insets getInsets() {
++        return new Insets(0, 0, 0, 0);
++    }
++
++    @Override
++    public void applyShape(Region shape) {
++    }
++
++    @Override
++    public boolean canDetermineObscurity() {
++        return false;
++    }
++
++    @Override
++    public void coalescePaintEvent(PaintEvent e) {
++    }
++
++    @Override
++    public void createBuffers(int numBuffers, BufferCapabilities caps)
++            throws AWTException {
++    }
++
++    @Override
++    public Image createImage(int width, int height) {
++        return null;
++    }
++
++    @Override
++    public VolatileImage createVolatileImage(int width, int height) {
++        return null;
++    }
++
++    @Override
++    public void destroyBuffers() {
++    }
++
++    @Override
++    public void flip(int x1, int y1, int x2, int y2, FlipContents flipAction) {
++    }
++
++    @Override
++    public Image getBackBuffer() {
++        return null;
++    }
++
++    @Override
++    public ColorModel getColorModel() {
++        return null;
++    }
++
++    @Override
++    public FontMetrics getFontMetrics(Font font) {
++        return null;
++    }
++
++    @Override
++    public Graphics getGraphics() {
++        return null;
++    }
++
++    @Override
++    public GraphicsConfiguration getGraphicsConfiguration() {
++        return null;
++    }
++
++    @Override
++    public Point getLocationOnScreen() {
++        return null;
++    }
++
++    @Override
++    public Dimension getMinimumSize() {
++        return target.getSize();
++    }
++
++    @Override
++    public Dimension getPreferredSize() {
++        return getMinimumSize();
++    }
++
++    @Override
++    public void handleEvent(AWTEvent e) {
++    }
++
++    @Override
++    public boolean handlesWheelScrolling() {
++        return false;
++    }
++
++    @Override
++    public boolean isFocusable() {
++        return false;
++    }
++
++    @Override
++    public boolean isObscured() {
++        return false;
++    }
++
++    @Override
++    public boolean isReparentSupported() {
++        return false;
++    }
++
++    @Override
++    public void layout() {
++    }
++
++    @Override
++    public void paint(Graphics g) {
++    }
++
++    @Override
++    public void print(Graphics g) {
++    }
++
++    @Override
++    public void reparent(ContainerPeer newContainer) {
++    }
++
++    @Override
++    public boolean requestFocus(Component lightweightChild, boolean temporary,
++            boolean focusedWindowChangeAllowed, long time, Cause cause) {
++        return false;
++    }
++
++    @Override
++    public void setBackground(Color c) {
++    }
++
++    @Override
++    public void setForeground(Color c) {
++    }
++
++    @Override
++    public void setBounds(int x, int y, int width, int height, int op) {
++    }
++
++    @Override
++    public void setEnabled(boolean e) {
++    }
++
++    @Override
++    public void setFont(Font f) {
++    }
++
++    @Override
++    public void setZOrder(ComponentPeer above) {
++    }
++
++    @Override
++    public void updateCursorImmediately() {
++    }
++
++    @Override
++    public boolean updateGraphicsData(GraphicsConfiguration gc) {
++        return false;
++    }
++}
 --- a/src/java.desktop/unix/classes/sun/awt/ure/UreGraphicsConfig.java
 +++ b/src/java.desktop/unix/classes/sun/awt/ure/UreGraphicsConfig.java
 @@ -0,0 +1,115 @@
@@ -1471,7 +1813,7 @@
 +}
 --- a/src/java.desktop/unix/classes/sun/awt/ure/UreToolkit.java
 +++ b/src/java.desktop/unix/classes/sun/awt/ure/UreToolkit.java
-@@ -0,0 +1,265 @@
+@@ -0,0 +1,270 @@
 +/*
 + * AWT and Swing in URE: OpenJDK's lightweight toolkit (sun.lwawt), with URE windows as its native windows.
 + * One thread, AWT-LW, waits on all windows, turns their events into AWT events and shows what was drawn.
@@ -1634,7 +1976,12 @@
 +
 +    @Override
 +    protected FileDialogPeer createFileDialogPeer(FileDialog target) {
-+        throw new UnsupportedOperationException("FileDialog: use Swing's JFileChooser in URE");
++        return new UreFileDialog(target);
++    }
++
++    /** For peers of this package that are not windows. */
++    static void disposed(Object target, Object peer) {
++        targetDisposedPeer(target, peer);
 +    }
 +
 +    @Override
@@ -1739,7 +2086,7 @@
 +}
 --- a/src/java.desktop/unix/classes/sun/awt/ure/UreWindows.java
 +++ b/src/java.desktop/unix/classes/sun/awt/ure/UreWindows.java
-@@ -0,0 +1,42 @@
+@@ -0,0 +1,48 @@
 +/*
 + * URE's windows (URE's ADRs 0008 and 0023): a window is a descriptor that shows RGBA pictures and gives events. Popups and owned
 + * windows belong to another window; positions are those of a window's inside on URE's desktop.
@@ -1777,6 +2124,12 @@
 +    /** Takes the next event if there is one: returns 1 and fills the fields and the typed text (UTF-8, ended by 0). */
 +    static native int event(int window, int[] fields, byte[] text);
 +    static native void close(int window);
++    /** The kinds of {@link #choose}. */
++    static final int CHOOSE_OPEN = 0, CHOOSE_MANY = 1, CHOOSE_SAVE = 2, CHOOSE_FOLDER = 3;
++    /** Asks the user, through URE's desktop, for files or a folder (ADR 0024), for a window (-1: none). The texts are UTF-8;
++     *  {@code filters} has a line for each, its name, a tab, then its patterns. Waits for the answer, puts the chosen paths in
++     *  {@code out}, each followed by a 0 byte, and returns their length: 0 when cancelled, or -errno. */
++    static native int choose(int window, int kind, byte[] title, byte[] folder, byte[] name, byte[] filters, byte[] out);
 +    /** A pipe that wakes {@link #await}: returns the end to wait on. */
 +    static native int wakeup();
 +    static native void wake();
@@ -1985,7 +2338,7 @@
 +#endif
 --- a/src/java.desktop/unix/native/libawt_headless/ure/ure_windows.c
 +++ b/src/java.desktop/unix/native/libawt_headless/ure/ure_windows.c
-@@ -0,0 +1,135 @@
+@@ -0,0 +1,162 @@
 +/*
 + * The natives of sun.awt.ure.UreWindows: URE's window calls (URE's sdk/c/ure.h, ADRs 0008 and 0023).
 + * GPL version 2 with the Classpath Exception, as the rest of OpenJDK.
@@ -2014,6 +2367,8 @@
 +int ure_window_create_n(const char *title, uint32_t length, uint32_t width, uint32_t height, int owner, uint32_t flags, int32_t x, int32_t y) URE_IMPORT(window_create);
 +int ure_window_set(int window, uint32_t what, int32_t a, int32_t b) URE_IMPORT(window_set);
 +int ure_window_cursor_n(int window, const char *name, uint32_t length) URE_IMPORT(window_cursor);
++int ure_choose_n(int window, uint32_t kind, const char *title, uint32_t title_length, const char *folder, uint32_t folder_length,
++                 const char *name, uint32_t name_length, const char *filters, uint32_t filters_length, char *out, uint32_t room) URE_IMPORT(choose);
 +
 +JNIEXPORT jint JNICALL Java_sun_awt_ure_UreWindows_create(JNIEnv *env, jclass c, jstring title, jint width, jint height, jint owner, jint flags, jint x, jint y) {
 +  const char *t = (*env)->GetStringUTFChars(env, title, NULL);
@@ -2121,3 +2476,28 @@
 +  while (wakeup[0] >= 0 && read(wakeup[0], b, sizeof b) > 0) {}
 +}
 +#endif
++
++/* A copy of a Java byte array, which stays valid while the user takes their time. */
++static char *copy(JNIEnv *env, jbyteArray a, uint32_t *length) {
++  jsize n = (*env)->GetArrayLength(env, a);
++  char *p = malloc((size_t)n + 1);
++  if (p) { (*env)->GetByteArrayRegion(env, a, 0, n, (jbyte *)p); *length = (uint32_t)n; }
++  return p;
++}
++
++JNIEXPORT jint JNICALL Java_sun_awt_ure_UreWindows_choose(JNIEnv *env, jclass c, jint window, jint kind, jbyteArray title, jbyteArray folder, jbyteArray name, jbyteArray filters, jbyteArray out) {
++  jbyteArray in[4] = { title, folder, name, filters };
++  char *p[4] = { 0 };
++  uint32_t n[4] = { 0 };
++  jsize room = (*env)->GetArrayLength(env, out);
++  char *buf = malloc(room ? (size_t)room : 1);
++  jint r = -ENOMEM;
++  for (int i = 0; i < 4; i++) if (!(p[i] = copy(env, in[i], &n[i]))) goto done;
++  if (!buf) goto done;
++  r = ure_choose_n(window, (uint32_t)kind, p[0], n[0], p[1], n[1], p[2], n[2], p[3], n[3], buf, (uint32_t)room);
++  if (r > 0) (*env)->SetByteArrayRegion(env, out, 0, r, (const jbyte *)buf);
++done:
++  for (int i = 0; i < 4; i++) free(p[i]);
++  free(buf);
++  return r;
++}

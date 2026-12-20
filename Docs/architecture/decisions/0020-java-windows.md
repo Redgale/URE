@@ -13,7 +13,7 @@ Status: accepted, 2026-12-19.
 - One thread waits on all windows with `poll` and turns their events into AWT events: keys from the place on the keyboard (`KEY_PRESSED`, `KEY_RELEASED`) and typed text (`KEY_TYPED`), pointer events with click counts and popup triggers, the wheel, focus, close and resize. A modal dialog blocks the input of the windows below it.
 - URE decorates windows, so Java's insets are 0: a window's bounds are its inside. Windows are placed as ADR 0023 describes. The screen is URE's desktop, whose size URE reports, at scale 1; a window's position is where its inside is on it. URE places a window whose location the program left at 0, 0, and one the program placed goes there, kept on the desktop. Menus, lists of combo boxes and tooltips that do not fit in their window are heavyweight windows in Swing; each is a URE popup of its window. A window with an owner, such as a `JDialog`, is an owned window. Swing closes its menus when a window loses the keyboard, so it needs no grab from URE. The pointer's shapes are CSS's.
 
-**Limits.** No clipboard between programs (the clipboard is the program's own), no drag and drop, no `FileDialog`, no printing, no tray, no sound, no `Robot`, and no custom pointer images. Swing's look is Metal. Programs start slowly, as the interpreter loads Swing's classes: about 15 s to a first window.
+**Limits.** No clipboard between programs (the clipboard is the program's own), no drag and drop, no printing, no tray, no sound, no `Robot`, and no custom pointer images. Swing's look is Metal. Programs start slowly, as the interpreter loads Swing's classes: about 15 s to a first window.
 
 **Alternatives.**
 
