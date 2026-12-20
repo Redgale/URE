@@ -37,4 +37,23 @@ extern "C" {{
 #endif
 #endif
 ''')
+# Their WebAssembly types, for a library that takes a function's address without calling it (crates/runtime/src/dl.js):
+# i is i32, j is i64, f is f32; the result follows the colon.
+def wasm(t):
+    t = re.sub(r'\b(const|struct)\b', '', t).strip()
+    if '*' in t or t.endswith('[]'): return 'i'
+    t = re.sub(r'\s+\w+$', '', t) if ' ' in t else t
+    if t in ('GLfloat', 'GLclampf'): return 'f'
+    if t in ('GLint64', 'GLuint64', 'EGLTime', 'GLint64EXT', 'GLuint64EXT'): return 'j'
+    return '' if t == 'void' else 'i'
+def kind(ret, args):
+    params = '' if args.strip() == 'void' else ''.join(wasm(a) for a in args.split(','))
+    return params + ':' + wasm(ret)
+types = ',\n'.join(f'  {n}: \'{kind(ret, args)}\'' for ret, n, args in gl3 + egl)
+open(os.path.join(here, '../../../crates/runtime/src/gl-types.js'), 'w').write(f'''// Made by sdk/c/khronos/imports.py from Khronos's headers: the WebAssembly type of each GLES 3.0 and EGL function, as params:result,
+// with i for i32, j for i64 and f for f32. dl.js needs them to put one of gl.js's functions in the program's table.
+const GL_TYPES = {{
+{types}
+}};
+''')
 print(len(gl2), len(gl3), len(egl))

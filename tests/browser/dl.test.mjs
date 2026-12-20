@@ -82,11 +82,12 @@ for (const build of ['st', 'mt']) describe(`shared libraries (${build})`, () => 
     assert.equal(await sh(page, 'sh cxx.sh', 60000), 'libcxx 42 -1');
   });
   // Built with headers other than URE's, a library asks for GL's and EGL's functions by name alone (ADR 0025).
-  test('a library built with other GL headers gets them from URE', async () => {
-    fs.writeFileSync(home('gl.c'), 'extern int eglGetError(void); extern unsigned glGetError(void);\nint probe(void) { return eglGetError() * 10 + (int)glGetError(); }\n');
+  // Taking a function's address, as GL loaders do, needs a place for it in the program's table.
+  test('a library built with other GL headers gets them from URE, by call and by address', async () => {
+    fs.writeFileSync(home('gl.c'), '#include <EGL/egl.h>\nextern int eglGetError(void); extern unsigned glGetError(void); extern void glClearColor(float, float, float, float);\nunsigned (*volatile error)(void) = glGetError; void (*volatile clear)(float, float, float, float) = glClearColor;\nint probe(void) { clear(0, 0, 0, 1); EGLint (*e)(void) = (EGLint (*)(void))eglGetProcAddress("eglGetError"); return e() * 10 + (int)error() + (error == (void *)glGetError) * 1000000; }\n');
     fs.writeFileSync(home('glmain.c'), '#include <dlfcn.h>\n#include <stdio.h>\nint main(void) { void *h = dlopen("./libgl-user.so", 2); if (!h) { printf("%s\\n", dlerror()); return 1; } int (*probe)(void) = dlsym(h, "probe"); printf("%d\\n", probe()); }\n');
     fs.writeFileSync(home('gl.sh'), 'cc -shared -fPIC gl.c -o libgl-user.so && cc -rdynamic glmain.c -o glmain && ./glmain\n');
-    assert.equal(await sh(page, 'sh gl.sh', 60000), String(0x3000 * 10));
+    assert.equal(await sh(page, 'sh gl.sh', 60000), String(1000000 + 0x3000 * 10));
   });
   test('an ordinary program says why it cannot load any', async () => {
     fs.writeFileSync(home('plain.c'), '#include <dlfcn.h>\n#include <stdio.h>\nint main(void) { void *h = dlopen("./libbase.so", 2); printf("%d %s\\n", h == NULL, dlerror()); }\n');

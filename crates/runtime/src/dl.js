@@ -12,6 +12,20 @@ const libraries = (x, host, tls = []) => {
   const scan = (from, to) => { for (let i = from; i < to; i++) { const f = table.get(i); if (f && !places.has(f)) places.set(f, i); } };
   const place = f => { let at = places.get(f); if (at === undefined) { at = table.grow(1); table.set(at, f); places.set(f, at); } return at; };
   const has = (lib, name) => Object.hasOwn(lib.symbols, name);
+  // One of gl.js's functions where a function's address goes: a module that imports it and exports it again turns it into a
+  // WebAssembly function, which the table can hold. GL_TYPES (gl-types.js) has its type (ADR 0025).
+  const graphics = new Map(), leb = n => { const b = []; do { let v = n & 127; n >>>= 7; if (n) v |= 128; b.push(v); } while (n); return b; };
+  const glAddress = name => {
+    let at = graphics.get(name);
+    if (at === undefined) {
+      const [params, result] = GL_TYPES[name].split(':'), code = { i: 0x7f, j: 0x7e, f: 0x7d }, types = s => [s.length, ...[...s].map(c => code[c])];
+      const section = (id, body) => [id, ...leb(body.length), ...body];
+      const bytes = [0, 0x61, 0x73, 0x6d, 1, 0, 0, 0, ...section(1, [1, 0x60, ...types(params), ...types(result)]), ...section(2, [1, 1, 0x65, 1, 0x66, 0, 0]), ...section(7, [1, 1, 0x66, 0, 0])];
+      const f = new WebAssembly.Instance(new WebAssembly.Module(new Uint8Array(bytes)), { e: { f: host('ure_gl', name) } }).exports.f;
+      graphics.set(name, at = place(f));
+    }
+    return at;
+  };
   const address = (lib, name) => { const s = lib.symbols[name]; return typeof s === 'function' ? place(s) : s.value + lib.base; };
   // Where a library looks: in itself, the program, libraries loaded for everyone, and those it names.
   const scope = lib => { const all = new Set([...(lib.symbols ? [lib] : []), ...libs.filter(l => l.global && l.symbols)]), add = l => l.needs.forEach(n => { if (!all.has(n)) { all.add(n); add(n); } }); add(lib); return all; };
@@ -107,7 +121,7 @@ const libraries = (x, host, tls = []) => {
       const own = new Set(WebAssembly.Module.exports(lib.module).filter(e => e.kind === 'function').map(e => e.name)), selves = [];
       for (const { module, name, kind } of WebAssembly.Module.imports(lib.module)) {
         const into = imports[module] ??= {};
-        if (module.startsWith('GOT.')) { into[name] = new WebAssembly.Global({ value: 'i32', mutable: true }, 0); later.push([name, into[name]]); }
+        if (module.startsWith('GOT.')) { into[name] = new WebAssembly.Global({ value: 'i32', mutable: true }, 0); later.push([name, into[name], module]); }
         else if (module !== 'env') { const f = kind === 'function' && host(module, name); if (f) into[name] = f; else missing.add(`${module}.${name}`); }
         else if (name === 'memory') into[name] = x.memory;
         else if (name === '__indirect_function_table') into[name] = table;
@@ -137,7 +151,7 @@ const libraries = (x, host, tls = []) => {
         lib.symbols.__tls_base.value += base;
       }
       scan(first, first + lib.table);
-      for (const [name, g] of later) { const l = find(lib, name); if (l) g.value = address(l, name); else weak(name); }
+      for (const [name, g, module] of later) { const l = find(lib, name); if (l) g.value = address(l, name); else if (module === 'GOT.func' && GL_TYPES[name]) g.value = glAddress(name); else weak(name); }
       fail();
       lib.global = !!global;
       words(out, [...['__wasm_apply_data_relocs', '__wasm_call_ctors'].map(n => has(lib, n) ? place(lib.symbols[n]) : 0), tlsAt, tlsSize]);
