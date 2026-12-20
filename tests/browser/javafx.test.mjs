@@ -164,6 +164,32 @@ for (const build of Object.keys(BUILDS)) describe(`JavaFX, ${build}`, { timeout:
     await until(async () => /^\[0\]$/m.test(await screen(page)), () => screen(page), 120000);
   });
 
+  // Plan step 5. Embedding.java prints what happens; "at" lines say where its controls are in their window's inside.
+  test('FXML, Swing in JavaFX (SwingNode), JavaFX in Swing (JFXPanel) and the rich text area', async () => {
+    const { page } = b, m = page.mouse;
+    fs.copyFileSync(path.join(ROOT, 'tests/browser/javafx/Embedding.java'), user('Embedding.java')); fs.rmSync(user('said.txt'), { force: true });
+    await page.keyboard.type(`clear; java --module-path ${LIB} --add-modules javafx.controls,javafx.fxml,javafx.swing,jfx.incubator.richtext --enable-native-access=javafx.graphics Embedding.java > said.txt 2>&1; echo "[$?]"\n`);
+    await until(() => /^at panel/m.test(said()), said, 600000);
+    assert.match(said(), /^fxml loaded true not yet$/m);
+    const where = name => { const r = [...said().matchAll(new RegExp(`^at ${name} (\\d+) (\\d+)$`, 'gm'))].at(-1); return r && [Number(r[1]), Number(r[2])]; };
+    const w = page.locator('.window[data-app=program]:has-text("Embedding")'), inside = await w.locator('canvas').boundingBox();
+    const click = async (name, want, box = inside) => { const [x, y] = where(name); await m.click(box.x + x, box.y + y); await until(() => want.test(said()), said, 120000); };
+    await click('fxml', /^fxml pressed$/m);
+    // Swing's button, drawn by Swing into JavaFX's scene, gets its events on Swing's thread.
+    await click('swing', /^swing pressed on EDT$/m);
+    assert.equal(await page.locator('.window[data-app=program]').count(), 1, 'SwingNode opens no window of its own');
+    const [rx, ry] = where('rich'); await m.click(inside.x + rx, inside.y + ry); await page.keyboard.type('hello');
+    await click('text', /^rich \[hello\]$/m);
+    // A Swing frame holding JavaFX.
+    await click('panel', /^jfxpanel shown$/m); await until(() => where('inswing'), said, 120000);
+    const f = page.locator('.window[data-app=program]:has-text("Panel frame")'); await f.waitFor();
+    await click('inswing', /^jfxpanel pressed$/m, await f.locator('canvas').boundingBox());
+    await f.locator('.close').click(); await w.locator('.close').click();
+    // Swing's frame was only hidden, so AWT keeps the program going.
+    await win(page, 'terminal').locator('.term-screen').click(); await page.keyboard.press('Control+C');
+    await until(async () => /^\[\d+\]$/m.test(await screen(page)), () => screen(page), 120000);
+  });
+
   // linux.png is the same scene drawn by JavaFX 27 on Linux (tests/browser/javafx/reference.mjs).
   test('pixels: shapes, text, an image, CSS and an effect are drawn as JavaFX draws them on Linux', async () => {
     for (const f of ['Picture.java', 'Compare.java', 'picture.png', 'linux.png']) fs.copyFileSync(path.join(ROOT, 'tests/browser/javafx', f), user(f));
