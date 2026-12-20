@@ -417,6 +417,101 @@ const WAIT = `public class Wait {
 }
 `;
 
+// A program to debug, and a debugger that works as BlueJ's does. What it prints is what it prints with Temurin 25 on Linux.
+const TARGET = `public class Target {
+  int count;
+  int add(int n) { count += n; return count; }
+  String describe() { return "count " + count; }
+  public static void main(String[] args) {
+    Target t = new Target();
+    int total = 0;
+    for (int i = 1; i <= 3; i++) {
+      total += t.add(i);
+    }
+    System.out.println("total " + total);
+  }
+}
+`;
+const DEBUGGER = `import com.sun.jdi.*;
+import com.sun.jdi.connect.*;
+import com.sun.jdi.event.*;
+import com.sun.jdi.request.*;
+import java.util.*;
+
+// As BlueJ debugs: it listens on a local socket, starts the program with JDWP, which connects to it, and drives it through JDI.
+public class Debugger {
+  static String where(Location l) { return l.declaringType().name() + "." + l.method().name() + ":" + l.lineNumber(); }
+  static String locals(StackFrame f) throws Exception {
+    StringBuilder b = new StringBuilder();
+    for (LocalVariable v : f.visibleVariables()) { Value x = f.getValue(v); b.append(" ").append(v.name()).append("=").append(x instanceof StringReference || !(x instanceof ObjectReference o) ? x : "a " + o.referenceType().name()); }
+    return b.toString();
+  }
+  public static void main(String[] args) throws Exception {
+    ListeningConnector c = Bootstrap.virtualMachineManager().listeningConnectors().stream().filter(x -> x.transport().name().equals("dt_socket")).findFirst().orElseThrow();
+    Map<String, Connector.Argument> a = c.defaultArguments();
+    a.get("localAddress").setValue("127.0.0.1");
+    String address = c.startListening(a);
+    Process p = new ProcessBuilder("java", "-agentlib:jdwp=transport=dt_socket,address=" + address, "-cp", args[0], "Target").redirectErrorStream(true).start();
+    VirtualMachine vm = c.accept(a);
+    c.stopListening(a);
+    System.out.println("attached");
+    EventRequestManager m = vm.eventRequestManager();
+    ClassPrepareRequest prepare = m.createClassPrepareRequest();
+    prepare.addClassFilter("Target");
+    prepare.enable();
+    // The program waits to start until the first event set, VMStartEvent's, is resumed.
+    int stops = 0;
+    for (boolean on = true; on; ) {
+      EventSet set = vm.eventQueue().remove();
+      for (Event e : set) {
+        if (e instanceof ClassPrepareEvent cp) {
+          Location l = cp.referenceType().locationsOfLine(9).get(0);
+          m.createBreakpointRequest(l).enable();
+          System.out.println("breakpoint set at " + where(l));
+        } else if (e instanceof BreakpointEvent bp) {
+          ThreadReference t = bp.thread();
+          StackFrame f = t.frame(0);
+          System.out.println("stopped at " + where(bp.location()) + " in " + t.name() + ", frames " + t.frameCount() + "," + locals(f));
+          if (++stops == 2) {
+            ObjectReference target = (ObjectReference) f.getValue(f.visibleVariableByName("t"));
+            Method d = target.referenceType().methodsByName("describe").get(0);
+            System.out.println("invoked describe: " + target.invokeMethod(t, d, List.of(), ObjectReference.INVOKE_SINGLE_THREADED));
+            m.deleteEventRequests(m.breakpointRequests());
+            StepRequest s = m.createStepRequest(t, StepRequest.STEP_LINE, StepRequest.STEP_INTO);
+            s.addCountFilter(1);
+            s.enable();
+          }
+        } else if (e instanceof StepEvent st) {
+          StackFrame f = st.thread().frame(0);
+          System.out.println("stepped to " + where(st.location()) + ", frames " + st.thread().frameCount() + "," + locals(f));
+          m.deleteEventRequest(st.request());
+          if (st.location().method().name().equals("add")) {
+            StepRequest s = m.createStepRequest(st.thread(), StepRequest.STEP_LINE, StepRequest.STEP_OUT);
+            s.addCountFilter(1);
+            s.enable();
+          }
+        } else if (e instanceof VMDeathEvent || e instanceof VMDisconnectEvent) {
+          on = false;
+        }
+      }
+      if (on) set.resume();
+    }
+    System.out.print("its output: " + new String(p.getInputStream().readAllBytes()));
+    System.out.println("its exit " + p.waitFor());
+  }
+}
+`;
+const DEBUGGED = `attached
+breakpoint set at Target.main:9
+stopped at Target.main:9 in main, frames 1, args=a java.lang.String[] t=a Target total=0 i=1
+stopped at Target.main:9 in main, frames 1, args=a java.lang.String[] t=a Target total=1 i=2
+invoked describe: "count 1"
+stepped to Target.add:3, frames 2, n=2
+stepped to Target.main:9, frames 1, args=a java.lang.String[] t=a Target total=1 i=2
+its output: total 10
+its exit 0
+`;
+
 // JNI libraries of one's own, in C and C++, built in URE.
 const JNI = {
   'Native.java': `public class Native {
@@ -477,7 +572,7 @@ for (const build of Object.keys(BUILDS)) describe(`Java, ${build}`, { timeout: 9
     folder = tempFolder(); b = await boot({ build, folder, packages: true, viewport: { width: 1200, height: 800 } }); await terminal(b.page);
     fs.copyFileSync(path.join(ROOT, 'dist/java.urepkg'), user('java.urepkg'));
     assert.match(await sh(b.page, 'pkg install java.urepkg', 300000), /^Installed java /m);
-    for (const [n, t] of Object.entries({ 'Basics.java': BASICS, 'Spawn.java': SPAWN, 'Wait.java': WAIT, 'Deeper.java': DEEPER, 'Busy.java': BUSY, 'Pictures.java': PICTURES, 'Shown.java': SHOWN, 'Input.java': INPUT, 'Windows.java': WINDOWS, 'Popups.java': POPUPS, 'Choosing.java': FILES, 'Features.java': FEATURES, 'Zone.java': ZONE, 'Shaping.java': SHAPING, ...JNI })) fs.writeFileSync(user(n), t);
+    for (const [n, t] of Object.entries({ 'Basics.java': BASICS, 'Spawn.java': SPAWN, 'Wait.java': WAIT, 'Deeper.java': DEEPER, 'Busy.java': BUSY, 'Pictures.java': PICTURES, 'Shown.java': SHOWN, 'Input.java': INPUT, 'Windows.java': WINDOWS, 'Popups.java': POPUPS, 'Choosing.java': FILES, 'Features.java': FEATURES, 'Zone.java': ZONE, 'Shaping.java': SHAPING, 'Target.java': TARGET, 'Debugger.java': DEBUGGER, ...JNI })) fs.writeFileSync(user(n), t);
     for (const [n, t] of Object.entries(PROJECT)) { fs.mkdirSync(path.dirname(user('p', n)), { recursive: true }); fs.writeFileSync(user('p', n), t); }
   });
   after(async () => { await b?.close(); fs.rmSync(folder, { recursive: true, force: true }); });
@@ -636,6 +731,28 @@ for (const build of Object.keys(BUILDS)) describe(`Java, ${build}`, { timeout: 9
     await c.locator('button.choose').click(); await until(() => /^save \/home\/user\/pickawt\/ new\.txt$/m.test(said()), said, 60000);
     c = await chooser('Cancel me'); await c.locator('button.cancel').click(); await until(() => /^cancel null$/m.test(said()), said, 60000);
     await until(async () => /^\[0\]$/m.test(await screen(page)), () => screen(page), 120000);
+  });
+  test('a debugger as BlueJ\'s: JDI listens, the program connects with JDWP, stops at breakpoints, shows variables, calls a method and steps', async () => {
+    const t = Date.now(), r = await run('javac -g -d target Target.java && java Debugger.java target', 600000);
+    console.log(`debugging: ${Date.now() - t} ms`);
+    assert.deepEqual(r, { code: 0, out: DEBUGGED, err: '' });
+  });
+  test('jdb stops at a breakpoint, shows the variables, calls a method, steps and goes on', async () => {
+    const page = b.page, seen = (re, ms = 300000) => until(async () => re.test(await screen(page)), () => screen(page), ms);
+    await run('javac -g -d target Target.java');
+    await page.keyboard.type('clear; jdb -classpath target Target\n');
+    await seen(/^Initializing jdb \.\.\.$/m);
+    // What is typed shows on the screen too, after jdb's prompts: only what jdb says is looked for.
+    for (const [command, shown] of [['stop at Target:9', /Deferring breakpoint Target:9\./], ['run', /Breakpoint hit: "thread=main", Target\.main\(\), line=9 bci=17/],
+      ['locals', /^t = instance of Target\(id=\d+\)\ntotal = 0\ni = 1$/m], ['print t.describe()', /t\.describe\(\) = "count 0"/],
+      ['step', /Step completed: "thread=main", Target\.add\(\), line=3 bci=0/], ['where', /\[1\] Target\.add \(Target\.java:3\)\n.*\[2\] Target\.main \(Target\.java:9\)/],
+      ['clear Target:9', /Removed: breakpoint Target:9/], ['cont', /total 10\s+The application exited/]]) {
+      await page.keyboard.type(`${command}\n`); await seen(shown);
+    }
+    // jdb would read a line typed before it ends.
+    await seen(/The application exited\n~ \$ $/);
+    await page.keyboard.type('echo "[$?]"\n');
+    await seen(/^\[0\]$/m, 60000);
   });
   test('Ctrl-C runs the shutdown hooks and ends it', async () => {
     await b.page.keyboard.type('clear; java Wait.java\n');

@@ -98,6 +98,7 @@ int main(int argc, char **argv) {
 `;
 const LOCAL = String.raw`#include <errno.h>
 #include <fcntl.h>
+#include <net/if.h>
 #include <netdb.h>
 #include <netinet/in.h>
 #include <poll.h>
@@ -127,6 +128,8 @@ int main(int argc, char **argv) {
   size_t have = 0; for (ssize_t r; (r = recv(c, b + have, 64 - have, 0)) > 0;) have += r; IS(have == 8 && !memcmp(b, "question", 8)); IS(send(c, "answer", 6, 0) == 6); close(c); IS(waitpid(pid, &s, 0) == pid && WEXITSTATUS(s) == 7);
   IS(bind(socket(AF_INET, SOCK_STREAM, 0), (void *)&a, sizeof a) < 0 && errno == EADDRINUSE); close(l); IS(connect(socket(AF_INET, SOCK_STREAM, 0), (void *)&a, sizeof a) < 0 && errno == ECONNREFUSED);
   struct sockaddr_un u = {.sun_family = AF_UNIX, .sun_path = "here.sock"}; l = socket(AF_UNIX, SOCK_STREAM, 0); IS(!bind(l, (void *)&u, sizeof u) && !listen(l, 1) && !access("here.sock", F_OK)); c = socket(AF_UNIX, SOCK_STREAM, 0); IS(!connect(c, (void *)&u, sizeof u)); close(l); close(c); IS(connect(socket(AF_UNIX, SOCK_STREAM, 0), (void *)&u, sizeof u) < 0 && errno == ECONNREFUSED); unlink("here.sock");
+  /* Its one network interface, the loopback. */
+  char nm[IF_NAMESIZE]; struct if_nameindex *all = if_nameindex(); IS(if_nametoindex("lo") == 1 && !if_nametoindex("eth0") && if_indextoname(1, nm) == nm && !strcmp(nm, "lo") && !if_indextoname(2, nm) && errno == ENXIO); IS(all && all[0].if_index == 1 && !strcmp(all[0].if_name, "lo") && !all[1].if_index && !all[1].if_name); if_freenameindex(all);
   /* The world outside. */
   a.sin_addr.s_addr = htonl(0x08080808); IS(connect(socket(AF_INET, SOCK_STREAM, 0), (void *)&a, sizeof a) < 0 && errno == ENETUNREACH); struct addrinfo *i; puts(gai_strerror(getaddrinfo("example.org", "http", 0, &i)));
   /* Files in memory. */

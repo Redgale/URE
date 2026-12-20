@@ -2,6 +2,7 @@
 #include "ure.h"
 #include <arpa/inet.h>
 #include <fcntl.h>
+#include <net/if.h>
 #include <netdb.h>
 #include <netinet/in.h>
 #include <netinet/tcp.h>
@@ -209,6 +210,17 @@ int getsockopt(int fd, int level, int option, void *restrict value, socklen_t *r
 
 /* ---- Names ---- */
 int gethostname(char *to, size_t n) { if (n < 4) return wrong(ENAMETOOLONG); strcpy(to, "ure"); return 0; }
+/* The one network interface: the loopback, whose index is 1 as on Linux. */
+unsigned if_nametoindex(const char *name) { return strcmp(name, "lo") ? 0 : 1; }
+char *if_indextoname(unsigned index, char *to) { if (index != 1) { errno = ENXIO; return NULL; } return strcpy(to, "lo"); }
+struct if_nameindex *if_nameindex(void) {
+  struct if_nameindex *all = calloc(2, sizeof *all);
+  if (!all) return NULL;
+  if (!(all[0].if_name = strdup("lo"))) { free(all); return NULL; }
+  all[0].if_index = 1;
+  return all;
+}
+void if_freenameindex(struct if_nameindex *all) { for (struct if_nameindex *i = all; i->if_index; i++) free(i->if_name); free(all); }
 int uname(struct utsname *u) { *u = (struct utsname){"wasi", "ure", "0.0.0", "0.0.0", "wasm32", ""}; return 0; }
 
 int h_errno;

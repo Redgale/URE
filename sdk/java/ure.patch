@@ -2501,3 +2501,39 @@
 +  free(buf);
 +  return r;
 +}
+--- a/src/hotspot/os/posix/attachListener_posix.cpp
++++ b/src/hotspot/os/posix/attachListener_posix.cpp
+@@ -266,7 +266,8 @@
+     }
+ 
+     // get the credentials of the peer and check the effective uid/guid
+-#ifdef LINUX
++    // URE has one user, and its sockets carry no credentials.
++#if defined(LINUX) && !defined(__wasm__)
+     struct ucred cred_info;
+     socklen_t optlen = sizeof(cred_info);
+     if (::getsockopt(s, SOL_SOCKET, SO_PEERCRED, (void *)&cred_info, &optlen) ==
+--- a/src/hotspot/share/runtime/globals.hpp
++++ b/src/hotspot/share/runtime/globals.hpp
+@@ -1764,7 +1764,8 @@
+   product(bool, ManagementServer, false,                                    \
+           "Create JMX Management Server")                                   \
+                                                                             \
+-  product(bool, DisableAttachMechanism, false,                              \
++  /* Off in URE: untested there, and its tools, jcmd and jconsole, are left out. */ \
++  product(bool, DisableAttachMechanism, NOT_WASM(false) WASM_ONLY(true),                              \
+           "Disable mechanism that allows tools to attach to this VM")       \
+                                                                             \
+   product(bool, StartAttachListener, false,                                 \
+--- a/src/hotspot/share/runtime/vframe.cpp
++++ b/src/hotspot/share/runtime/vframe.cpp
+@@ -94,7 +94,8 @@
+ 
+ vframe* vframe::sender() const {
+   assert(is_top(), "just checking");
+-  if (_fr.is_empty()) return nullptr;
++  // Zero's interpreted frames have no pc, which would make each of them look empty: an empty one has no ZeroFrame.
++  if (ZERO_ONLY(_fr.zeroframe() == nullptr) NOT_ZERO(_fr.is_empty())) return nullptr;
+   if (_fr.is_entry_frame() && _fr.is_first_frame()) return nullptr;
+ 
+   RegisterMap temp_map = *register_map();
