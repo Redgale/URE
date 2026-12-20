@@ -172,7 +172,12 @@ pub enum Req {
     ThreadSpawn { arg: i32 },
     ThreadDone,
     /// Opens a window and returns its descriptor. Sizes are in the desktop's units; the first event says what it became.
-    WindowOpen { title: String, width: u32, height: u32 },
+    WindowOpen { title: String, width: u32, height: u32, options: WindowOptions },
+    /// Changes an open window. Events say what it became.
+    WindowSet { fd: Fd, change: WindowSetting },
+    /// Asks the user, through the desktop, for files or a folder (ADR 0024). Returns the paths, each followed by a zero byte;
+    /// nothing when the user cancels.
+    Choose(Choosing),
     WindowTitle { fd: Fd, title: String },
     /// Shows a picture, stretched to the window. Its RGBA pixels travel beside the message, so only the `present` import can send this.
     WindowPresent { fd: Fd, width: u32, height: u32 },
@@ -246,6 +251,47 @@ pub struct LockInfo { pub exclusive: bool, pub start: u64, pub len: u64, pub pid
 /// Where directories are handed to programs that say they look for them here, to keep the first descriptors free.
 pub const PREOPENS: Fd = 1000;
 
+/// What else a new window is (ADR 0023). Positions are those of the inside, from the top left of the desktop's area.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WindowOptions {
+    /// Another window of the process, which this one belongs to and stays above.
+    pub owner: Option<Fd>,
+    /// No frame, no taskbar button, never the keyboard. Needs an owner, and moves with it.
+    pub popup: bool,
+    /// The picture's alpha counts; its pixels are straight RGBA.
+    pub transparent: bool,
+    /// Where it opens. Otherwise the desktop chooses: over the owner, if there is one.
+    pub at: Option<(i32, i32)>,
+}
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum WindowSetting {
+    Position { x: i32, y: i32 },
+    Size { width: u32, height: u32 },
+    /// Whether the user can change its size.
+    Resizable(bool),
+    /// Until the user presses a pointer button outside the window and its popups, which ends it with `WindowEvent::Outside`.
+    Grab(bool),
+    /// One of `CURSORS`.
+    Cursor(String),
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ChooseKind { Open, OpenMany, Save, Folder }
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Choosing {
+    pub kind: ChooseKind,
+    pub title: String,
+    /// Where it starts; empty for the home folder.
+    pub folder: String,
+    /// The name it suggests when saving.
+    pub name: String,
+    /// Names and patterns such as `*.java`, which limit the files shown. The first is chosen at the start.
+    pub filters: Vec<(String, Vec<String>)>,
+    /// The window it belongs to.
+    pub owner: Option<Fd>,
+}
+/// The pointer's shapes: CSS's keywords.
+pub const CURSORS: [&str; 36] = ["default", "none", "context-menu", "help", "pointer", "progress", "wait", "cell", "crosshair", "text", "vertical-text", "alias", "copy", "move", "no-drop", "not-allowed", "grab", "grabbing", "all-scroll", "col-resize", "row-resize", "n-resize", "e-resize", "s-resize", "w-resize", "ne-resize", "nw-resize", "se-resize", "sw-resize", "ew-resize", "ns-resize", "nesw-resize", "nwse-resize", "zoom-in", "zoom-out", "auto"];
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum PointerAction { Move, Down, Up, Leave }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -262,6 +308,10 @@ pub enum WindowEvent {
     /// Buttons: 0 left, 1 middle, 2 right. `buttons` has bit n set while button n is down.
     Pointer { action: PointerAction, x: i32, y: i32, button: u32, buttons: u32, modifiers: u32 },
     Wheel { x: i32, y: i32, dx: i32, dy: i32, modifiers: u32 },
+    /// Where the inside is now, the desktop's size, and how wide the frame is at the left (and right and bottom) and at the top.
+    Move { x: i32, y: i32, desktop_width: u32, desktop_height: u32, left: u32, top: u32 },
+    /// The grab has ended: the user pressed a pointer button elsewhere.
+    Outside,
 }
 pub const MOD_SHIFT: u32 = 1;
 pub const MOD_CTRL: u32 = 2;

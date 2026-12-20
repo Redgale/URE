@@ -34,6 +34,9 @@ pub(crate) struct Core {
     thread: Cell<u32>,
     /// When the program last talked to the kernel.
     pub last_call: Cell<f64>,
+    /// The size of the inside of each window, as the program opened it and as its events said since: EGL's window surfaces are
+    /// that big (gl.js).
+    pub sizes: RefCell<HashMap<Fd, (u32, u32)>>,
     port: MessagePort,
     #[cfg(feature = "threads")]
     shared: RefCell<Option<js_sys::SharedArrayBuffer>>,
@@ -42,15 +45,15 @@ pub(crate) struct Core {
 }
 
 impl Core {
-    /// `attached` is handed over, not copied.
-    fn post(&self, id: u32, req: Option<&[u8]>, attached: Option<Uint8Array>) {
+    /// `attached` is handed over, not copied: bytes' buffer, or a picture (`ImageBitmap`) itself.
+    fn post(&self, id: u32, req: Option<&[u8]>, attached: Option<JsValue>) {
         let msg = Array::of(&[id.into(), (self.memory.size() as f64).into(), req.map_or(JsValue::NULL, |r| Uint8Array::from(r).into())]);
         let moved = Array::new();
-        if let Some(a) = attached { msg.push(&a); moved.push(&a.buffer()); }
+        if let Some(a) = attached { msg.push(&a); moved.push(&a.dyn_ref::<Uint8Array>().map_or_else(|| a.clone(), |b| b.buffer().into())); }
         self.port.post_message_with_transferable(&msg, &moved).expect("kernel port");
     }
     pub async fn raw(&self, req: &[u8]) -> Vec<u8> { self.raw_with(req, None).await }
-    pub async fn raw_with(&self, req: &[u8], mut attached: Option<Uint8Array>) -> Vec<u8> {
+    pub async fn raw_with(&self, req: &[u8], mut attached: Option<JsValue>) -> Vec<u8> {
         loop {
             let (reply, signals) = self.exchange(req, attached.take()).await;
             self.last_call.set(wasi::performance_now());
@@ -66,7 +69,7 @@ impl Core {
         }
     }
     /// One request and its answer, and whether signals wait for the program.
-    async fn exchange(&self, req: &[u8], attached: Option<Uint8Array>) -> (Vec<u8>, bool) {
+    async fn exchange(&self, req: &[u8], attached: Option<JsValue>) -> (Vec<u8>, bool) {
         #[cfg(feature = "threads")]
         { let shared = self.shared.borrow(); if let Some(sab) = shared.as_ref() { return self.raw_shared(sab, req, attached); } }
         let id = self.next_id.replace(self.next_id.get().wrapping_add(1));
@@ -77,7 +80,7 @@ impl Core {
     }
     /// Blocks this worker until the kernel answers. Long answers arrive in chunks.
     #[cfg(feature = "threads")]
-    fn raw_shared(&self, sab: &js_sys::SharedArrayBuffer, req: &[u8], mut attached: Option<Uint8Array>) -> (Vec<u8>, bool) {
+    fn raw_shared(&self, sab: &js_sys::SharedArrayBuffer, req: &[u8], mut attached: Option<JsValue>) -> (Vec<u8>, bool) {
         use js_sys::{Atomics, Int32Array};
         let head = Int32Array::new_with_byte_offset_and_length(sab, 0, 3);
         let mut out = vec![];
@@ -132,7 +135,7 @@ impl Process {
     pub fn new(init: &[u8], port: MessagePort, shared: JsValue) -> Result<Process, JsError> {
         #[cfg(not(feature = "threads"))]
         let _ = shared;
-        let core = Rc::new(Core { init: usi::decode(init).map_err(|e| JsError::new(&e.to_string()))?, memory: Memory::default(), reply: RefCell::default(), listings: RefCell::default(), synced: RefCell::default(), ended: Cell::default(), handlers: RefCell::default(), thrown: RefCell::default(), thread: Cell::default(), last_call: Cell::default(), port,
+        let core = Rc::new(Core { init: usi::decode(init).map_err(|e| JsError::new(&e.to_string()))?, memory: Memory::default(), reply: RefCell::default(), listings: RefCell::default(), synced: RefCell::default(), ended: Cell::default(), handlers: RefCell::default(), thrown: RefCell::default(), thread: Cell::default(), last_call: Cell::default(), sizes: RefCell::default(), port,
             #[cfg(feature = "threads")] shared: RefCell::new(shared.dyn_into().ok()), next_id: Cell::new(1), waiting: RefCell::default() });
         let c = core.clone();
         let on_message = Closure::<dyn Fn(MessageEvent)>::new(move |e: MessageEvent| {
@@ -158,10 +161,20 @@ impl Process {
     pub fn set_handlers(&self, f: js_sys::Function) { *self.core.handlers.borrow_mut() = Some(f); }
     /// The stack pointer of the fork that this process continues.
     pub fn forked(&self) -> Option<u32> { self.core.init.fork }
+    /// The size of a window's inside as far as the program knows it, for EGL (gl.js): [width, height], or nothing.
+    pub fn window_size(&self, fd: u32) -> Option<Vec<u32>> { self.core.sizes.borrow().get(&fd).map(|(w, h)| vec![*w, *h]) }
+    /// Shows a picture of GL's in a window, as `window_present` shows pixels (eglSwapBuffers, gl.js). Returns 0, or a negative error code.
+    pub fn present_bitmap(&self, thread: u32, fd: u32, width: u32, height: u32, bitmap: JsValue) -> JsValue {
+        let core = self.core.clone();
+        drive(&self.core, thread, Box::pin(async move {
+            let reply = core.raw_with(&usi::encode(&Req::WindowPresent { fd, width, height }), Some(bitmap)).await;
+            match usi::decode::<Reply>(&reply).and_then(|r| r) { Ok(_) => 0, Err(e) => -(e.code as i32) }
+        }))
+    }
     /// Starts a copy of this process. `image` is its memory as prelude.js packs it. Returns the copy's number, or a negative error code.
     pub fn fork(&self, stack: u32, image: Uint8Array) -> JsValue {
         let core = self.core.clone();
-        drive(&self.core, 0, Box::pin(async move { match usi::decode::<Reply>(&core.raw_with(&usi::encode(&Req::Fork { stack }), Some(image)).await).and_then(|r| r).and_then(Val::num) { Ok(pid) => pid as i32, Err(e) => -(e.code as i32) } }))
+        drive(&self.core, 0, Box::pin(async move { match usi::decode::<Reply>(&core.raw_with(&usi::encode(&Req::Fork { stack }), Some(image.into())).await).and_then(|r| r).and_then(Val::num) { Ok(pid) => pid as i32, Err(e) => -(e.code as i32) } }))
     }
     /// The program returned normally.
     pub fn finished(&self) {

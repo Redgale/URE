@@ -82,7 +82,7 @@ t!(ctrl_c_reaches_what_the_foreground_program_started, |t| { t.file("/p", WASM).
 // ---- Windows ----
 
 impl T {
-    async fn window(&self, pid: Pid) -> Result<Fd> { self.k.call(pid, Req::WindowOpen { title: "Draw".into(), width: 300, height: 200 }).await?.num().map(|n| n as Fd) }
+    async fn window(&self, pid: Pid) -> Result<Fd> { self.k.call(pid, Req::WindowOpen { title: "Draw".into(), width: 300, height: 200, options: WindowOptions::default() }).await?.num().map(|n| n as Fd) }
     async fn event(&self, pid: Pid, fd: Fd) -> Option<WindowEvent> { match self.k.call(pid, Req::WindowEvent { fd }).await.unwrap() { Val::WindowEvent(e) => e, v => panic!("{v:?}") } }
     fn seen(&self) -> Vec<(u32, String)> { std::mem::take(&mut *self.h.windows.borrow_mut()) }
 }
@@ -92,7 +92,7 @@ t!(a_window_lives_as_long_as_its_descriptor, |t| {
     t.k.call(a, Req::WindowTitle { fd, title: "Draw - new".into() }).await.unwrap(); let seen = t.seen(); let id = seen[0].0; assert_eq!(seen, [(id, format!("open {a} Draw 300x200")), (id, "title Draw - new".into())]);
     t.k.call(a, Req::Close { fd }).await.unwrap(); assert_eq!(t.seen(), [(id, "close".into())]); t.k.window_event(id, WindowEvent::Close);
     t.window(a).await.unwrap(); let id2 = t.seen()[0].0; assert_ne!(id, id2); t.c(Req::Kill { pid: a, signal: Signal::Kill }).await.unwrap(); assert_eq!(t.seen(), [(id2, "close".into())]);
-    let b = t.spawn(&["/bin/cat"], |_| {}).await.unwrap(); err!(t.k.call(b, Req::WindowOpen { title: "".into(), width: 0, height: 5 }), EINVAL); err!(t.k.call(b, Req::WindowEvent { fd: 0 }), EINVAL);
+    let b = t.spawn(&["/bin/cat"], |_| {}).await.unwrap(); err!(t.k.call(b, Req::WindowOpen { title: "".into(), width: 0, height: 5, options: WindowOptions::default() }), EINVAL); err!(t.k.call(b, Req::WindowEvent { fd: 0 }), EINVAL);
     for _ in 0..16 { t.window(b).await.unwrap(); } err!(t.window(b), EMFILE);
 });
 t!(window_events_arrive_in_order_and_wake_a_poll, |t| {
@@ -103,6 +103,35 @@ t!(window_events_arrive_in_order_and_wake_a_poll, |t| {
     // A slow program sees where the pointer is, not everywhere it has been.
     assert_eq!(got, [pointer(Move, 2, 0), pointer(Down, 2, 1), pointer(Move, 4, 1), pointer(Up, 4, 0), WindowEvent::Text("é".into())]);
     for _ in 0..5000 { t.k.window_event(id, WindowEvent::Text("x".into())); } t.k.window_event(id, WindowEvent::Close); let (mut n, mut last) = (0, None); while let Some(e) = t.event(a, fd).await { n += 1; last = Some(e); } assert!(n < 2000, "{n}"); assert_eq!(last, Some(WindowEvent::Close), "a request to close is never lost");
+});
+t!(owned_windows_popups_and_settings_reach_the_desktop, |t| {
+    let a = t.spawn(&["/bin/cat"], |_| {}).await.unwrap(); let main = t.window(a).await.unwrap(); let id = t.seen()[0].0;
+    let open = |title: &str, options| t.k.call(a, Req::WindowOpen { title: title.into(), width: 80, height: 60, options });
+    let fd = open("Menu", WindowOptions { owner: Some(main), popup: true, transparent: true, at: Some((-5, 40)) }).await.unwrap().num().unwrap() as Fd;
+    open("Ask", WindowOptions { owner: Some(main), ..Default::default() }).await.unwrap(); let seen = t.seen();
+    assert_eq!(seen.iter().map(|s| s.1.as_str()).collect::<Vec<_>>(), [format!("open {a} Menu 80x60 popup transparent of {id} at -5,40"), format!("open {a} Ask 80x60 of {id}")]);
+    // A popup belongs to a window of the same process, which its descriptor names.
+    err!(open("Lost", WindowOptions { popup: true, ..Default::default() }), EINVAL); err!(open("Pipe", WindowOptions { owner: Some(0), ..Default::default() }), EINVAL); err!(open("Gone", WindowOptions { owner: Some(77), ..Default::default() }), EBADF);
+    let set = |change| t.k.call(a, Req::WindowSet { fd, change });
+    for c in [WindowSetting::Position { x: 10, y: -20 }, WindowSetting::Size { width: 50, height: 40 }, WindowSetting::Resizable(false), WindowSetting::Grab(true), WindowSetting::Cursor("ew-resize".into())] { set(c).await.unwrap(); }
+    let pid = seen[0].0; assert_eq!(t.seen(), [(pid, "position 10,-20".into()), (pid, "size 50x40".into()), (pid, "resizable false".into()), (pid, "grab true".into()), (pid, "cursor ew-resize".into())]);
+    err!(set(WindowSetting::Size { width: 0, height: 4 }), EINVAL); err!(set(WindowSetting::Cursor("url(x.png)".into())), EINVAL); err!(t.k.call(a, Req::WindowSet { fd: 0, change: WindowSetting::Grab(true) }), EINVAL);
+    // Where the window is: only the latest position counts.
+    for x in [1, 2] { t.k.window_event(pid, WindowEvent::Move { x, y: 0, desktop_width: 900, desktop_height: 700, left: 1, top: 35 }); } t.k.window_event(pid, WindowEvent::Outside);
+    assert_eq!(t.event(a, fd).await, Some(WindowEvent::Move { x: 2, y: 0, desktop_width: 900, desktop_height: 700, left: 1, top: 35 })); assert_eq!(t.event(a, fd).await, Some(WindowEvent::Outside));
+});
+t!(programs_ask_the_desktop_to_choose_files, |t| {
+    let a = t.spawn(&["/bin/cat"], |_| {}).await.unwrap(); let main = t.window(a).await.unwrap(); let id = t.seen()[0].0;
+    let ask = |kind, owner| Req::Choose(Choosing { kind, title: "Pick".into(), folder: "/home/a".into(), name: "new.txt".into(), filters: vec![("Text".into(), vec!["*.txt".into(), "*.md".into()])], owner });
+    *t.h.chosen.borrow_mut() = Some(vec!["/home/a/x.txt".into(), "/home/a/y.txt".into()]);
+    // The paths come as one text, each followed by a zero byte; the desktop knows the owner as a window.
+    assert_eq!(t.k.call(a, ask(ChooseKind::OpenMany, Some(main))).await.unwrap(), Val::Text("/home/a/x.txt\0/home/a/y.txt\0".into()));
+    assert_eq!(t.h.asked.borrow_mut().pop(), Some((a, format!("OpenMany Pick in /home/a as new.txt, Text: *.txt *.md, of {id}"))));
+    *t.h.chosen.borrow_mut() = None; assert_eq!(t.k.call(a, ask(ChooseKind::Save, None)).await.unwrap(), Val::Text(String::new()), "cancelled");
+    err!(t.k.call(a, ask(ChooseKind::Folder, Some(0))), EINVAL);
+    // A program that ends while the user is choosing stops waiting.
+    t.h.waits.set(true); let mut waiting = Box::pin(t.k.call(a, ask(ChooseKind::Open, None))); assert!(blocked(&mut waiting).await);
+    t.c(Req::Kill { pid: a, signal: Signal::Kill }).await.unwrap(); assert!(waiting.await.is_err());
 });
 t!(frames_wait_until_the_screen_has_shown_the_previous_one, |t| {
     let a = t.spawn(&["/bin/cat"], |_| {}).await.unwrap(); let fd = t.window(a).await.unwrap(); let id = t.seen()[0].0;

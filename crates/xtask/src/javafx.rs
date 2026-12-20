@@ -1,0 +1,98 @@
+//! OpenJFX 27 for URE (ADR 0022): JavaFX's own Gradle build with a target for URE (sdk/javafx/ure.gradle), whose native libraries
+//! are WebAssembly libraries that `java` loads with `System.loadLibrary`.
+use crate::{Res, packages::{Files, Sdk, Source, add, download, fetch, linker, only_entry}, python::quiet, root, run, unix::{contents, kept, patch, unpack}};
+use pkg::Manifest;
+use std::{fs, os::unix::fs::PermissionsExt, path::Path, process::Command};
+
+const SOURCE: Source = Source { url: "https://github.com/openjdk/jfx/archive/refs/tags/27-ga.tar.gz", sha256: "7c8ec112b1959e659773605d51a960d8fb94edd856e98657f3c1b3081e4607b9" };
+/// Only its header: JavaFX looks for fontconfig with dlopen, finds none in URE, and uses its own fonts' list.
+const FONTCONFIG: Source = Source { url: "https://www.freedesktop.org/software/fontconfig/release/fontconfig-2.15.0.tar.xz", sha256: "63a0658d0e06e0fa886106452b58ef04f21f58202ea02a94c39de0d3335d7c0e" };
+pub const LIB: &str = "/usr/share/openjfx/lib";
+
+/// The compilers that the URE target names: Clang for WebAssembly with URE's C library, linking libraries as `cc -shared` does in
+/// URE, each with its own C++ runtime (crates/xtask/src/cxx.rs).
+fn compilers(sdk: &Sdk, dir: &Path, jni: &Path, include: &Path) -> Res {
+    let (ld, pic, wasi_h) = (linker()?, crate::cxx::pic(sdk)?, &sdk.headers[1]);
+    for (name, extra, first, compiler) in [("cc", "-mexception-handling", String::new(), "clang"), ("cxx", "-fwasm-exceptions", format!("-isystem '{}'", wasi_h.join("eh/c++/v1").display()), "clang++")] {
+        let at = dir.join(name);
+        fs::write(&at, format!(r#"#!/bin/sh
+for a; do case $a in -c|-E|-S|-M|-MM) compile=1;; esac; done
+set -- --target=wasm32-wasip1 -D_WASI_EMULATED_SIGNAL -D_WASI_EMULATED_PROCESS_CLOCKS -D_WASI_EMULATED_MMAN -D_GNU_SOURCE -D__linux__ -matomics -fPIC -fvisibility=default -nostdlibinc -I'{jni}' -I'{jni}/linux' {first} -isystem '{include}' -isystem '{libc_h}' -isystem '{wasi_h}' -isystem '{khronos}' -mllvm -wasm-enable-sjlj -mllvm -wasm-use-legacy-eh=false {extra} "$@"
+[ "$compile" ] && exec {compiler} "$@"
+# As crates/cc links a library: no start, and each kind of data in a segment of its own (llvm/llvm-project#127355).
+exec clang++ -B '{ld}' --ld-path='{ld}/wasm-ld' -nostdlib -nostartfiles -Wl,--no-entry,--experimental-pic,--unresolved-symbols=import-dynamic,--export-if-defined=__tls_base,--extra-features=extended-const "$@" -L'{pic}' -lc++ -lc++abi -lunwind '{rt}'
+"#, jni = jni.display(), include = include.display(), libc_h = sdk.headers[0].display(), wasi_h = wasi_h.display(), ld = ld.display(), pic = pic.display(), rt = sdk.builtins.display(), khronos = root().join("sdk/c/khronos").display()))?;
+        fs::set_permissions(&at, fs::Permissions::from_mode(0o755))?;
+    }
+    Ok(())
+}
+
+/// files/ is what the package puts into URE.
+fn javafx_files() -> Res<std::path::PathBuf> {
+    let sdk = Sdk::get()?;
+    let (ours, java) = (root().join("sdk/javafx"), crate::java::java_files()?);
+    let version = Command::new("clang").arg("--version").output()?.stdout;
+    kept("javafx", &[SOURCE.sha256.as_bytes(), FONTCONFIG.sha256.as_bytes(), crate::java::SOURCE.sha256.as_bytes(), &contents(&ours)?, &contents(&root().join("sdk/libc"))?, &contents(&root().join("sdk/c/khronos"))?, java.to_string_lossy().as_bytes(), &version, include_bytes!("javafx.rs")], |dir| {
+        let (tools, include, jdk, files) = (dir.join("tools"), dir.join("tools/include"), dir.join("jdk"), dir.join("files"));
+        unpack(&SOURCE, dir)?;
+        let source = dir.join("jfx-27-ga");
+        patch(&source, "-p1", &ours.join("ure.patch"))?;
+        fs::copy(ours.join("ure.gradle"), source.join("buildSrc/ure.gradle"))?;
+        fs::create_dir_all(include.join("fontconfig"))?;
+        run(Command::new("tar").arg("xJf").arg(download(FONTCONFIG.url, FONTCONFIG.sha256)?).arg("-C").arg(&tools).args(["fontconfig-2.15.0/fontconfig/fontconfig.h", "fontconfig-2.15.0/COPYING"]))?;
+        fs::rename(tools.join("fontconfig-2.15.0/fontconfig/fontconfig.h"), include.join("fontconfig/fontconfig.h"))?;
+        // FreeType as OpenJDK bundles it, from the JDK's source.
+        fs::create_dir(&jdk)?;
+        run(Command::new("tar").arg("xzf").arg(download(crate::java::SOURCE.url, crate::java::SOURCE.sha256)?).arg("-C").arg(&jdk).args(["--wildcards", "*/src/java.desktop/share/native/libfreetype/*", "*/src/java.desktop/share/legal/freetype.md"]))?;
+        let jdk = only_entry(&jdk)?;
+        compilers(&sdk, &tools, &java.join("files").join(&crate::java::HOME[1..]).join("include"), &include)?;
+
+        let boot = only_entry(&fetch(&crate::java::BOOT)?)?;
+        // Gradle and the build's dependencies, pinned by hash in the source (gradle/wrapper, gradle/verification-metadata.xml).
+        let home = root().join("target/downloads/gradle");
+        let mut c = Command::new("sh");
+        c.args(["./gradlew", "--no-daemon", "--console=plain", "-PCOMPILE_TARGETS=ure", "-PCOMPILE_PANGO=true", "-PINCLUDE_ES2=true", "sdk"])
+            .env("JAVA_HOME", &boot).env("GRADLE_USER_HOME", &home).env("URE_TOOLS", &tools).env("URE_FREETYPE", jdk.join("src/java.desktop/share/native/libfreetype"));
+        quiet(&mut c, &source)?;
+
+        let (built, lib) = (source.join("build/ure-sdk"), files.join(&LIB[1..]));
+        fs::create_dir_all(&lib)?;
+        for e in fs::read_dir(built.join("lib"))? {
+            let p = e?.path();
+            let mut bytes = fs::read(&p)?;
+            // As `cc` leaves a library in URE: each thread gets its own thread-local variables (sdk/libc/threads.c).
+            if p.extension().is_some_and(|x| x == "so") { usi::module::own_variables(&mut bytes); }
+            fs::write(lib.join(p.file_name().ok_or("no name")?), bytes)?;
+        }
+        let licenses = files.join("usr/share/licenses/javafx");
+        fs::create_dir_all(files.join("usr/share/licenses"))?;
+        run(Command::new("cp").arg("-r").arg(built.join("legal")).arg(&licenses))?;
+        fs::copy(source.join("LICENSE"), licenses.join("LICENSE"))?;
+        fs::copy(jdk.join("src/java.desktop/share/legal/freetype.md"), licenses.join("freetype.md"))?;
+        fs::copy(tools.join("fontconfig-2.15.0/COPYING"), licenses.join("fontconfig.txt"))?;
+        for n in ["LLVM.txt", "wasi-libc.txt"] { fs::copy(root().join("crates/xtask/licenses").join(n), licenses.join(n))?; }
+        for n in ["ure.patch", "ure.gradle"] { fs::copy(ours.join(n), licenses.join(n))?; }
+        fs::write(licenses.join("javafx.rs"), include_bytes!("javafx.rs"))?;
+        fs::write(licenses.join("SOURCE.txt"), format!("This is OpenJFX, built for URE from
+  {}
+  (SHA-256 {})
+with the changes in ure.patch and the target ure.gradle, by the steps in javafx.rs (URE's crates/xtask/src/javafx.rs).
+Its font library contains FreeType as OpenJDK bundles it, from
+  {}
+  (SHA-256 {})
+", SOURCE.url, SOURCE.sha256, crate::java::SOURCE.url, crate::java::SOURCE.sha256))?;
+        for d in [&source, &tools, &dir.join("jdk")] { fs::remove_dir_all(d)?; }
+        Ok(())
+    })
+}
+
+pub fn javafx() -> Res<(Manifest, Files)> {
+    let dir = javafx_files()?;
+    let mut f = vec![];
+    add(&mut f, &dir.join("files"), "", &|_| true)?;
+    Ok((Manifest {
+        name: "javafx".into(), version: "27".into(), title: "JavaFX 27 (OpenJFX)".into(),
+        description: format!("JavaFX's modules and native libraries in {LIB}, for java --module-path {LIB} --add-modules javafx.controls, or the class path. Needs the java package. Drawn by Prism's ES2 pipeline over WebGL2 where the browser has it, and in software otherwise."),
+        license: "GPL-2.0-only WITH Classpath-exception-2.0 AND FTL AND MIT AND Apache-2.0 WITH LLVM-exception".into(), homepage: "https://openjfx.io/".into(), ..Manifest::default()
+    }, f))
+}

@@ -27,6 +27,8 @@ mod imp {
 mod imp { pub fn raw(_: &[u8]) -> Option<Vec<u8>> { None } pub fn present(_: u32, _: &[u8], _: u32, _: u32) -> i32 { -(crate::Code::ENOSYS as i32) } }
 
 pub fn sys(req: Req) -> Reply { decode::<Reply>(&imp::raw(&encode(&req)).ok_or(Error::new(Code::ENOSYS, "not running in URE"))?)? }
+/// Asks the user, through the desktop, for files or a folder (ADR 0024). Empty when the user cancels.
+pub fn choose(ask: Choosing) -> Result<Vec<String>> { Ok(sys(Req::Choose(ask))?.text()?.split('\0').filter(|p| !p.is_empty()).map(String::from).collect()) }
 
 pub fn write_all(fd: Fd, data: &[u8]) -> Result<()> { for c in data.chunks(MAX_IO) { sys(Req::Write { fd, data: c.to_vec(), at: None })?; } Ok(()) }
 pub fn read(fd: Fd) -> Result<Vec<u8>> { sys(Req::Read { fd, len: 64 << 10, at: None })?.data() }

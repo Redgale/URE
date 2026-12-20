@@ -2,7 +2,7 @@
 use crate::{Core, unit};
 use usi::{RIGHT_READ, RIGHT_WRITE};
 use std::{future::Future, pin::Pin, rc::Rc};
-use usi::{At, Code, Error, Fd, FdInfo, FdKind, NodeKind, OpenFlags, Req, Result, Val, Want, Whence};
+use usi::{At, Code, Error, Fd, FdInfo, FdKind, NodeKind, OpenFlags, Req, Result, Val, Want, Whence, WindowEvent, WindowSetting, ChooseKind, Choosing};
 use wasm_bindgen::{JsCast, JsValue, prelude::wasm_bindgen};
 
 const P1: &str = "wasi_snapshot_preview1";
@@ -35,6 +35,7 @@ imports! {
     72 ure "fork" 73 ure "exec" 74 ure "wait_for" 75 ure "close_on_exec" 76 ure "dup_above" 77 ure "group" 78 ure "signals" 79 ure "take_signals" 80 ure "alarm"
     81 ure "tty_group" 82 ure "tty_mode" 83 ure "tty_size" 84 ure "poll_signals" 85 ure "pause" 86 ure "getppid" 87 ure "sync" 88 ure "fd_path" 89 ure "max_fds" 90 ure "lock" 91 ure "locked_by" 92 ure "spawn_with"
     93 ure "socket" 94 ure "bind" 95 ure "listen" 96 ure "connect" 97 ure "accept" 98 ure "socket_name" 99 ure "eventfd"
+    100 ure "window_create" 101 ure "window_set" 102 ure "window_cursor" 103 ure "choose"
 }
 
 #[wasm_bindgen]
@@ -54,6 +55,7 @@ pub fn dispatch(c: Rc<Core>, id: u32, a: Vec<i64>) -> Pin<Box<dyn Future<Output 
             61 => { let r = std::mem::take(&mut *c.reply.borrow_mut()); return c.memory.put(u(&a, 0), &r).map_or(-1, |_| 0); }
             62..=65 => return window(&c, id, &a).await.unwrap_or_else(|e| -(e.code as i32)),
             66..=99 => return process(&c, id, &a).await.unwrap_or_else(|e| -(e.code as i32)),
+            100..=103 => return window(&c, id, &a).await.unwrap_or_else(|e| -(e.code as i32)),
             _ => {}
         }
         wasi(&c, id, &a).await.map_or_else(|e| e.code as i32, |_| 0)
@@ -63,18 +65,47 @@ pub fn dispatch(c: Rc<Core>, id: u32, a: Vec<i64>) -> Pin<Box<dyn Future<Output 
 async fn window(c: &Core, id: u32, a: &[i64]) -> Result<i32> {
     let fd = u(a, 0);
     match id {
-        62 => { let title = c.memory.text(u(a, 0), u(a, 1))?; Ok(c.sys(Req::WindowOpen { title, width: u(a, 2), height: u(a, 3) }).await?.num()? as i32) }
+        62 => { let title = c.memory.text(u(a, 0), u(a, 1))?; let fd = c.sys(Req::WindowOpen { title, width: u(a, 2), height: u(a, 3), options: usi::WindowOptions::default() }).await?.num()? as Fd; c.sizes.borrow_mut().insert(fd, (u(a, 2), u(a, 3))); Ok(fd as i32) }
+        100 => {
+            let (title, flags, owner) = (c.memory.text(u(a, 0), u(a, 1))?, u(a, 5), u(a, 4) as i32);
+            let options = usi::WindowOptions { owner: (owner >= 0).then_some(owner as usi::Fd), popup: flags & 1 != 0, transparent: flags & 2 != 0, at: (flags & 4 != 0).then_some((u(a, 6) as i32, u(a, 7) as i32)) };
+            if flags & !7 != 0 { return Err(Code::EINVAL.into()); }
+            let fd = c.sys(Req::WindowOpen { title, width: u(a, 2), height: u(a, 3), options }).await?.num()? as Fd;
+            c.sizes.borrow_mut().insert(fd, (u(a, 2), u(a, 3)));
+            Ok(fd as i32)
+        }
+        101 => {
+            let (x, y) = (u(a, 2) as i32, u(a, 3) as i32);
+            let change = match u(a, 1) { 1 => WindowSetting::Position { x, y }, 2 => WindowSetting::Size { width: x.max(0) as u32, height: y.max(0) as u32 }, 3 => WindowSetting::Resizable(x != 0), 4 => WindowSetting::Grab(x != 0), _ => return Err(Code::EINVAL.into()) };
+            c.sys(Req::WindowSet { fd, change }).await.map(|_| 0)
+        }
+        102 => { let name = c.memory.text(u(a, 1), u(a, 2))?; c.sys(Req::WindowSet { fd, change: WindowSetting::Cursor(name) }).await.map(|_| 0) }
+        103 => {
+            // window, kind, title, its length, folder, its length, name, its length, filters, their length, out, its room
+            let kind = match u(a, 1) { 0 => ChooseKind::Open, 1 => ChooseKind::OpenMany, 2 => ChooseKind::Save, 3 => ChooseKind::Folder, _ => return Err(Code::EINVAL.into()) };
+            let text = |i: usize| c.memory.text(u(a, i), u(a, i + 1));
+            // Filters: a line each, the name, a tab, then the patterns with spaces between them.
+            let filters = text(8)?.lines().filter_map(|l| l.split_once('\t')).map(|(n, p)| (n.to_string(), p.split_whitespace().map(String::from).collect())).collect();
+            let owner = (fd as i32 >= 0).then_some(fd);
+            let paths = c.sys(Req::Choose(Choosing { kind, title: text(2)?, folder: text(4)?, name: text(6)?, filters, owner })).await?.text()?;
+            if paths.len() > u(a, 11) as usize { return Err(Code::ERANGE.into()); }
+            c.memory.put(u(a, 10), paths.as_bytes())?;
+            Ok(paths.len() as i32)
+        }
         63 => { let title = c.memory.text(u(a, 1), u(a, 2))?; c.sys(Req::WindowTitle { fd, title }).await.map(|_| 0) }
         64 => {
             let (width, height) = (u(a, 2), u(a, 3));
             let bytes = width.checked_mul(height).and_then(|n| n.checked_mul(4)).filter(|_| width.max(height) <= usi::MAX_WINDOW).ok_or(Code::EINVAL)?;
             let pixels = c.memory.copy(u(a, 1), bytes)?;
-            usi::decode::<usi::Reply>(&c.raw_with(&usi::encode(&Req::WindowPresent { fd, width, height }), Some(pixels)).await)?.map(|_| 0)
+            usi::decode::<usi::Reply>(&c.raw_with(&usi::encode(&Req::WindowPresent { fd, width, height }), Some(pixels.into())).await)?.map(|_| 0)
         }
         _ => {
             let timeout = u(a, 2) as i32;
             if timeout != 0 { c.sys(Req::Poll { subs: vec![(fd, Want::Read)], timeout_ms: (timeout > 0).then_some(timeout as f64) }).await?; }
-            match c.sys(Req::WindowEvent { fd }).await?.window_event()? { Some(e) => c.memory.put(u(a, 1), &e.to_c()).map(|_| 1), None => Ok(0) }
+            match c.sys(Req::WindowEvent { fd }).await?.window_event()? {
+                Some(e) => { if let WindowEvent::Resize { width, height, .. } = e { c.sizes.borrow_mut().insert(fd, (width, height)); } c.memory.put(u(a, 1), &e.to_c()).map(|_| 1) }
+                None => Ok(0)
+            }
         }
     }
 }

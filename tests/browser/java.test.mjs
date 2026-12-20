@@ -349,6 +349,66 @@ public class Windows {
   }
 }
 `;
+// Swing's menus and lists that reach past their window are windows of their own (URE's ADR 0023): popups of the frame. Things
+// say where they are on the screen, which is URE's desktop, as "at name x y".
+// AWT's FileDialog (ADR 0024): opens one to load and then one to save, from ~/pickawt, and prints what came back.
+const FILES = `import java.awt.*;
+public class Choosing {
+  public static void main(String[] a) throws Exception {
+    Frame f = new Frame("Choosing"); f.setSize(240, 100); f.setVisible(true);
+    String home = System.getProperty("user.home") + "/pickawt";
+    FileDialog load = new FileDialog(f, "Load one", FileDialog.LOAD); load.setDirectory(home); load.setVisible(true);
+    System.out.println("load " + load.getDirectory() + " " + load.getFile());
+    FileDialog save = new FileDialog(f, "Save one", FileDialog.SAVE); save.setDirectory(home); save.setFile("new.txt"); save.setVisible(true);
+    System.out.println("save " + save.getDirectory() + " " + save.getFile());
+    FileDialog cancel = new FileDialog(f, "Cancel me", FileDialog.LOAD); cancel.setVisible(true);
+    System.out.println("cancel " + cancel.getFile());
+    f.dispose();
+  }
+}
+`;
+const POPUPS = `import java.awt.*;
+import java.awt.event.*;
+import javax.swing.*;
+import javax.swing.event.*;
+
+public class Popups {
+  static void at(String name, Component c, Rectangle r) { Point p = c.getLocationOnScreen(); System.out.println("at " + name + " " + (p.x + r.x + r.width / 2) + " " + (p.y + r.y + r.height / 2)); }
+  public static void main(String[] args) throws Exception {
+    SwingUtilities.invokeAndWait(() -> {
+      JFrame f = new JFrame("Popups");
+      f.setDefaultCloseOperation(WindowConstants.DISPOSE_ON_CLOSE);
+      JMenu menu = new JMenu("File");
+      for (int i = 1; i <= 8; i++) { String n = "Item " + i; JMenuItem item = new JMenuItem(n); item.addActionListener(e -> System.out.println("menu " + n)); menu.add(item); }
+      menu.getPopupMenu().addPopupMenuListener(new PopupMenuListener() {
+        public void popupMenuWillBecomeVisible(PopupMenuEvent e) { SwingUtilities.invokeLater(() -> { Component six = menu.getMenuComponent(5); at("six", six, new Rectangle(six.getSize())); }); }
+        public void popupMenuWillBecomeInvisible(PopupMenuEvent e) {}
+        public void popupMenuCanceled(PopupMenuEvent e) {}
+      });
+      JMenuBar bar = new JMenuBar(); bar.add(menu); f.setJMenuBar(bar);
+      JPanel p = new JPanel(null); p.setPreferredSize(new Dimension(240, 120));
+      String[] names = new String[12]; for (int i = 0; i < 12; i++) names[i] = "choice " + (i + 1);
+      JComboBox<String> combo = new JComboBox<>(names); combo.setMaximumRowCount(12); combo.setBounds(10, 80, 150, 26);
+      combo.addActionListener(e -> System.out.println("combo " + combo.getSelectedItem()));
+      combo.addPopupMenuListener(new PopupMenuListener() {
+        public void popupMenuWillBecomeVisible(PopupMenuEvent e) { SwingUtilities.invokeLater(() -> { JList<?> l = ((javax.swing.plaf.basic.ComboPopup) combo.getUI().getAccessibleChild(combo, 0)).getList(); at("ten", l, l.getCellBounds(9, 9)); }); }
+        public void popupMenuWillBecomeInvisible(PopupMenuEvent e) {}
+        public void popupMenuCanceled(PopupMenuEvent e) {}
+      });
+      JLabel hand = new JLabel("hand"); hand.setBounds(10, 10, 100, 30); hand.setCursor(Cursor.getPredefinedCursor(Cursor.HAND_CURSOR));
+      JButton tool = new JButton("Tools"); tool.setBounds(120, 10, 100, 30);
+      tool.addActionListener(e -> { JDialog d = new JDialog(f, "Tool window"); d.setSize(180, 90); d.setLocationRelativeTo(f); d.setVisible(true); System.out.println("tool window"); });
+      p.add(hand); p.add(tool); p.add(combo);
+      f.setContentPane(p);
+      f.addWindowListener(new WindowAdapter() {
+        @Override public void windowOpened(WindowEvent e) { new javax.swing.Timer(2000, t -> { at("menu", menu, new Rectangle(menu.getSize())); at("combo", combo, new Rectangle(combo.getSize())); at("hand", hand, new Rectangle(hand.getSize())); at("tool", tool, new Rectangle(tool.getSize())); at("inside", p, new Rectangle(0, 0, 0, 0)); ((javax.swing.Timer) t.getSource()).stop(); }).start(); }
+      });
+      f.pack();
+      f.setVisible(true);
+    });
+  }
+}
+`;
 const WAIT = `public class Wait {
   public static void main(String[] args) throws Exception {
     Runtime.getRuntime().addShutdownHook(new Thread(() -> System.out.println("interrupted, hook ran")));
@@ -356,6 +416,57 @@ const WAIT = `public class Wait {
   }
 }
 `;
+
+// JNI libraries of one's own, in C and C++, built in URE.
+const JNI = {
+  'Native.java': `public class Native {
+  static native String greet(String who, int times);
+  static native long sum(int[] numbers);
+  static native int parse(String number);
+  public static void main(String[] args) {
+    System.loadLibrary("greet"); System.loadLibrary("parse");
+    System.out.println(greet("URE", 2) + ", sum " + sum(new int[] {1, 2, 3, 40}) + ", parse " + parse("123"));
+    try { parse("x"); } catch (IllegalArgumentException e) { System.out.println("thrown: " + e.getMessage()); }
+  }
+}
+`,
+  'greet.c': `#include <stdio.h>
+#include <stdlib.h>
+#include "Native.h"
+JNIEXPORT jstring JNICALL Java_Native_greet(JNIEnv *env, jclass c, jstring who, jint times) {
+  const char *w = (*env)->GetStringUTFChars(env, who, NULL);
+  char *b = malloc(64);
+  snprintf(b, 64, "hello %s x%d", w, (int)times);
+  (*env)->ReleaseStringUTFChars(env, who, w);
+  jstring s = (*env)->NewStringUTF(env, b);
+  free(b);
+  return s;
+}
+JNIEXPORT jlong JNICALL Java_Native_sum(JNIEnv *env, jclass c, jintArray numbers) {
+  jsize n = (*env)->GetArrayLength(env, numbers); jint *p = (*env)->GetIntArrayElements(env, numbers, NULL); jlong s = 0;
+  for (jsize i = 0; i < n; i++) s += p[i];
+  (*env)->ReleaseIntArrayElements(env, numbers, p, JNI_ABORT);
+  return s;
+}
+`,
+  'parse.cc': `#include <stdexcept>
+#include <string>
+#include "Native.h"
+static int parse(const std::string &s) { size_t end; int v = std::stoi(s, &end); if (end != s.size()) throw std::invalid_argument("trailing"); return v; }
+extern "C" JNIEXPORT jint JNICALL Java_Native_parse(JNIEnv *env, jclass, jstring text) {
+  const char *t = env->GetStringUTFChars(text, nullptr); std::string s(t); env->ReleaseStringUTFChars(text, t);
+  try { return parse(s); }
+  catch (const std::exception &e) { env->ThrowNew(env->FindClass("java/lang/IllegalArgumentException"), (std::string("not a number: ") + s).c_str()); return 0; }
+}
+`,
+  'jni.sh': `set -e
+J=/usr/lib/jvm/java-25-openjdk
+javac -h . Native.java
+cc -shared -fPIC -I$J/include -I$J/include/linux greet.c -o libgreet.so
+c++ -shared -fPIC -I$J/include -I$J/include/linux parse.cc -o libparse.so
+java --enable-native-access=ALL-UNNAMED -Djava.library.path=. Native
+`,
+};
 
 const have = fs.existsSync(path.join(ROOT, 'dist/java.urepkg'));
 for (const build of Object.keys(BUILDS)) describe(`Java, ${build}`, { timeout: 900000, skip: have ? false : 'dist/java.urepkg was not built' }, () => {
@@ -366,7 +477,7 @@ for (const build of Object.keys(BUILDS)) describe(`Java, ${build}`, { timeout: 9
     folder = tempFolder(); b = await boot({ build, folder, packages: true, viewport: { width: 1200, height: 800 } }); await terminal(b.page);
     fs.copyFileSync(path.join(ROOT, 'dist/java.urepkg'), user('java.urepkg'));
     assert.match(await sh(b.page, 'pkg install java.urepkg', 300000), /^Installed java /m);
-    for (const [n, t] of Object.entries({ 'Basics.java': BASICS, 'Spawn.java': SPAWN, 'Wait.java': WAIT, 'Deeper.java': DEEPER, 'Busy.java': BUSY, 'Pictures.java': PICTURES, 'Shown.java': SHOWN, 'Input.java': INPUT, 'Windows.java': WINDOWS, 'Features.java': FEATURES, 'Zone.java': ZONE, 'Shaping.java': SHAPING })) fs.writeFileSync(user(n), t);
+    for (const [n, t] of Object.entries({ 'Basics.java': BASICS, 'Spawn.java': SPAWN, 'Wait.java': WAIT, 'Deeper.java': DEEPER, 'Busy.java': BUSY, 'Pictures.java': PICTURES, 'Shown.java': SHOWN, 'Input.java': INPUT, 'Windows.java': WINDOWS, 'Popups.java': POPUPS, 'Choosing.java': FILES, 'Features.java': FEATURES, 'Zone.java': ZONE, 'Shaping.java': SHAPING, ...JNI })) fs.writeFileSync(user(n), t);
     for (const [n, t] of Object.entries(PROJECT)) { fs.mkdirSync(path.dirname(user('p', n)), { recursive: true }); fs.writeFileSync(user('p', n), t); }
   });
   after(async () => { await b?.close(); fs.rmSync(folder, { recursive: true, force: true }); });
@@ -421,6 +532,9 @@ for (const build of Object.keys(BUILDS)) describe(`Java, ${build}`, { timeout: 9
   test('the time zone is the browser\'s', async () => {
     const ahead = -await b.page.evaluate(() => new Date().getTimezoneOffset()), hm = `${ahead < 0 ? '-' : '+'}${String(Math.trunc(Math.abs(ahead) / 60)).padStart(2, '0')}:${String(Math.abs(ahead) % 60).padStart(2, '0')}`;
     assert.deepEqual(await run('java Zone.java'), { code: 0, out: ahead ? `GMT${hm} ${hm}\n` : 'GMT Z\n', err: '' });
+  });
+  test('JNI libraries of one\'s own: built with cc and c++ in URE, loaded by System.loadLibrary', async () => {
+    assert.deepEqual(await run('sh jni.sh'), { code: 0, out: 'hello URE x2, sum 46, parse 123\nthrown: not a number: x\n', err: '' });
   });
   test('pictures: Java 2D, fonts and image files', async () => {
     assert.deepEqual(await run('java Pictures.java'), { code: 0, out: 'shapes cc6e0d55\ntext drawn true, as wide as true, sansserif is true\npng the same true, jpeg true, formats true\n', err: '' });
@@ -483,6 +597,45 @@ for (const build of Object.keys(BUILDS)) describe(`Java, ${build}`, { timeout: 9
     await first.locator('.close').click(); await second.locator('.close').click();
     await until(async () => /^\[0\]$/m.test(await screen(page)), () => screen(page), 120000);
     assert.match(said(), /^drew\nasked\nanswered\n(First \d+x\d+\n)*First 350x230\n$/);
+  });
+  test('Swing places windows: menus and lists past the frame are popups, an owned window, a pointer shape, positions on the desktop', async () => {
+    const { page } = b, m = page.mouse;
+    fs.rmSync(user('said.txt'), { force: true });
+    await page.keyboard.type('clear; java Popups.java > said.txt 2>&1; echo "[$?]"\n');
+    await until(() => /^at inside/m.test(said()), said, 300000);
+    const area = await page.locator('main.area').boundingBox(), f = named('Popups'), c = f.locator('canvas'), popup = page.locator('.popup');
+    const where = name => { const r = [...said().matchAll(new RegExp(`^at ${name} (-?\\d+) (-?\\d+)$`, 'gm'))].at(-1); return r && [area.x + Number(r[1]), area.y + Number(r[2])]; };
+    // Java's screen is URE's desktop: the frame's inside is where URE put it.
+    const inside = await c.boundingBox(), [ix, iy] = where('inside'); assert.ok(ix >= inside.x && ix < inside.x + 5 && iy > inside.y && iy < inside.y + 40, JSON.stringify([ix, iy, inside]));
+    // The menu reaches past the frame (above it, when the frame is low on the desktop, as Swing turns menus that do not fit
+    // below), so it is a popup of the frame. Its items work, and the keyboard stays with the frame.
+    await m.click(...where('menu')); await popup.first().waitFor({ timeout: 60000 }); await until(() => where('six'), said, 60000);
+    assert.equal(await popup.locator('.titlebar').count(), 0); const p = await popup.first().boundingBox(); assert.ok(p.y < inside.y || p.y + p.height > inside.y + inside.height, 'past the frame ' + JSON.stringify([p, inside]));
+    await until(async () => (await page.evaluate(() => document.activeElement?.getAttribute('aria-label'))) === 'Keyboard input for Popups', 'the frame keeps the keyboard');
+    await m.click(...where('six')); await until(() => /^menu Item 6$/m.test(said()), said, 60000); await until(async () => await popup.count() === 0, 'the menu to close');
+    await m.click(...where('combo')); await popup.first().waitFor({ timeout: 60000 }); await until(() => where('ten'), said, 60000);
+    await m.click(...where('ten')); await until(() => /^combo choice 10$/m.test(said()), said, 60000); await until(async () => await popup.count() === 0, 'the list to close');
+    // A press outside the program closes an open menu.
+    await m.click(...where('menu')); await popup.first().waitFor({ timeout: 60000 }); await m.click(area.x + 60, area.y + area.height - 20); await until(async () => await popup.count() === 0, 'the menu to close', 60000);
+    await m.move(...where('hand')); await until(async () => (await c.evaluate(e => getComputedStyle(e).cursor)) === 'pointer', 'the hand', 30000);
+    // A window with an owner has no taskbar button and stays above its owner.
+    await m.click(...where('tool')); const tool = named('Tool window'); await tool.waitFor({ timeout: 60000 }); await until(() => /^tool window$/m.test(said()), said, 30000);
+    assert.equal(await page.locator('.taskbar .task').filter({ hasText: 'Tool window' }).count(), 0);
+    await m.click(...where('hand')); const z = l => l.evaluate(e => Number(getComputedStyle(e).zIndex)); assert.ok(await z(tool) > await z(f));
+    await tool.locator('.close').click(); await tool.waitFor({ state: 'detached', timeout: 60000 }); await f.locator('.close').click();
+    await until(async () => /^\[0\]$/m.test(await screen(page)), () => screen(page), 120000);
+  });
+  test('AWT\'s FileDialog is the desktop\'s chooser, above its frame: loading, saving, cancelling', async () => {
+    const { page } = b;
+    fs.rmSync(user('said.txt'), { force: true }); fs.mkdirSync(user('pickawt'), { recursive: true }); fs.writeFileSync(user('pickawt/x.txt'), 'x');
+    await page.keyboard.type('clear; java Choosing.java > said.txt 2>&1; echo "[$?]"\n');
+    const chooser = async title => { const c = page.locator(`.window[data-app=files]:has-text("${title}")`); await c.locator('.item').first().waitFor({ timeout: 300000 }); return c; };
+    let c = await chooser('Load one'); assert.equal(await page.locator('.taskbar .task').filter({ hasText: 'Load one' }).count(), 0, 'it belongs to the frame');
+    await c.locator('.item[data-name="x.txt"]').dblclick(); await until(() => /^load \/home\/user\/pickawt\/ x\.txt$/m.test(said()), said, 60000);
+    c = await chooser('Save one'); assert.equal(await c.locator('input.chosen-name').inputValue(), 'new.txt');
+    await c.locator('button.choose').click(); await until(() => /^save \/home\/user\/pickawt\/ new\.txt$/m.test(said()), said, 60000);
+    c = await chooser('Cancel me'); await c.locator('button.cancel').click(); await until(() => /^cancel null$/m.test(said()), said, 60000);
+    await until(async () => /^\[0\]$/m.test(await screen(page)), () => screen(page), 120000);
   });
   test('Ctrl-C runs the shutdown hooks and ends it', async () => {
     await b.page.keyboard.type('clear; java Wait.java\n');

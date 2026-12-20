@@ -126,6 +126,54 @@ for (const build of ['st', 'mt']) describe(`C and C++, ${build}`, { timeout: 400
     await page.mouse.move(at.x + 100, at.y + 100); await page.mouse.down(); await page.mouse.move(at.x + 200, at.y + 150, { steps: 5 }); await page.mouse.up(); await until(async () => (await px(150, 125)) === '29,38,48,255', () => px(150, 125)); assert.equal(await px(300, 300), '255,255,255,255');
     await page.keyboard.press('2'); await page.mouse.click(at.x + 300, at.y + 300); await until(async () => (await px(300, 300)) === '229,99,80,255', () => px(300, 300)); await w.locator('.close').click(); await w.waitFor({ state: 'detached' }); await until(async () => (await screen(page)).includes('480 by 320'), () => screen(page));
   });
+  // OpenGL ES over WebGL2 (ADR 0025): a red triangle on blue, read back by the program and seen on the page.
+  test('the OpenGL ES example builds, draws with the GPU, and shows it in its window', async () => {
+    const { page } = b; assert.equal(await sh(page, 'clang -Wall -Wextra -Werror -O2 /usr/share/ure/examples/triangle.c -o triangle; echo "built $?"', 60000), 'built 0');
+    await page.keyboard.type('clear\n./triangle\n'); const w = win(page, 'program'); await w.waitFor(); const c = w.locator('canvas');
+    await until(async () => (await screen(page)).includes('error 0x'), () => screen(page), 30000);
+    const said = await screen(page);
+    assert.match(said, /EGL 1\.4\nGL OpenGL ES 3\.0 URE \(WebGL 2\.0\)\nfound glClear by name: yes\nmiddle 255,0,0,255\ncorner 0,0,255,255\nerror 0x0/);
+    const px = (x, y) => c.evaluate((c, [x, y]) => [...c.getContext('2d').getImageData(x, y, 1, 1).data].join(), [x, y]), mid = () => c.evaluate(c => [...c.getContext('2d').getImageData(c.width >> 1, c.height >> 1, 1, 1).data].join());
+    await until(async () => (await mid()) === '255,0,0,255', mid); assert.equal(await px(2, 2), '0,0,255,255');
+    const size = await c.evaluate(c => `${c.width} by ${c.height}`);
+    await w.locator('.close').click(); await w.waitFor({ state: 'detached' }); await until(async () => (await screen(page)).includes(size), () => screen(page));
+  });
+  // What WebGL lacks and gl.js makes: BGRA textures (Prism's), and pixels skipped by glPixelStorei.
+  test('OpenGL ES: BGRA textures and skipped pixels, read back from a framebuffer', async () => {
+    put({ 'bgra.c': String.raw`#include <EGL/egl.h>
+#include <GLES2/gl2ext.h>
+#include <stdio.h>
+#include <string.h>
+int main(void) {
+  EGLDisplay d = eglGetDisplay(EGL_DEFAULT_DISPLAY); EGLConfig c; EGLint n;
+  const EGLint want[] = { EGL_SURFACE_TYPE, EGL_PBUFFER_BIT, EGL_RENDERABLE_TYPE, EGL_OPENGL_ES2_BIT, EGL_NONE }, size[] = { EGL_WIDTH, 4, EGL_HEIGHT, 4, EGL_NONE }, version[] = { EGL_CONTEXT_CLIENT_VERSION, 3, EGL_NONE };
+  if (!eglInitialize(d, NULL, NULL) || !eglChooseConfig(d, want, &c, 1, &n)) return 1;
+  EGLSurface s = eglCreatePbufferSurface(d, c, size);
+  if (!eglMakeCurrent(d, s, s, eglCreateContext(d, c, EGL_NO_CONTEXT, version))) return 2;
+  printf("BGRA: %s\n", strstr((const char *) glGetString(GL_EXTENSIONS), "GL_EXT_texture_format_BGRA8888") ? "yes" : "no");
+  /* Three BGRA pixels, of which the first is skipped. */
+  const unsigned char bgra[] = { 9, 9, 9, 9, 1, 2, 3, 255, 10, 20, 30, 255 };
+  GLuint t, f; unsigned char out[12] = { 0 };
+  glGenTextures(1, &t); glBindTexture(GL_TEXTURE_2D, t);
+  glPixelStorei(GL_UNPACK_SKIP_PIXELS, 1);
+  glTexImage2D(GL_TEXTURE_2D, 0, GL_BGRA_EXT, 2, 1, 0, GL_BGRA_EXT, GL_UNSIGNED_BYTE, bgra);
+  glPixelStorei(GL_UNPACK_SKIP_PIXELS, 0);
+  glGenFramebuffers(1, &f); glBindFramebuffer(GL_FRAMEBUFFER, f); glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, t, 0);
+  glPixelStorei(GL_PACK_SKIP_PIXELS, 1);
+  glReadPixels(0, 0, 2, 1, GL_RGBA, GL_UNSIGNED_BYTE, out);
+  for (int i = 0; i < 12; i++) printf("%d%s", out[i], i == 11 ? "\n" : i % 4 == 3 ? " " : ",");
+  printf("error 0x%x\n", glGetError());
+}
+` }, 'gl');
+    assert.equal(await sh(b.page, 'cd gl; clang -Wall -Werror bgra.c -o bgra && ./bgra; cd ..', 60000), 'BGRA: yes\n0,0,0,0 3,2,1,255 30,20,10,255\nerror 0x0');
+  });
+  test('without WebGL2 the example is told there is no GPU', async () => {
+    const other = tempFolder(), n = await boot({ build, folder: other, args: ['--disable-gpu', '--disable-software-rasterizer'] });
+    try {
+      await terminal(n.page); fs.copyFileSync(disk('home/user/triangle'), path.join(other, 'home/user/triangle'));
+      assert.equal(await sh(n.page, './triangle; echo "exit $?"', 30000), 'no GPU: EGL error 0x3001\nexit 2');
+    } finally { await n.close(); fs.rmSync(other, { recursive: true, force: true }); }
+  });
   test('removing the package leaves the projects', async () => {
     assert.match(await sh(b.page, 'pkg remove python make clang js toybox bash; pkg list; ls rpn/rpn', 60000), /^Removed python\.\nRemoved make\.\nRemoved clang\.\nRemoved js\.\nRemoved toybox\.\nRemoved bash\.\nNo packages are installed\.\nrpn\/rpn$/); await until(() => !fs.existsSync(disk('usr/lib/llvm')), 'the files to be gone from disk', 30000); assert.ok(fs.existsSync(disk('usr/bin')));
   });

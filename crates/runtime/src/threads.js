@@ -1,10 +1,10 @@
 // Threads that take turns (sdk/libc/threads.c). Each runs on a stack that JSPI can suspend. At most one runs: the one whose `turn` it is.
 // It gives its turn away when it has to wait. What differs between threads in C is the stack
 // pointer and the place of thread-local variables, set here, and what `ure_thread_enter` swaps.
-const threads = (x, proc) => {
+const threads = (x, proc, tls = []) => {
   const main = { id: 0, stack: 0 }, all = new Map([[0, main]]), ready = [], waiting = new Map();
   let turn = main, since = performance.now(), listening = false;
-  const enter = t => { turn = t; since = performance.now(); x().__stack_pointer.value = t.stack; const b = x().ure_thread_enter(t.id); if (x().__tls_base) x().__tls_base.value = b; };
+  const enter = t => { turn = t; since = performance.now(); x().__stack_pointer.value = t.stack; const b = x().ure_thread_enter(t.id); if (x().__tls_base) x().__tls_base.value = b; for (const [g, n] of tls) g.value = x().ure_thread_library(n); };
   const leave = () => { turn.stack = x().__stack_pointer.value; turn = null; const next = ready.shift(); if (next) { enter(next.thread); next.go(); } };
   const take = t => { if (!turn) { enter(t); return; } return new Promise(go => ready.push({ thread: t, go })); };
   // A call that may take long. Others have their turn after `patience` ms.
@@ -79,4 +79,4 @@ const alone = proc => ({
 });
 // Calls that wait for something outside the program, so that its other threads run meanwhile. What is written usually goes at once;
 // until then nobody else may touch the buffers of the C library. All other calls are short.
-const PATIENCE = { fd_write: 10, sock_send: 10, fd_read: 0, poll_oneoff: 0, sock_accept: 0, sock_recv: 0, call: 0, spawn: 0, spawn_with: 0, wait: 0, wait_for: 0, pause: 0, lock: 0, connect: 0, accept: 0, window_event: 0, sync: 0, fd_sync: 0 };
+const PATIENCE = { fd_write: 10, sock_send: 10, fd_read: 0, poll_oneoff: 0, sock_accept: 0, sock_recv: 0, call: 0, spawn: 0, spawn_with: 0, wait: 0, wait_for: 0, pause: 0, lock: 0, connect: 0, accept: 0, window_event: 0, choose: 0, sync: 0, fd_sync: 0 };

@@ -21,6 +21,8 @@ pub enum ToKernel {
     WindowEvent { window: u32, event: WindowEvent },
     /// The window's latest picture is on the screen.
     WindowShown { window: u32 },
+    /// The user's answer to `FromKernel::Choose`: None when cancelled.
+    Chosen { choice: u32, paths: Option<Vec<String>> },
 }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum RootState { Empty, Foreign { files: usize }, Ready { version: String }, Incomplete, Newer { format: u32 }, Damaged }
@@ -30,7 +32,7 @@ pub struct Opened { pub upgraded: bool, pub restored: Vec<String>, pub conflicts
 pub struct UnsavedInfo { pub files: usize, pub bytes: u64, pub blocked: Option<String> }
 
 #[derive(Debug, Serialize, Deserialize)]
-pub enum WindowMsg { Open { pid: Pid, title: String, width: u32, height: u32 }, Title(String), /** Attachment: the pixels. */ Frame { width: u32, height: u32 }, Close }
+pub enum WindowMsg { /** `owner` is another window's id. */ Open { pid: Pid, title: String, width: u32, height: u32, owner: Option<u32>, popup: bool, transparent: bool, at: Option<(i32, i32)> }, Title(String), Set(usi::WindowSetting), /** Attachment: the pixels. */ Frame { width: u32, height: u32 }, Close }
 
 #[derive(Debug, Serialize, Deserialize)]
 pub enum FromKernel {
@@ -44,4 +46,6 @@ pub enum FromKernel {
     Window { window: u32, change: WindowMsg },
     /// Something went wrong that no call is waiting for.
     Problem(String),
+    /// A program asks the user for files (ADR 0024). `owner` is a window's id. Answered with `ToKernel::Chosen`.
+    Choose { choice: u32, pid: Pid, ask: usi::Choosing, owner: Option<u32> },
 }

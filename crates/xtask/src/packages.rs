@@ -7,7 +7,7 @@ pub struct Source { pub url: &'static str, pub sha256: &'static str }
 /// Clang, LLD and the LLVM tools as one WASI program, with Clang's own headers.
 const CLANG: Source = Source { url: "https://registry.npmjs.org/@yowasp/clang/-/clang-22.0.0-git20695-13.tgz", sha256: "1fb5582be2ef27b0d2452ea5972b59bbc64b6cbbf99c33c4ac3510c60f3f56d6" };
 /// The C and C++ libraries. Exceptions need the same LLVM release as the compiler: sdk 33 is the one with LLVM 22.
-const SYSROOT: Source = Source { url: "https://github.com/WebAssembly/wasi-sdk/releases/download/wasi-sdk-33/wasi-sysroot-33.0%2Bm.tar.gz", sha256: "063bc1b56582b9923e08ac9b89e58789618d851763f01530b3ff20b9e5df0ca3" };
+pub const SYSROOT: Source = Source { url: "https://github.com/WebAssembly/wasi-sdk/releases/download/wasi-sdk-33/wasi-sysroot-33.0%2Bm.tar.gz", sha256: "063bc1b56582b9923e08ac9b89e58789618d851763f01530b3ff20b9e5df0ca3" };
 const BUILTINS: Source = Source { url: "https://github.com/WebAssembly/wasi-sdk/releases/download/wasi-sdk-33/libclang_rt-33.0%2Bm.tar.gz", sha256: "d3302760b78c8c50f2875650833b3584479131eab9ec2e6c72f7dfec26288be3" };
 
 /// What C++ exceptions need from LLVM's unwinder on WebAssembly.
@@ -131,7 +131,7 @@ pub fn builtin() -> Res<(String, Vec<u8>)> {
 }
 
 /// Rust is only made on request: nobody here has rebuilt its compiler from source (ADR 0012).
-pub fn build(name: Option<&str>) -> Res { match name { Some("rust") => save(rust()?), Some("python") => save(crate::python::python()?), Some("java") => save(crate::java::java()?), Some("maven") => save(crate::maven::maven()?), Some("jedit") => save(crate::jedit::jedit()?), _ => Err("which package: rust, python, java, maven or jedit?".into()) } }
+pub fn build(name: Option<&str>) -> Res { match name { Some("rust") => save(rust()?), Some("python") => save(crate::python::python()?), Some("java") => save(crate::java::java()?), Some("javafx") => save(crate::javafx::javafx()?), Some("maven") => save(crate::maven::maven()?), Some("jedit") => save(crate::jedit::jedit()?), _ => Err("which package: rust, python, java, javafx, maven or jedit?".into()) } }
 fn save((m, files): (Manifest, Files)) -> Res {
     let out = root().join("dist").join(format!("{}.urepkg", m.name));
     let b = pkg::pack(m, files)?;
@@ -230,9 +230,13 @@ fn clang(sdk: &Sdk) -> Res<(Manifest, Files)> {
     // Its functions are in libure.a. The C library's own say that nothing can be loaded.
     f.push(("/usr/lib/wasm32-wasip1/libdl.a".into(), b"!<arch>\n".to_vec()));
     add(&mut f, &lib.join("eh"), "/usr/lib/wasm32-wasip1", &|p| p.ends_with(".a") && !p.contains('/') && p != "libunwind.a")?;
+    add(&mut f, &crate::cxx::pic(sdk)?, "/usr/lib/wasm32-wasip1/pic", &|_| true)?;
     f.push(("/usr/lib/wasm32-wasip1/ure-start.o".into(), fs::read(crate::image::start_object()?)?));
     f.push(("/usr/include/wasm32-wasip1/ure.h".into(), fs::read(root().join("sdk/c/ure.h"))?));
     f.push(("/usr/share/ure/examples/paint.c".into(), fs::read(root().join("sdk/c/paint.c"))?));
+    // OpenGL ES and EGL (ADR 0025). Their licences are in the headers.
+    add(&mut f, &root().join("sdk/c/khronos"), "/usr/include/wasm32-wasip1", &|p| p.ends_with(".h"))?;
+    f.push(("/usr/share/ure/examples/triangle.c".into(), fs::read(root().join("sdk/c/triangle.c"))?));
     for (name, from) in [("libure.a", "libure-only.a"), ("liburemain.a", "liburemain.a"), ("libc-all.a", "libc-all.a"), ("libunwind.a", "libunwind.a"), ("libffi.a", "libffi.a")] { f.push((format!("/usr/lib/wasm32-wasip1/{name}"), fs::read(sdk.ours.with_file_name(from))?)); }
     add(&mut f, &sdk.headers[0], "/usr/include/ure", &|_| true)?;
     for n in ["LLVM.txt", "wasi-libc.txt"] { f.push((format!("/usr/share/licenses/clang/{n}"), fs::read(root().join("crates/xtask/licenses").join(n))?)); }

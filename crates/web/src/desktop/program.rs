@@ -1,31 +1,63 @@
 //! Windows that belong to programs: shows their pictures and sends them what the user does.
-use super::{Desktop, wm::Win};
-use crate::{client::Client, dom::{self, Build, el}, js, proto::{ToKernel, WindowMsg}};
+use super::{Desktop, wm::{Win, Wm}};
+use crate::{client::Client, dom::{self, Build, Scope, el, set_class, style}, js, proto::{ToKernel, WindowMsg}};
 use js_sys::{Uint8Array, Uint8ClampedArray};
-use std::{cell::{Cell, RefCell}, collections::HashMap, rc::Rc};
-use usi::{Pid, PointerAction, Req, Signal, WindowEvent};
+use std::{cell::{Cell, RefCell}, collections::HashMap, rc::{Rc, Weak}};
+use usi::{Pid, PointerAction, Req, Signal, WindowEvent, WindowSetting};
 use wasm_bindgen::{JsCast, JsValue, prelude::Closure};
 use wasm_bindgen_futures::spawn_local;
-use web_sys::{CanvasRenderingContext2d, Event, HtmlCanvasElement, HtmlTextAreaElement, KeyboardEvent, PointerEvent, WheelEvent};
+use web_sys::{CanvasRenderingContext2d, Event, HtmlCanvasElement, HtmlElement, HtmlTextAreaElement, KeyboardEvent, PointerEvent, WheelEvent};
 
 /// A program may take this long to react to the close button before the user is offered to stop it.
 const PATIENCE_MS: f64 = 2000.0;
 /// Longer typed text is split, because an event in C has room for 39 bytes.
 const TEXT_BYTES: usize = 36;
 
-struct Program { id: u32, client: Rc<Client>, win: Rc<Win>, canvas: HtmlCanvasElement, input: HtmlTextAreaElement, size: Cell<(u32, u32, u32)>, asked: Cell<Option<f64>> }
+/// A program's window: framed by the window manager, or a popup, which is only its picture (ADR 0023).
+struct Program {
+    id: u32, client: Rc<Client>, wm: Rc<Wm>, frame: Option<Rc<Win>>, /** What holds the canvas. */ inside: HtmlElement, canvas: HtmlCanvasElement,
+    /// Takes the keyboard. Popups have none: the keyboard stays where it was.
+    input: Option<HtmlTextAreaElement>, scope: Scope, size: Cell<(u32, u32, u32)>, asked: Cell<Option<f64>>,
+    owner: Option<Weak<Program>>, owned: RefCell<Vec<Weak<Program>>>,
+    /// A popup's place, from its owner's inside.
+    offset: Cell<(f64, f64)>,
+    grab: Cell<bool>, /** The last `Move` sent. */ told: Cell<Option<(i32, i32, u32, u32)>>,
+    observer: RefCell<Option<(web_sys::ResizeObserver, Closure<dyn FnMut()>)>>,
+}
+type All = Rc<RefCell<HashMap<u32, Rc<Program>>>>;
 
 pub fn listen(desk: &Rc<Desktop>) {
-    let (d, all) = (Rc::downgrade(desk), RefCell::new(HashMap::<u32, Rc<Program>>::new()));
+    let (d, all) = (Rc::downgrade(desk), All::default());
+    let a = all.clone();
     desk.client.on_window(move |id, change, pixels| {
         let Some(d) = d.upgrade() else { return };
-        let of = |id| all.borrow().get(&id).cloned();
+        let of = |id| a.borrow().get(&id).cloned();
         match change {
-            WindowMsg::Open { pid, title, width, height } => { let p = Program::open(&d, id, pid, &title, (width, height)); all.borrow_mut().insert(id, p); }
-            WindowMsg::Title(t) => if let Some(p) = of(id) { p.win.set_title(&t) },
+            WindowMsg::Open { pid, title, width, height, owner, popup, transparent, at } => {
+                let owner = owner.and_then(of);
+                let p = Program::open(&d, id, pid, &title, (width, height), owner.as_ref(), popup, transparent, at);
+                a.borrow_mut().insert(id, p);
+            }
+            WindowMsg::Title(t) => if let Some(f) = of(id).and_then(|p| p.frame.clone()) { f.set_title(&t) },
+            WindowMsg::Set(s) => if let Some(p) = of(id) { p.set(s) },
             WindowMsg::Frame { width, height } => if let Some(p) = of(id) { p.draw(width, height, pixels) },
-            WindowMsg::Close => { let p = all.borrow_mut().remove(&id); if let Some(p) = p { p.win.close_now() } }
+            WindowMsg::Close => { let p = a.borrow_mut().remove(&id); if let Some(p) = p { p.close() } }
         }
+    });
+    // Programs asking for files get the file manager as a chooser over their window (ADR 0024).
+    { let (d, a) = (Rc::downgrade(desk), all.clone()); desk.client.on_choose(move |choice, ask, owner| {
+        let Some(d) = d.upgrade() else { return };
+        // A popup's chooser belongs to the framed window it belongs to.
+        let mut p = owner.and_then(|id| a.borrow().get(&id).cloned());
+        while let Some(q) = p.clone() && q.frame.is_none() { p = q.owner.as_ref().and_then(Weak::upgrade); }
+        let frame = p.and_then(|p| p.frame.clone());
+        spawn_local(async move { let paths = super::files::choose(&d, ask, frame).await; d.client.tell(ToKernel::Chosen { choice, paths }); });
+    }); }
+    // A press anywhere but a grabbing window's inside and its popups ends the grab.
+    desk.scope.on_capture(&dom::window(), "pointerdown", move |e: PointerEvent| {
+        let target = e.target().and_then(|t| t.dyn_into::<web_sys::Node>().ok());
+        let grabbing: Vec<Rc<Program>> = all.borrow().values().filter(|p| p.grab.get()).cloned().collect();
+        for p in grabbing { if !p.holds(target.as_ref()) { p.grab.set(false); p.send(WindowEvent::Outside); } }
     });
 }
 fn modifiers(shift: bool, ctrl: bool, alt: bool, meta: bool) -> u32 { [(shift, usi::MOD_SHIFT), (ctrl, usi::MOD_CTRL), (alt, usi::MOD_ALT), (meta, usi::MOD_META)].iter().filter(|m| m.0).map(|m| m.1).sum() }
@@ -33,21 +65,90 @@ fn modifiers(shift: bool, ctrl: bool, alt: bool, meta: bool) -> u32 { [(shift, u
 fn buttons(b: u16) -> u32 { (b as u32 & 1) | (b as u32 & 2) << 1 | (b as u32 & 4) >> 1 }
 
 impl Program {
-    fn open(desk: &Rc<Desktop>, id: u32, pid: Pid, title: &str, (w, h): (u32, u32)) -> Rc<Program> {
-        let win = desk.wm.open("program", title, (w as f64, h as f64));
+    #[allow(clippy::too_many_arguments)]
+    fn open(desk: &Rc<Desktop>, id: u32, pid: Pid, title: &str, (w, h): (u32, u32), owner: Option<&Rc<Program>>, popup: bool, transparent: bool, at: Option<(i32, i32)>) -> Rc<Program> {
         let canvas: HtmlCanvasElement = el("canvas", "").unchecked_into();
-        // Takes the keyboard, so that dead keys and input methods work.
-        let input: HtmlTextAreaElement = el("textarea", "term-input").attr("aria-label", &format!("Keyboard input for {title}")).attr("autocapitalize", "off").attr("autocomplete", "off").attr("autocorrect", "off").attr("spellcheck", "false").unchecked_into();
-        win.body.class_list().add_1("program").ok();
-        win.body.clone().with(&[&canvas, &input]);
-        win.fit(w as f64, h as f64);
-        let p = Rc::new(Program { id, client: desk.client.clone(), win: win.clone(), canvas, input, size: Cell::default(), asked: Cell::default() });
+        let (frame, inside, input) = if popup {
+            let e = el("div", if transparent { "popup" } else { "popup opaque" }).attr("aria-label", title).with(&[&canvas]);
+            style(&e, "width", &format!("{w}px")); style(&e, "height", &format!("{h}px"));
+            desk.wm.area.append_child(&e).ok();
+            (None, e, None)
+        } else {
+            let win = desk.wm.open_owned("program", title, (w as f64, h as f64), owner.and_then(|o| o.frame.as_ref()));
+            // Takes the keyboard, so that dead keys and input methods work.
+            let input: HtmlTextAreaElement = el("textarea", "term-input").attr("aria-label", &format!("Keyboard input for {title}")).attr("autocapitalize", "off").attr("autocomplete", "off").attr("autocorrect", "off").attr("spellcheck", "false").unchecked_into();
+            win.body.class_list().add_1("program").ok();
+            set_class(&win.body, "transparent", transparent);
+            win.body.clone().with(&[&canvas, &input]);
+            win.fit(w as f64, h as f64);
+            (Some(win.clone()), win.body.clone(), Some(input))
+        };
+        let p = Rc::new(Program { id, client: desk.client.clone(), wm: desk.wm.clone(), frame, inside, canvas, input, scope: Scope::default(), size: Cell::default(), asked: Cell::default(),
+            owner: owner.map(Rc::downgrade), owned: RefCell::default(), offset: Cell::default(), grab: Cell::default(), told: Cell::default(), observer: RefCell::default() });
+        if let Some(o) = owner { o.owned.borrow_mut().push(Rc::downgrade(&p)); }
+        match (&p.frame, at, owner) {
+            (None, at, _) => { let ((ox, oy), (x, y)) = (owner.map_or((0.0, 0.0), |o| o.position()), at.unwrap_or_default()); p.offset.set((x as f64 - ox, y as f64 - oy)); p.follow(); }
+            (Some(f), Some((x, y)), _) => f.move_inside(x as f64, y as f64),
+            // An owned window opens centred over its owner.
+            (Some(f), None, Some(o)) => {
+                let ((ox, oy), (ow, oh), (w, h)) = (o.position(), (o.inside.client_width() as f64, o.inside.client_height() as f64), (p.inside.client_width() as f64, p.inside.client_height() as f64));
+                f.move_inside((ox + (ow - w) / 2.0).round(), (oy + (oh - h) / 2.0).round());
+            }
+            _ => {}
+        }
         p.measure();
         p.listen();
-        let q = Rc::downgrade(&p);
-        win.guard(move || { if let Some(p) = q.upgrade() { p.ask_to_close(pid) } false });
-        win.focus_on(&p.input);
+        if let Some(win) = &p.frame {
+            let q = Rc::downgrade(&p);
+            win.guard(move || { if let Some(p) = q.upgrade() { p.ask_to_close(pid) } false });
+            let q = Rc::downgrade(&p);
+            win.on_place(move || if let Some(p) = q.upgrade() { p.moved() });
+            if let Some(i) = &p.input { win.focus_on(i); }
+        }
         p
+    }
+    /// Where the inside is, from the top left of the desktop's area.
+    fn position(&self) -> (f64, f64) { match &self.frame { Some(f) => f.inside().0, None => self.wm.offset(&self.inside) } }
+    /// Shown on the screen: popups only with their owner.
+    fn shown(&self) -> bool { self.inside.is_connected() && match &self.frame { Some(f) => f.visible(), None => self.owner.as_ref().and_then(Weak::upgrade).is_some_and(|o| o.shown()) } }
+    /// Whether this node is in the inside of this window or of one of its popups.
+    fn holds(&self, n: Option<&web_sys::Node>) -> bool { self.canvas.contains(n) || self.owned.borrow().iter().filter_map(Weak::upgrade).any(|p| p.frame.is_none() && p.holds(n)) }
+    /// Puts a popup where it belongs, after its owner moved.
+    fn follow(&self) {
+        if self.frame.is_some() { return; }
+        let owner = self.owner.as_ref().and_then(Weak::upgrade);
+        let ((ox, oy), (dx, dy)) = (owner.as_ref().map_or((0.0, 0.0), |o| o.position()), self.offset.get());
+        style(&self.inside, "left", &format!("{}px", ox + dx)); style(&self.inside, "top", &format!("{}px", oy + dy));
+        style(&self.inside, "display", if owner.is_some_and(|o| o.shown()) { "" } else { "none" });
+        self.moved();
+    }
+    /// Tells the program where its window is now, if that changed, and moves its popups along.
+    fn moved(&self) {
+        if self.size.get().0 > 0 {
+            let ((x, y), (dw, dh)) = (self.position(), self.wm.size());
+            let ((left, top), now) = (self.frame.as_ref().map_or((0.0, 0.0), |f| f.inside().1), (x.round() as i32, y.round() as i32, dw as u32, dh as u32));
+            if self.told.replace(Some(now)) != Some(now) { self.send(WindowEvent::Move { x: now.0, y: now.1, desktop_width: now.2, desktop_height: now.3, left: left.round() as u32, top: top.round() as u32 }); }
+        }
+        for p in self.owned.borrow().iter().filter_map(Weak::upgrade) { p.follow(); }
+    }
+    fn set(&self, s: WindowSetting) {
+        match (s, &self.frame) {
+            (WindowSetting::Position { x, y }, Some(f)) => f.move_inside(x as f64, y as f64),
+            (WindowSetting::Position { x, y }, None) => { let (ox, oy) = self.owner.as_ref().and_then(Weak::upgrade).map_or((0.0, 0.0), |o| o.position()); self.offset.set((x as f64 - ox, y as f64 - oy)); self.follow(); }
+            (WindowSetting::Size { width, height }, Some(f)) => f.fit(width as f64, height as f64),
+            (WindowSetting::Size { width, height }, None) => { style(&self.inside, "width", &format!("{width}px")); style(&self.inside, "height", &format!("{height}px")); }
+            (WindowSetting::Resizable(on), Some(f)) => f.set_resizable(on),
+            (WindowSetting::Resizable(_), None) => {}
+            (WindowSetting::Grab(on), _) => self.grab.set(on),
+            (WindowSetting::Cursor(c), _) => style(&self.canvas, "cursor", &c),
+        }
+    }
+    /// Off the screen, with what it owns. Its descriptor may still be open.
+    fn close(&self) {
+        self.scope.clear();
+        if let Some((o, f)) = self.observer.take() { o.disconnect(); js::after(0.0, move || drop(f)); }
+        match &self.frame { Some(f) => f.close_now(), None => self.inside.remove() }
+        for p in self.owned.take().iter().filter_map(Weak::upgrade) { p.close(); }
     }
     fn send(&self, event: WindowEvent) { self.client.tell(ToKernel::WindowEvent { window: self.id, event }); }
     fn ask_to_close(&self, pid: Pid) {
@@ -62,27 +163,34 @@ impl Program {
         });
     }
     fn measure(&self) {
-        let (w, h) = (self.win.body.client_width() as u32, self.win.body.client_height() as u32);
+        let (w, h) = (self.inside.client_width() as u32, self.inside.client_height() as u32);
         let size = (w, h, (dom::window().device_pixel_ratio() * 100.0).round() as u32);
         // A minimized window has no size, which is nothing the program needs to know.
-        if w > 0 && h > 0 && self.size.replace(size) != size { self.send(WindowEvent::Resize { width: w, height: h, scale: size.2 }); }
+        if w > 0 && h > 0 && self.size.replace(size) != size { self.send(WindowEvent::Resize { width: w, height: h, scale: size.2 }); self.moved(); }
     }
     fn draw(&self, w: u32, h: u32, pixels: JsValue) {
         let shown = || {
             if self.canvas.width() != w { self.canvas.set_width(w); }
             if self.canvas.height() != h { self.canvas.set_height(h); }
-            let data = js::Pixels::new(&Uint8ClampedArray::new(&pixels.unchecked_into::<Uint8Array>().buffer()), w, h).ok()?;
             let ctx: CanvasRenderingContext2d = self.canvas.get_context("2d").ok()??.unchecked_into();
+            // GL's pictures come drawn (ADR 0025).
+            if let Some(b) = pixels.dyn_ref::<web_sys::ImageBitmap>() {
+                ctx.clear_rect(0.0, 0.0, w as f64, h as f64);
+                let r = ctx.draw_image_with_image_bitmap(b, 0.0, 0.0).ok();
+                b.close();
+                return r;
+            }
+            let data = js::Pixels::new(&Uint8ClampedArray::new(&pixels.unchecked_into::<Uint8Array>().buffer()), w, h).ok()?;
             ctx.put_image_data(data.unchecked_ref(), 0.0, 0.0).ok()
         };
         shown();
         // The next picture can come once the screen has shown this one. Hidden pages get no animation frames.
         let (c, window) = (self.client.clone(), self.id);
         let done = move || c.tell(ToKernel::WindowShown { window });
-        if self.win.visible() { dom::window().request_animation_frame(Closure::once_into_js(done).unchecked_ref()).ok(); } else { js::after(100.0, done); }
+        if self.shown() { dom::window().request_animation_frame(Closure::once_into_js(done).unchecked_ref()).ok(); } else { js::after(100.0, done); }
     }
     fn listen(self: &Rc<Self>) {
-        let s = &self.win.scope;
+        let s = &self.scope;
         for (name, action) in [("pointermove", PointerAction::Move), ("pointerdown", PointerAction::Down), ("pointerup", PointerAction::Up), ("pointerleave", PointerAction::Leave)] {
             let p = Rc::downgrade(self);
             s.on(&self.canvas, name, move |e: PointerEvent| {
@@ -98,7 +206,7 @@ impl Program {
         s.on(&self.canvas, "contextmenu", |e: Event| e.prevent_default());
         // Otherwise the click would take the focus away from the input.
         let p = Rc::downgrade(self);
-        s.on(&self.canvas, "mousedown", move |e: Event| { e.prevent_default(); if let Some(p) = p.upgrade() { dom::focus(&p.input); } });
+        s.on(&self.canvas, "mousedown", move |e: Event| { e.prevent_default(); if let Some(i) = p.upgrade().and_then(|p| p.input.clone()) { dom::focus(&i); } });
         let p = Rc::downgrade(self);
         s.on(&self.canvas, "wheel", move |e: WheelEvent| {
             e.prevent_default();
@@ -106,9 +214,13 @@ impl Program {
             let unit = match e.delta_mode() { 1 => 16.0, 2 => p.size.get().1 as f64, _ => 1.0 };
             p.send(WindowEvent::Wheel { x: e.offset_x(), y: e.offset_y(), dx: (e.delta_x() * unit).round() as i32, dy: (e.delta_y() * unit).round() as i32, modifiers: modifiers(e.shift_key(), e.ctrl_key(), e.alt_key(), e.meta_key()) });
         });
+        let p = Rc::downgrade(self);
+        let f = Closure::<dyn FnMut()>::new(move || if let Some(p) = p.upgrade() { p.measure(); });
+        if let Ok(o) = web_sys::ResizeObserver::new(f.as_ref().unchecked_ref()) { o.observe(&self.inside); *self.observer.borrow_mut() = Some((o, f)); }
+        let Some(input) = &self.input else { return };
         for (name, down) in [("keydown", true), ("keyup", false)] {
             let p = Rc::downgrade(self);
-            s.on(&self.input, name, move |e: KeyboardEvent| {
+            s.on(input, name, move |e: KeyboardEvent| {
                 // Alt+Shift belongs to the window manager, and an input method's keys to the input method.
                 let Some(p) = p.upgrade().filter(|_| !e.is_composing() && !(down && e.alt_key() && e.shift_key())) else { return };
                 let key = e.key();
@@ -123,12 +235,10 @@ impl Program {
         }
         for name in ["input", "compositionend"] {
             let p = Rc::downgrade(self);
-            s.on(&self.input, name, move |e: Event| { let Some(p) = p.upgrade() else { return }; if js::get(&e, "isComposing").is_truthy() { return; } let t = p.input.value(); p.input.set_value(""); for t in split(&t) { p.send(WindowEvent::Text(t.into())); } });
+            let i = input.clone();
+            s.on(input, name, move |e: Event| { let Some(p) = p.upgrade() else { return }; if js::get(&e, "isComposing").is_truthy() { return; } let t = i.value(); i.set_value(""); for t in split(&t) { p.send(WindowEvent::Text(t.into())); } });
         }
-        for (name, on) in [("focus", true), ("blur", false)] { let p = Rc::downgrade(self); s.on(&self.input, name, move |_: Event| if let Some(p) = p.upgrade() { p.send(WindowEvent::Focus(on)); }); }
-        let p = Rc::downgrade(self);
-        let f = Closure::<dyn FnMut()>::new(move || if let Some(p) = p.upgrade() { p.measure(); });
-        if let Ok(o) = web_sys::ResizeObserver::new(f.as_ref().unchecked_ref()) { o.observe(&self.win.body); self.win.on_close(move || { o.disconnect(); js::after(0.0, move || drop(f)); }); }
+        for (name, on) in [("focus", true), ("blur", false)] { let p = Rc::downgrade(self); s.on(input, name, move |_: Event| if let Some(p) = p.upgrade() { p.send(WindowEvent::Focus(on)); }); }
     }
 }
 fn split(mut t: &str) -> Vec<&str> { let mut out = vec![]; while !t.is_empty() { let (a, b) = t.split_at(t.floor_char_boundary(TEXT_BYTES)); out.push(a); t = b; } out }

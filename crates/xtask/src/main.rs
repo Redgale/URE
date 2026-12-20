@@ -2,8 +2,10 @@
 //! headers that the multithreaded build needs. `cargo xtask packages rust` makes the experimental
 //! package for Rust in dist/, and `cargo xtask packages python` the one for Python that the HTML files contain, and
 //! `cargo xtask packages java` the optional one for Java, `cargo xtask packages maven` Maven, `cargo xtask packages jedit` jEdit.
+mod cxx;
 mod image;
 mod java;
+mod javafx;
 mod jedit;
 mod maven;
 mod packages;
@@ -51,7 +53,7 @@ fn build(testing: bool) -> Res {
         let (web_js, web) = bindgen("web", &features)?;
         let assets = root().join("crates/web/assets");
         let mut page = fs::read_to_string(assets.join("page.html"))?;
-        let process_js = runtime_js + &fs::read_to_string(root().join("crates/runtime/src/dl.js"))? + &fs::read_to_string(root().join("crates/runtime/src/ffi.js"))? + &fs::read_to_string(root().join("crates/runtime/src/threads.js"))? + &fs::read_to_string(root().join("crates/runtime/src/prelude.js"))?;
+        let process_js = runtime_js + &fs::read_to_string(root().join("crates/runtime/src/dl.js"))? + &fs::read_to_string(root().join("crates/runtime/src/ffi.js"))? + &fs::read_to_string(root().join("crates/runtime/src/gl.js"))? + &fs::read_to_string(root().join("crates/runtime/src/gl-types.js"))? + &fs::read_to_string(root().join("crates/runtime/src/threads.js"))? + &fs::read_to_string(root().join("crates/runtime/src/prelude.js"))?;
         let mut loader = fs::read_to_string(assets.join("loader.js"))?;
         if testing { loader = loader.replace("wasm_bindgen.start_desktop(worker, image, packages)", "globalThis.ureTest = handle => wasm_bindgen.TestKit.start(worker, image, handle)"); }
         for (key, value) in [("style", fs::read_to_string(assets.join("style.css"))?), ("loader", loader), ("web-js", web_js), ("process-js", process_js), ("web-wasm", pack(&web)?), ("runtime-wasm", pack(&runtime)?), ("system-image", image.clone()), ("packages-id", id.clone()), ("packages", packages.clone())] {

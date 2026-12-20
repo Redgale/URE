@@ -89,7 +89,19 @@
          if (slack >= 0) {
            log_info(os, thread)("Thread \"%s\" (pthread id: %zu) timer slack: %dns",
                                 thread->name(), (uintx) tid, slack);
-@@ -1700,6 +1708,10 @@
+@@ -1648,7 +1656,11 @@
+   // guard pages will be lost. We need a safepoint to fix this.
+   //
+   // See Linux man page execstack(8) for more info.
++#ifndef __wasm__ // URE: WebAssembly has no executable data, so no library can make the stack executable; nor are libraries ELF files.
+   if (os::uses_stack_guard_pages() && !os::Linux::_stack_is_executable) {
++#else
++  if (false) {
++#endif
+     if (!ElfFile::specifies_noexecstack(filename)) {
+       if (!is_init_completed()) {
+         os::Linux::_stack_is_executable = true;
+@@ -1700,6 +1712,10 @@
      // Successful loading
      return result;
    }
@@ -100,7 +112,7 @@
  
    Elf32_Ehdr elf_head;
    size_t prefix_len = strlen(ebuf);
-@@ -1889,6 +1901,7 @@
+@@ -1889,6 +1905,7 @@
    }
  
    return nullptr;
@@ -108,7 +120,7 @@
  }
  
  void * os::Linux::dlopen_helper(const char *filename, char *ebuf, int ebuflen) {
-@@ -2010,10 +2023,14 @@
+@@ -2010,10 +2027,14 @@
    const char* l_path = nullptr;
    assert(lib != nullptr, "dll_path parameter must not be null");
  
@@ -123,7 +135,7 @@
    return l_path;
  }
  
-@@ -2084,6 +2101,7 @@
+@@ -2084,6 +2105,7 @@
    void *param;
  };
  
@@ -131,7 +143,7 @@
  static int dl_iterate_callback(struct dl_phdr_info *info, size_t size, void *data) {
    if ((info->dlpi_name == nullptr) || (*info->dlpi_name == '\0')) {
      return 0;
-@@ -2111,10 +2129,15 @@
+@@ -2111,10 +2133,15 @@
  
    return callback_param->callback(info->dlpi_name, base, top, callback_param->param);
  }
@@ -147,7 +159,7 @@
  }
  
  void os::print_os_info_brief(outputStream* st) {
-@@ -3044,7 +3067,8 @@
+@@ -3044,7 +3071,8 @@
  //       left at the time of mmap(). This could be a potential
  //       problem.
  int os::Linux::commit_memory_impl(char* addr, size_t size, bool exec) {
@@ -157,7 +169,7 @@
    uintptr_t res = (uintptr_t) ::mmap(addr, size, prot,
                                       MAP_PRIVATE|MAP_FIXED|MAP_ANONYMOUS, -1, 0);
    if (res != (uintptr_t) MAP_FAILED) {
-@@ -3329,7 +3353,7 @@
+@@ -3329,7 +3357,7 @@
  // Handle request to load libnuma symbol version 1.1 (API v1). If it fails
  // load symbol from base version instead.
  void* os::Linux::libnuma_dlsym(void* handle, const char *name) {
@@ -166,7 +178,7 @@
    if (f == nullptr) {
      f = dlsym(handle, name);
    }
-@@ -3339,7 +3363,7 @@
+@@ -3339,7 +3367,7 @@
  // Handle request to load libnuma symbol version 1.2 (API v2) only.
  // Return null if the symbol is not defined in this particular version.
  void* os::Linux::libnuma_v2_dlsym(void* handle, const char* name) {
@@ -175,7 +187,7 @@
  }
  
  // Check numa dependent syscalls
-@@ -3683,6 +3707,8 @@
+@@ -3683,6 +3711,8 @@
  // mapping. This only affects the main/primordial thread
  
  bool os::pd_create_stack_guard_pages(char* addr, size_t size) {
@@ -184,7 +196,7 @@
    if (os::is_primordial_thread()) {
      // As we manually grow stack up to bottom inside create_attached_thread(),
      // it's likely that os::Linux::initial_thread_stack_bottom is mapped and
-@@ -3716,6 +3742,7 @@
+@@ -3716,6 +3746,7 @@
  // always place it right after end of the mapped region.
  
  bool os::remove_stack_guard_pages(char* addr, size_t size) {
@@ -192,7 +204,7 @@
    uintptr_t stack_extent, stack_base;
  
    if (os::is_primordial_thread()) {
-@@ -3867,7 +3894,7 @@
+@@ -3867,7 +3898,7 @@
    case MEM_PROT_NONE: p = PROT_NONE; break;
    case MEM_PROT_READ: p = PROT_READ; break;
    case MEM_PROT_RW:   p = PROT_READ|PROT_WRITE; break;
@@ -201,7 +213,7 @@
    default:
      ShouldNotReachHere();
    }
-@@ -4181,7 +4208,8 @@
+@@ -4181,7 +4212,8 @@
    assert(is_aligned(req_addr, page_size), "Unaligned address");
    assert(req_addr != nullptr, "Must have a requested address for special mappings");
  
@@ -211,7 +223,7 @@
    int flags = MAP_PRIVATE|MAP_ANONYMOUS|MAP_FIXED;
  
    // For large pages additional flags are required.
-@@ -4848,7 +4876,7 @@
+@@ -4848,7 +4880,7 @@
    // thread will establish the setting for child threads, which would be
    // most threads in JDK/JVM.
    if (TimerSlack >= 0) {
@@ -220,7 +232,7 @@
        vm_exit_during_initialization("Setting timer slack failed: %s", os::strerror(errno));
      }
    }
-@@ -4858,7 +4886,7 @@
+@@ -4858,7 +4890,7 @@
  
  // older glibc versions don't have this macro (which expands to
  // an optimized bit-counting function) so we have to roll our own
@@ -229,7 +241,7 @@
  
  static int _cpu_count(const cpu_set_t* cpus) {
    int count = 0;
-@@ -4883,6 +4911,9 @@
+@@ -4883,6 +4915,9 @@
  // If anything goes wrong we fallback to returning the number of online
  // processors - which can be greater than the number available to the process.
  static int get_active_processor_count() {
@@ -239,7 +251,7 @@
    // Note: keep this function, with its CPU_xx macros, *outside* the os namespace (see JDK-8289477).
    cpu_set_t cpus;  // can represent at most 1024 (CPU_SETSIZE) processors
    cpu_set_t* cpus_p = &cpus;
-@@ -4953,6 +4984,7 @@
+@@ -4953,6 +4988,7 @@
  
    assert(cpu_count > 0 && cpu_count <= os::processor_count(), "sanity check");
    return cpu_count;
@@ -247,7 +259,7 @@
  }
  
  int os::Linux::active_processor_count() {
-@@ -5188,6 +5220,9 @@
+@@ -5188,6 +5224,9 @@
  // time (as mandated by the POSIX standard POSIX.1-2024/IEEE Std 1003.1-2024
  // §3.90).
  static bool get_thread_clockid(Thread* thread, clockid_t* clockid, bool total) {
@@ -257,7 +269,7 @@
    constexpr clockid_t CLOCK_TYPE_MASK = 3;
    constexpr clockid_t CPUCLOCK_VIRT = 1;
  
-@@ -5206,6 +5241,7 @@
+@@ -5206,6 +5245,7 @@
    }
  
    return true;
@@ -265,7 +277,7 @@
  }
  
  static jlong user_thread_cpu_time(Thread *thread);
-@@ -5225,7 +5261,7 @@
+@@ -5225,7 +5265,7 @@
  // the fast estimate available on the platform.
  
  jlong os::current_thread_cpu_time() {
@@ -274,7 +286,7 @@
  }
  
  jlong os::thread_cpu_time(Thread* thread) {
-@@ -5234,7 +5270,7 @@
+@@ -5234,7 +5274,7 @@
  
  jlong os::current_thread_cpu_time(bool user_sys_cpu_time) {
    if (user_sys_cpu_time) {
@@ -283,7 +295,7 @@
    } else {
      return user_thread_cpu_time(Thread::current());
    }
-@@ -5270,14 +5306,14 @@
+@@ -5270,14 +5310,14 @@
  }
  
  bool os::is_thread_cpu_time_supported() {
@@ -665,9 +677,10 @@
  
 --- a/src/java.desktop/unix/classes/sun/awt/ure/UreCursorManager.java
 +++ b/src/java.desktop/unix/classes/sun/awt/ure/UreCursorManager.java
-@@ -0,0 +1,26 @@
+@@ -0,0 +1,54 @@
 +/*
-+ * URE windows have no cursor shapes yet (URE's ADR 0008), so cursors are remembered and not shown.
++ * Pointer shapes (URE's ADR 0023): AWT's cursors as CSS keywords on the window under the pointer. Pictures of one's own are not
++ * possible yet and show the default.
 + * GPL version 2 with the Classpath Exception, as the rest of OpenJDK.
 + */
 +package sun.awt.ure;
@@ -679,8 +692,11 @@
 +final class UreCursorManager extends LWCursorManager {
 +    static final UreCursorManager INSTANCE = new UreCursorManager();
 +    private volatile Point at = new Point(0, 0);
++    private volatile UrePlatformWindow over;
 +
-+    void moved(int x, int y) {
++    /** The pointer is over this window, at this place on the screen. */
++    void moved(UrePlatformWindow w, int x, int y) {
++        over = w;
 +        at = new Point(x, y);
 +    }
 +
@@ -690,7 +706,373 @@
 +    }
 +
 +    @Override
-+    protected void setCursor(Cursor cursor) {}
++    protected void setCursor(Cursor cursor) {
++        UrePlatformWindow w = over;
++        if (w != null) {
++            w.cursor(css(cursor));
++        }
++    }
++
++    static String css(Cursor c) {
++        return switch (c == null ? Cursor.DEFAULT_CURSOR : c.getType()) {
++            case Cursor.CROSSHAIR_CURSOR -> "crosshair";
++            case Cursor.TEXT_CURSOR -> "text";
++            case Cursor.WAIT_CURSOR -> "wait";
++            case Cursor.SW_RESIZE_CURSOR -> "sw-resize";
++            case Cursor.SE_RESIZE_CURSOR -> "se-resize";
++            case Cursor.NW_RESIZE_CURSOR -> "nw-resize";
++            case Cursor.NE_RESIZE_CURSOR -> "ne-resize";
++            case Cursor.N_RESIZE_CURSOR -> "n-resize";
++            case Cursor.S_RESIZE_CURSOR -> "s-resize";
++            case Cursor.W_RESIZE_CURSOR -> "w-resize";
++            case Cursor.E_RESIZE_CURSOR -> "e-resize";
++            case Cursor.HAND_CURSOR -> "pointer";
++            case Cursor.MOVE_CURSOR -> "move";
++            default -> "default";
++        };
++    }
++}
+--- a/src/java.desktop/unix/classes/sun/awt/ure/UreFileDialog.java
++++ b/src/java.desktop/unix/classes/sun/awt/ure/UreFileDialog.java
+@@ -0,0 +1,339 @@
++/*
++ * AWT's FileDialog on URE's desktop (URE's ADR 0024): the desktop's chooser, which the dialog's owner gets above it, after
++ * OpenJDK's CFileDialog for macOS. A FilenameFilter cannot be shown in the chooser, which offers every file.
++ * GPL version 2 with the Classpath Exception, as the rest of OpenJDK.
++ */
++package sun.awt.ure;
++
++import java.awt.AWTEvent;
++import java.awt.AWTException;
++import java.awt.BufferCapabilities;
++import java.awt.BufferCapabilities.FlipContents;
++import java.awt.Color;
++import java.awt.Component;
++import java.awt.Dialog;
++import java.awt.Dimension;
++import java.awt.FileDialog;
++import java.awt.Font;
++import java.awt.FontMetrics;
++import java.awt.Graphics;
++import java.awt.GraphicsConfiguration;
++import java.awt.Image;
++import java.awt.Insets;
++import java.awt.Point;
++import java.awt.Window;
++import java.awt.event.FocusEvent.Cause;
++import java.awt.event.PaintEvent;
++import java.awt.image.ColorModel;
++import java.awt.image.VolatileImage;
++import java.awt.peer.ComponentPeer;
++import java.awt.peer.ContainerPeer;
++import java.awt.peer.FileDialogPeer;
++import java.io.File;
++import java.io.FilenameFilter;
++import java.nio.charset.StandardCharsets;
++import java.util.List;
++import sun.awt.AWTAccessor;
++import sun.java2d.pipe.Region;
++import sun.lwawt.LWWindowPeer;
++
++final class UreFileDialog implements FileDialogPeer {
++    private final FileDialog target;
++
++    UreFileDialog(FileDialog target) {
++        this.target = target;
++    }
++
++    /** Asks URE's desktop, and puts the answer into the dialog, on a thread of its own: Dialog keeps show() modal until the
++     *  dialog is hidden, which this does at the end, as other platforms' peers do. */
++    private void choose() {
++        try {
++            int kind = target.getMode() == FileDialog.SAVE ? UreWindows.CHOOSE_SAVE : target.isMultipleMode() ? UreWindows.CHOOSE_MANY : UreWindows.CHOOSE_OPEN;
++            int owner = -1;
++            if (target.getParent() instanceof Window w && AWTAccessor.getComponentAccessor().getPeer(w) instanceof LWWindowPeer p
++                    && p.getPlatformWindow() instanceof UrePlatformWindow u) {
++                owner = u.descriptor();
++            }
++            byte[] out = new byte[1 << 18];
++            int n = UreWindows.choose(owner, kind, bytes(target.getTitle()), bytes(target.getDirectory()), bytes(target.getFile()), new byte[0], out);
++            File[] files = null;
++            String directory = null, file = null;
++            if (n > 0) {
++                String[] paths = new String(out, 0, n - 1, StandardCharsets.UTF_8).split("\0");
++                files = new File[paths.length];
++                for (int i = 0; i < paths.length; i++) files[i] = new File(paths[i]);
++                directory = files[0].getParent();
++                if (!directory.endsWith(File.separator)) directory += File.separator;
++                file = files[0].getName();
++            }
++            AWTAccessor.FileDialogAccessor accessor = AWTAccessor.getFileDialogAccessor();
++            accessor.setDirectory(target, directory);
++            accessor.setFile(target, file);
++            accessor.setFiles(target, files);
++        } finally {
++            target.dispose();
++        }
++    }
++
++    private static byte[] bytes(String s) {
++        return s == null ? new byte[0] : s.getBytes(StandardCharsets.UTF_8);
++    }
++
++    @Override
++    public void dispose() {
++        UreToolkit.disposed(target, this);
++    }
++
++    @Override
++    public void setVisible(boolean visible) {
++        if (visible) {
++            new Thread(null, this::choose, "URE FileDialog", 0, false).start();
++        }
++    }
++
++    @Override
++    public void setDirectory(String dir) {
++    }
++
++    @Override
++    public void setFile(String file) {
++    }
++
++    @Override
++    public void setFilenameFilter(FilenameFilter filter) {
++    }
++
++    @Override
++    public void blockWindows(List<Window> windows) {
++    }
++
++    @Override
++    public void setResizable(boolean resizeable) {
++    }
++
++    @Override
++    public void setTitle(String title) {
++    }
++
++    @Override
++    public GraphicsConfiguration getAppropriateGraphicsConfiguration(
++            GraphicsConfiguration gc) {
++        return gc;
++    }
++
++    @Override
++    public void updateAlwaysOnTopState() {
++    }
++
++    @Override
++    public void setModalBlocked(Dialog blocker, boolean blocked) {
++    }
++
++    @Override
++    public void setOpacity(float opacity) {
++    }
++
++    @Override
++    public void setOpaque(boolean isOpaque) {
++    }
++
++    @Override
++    public void toBack() {
++    }
++
++    @Override
++    public void toFront() {
++    }
++
++    @Override
++    public void updateFocusableWindowState() {
++    }
++
++    @Override
++    public void updateIconImages() {
++    }
++
++    @Override
++    public void updateMinimumSize() {
++    }
++
++    @Override
++    public void updateWindow() {
++    }
++
++    @Override
++    public void beginLayout() {
++    }
++
++    @Override
++    public void beginValidate() {
++    }
++
++    @Override
++    public void endLayout() {
++    }
++
++    @Override
++    public void endValidate() {
++    }
++
++    @Override
++    public Insets getInsets() {
++        return new Insets(0, 0, 0, 0);
++    }
++
++    @Override
++    public void applyShape(Region shape) {
++    }
++
++    @Override
++    public boolean canDetermineObscurity() {
++        return false;
++    }
++
++    @Override
++    public void coalescePaintEvent(PaintEvent e) {
++    }
++
++    @Override
++    public void createBuffers(int numBuffers, BufferCapabilities caps)
++            throws AWTException {
++    }
++
++    @Override
++    public Image createImage(int width, int height) {
++        return null;
++    }
++
++    @Override
++    public VolatileImage createVolatileImage(int width, int height) {
++        return null;
++    }
++
++    @Override
++    public void destroyBuffers() {
++    }
++
++    @Override
++    public void flip(int x1, int y1, int x2, int y2, FlipContents flipAction) {
++    }
++
++    @Override
++    public Image getBackBuffer() {
++        return null;
++    }
++
++    @Override
++    public ColorModel getColorModel() {
++        return null;
++    }
++
++    @Override
++    public FontMetrics getFontMetrics(Font font) {
++        return null;
++    }
++
++    @Override
++    public Graphics getGraphics() {
++        return null;
++    }
++
++    @Override
++    public GraphicsConfiguration getGraphicsConfiguration() {
++        return null;
++    }
++
++    @Override
++    public Point getLocationOnScreen() {
++        return null;
++    }
++
++    @Override
++    public Dimension getMinimumSize() {
++        return target.getSize();
++    }
++
++    @Override
++    public Dimension getPreferredSize() {
++        return getMinimumSize();
++    }
++
++    @Override
++    public void handleEvent(AWTEvent e) {
++    }
++
++    @Override
++    public boolean handlesWheelScrolling() {
++        return false;
++    }
++
++    @Override
++    public boolean isFocusable() {
++        return false;
++    }
++
++    @Override
++    public boolean isObscured() {
++        return false;
++    }
++
++    @Override
++    public boolean isReparentSupported() {
++        return false;
++    }
++
++    @Override
++    public void layout() {
++    }
++
++    @Override
++    public void paint(Graphics g) {
++    }
++
++    @Override
++    public void print(Graphics g) {
++    }
++
++    @Override
++    public void reparent(ContainerPeer newContainer) {
++    }
++
++    @Override
++    public boolean requestFocus(Component lightweightChild, boolean temporary,
++            boolean focusedWindowChangeAllowed, long time, Cause cause) {
++        return false;
++    }
++
++    @Override
++    public void setBackground(Color c) {
++    }
++
++    @Override
++    public void setForeground(Color c) {
++    }
++
++    @Override
++    public void setBounds(int x, int y, int width, int height, int op) {
++    }
++
++    @Override
++    public void setEnabled(boolean e) {
++    }
++
++    @Override
++    public void setFont(Font f) {
++    }
++
++    @Override
++    public void setZOrder(ComponentPeer above) {
++    }
++
++    @Override
++    public void updateCursorImmediately() {
++    }
++
++    @Override
++    public boolean updateGraphicsData(GraphicsConfiguration gc) {
++        return false;
++    }
 +}
 --- a/src/java.desktop/unix/classes/sun/awt/ure/UreGraphicsConfig.java
 +++ b/src/java.desktop/unix/classes/sun/awt/ure/UreGraphicsConfig.java
@@ -752,7 +1134,7 @@
 +
 +    @Override
 +    public Rectangle getBounds() {
-+        return new Rectangle(0, 0, UreGraphicsDevice.WIDTH, UreGraphicsDevice.HEIGHT);
++        return new Rectangle(0, 0, UreGraphicsDevice.width, UreGraphicsDevice.height);
 +    }
 +
 +    @Override
@@ -812,9 +1194,9 @@
 +}
 --- a/src/java.desktop/unix/classes/sun/awt/ure/UreGraphicsDevice.java
 +++ b/src/java.desktop/unix/classes/sun/awt/ure/UreGraphicsDevice.java
-@@ -0,0 +1,50 @@
+@@ -0,0 +1,58 @@
 +/*
-+ * URE's desktop as a screen. Programs cannot learn its size, so it is said to be 1920 by 1080.
++ * URE's desktop as a screen, of the size URE reports with a window's position.
 + * GPL version 2 with the Classpath Exception, as the rest of OpenJDK.
 + */
 +package sun.awt.ure;
@@ -826,7 +1208,15 @@
 +
 +final class UreGraphicsDevice extends GraphicsDevice {
 +    static final UreGraphicsDevice SCREEN = new UreGraphicsDevice();
-+    static final int WIDTH = 1920, HEIGHT = 1080;
++    /** The desktop's size, from a window's first URE_MOVE (URE's ADR 0023); until then it is said to be 1920 by 1080. */
++    static volatile int width = 1920, height = 1080;
++
++    static void desktop(int w, int h) {
++        if (w > 0 && h > 0) {
++            width = w;
++            height = h;
++        }
++    }
 +    private final UreGraphicsConfig config = new UreGraphicsConfig(this);
 +
 +    @Override
@@ -851,7 +1241,7 @@
 +
 +    @Override
 +    public DisplayMode getDisplayMode() {
-+        return new DisplayMode(WIDTH, HEIGHT, 32, 60);
++        return new DisplayMode(width, height, 32, 60);
 +    }
 +
 +    @Override
@@ -996,10 +1386,12 @@
 +}
 --- a/src/java.desktop/unix/classes/sun/awt/ure/UrePlatformWindow.java
 +++ b/src/java.desktop/unix/classes/sun/awt/ure/UrePlatformWindow.java
-@@ -0,0 +1,388 @@
+@@ -0,0 +1,424 @@
 +/*
-+ * A top-level Java window as a URE window. URE places and decorates it, so its insets are 0, and it keeps
-+ * the size that URE gave it. Its picture is a BufferedImage, which the toolkit shows after drawing.
++ * A top-level Java window as a URE window. URE decorates it, so its insets are 0: its bounds are its inside, on URE's desktop
++ * (URE's ADR 0023). A window without decorations that has an owner, such as Swing's menus, lists and tooltips that reach past
++ * their window, is a URE popup: no frame, never the keyboard. Other windows with an owner are owned windows. A frame that the
++ * program did not place is placed by URE. Its picture is a BufferedImage, which the toolkit shows after drawing.
 + * GPL version 2 with the Classpath Exception, as the rest of OpenJDK.
 + */
 +package sun.awt.ure;
@@ -1026,6 +1418,7 @@
 +import sun.font.FontDesignMetrics;
 +import sun.java2d.SurfaceData;
 +import sun.lwawt.LWWindowPeer;
++import sun.lwawt.LWWindowPeer.PeerType;
 +import sun.lwawt.PlatformWindow;
 +
 +final class UrePlatformWindow implements PlatformWindow {
@@ -1036,6 +1429,8 @@
 +    private final UreToolkit toolkit;
 +    private Window target;
 +    private LWWindowPeer peer;
++    private UrePlatformWindow owner;
++    private volatile String cursor = "default";
 +    private volatile int fd = -1;
 +    private volatile boolean active, under, blocked;
 +    private int x, y, width = 1, height = 1;
@@ -1056,6 +1451,7 @@
 +    public void initialize(Window target, LWWindowPeer peer, PlatformWindow owner) {
 +        this.target = target;
 +        this.peer = peer;
++        this.owner = owner instanceof UrePlatformWindow o ? o : null;
 +    }
 +
 +    int descriptor() {
@@ -1070,13 +1466,19 @@
 +    @Override
 +    public void setVisible(boolean visible) {
 +        if (visible && fd < 0) {
-+            int w, h;
-+            synchronized (this) { w = width; h = height; }
-+            int opened = UreWindows.open(title(), Math.max(w, 1), Math.max(h, 1));
++            int w, h, xx, yy;
++            synchronized (this) { w = width; h = height; xx = x; yy = y; }
++            int ownerFd = owner != null ? owner.fd : -1;
++            boolean popup = ownerFd >= 0 && peer.getPeerType() == PeerType.SIMPLEWINDOW;
++            // AWT cannot tell a place the program chose from the default one, which is the corner.
++            int flags = (popup ? UreWindows.POPUP : 0) | (popup || xx != 0 || yy != 0 ? UreWindows.PLACED : 0);
++            int opened = UreWindows.create(title(), Math.max(w, 1), Math.max(h, 1), ownerFd, flags, xx, yy);
 +            if (opened < 0) {
 +                throw new java.awt.AWTError("URE has no window for Java: error " + -opened);
 +            }
 +            fd = opened;
++            if (!cursor.equals("default")) UreWindows.cursor(opened, cursor);
++            if (!resizable) UreWindows.set(opened, UreWindows.SET_RESIZABLE, 0, 0);
 +            toolkit.opened(this);
 +        } else if (!visible && fd >= 0) {
 +            int was = fd;
@@ -1101,20 +1503,31 @@
 +
 +    @Override
 +    public void setBounds(int x, int y, int w, int h) {
-+        boolean shown = fd >= 0, other;
++        int f = fd;
++        boolean moved, resized;
 +        synchronized (this) {
++            moved = x != this.x || y != this.y;
++            resized = w != width || h != height;
 +            this.x = x;
 +            this.y = y;
-+            other = w != width || h != height;
-+            if (!shown) {
++            if (f < 0) {
 +                width = w;
 +                height = h;
 +            }
 +        }
-+        // A window that URE shows keeps the size that URE gave it.
-+        if (shown && other) {
-+            toolkit.later(() -> { int ww, hh, xx, yy; synchronized (this) { ww = width; hh = height; xx = this.x; yy = this.y; } peer.notifyReshape(xx, yy, ww, hh); });
++        // URE says what the window became.
++        if (f >= 0 && moved) UreWindows.set(f, UreWindows.SET_POSITION, x, y);
++        if (f >= 0 && resized) UreWindows.set(f, UreWindows.SET_SIZE, Math.max(w, 1), Math.max(h, 1));
++    }
++
++    /** The pointer's shape over this window. */
++    void cursor(String name) {
++        if (name.equals(cursor)) {
++            return;
 +        }
++        cursor = name;
++        int f = fd;
++        if (f >= 0) UreWindows.cursor(f, name);
 +    }
 +
 +    @Override
@@ -1222,6 +1635,12 @@
 +                peer.notifyReshape(xx, yy, w, h);
 +                drawing();
 +            }
++            case UreWindows.MOVE -> {
++                UreGraphicsDevice.desktop(e[UreWindows.WIDTH], e[UreWindows.HEIGHT]);
++                int xx = e[UreWindows.X], yy = e[UreWindows.Y], w, h;
++                synchronized (this) { x = xx; y = yy; w = width; h = height; }
++                peer.notifyReshape(xx, yy, w, h);
++            }
 +            case UreWindows.FOCUS -> { active = true; peer.notifyActivation(true, null); }
 +            case UreWindows.BLUR -> { active = false; peer.notifyActivation(false, null); }
 +            case UreWindows.KEY_DOWN, UreWindows.KEY_UP -> {
@@ -1270,6 +1689,7 @@
 +    private void pointer(int type, int[] e, long when, int modifiers) {
 +        int px = e[UreWindows.X], py = e[UreWindows.Y], buttons = e[UreWindows.BUTTONS];
 +        int held = modifiers | UreKeys.buttons(buttons);
++        UreCursorManager.INSTANCE.moved(this, x + px, y + py);
 +        if (!under) {
 +            under = true;
 +            peer.notifyMouseEvent(MouseEvent.MOUSE_ENTERED, when, MouseEvent.NOBUTTON, px, py, x + px, y + py, held, 0, false, null);
@@ -1342,7 +1762,13 @@
 +    }
 +
 +    @Override
-+    public void setResizable(boolean resizable) {}
++    public void setResizable(boolean resizable) {
++        this.resizable = resizable;
++        int f = fd;
++        if (f >= 0) UreWindows.set(f, UreWindows.SET_RESIZABLE, resizable ? 1 : 0, 0);
++    }
++
++    private volatile boolean resizable = true;
 +
 +    @Override
 +    public void setSizeConstraints(int minW, int minH, int maxW, int maxH) {}
@@ -1387,7 +1813,7 @@
 +}
 --- a/src/java.desktop/unix/classes/sun/awt/ure/UreToolkit.java
 +++ b/src/java.desktop/unix/classes/sun/awt/ure/UreToolkit.java
-@@ -0,0 +1,265 @@
+@@ -0,0 +1,270 @@
 +/*
 + * AWT and Swing in URE: OpenJDK's lightweight toolkit (sun.lwawt), with URE windows as its native windows.
 + * One thread, AWT-LW, waits on all windows, turns their events into AWT events and shows what was drawn.
@@ -1550,7 +1976,12 @@
 +
 +    @Override
 +    protected FileDialogPeer createFileDialogPeer(FileDialog target) {
-+        throw new UnsupportedOperationException("FileDialog: use Swing's JFileChooser in URE");
++        return new UreFileDialog(target);
++    }
++
++    /** For peers of this package that are not windows. */
++    static void disposed(Object target, Object peer) {
++        targetDisposedPeer(target, peer);
 +    }
 +
 +    @Override
@@ -1597,7 +2028,7 @@
 +
 +    @Override
 +    public java.awt.Dimension getScreenSize() {
-+        return new java.awt.Dimension(UreGraphicsDevice.WIDTH, UreGraphicsDevice.HEIGHT);
++        return new java.awt.Dimension(UreGraphicsDevice.width, UreGraphicsDevice.height);
 +    }
 +
 +    @Override
@@ -1655,9 +2086,10 @@
 +}
 --- a/src/java.desktop/unix/classes/sun/awt/ure/UreWindows.java
 +++ b/src/java.desktop/unix/classes/sun/awt/ure/UreWindows.java
-@@ -0,0 +1,32 @@
+@@ -0,0 +1,48 @@
 +/*
-+ * URE's windows (URE's ADR 0008): a window is a descriptor that shows RGBA pictures and gives events.
++ * URE's windows (URE's ADRs 0008 and 0023): a window is a descriptor that shows RGBA pictures and gives events. Popups and owned
++ * windows belong to another window; positions are those of a window's inside on URE's desktop.
 + * GPL version 2 with the Classpath Exception, as the rest of OpenJDK.
 + */
 +package sun.awt.ure;
@@ -1667,7 +2099,11 @@
 +
 +    /** Events, as URE numbers them. */
 +    static final int CLOSE = 1, RESIZE = 2, FOCUS = 3, BLUR = 4, KEY_DOWN = 5, KEY_UP = 6, TEXT = 7,
-+            POINTER_MOVE = 8, POINTER_DOWN = 9, POINTER_UP = 10, POINTER_LEAVE = 11, WHEEL = 12;
++            POINTER_MOVE = 8, POINTER_DOWN = 9, POINTER_UP = 10, POINTER_LEAVE = 11, WHEEL = 12, MOVE = 13, OUTSIDE = 14;
++    /** Kinds of window for {@link #create}. */
++    static final int POPUP = 1, PLACED = 4;
++    /** What {@link #set} changes. */
++    static final int SET_POSITION = 1, SET_SIZE = 2, SET_RESIZABLE = 3;
 +    /** Where each field of an event is in the array that {@link #event} fills. */
 +    static final int TYPE = 0, MODIFIERS = 1, X = 2, Y = 3, WIDTH = 4, HEIGHT = 5, DX = 6, DY = 7, SCALE = 8,
 +            BUTTON = 9, BUTTONS = 10, KEY = 11, SYMBOL = 12, REPEAT = 13, FIELDS = 14, TEXT_BYTES = 40;
@@ -1675,6 +2111,11 @@
 +
 +    /** Opens a window with this much room inside. Returns its descriptor, or -errno. */
 +    static native int open(String title, int width, int height);
++    /** The same, owned by another window (-1: none), with the kinds above, at x, y if PLACED. */
++    static native int create(String title, int width, int height, int owner, int flags, int x, int y);
++    static native int set(int window, int what, int a, int b);
++    /** The pointer's shape over the window, as a CSS keyword. */
++    static native int cursor(int window, String name);
 +    static native int title(int window, String title);
 +    /** Shows pixels 0xRRGGBB, a row every {@code stride} ints from {@code offset}. Returns when the screen is ready for more. */
 +    static native int present(int window, int[] pixels, int offset, int stride, int width, int height);
@@ -1683,6 +2124,12 @@
 +    /** Takes the next event if there is one: returns 1 and fills the fields and the typed text (UTF-8, ended by 0). */
 +    static native int event(int window, int[] fields, byte[] text);
 +    static native void close(int window);
++    /** The kinds of {@link #choose}. */
++    static final int CHOOSE_OPEN = 0, CHOOSE_MANY = 1, CHOOSE_SAVE = 2, CHOOSE_FOLDER = 3;
++    /** Asks the user, through URE's desktop, for files or a folder (ADR 0024), for a window (-1: none). The texts are UTF-8;
++     *  {@code filters} has a line for each, its name, a tab, then its patterns. Waits for the answer, puts the chosen paths in
++     *  {@code out}, each followed by a 0 byte, and returns their length: 0 when cancelled, or -errno. */
++    static native int choose(int window, int kind, byte[] title, byte[] folder, byte[] name, byte[] filters, byte[] out);
 +    /** A pipe that wakes {@link #await}: returns the end to wait on. */
 +    static native int wakeup();
 +    static native void wake();
@@ -1891,9 +2338,9 @@
 +#endif
 --- a/src/java.desktop/unix/native/libawt_headless/ure/ure_windows.c
 +++ b/src/java.desktop/unix/native/libawt_headless/ure/ure_windows.c
-@@ -0,0 +1,112 @@
+@@ -0,0 +1,162 @@
 +/*
-+ * The natives of sun.awt.ure.UreWindows: URE's window calls (URE's sdk/c/ure.h).
++ * The natives of sun.awt.ure.UreWindows: URE's window calls (URE's sdk/c/ure.h, ADRs 0008 and 0023).
 + * GPL version 2 with the Classpath Exception, as the rest of OpenJDK.
 + */
 +#ifdef __wasm__
@@ -1917,6 +2364,31 @@
 +int ure_window_title_n(int window, const char *title, uint32_t length) URE_IMPORT(window_title);
 +int ure_window_present(int window, const void *pixels, uint32_t width, uint32_t height) URE_IMPORT(window_present);
 +int ure_window_event(int window, ure_event *event, int timeout_ms) URE_IMPORT(window_event);
++int ure_window_create_n(const char *title, uint32_t length, uint32_t width, uint32_t height, int owner, uint32_t flags, int32_t x, int32_t y) URE_IMPORT(window_create);
++int ure_window_set(int window, uint32_t what, int32_t a, int32_t b) URE_IMPORT(window_set);
++int ure_window_cursor_n(int window, const char *name, uint32_t length) URE_IMPORT(window_cursor);
++int ure_choose_n(int window, uint32_t kind, const char *title, uint32_t title_length, const char *folder, uint32_t folder_length,
++                 const char *name, uint32_t name_length, const char *filters, uint32_t filters_length, char *out, uint32_t room) URE_IMPORT(choose);
++
++JNIEXPORT jint JNICALL Java_sun_awt_ure_UreWindows_create(JNIEnv *env, jclass c, jstring title, jint width, jint height, jint owner, jint flags, jint x, jint y) {
++  const char *t = (*env)->GetStringUTFChars(env, title, NULL);
++  if (!t) return -ENOMEM;
++  jint fd = ure_window_create_n(t, (uint32_t)strlen(t), (uint32_t)width, (uint32_t)height, owner, (uint32_t)flags, x, y);
++  (*env)->ReleaseStringUTFChars(env, title, t);
++  return fd;
++}
++
++JNIEXPORT jint JNICALL Java_sun_awt_ure_UreWindows_set(JNIEnv *env, jclass c, jint window, jint what, jint a, jint b) {
++  return ure_window_set(window, (uint32_t)what, a, b);
++}
++
++JNIEXPORT jint JNICALL Java_sun_awt_ure_UreWindows_cursor(JNIEnv *env, jclass c, jint window, jstring name) {
++  const char *n = (*env)->GetStringUTFChars(env, name, NULL);
++  if (!n) return -ENOMEM;
++  jint r = ure_window_cursor_n(window, n, (uint32_t)strlen(n));
++  (*env)->ReleaseStringUTFChars(env, name, n);
++  return r;
++}
 +
 +JNIEXPORT jint JNICALL Java_sun_awt_ure_UreWindows_open(JNIEnv *env, jclass c, jstring title, jint width, jint height) {
 +  const char *t = (*env)->GetStringUTFChars(env, title, NULL);
@@ -2004,3 +2476,28 @@
 +  while (wakeup[0] >= 0 && read(wakeup[0], b, sizeof b) > 0) {}
 +}
 +#endif
++
++/* A copy of a Java byte array, which stays valid while the user takes their time. */
++static char *copy(JNIEnv *env, jbyteArray a, uint32_t *length) {
++  jsize n = (*env)->GetArrayLength(env, a);
++  char *p = malloc((size_t)n + 1);
++  if (p) { (*env)->GetByteArrayRegion(env, a, 0, n, (jbyte *)p); *length = (uint32_t)n; }
++  return p;
++}
++
++JNIEXPORT jint JNICALL Java_sun_awt_ure_UreWindows_choose(JNIEnv *env, jclass c, jint window, jint kind, jbyteArray title, jbyteArray folder, jbyteArray name, jbyteArray filters, jbyteArray out) {
++  jbyteArray in[4] = { title, folder, name, filters };
++  char *p[4] = { 0 };
++  uint32_t n[4] = { 0 };
++  jsize room = (*env)->GetArrayLength(env, out);
++  char *buf = malloc(room ? (size_t)room : 1);
++  jint r = -ENOMEM;
++  for (int i = 0; i < 4; i++) if (!(p[i] = copy(env, in[i], &n[i]))) goto done;
++  if (!buf) goto done;
++  r = ure_choose_n(window, (uint32_t)kind, p[0], n[0], p[1], n[1], p[2], n[2], p[3], n[3], buf, (uint32_t)room);
++  if (r > 0) (*env)->SetByteArrayRegion(env, out, 0, r, (const jbyte *)buf);
++done:
++  for (int i = 0; i < 4; i++) free(p[i]);
++  free(buf);
++  return r;
++}
