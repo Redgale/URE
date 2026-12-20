@@ -36,3 +36,1288 @@
      public static boolean useEGL() {
          return useEGL;
      }
+--- a/modules/javafx.graphics/src/main/java/com/sun/glass/ui/Platform.java
++++ b/modules/javafx.graphics/src/main/java/com/sun/glass/ui/Platform.java
+@@ -33,6 +33,8 @@
+     public static final String GTK = "Gtk";
+     public static final String IOS = "Ios";
+     public static final String HEADLESS = "Headless";
++    /** URE's windows: com.sun.glass.ui.ure. */
++    public static final String URE = "Ure";
+     public static final String UNKNOWN = "unknown";
+ 
+     static private String type = null;
+@@ -56,12 +58,16 @@
+                    type = IOS;
+                 else if (userPlatform.equals("headless"))
+                    type = HEADLESS;
++                else if (userPlatform.equals("ure"))
++                   type = URE;
+                 else
+                    type = userPlatform;
+                 return type;
+             }
+ 
+-            if (PlatformUtil.isMac()) {
++            if (PlatformUtil.isURE()) {
++                type = URE;
++            } else if (PlatformUtil.isMac()) {
+                 type = MAC;
+             } else if (PlatformUtil.isWindows()) {
+                 type = WINDOWS;
+--- a/modules/javafx.graphics/src/main/java/com/sun/glass/ui/ure/UreApplication.java
++++ b/modules/javafx.graphics/src/main/java/com/sun/glass/ui/ure/UreApplication.java
+@@ -0,0 +1,306 @@
++/*
++ * Glass for URE: JavaFX's stages are URE windows (URE's ADR 0008 and 0022). The event thread waits on the windows and on a pipe
++ * that wakes it for runnables; it runs those, and gives each window its events.
++ * GPL version 2 with the Classpath Exception, as the rest of OpenJFX.
++ */
++package com.sun.glass.ui.ure;
++
++import com.sun.glass.events.KeyEvent;
++import com.sun.glass.ui.Application;
++import com.sun.glass.ui.CommonDialogs;
++import com.sun.glass.ui.Cursor;
++import com.sun.glass.ui.GlassRobot;
++import com.sun.glass.ui.Pixels;
++import com.sun.glass.ui.Screen;
++import com.sun.glass.ui.Size;
++import com.sun.glass.ui.Timer;
++import com.sun.glass.ui.View;
++import com.sun.glass.ui.Window;
++import java.io.File;
++import java.nio.ByteBuffer;
++import java.nio.IntBuffer;
++import java.util.ArrayDeque;
++import java.util.ArrayList;
++import java.util.List;
++import java.util.concurrent.ConcurrentLinkedQueue;
++import java.util.concurrent.CountDownLatch;
++
++final class UreApplication extends Application {
++    static {
++        Application.loadNativeLibrary();
++    }
++
++    /** URE's desktop as a screen. Programs cannot learn its size, so it is said to be 1920 by 1080, as Java's AWT says. */
++    private static final int WIDTH = 1920, HEIGHT = 1080;
++
++    private final ConcurrentLinkedQueue<Runnable> queue = new ConcurrentLinkedQueue<>();
++    /** The open windows; only the event thread uses this. */
++    private final List<UreWindow> windows = new ArrayList<>();
++    /** The event loops running, innermost first: each is ended by its own flag. */
++    private final ArrayDeque<Loop> loops = new ArrayDeque<>();
++    private int wakeup = -1;
++    private Screen[] screens;
++
++    private static final class Loop {
++        boolean running = true;
++        Object result;
++    }
++
++    @Override
++    protected void runLoop(Runnable launchable) {
++        wakeup = UreWindows.wakeup();
++        if (wakeup < 0) {
++            throw new IllegalStateException("no pipe for the event thread: " + wakeup);
++        }
++        queue.add(launchable);
++        Thread thread = new Thread(() -> loop(new Loop()), "URE Glass");
++        setEventThread(thread);
++        thread.start();
++    }
++
++    private Object loop(Loop loop) {
++        loops.push(loop);
++        int[] fields = new int[UreWindows.FIELDS];
++        byte[] text = new byte[UreWindows.TEXT_BYTES];
++        try {
++            while (loop.running) {
++                Runnable r;
++                while (loop.running && (r = queue.poll()) != null) {
++                    try {
++                        r.run();
++                    } catch (Throwable t) {
++                        Application.reportException(t);
++                    }
++                }
++                if (!loop.running) {
++                    break;
++                }
++                UreWindow[] open = windows.toArray(new UreWindow[0]);
++                int[] fds = new int[open.length + 1], ready = new int[open.length + 1];
++                fds[0] = wakeup;
++                for (int i = 0; i < open.length; i++) fds[i + 1] = open[i].descriptor();
++                UreWindows.await(fds, fds.length, -1, ready);
++                if (ready[0] != 0) {
++                    UreWindows.drain();
++                }
++                for (int i = 0; i < open.length; i++) {
++                    if (ready[i + 1] == 0) {
++                        continue;
++                    }
++                    // Up to a picture's worth of events at a time, so that runnables are not kept waiting.
++                    for (int n = 0; n < 64 && loop.running && open[i].descriptor() >= 0 && UreWindows.event(open[i].descriptor(), fields, text) == 1; n++) {
++                        try {
++                            open[i].handle(fields, text);
++                        } catch (Throwable t) {
++                            Application.reportException(t);
++                        }
++                    }
++                }
++            }
++        } finally {
++            loops.remove(loop);
++        }
++        return loop.result;
++    }
++
++    void opened(UreWindow w) {
++        windows.add(w);
++    }
++
++    void closed(UreWindow w) {
++        windows.remove(w);
++    }
++
++    @Override
++    protected void _invokeAndWait(Runnable runnable) {
++        CountDownLatch done = new CountDownLatch(1);
++        _invokeLater(() -> {
++            try {
++                runnable.run();
++            } finally {
++                done.countDown();
++            }
++        });
++        try {
++            done.await();
++        } catch (InterruptedException e) {
++            Application.reportException(e);
++        }
++    }
++
++    @Override
++    protected void _invokeLater(Runnable runnable) {
++        queue.add(runnable);
++        UreWindows.wake();
++    }
++
++    @Override
++    protected Object _enterNestedEventLoop() {
++        return loop(new Loop());
++    }
++
++    @Override
++    protected void _leaveNestedEventLoop(Object retValue) {
++        Loop l = loops.peek();
++        if (l != null) {
++            l.running = false;
++            l.result = retValue;
++        }
++    }
++
++    @Override
++    protected void finishTerminating() {
++        for (Loop l : loops) l.running = false;
++        for (UreWindow w : windows.toArray(new UreWindow[0])) w.shut();
++        UreWindows.wake();
++        setEventThread(null);
++        super.finishTerminating();
++    }
++
++    @Override
++    protected int _isKeyLocked(int keyCode) {
++        return KeyEvent.KEY_LOCK_UNKNOWN;
++    }
++
++    @Override
++    public Window createWindow(Window owner, Screen screen, int styleMask) {
++        return new UreWindow(this, owner, screen, styleMask);
++    }
++
++    @Override
++    public View createView() {
++        return new UreView();
++    }
++
++    @Override
++    public Cursor createCursor(int type) {
++        return new UreCursor(type);
++    }
++
++    @Override
++    public Cursor createCursor(int x, int y, Pixels pixels) {
++        return new UreCursor(x, y, pixels);
++    }
++
++    @Override
++    protected void staticCursor_setVisible(boolean visible) {
++    }
++
++    @Override
++    protected Size staticCursor_getBestSize(int width, int height) {
++        return new Size(16, 16);
++    }
++
++    @Override
++    public Pixels createPixels(int width, int height, ByteBuffer data) {
++        return new UrePixels(width, height, data);
++    }
++
++    @Override
++    public Pixels createPixels(int width, int height, ByteBuffer data, float scalex, float scaley) {
++        return new UrePixels(width, height, data, scalex, scaley);
++    }
++
++    @Override
++    public Pixels createPixels(int width, int height, IntBuffer data) {
++        return new UrePixels(width, height, data);
++    }
++
++    @Override
++    public Pixels createPixels(int width, int height, IntBuffer data, float scalex, float scaley) {
++        return new UrePixels(width, height, data, scalex, scaley);
++    }
++
++    @Override
++    protected int staticPixels_getNativeFormat() {
++        return Pixels.Format.BYTE_BGRA_PRE;
++    }
++
++    @Override
++    public GlassRobot createRobot() {
++        throw new UnsupportedOperationException("URE has no robot for JavaFX yet");
++    }
++
++    @Override
++    protected double staticScreen_getVideoRefreshPeriod() {
++        return 0.0;
++    }
++
++    @Override
++    protected Screen[] staticScreen_getScreens() {
++        if (screens == null) {
++            screens = new Screen[] { new Screen(1L, 24, 0, 0, WIDTH, HEIGHT, 0, 0, WIDTH, HEIGHT, 0, 0, WIDTH, HEIGHT, 96, 96, 1f, 1f, 1f, 1f) };
++        }
++        return screens;
++    }
++
++    @Override
++    public Timer createTimer(Runnable runnable) {
++        return new UreTimer(runnable);
++    }
++
++    @Override
++    protected int staticTimer_getMinPeriod() {
++        return 0;
++    }
++
++    @Override
++    protected int staticTimer_getMaxPeriod() {
++        return 1_000_000;
++    }
++
++    @Override
++    protected CommonDialogs.FileChooserResult staticCommonDialogs_showFileChooser(Window owner, String folder, String filename, String title, int type,
++            boolean multipleMode, CommonDialogs.ExtensionFilter[] extensionFilters, int defaultFilterIndex) {
++        throw new UnsupportedOperationException("URE has no file chooser for JavaFX yet");
++    }
++
++    @Override
++    protected File staticCommonDialogs_showFolderChooser(Window owner, String folder, String title) {
++        throw new UnsupportedOperationException("URE has no folder chooser for JavaFX yet");
++    }
++
++    @Override
++    protected void _showDocument(String uri) {
++        throw new UnsupportedOperationException("URE cannot open documents for programs yet");
++    }
++
++    /** As GTK's defaults. */
++    @Override
++    protected long staticView_getMultiClickTime() {
++        return 500;
++    }
++
++    @Override
++    protected int staticView_getMultiClickMaxX() {
++        return 4;
++    }
++
++    @Override
++    protected int staticView_getMultiClickMaxY() {
++        return 4;
++    }
++
++    @Override
++    protected boolean _supportsTransparentWindows() {
++        return false;
++    }
++
++    @Override
++    protected boolean _supportsUnifiedWindows() {
++        return false;
++    }
++
++    @Override
++    protected boolean _supportsExtendedWindows() {
++        return false;
++    }
++
++    @Override
++    protected int _getKeyCodeForChar(char c, int hint) {
++        if (c >= 'a' && c <= 'z') return KeyEvent.VK_A + (c - 'a');
++        if (c >= 'A' && c <= 'Z') return KeyEvent.VK_A + (c - 'A');
++        if (c >= '0' && c <= '9') return KeyEvent.VK_0 + (c - '0');
++        return KeyEvent.VK_UNDEFINED;
++    }
++}
+--- a/modules/javafx.graphics/src/main/java/com/sun/glass/ui/ure/UreCursor.java
++++ b/modules/javafx.graphics/src/main/java/com/sun/glass/ui/ure/UreCursor.java
+@@ -0,0 +1,23 @@
++/*
++ * Pointer shapes: URE shows its own pointer for program windows for now (ADR 0023 is to change that).
++ * GPL version 2 with the Classpath Exception, as the rest of OpenJFX.
++ */
++package com.sun.glass.ui.ure;
++
++import com.sun.glass.ui.Cursor;
++import com.sun.glass.ui.Pixels;
++
++final class UreCursor extends Cursor {
++    UreCursor(int type) {
++        super(type);
++    }
++
++    UreCursor(int x, int y, Pixels pixels) {
++        super(x, y, pixels);
++    }
++
++    @Override
++    protected long _createCursor(int x, int y, Pixels pixels) {
++        return 1;
++    }
++}
+--- a/modules/javafx.graphics/src/main/java/com/sun/glass/ui/ure/UreKeys.java
++++ b/modules/javafx.graphics/src/main/java/com/sun/glass/ui/ure/UreKeys.java
+@@ -0,0 +1,82 @@
++/*
++ * URE's keys are places on the keyboard (USB HID usages) with the character that the user's layout gives them.
++ * Glass's key codes name the character for letters, as GTK's Glass does, and the key for the rest.
++ * GPL version 2 with the Classpath Exception, as the rest of OpenJFX.
++ */
++package com.sun.glass.ui.ure;
++
++import com.sun.glass.events.KeyEvent;
++import com.sun.glass.events.MouseEvent;
++
++final class UreKeys {
++    private UreKeys() {}
++
++    private static final int[] CODES = new int[232];
++    static {
++        for (int i = 0; i < 26; i++) CODES[4 + i] = KeyEvent.VK_A + i;
++        for (int i = 0; i < 9; i++) CODES[30 + i] = KeyEvent.VK_1 + i;
++        CODES[39] = KeyEvent.VK_0;
++        int[][] rest = {
++            {40, KeyEvent.VK_ENTER}, {41, KeyEvent.VK_ESCAPE}, {42, KeyEvent.VK_BACKSPACE}, {43, KeyEvent.VK_TAB}, {44, KeyEvent.VK_SPACE},
++            {45, KeyEvent.VK_MINUS}, {46, KeyEvent.VK_EQUALS}, {47, KeyEvent.VK_OPEN_BRACKET}, {48, KeyEvent.VK_CLOSE_BRACKET},
++            {49, KeyEvent.VK_BACK_SLASH}, {50, KeyEvent.VK_BACK_SLASH}, {51, KeyEvent.VK_SEMICOLON}, {52, KeyEvent.VK_QUOTE},
++            {53, KeyEvent.VK_BACK_QUOTE}, {54, KeyEvent.VK_COMMA}, {55, KeyEvent.VK_PERIOD}, {56, KeyEvent.VK_SLASH}, {57, KeyEvent.VK_CAPS_LOCK},
++            {70, KeyEvent.VK_PRINTSCREEN}, {71, KeyEvent.VK_SCROLL_LOCK}, {72, KeyEvent.VK_PAUSE}, {73, KeyEvent.VK_INSERT}, {74, KeyEvent.VK_HOME},
++            {75, KeyEvent.VK_PAGE_UP}, {76, KeyEvent.VK_DELETE}, {77, KeyEvent.VK_END}, {78, KeyEvent.VK_PAGE_DOWN}, {79, KeyEvent.VK_RIGHT},
++            {80, KeyEvent.VK_LEFT}, {81, KeyEvent.VK_DOWN}, {82, KeyEvent.VK_UP}, {83, KeyEvent.VK_NUM_LOCK}, {84, KeyEvent.VK_DIVIDE},
++            {85, KeyEvent.VK_MULTIPLY}, {86, KeyEvent.VK_SUBTRACT}, {87, KeyEvent.VK_ADD}, {88, KeyEvent.VK_ENTER}, {99, KeyEvent.VK_DECIMAL},
++            {100, KeyEvent.VK_LESS}, {101, KeyEvent.VK_CONTEXT_MENU}, {224, KeyEvent.VK_CONTROL}, {225, KeyEvent.VK_SHIFT}, {226, KeyEvent.VK_ALT},
++            {227, KeyEvent.VK_WINDOWS}, {228, KeyEvent.VK_CONTROL}, {229, KeyEvent.VK_SHIFT}, {230, KeyEvent.VK_ALT_GRAPH}, {231, KeyEvent.VK_WINDOWS},
++        };
++        for (int[] r : rest) CODES[r[0]] = r[1];
++        for (int i = 0; i < 12; i++) CODES[58 + i] = KeyEvent.VK_F1 + i;
++        for (int i = 0; i < 9; i++) CODES[89 + i] = KeyEvent.VK_NUMPAD1 + i;
++        CODES[98] = KeyEvent.VK_NUMPAD0;
++    }
++
++    static int code(int key, int symbol) {
++        if (symbol >= 'a' && symbol <= 'z') return KeyEvent.VK_A + (symbol - 'a');
++        if (symbol >= 'A' && symbol <= 'Z') return KeyEvent.VK_A + (symbol - 'A');
++        return key >= 0 && key < CODES.length ? CODES[key] : KeyEvent.VK_UNDEFINED;
++    }
++
++    /** The modifier that a key is, as GTK's Glass adds it while the key is down. */
++    static int modifier(int code) {
++        return switch (code) {
++            case KeyEvent.VK_SHIFT -> KeyEvent.MODIFIER_SHIFT;
++            case KeyEvent.VK_CONTROL -> KeyEvent.MODIFIER_CONTROL;
++            case KeyEvent.VK_ALT, KeyEvent.VK_ALT_GRAPH -> KeyEvent.MODIFIER_ALT;
++            case KeyEvent.VK_WINDOWS -> KeyEvent.MODIFIER_WINDOWS;
++            default -> 0;
++        };
++    }
++
++    static int modifiers(int ure, int buttons) {
++        int m = 0;
++        if ((ure & UreWindows.SHIFT) != 0) m |= KeyEvent.MODIFIER_SHIFT;
++        if ((ure & UreWindows.CTRL) != 0) m |= KeyEvent.MODIFIER_CONTROL;
++        if ((ure & UreWindows.ALT) != 0) m |= KeyEvent.MODIFIER_ALT;
++        if ((ure & UreWindows.META) != 0) m |= KeyEvent.MODIFIER_WINDOWS;
++        if ((buttons & 1) != 0) m |= KeyEvent.MODIFIER_BUTTON_PRIMARY;
++        if ((buttons & 2) != 0) m |= KeyEvent.MODIFIER_BUTTON_MIDDLE;
++        if ((buttons & 4) != 0) m |= KeyEvent.MODIFIER_BUTTON_SECONDARY;
++        return m;
++    }
++
++    /** URE numbers buttons 0 left, 1 middle, 2 right, as the page does. */
++    static int button(int ure) {
++        return switch (ure) {
++            case 0 -> MouseEvent.BUTTON_LEFT;
++            case 2 -> MouseEvent.BUTTON_RIGHT;
++            case 1 -> MouseEvent.BUTTON_OTHER;
++            case 3 -> MouseEvent.BUTTON_BACK;
++            case 4 -> MouseEvent.BUTTON_FORWARD;
++            default -> MouseEvent.BUTTON_NONE;
++        };
++    }
++
++    /** The button a drag is made with: the first one held. */
++    static int held(int buttons) {
++        return (buttons & 1) != 0 ? MouseEvent.BUTTON_LEFT : (buttons & 4) != 0 ? MouseEvent.BUTTON_RIGHT : (buttons & 2) != 0 ? MouseEvent.BUTTON_OTHER : MouseEvent.BUTTON_NONE;
++    }
++}
+--- a/modules/javafx.graphics/src/main/java/com/sun/glass/ui/ure/UrePixels.java
++++ b/modules/javafx.graphics/src/main/java/com/sun/glass/ui/ure/UrePixels.java
+@@ -0,0 +1,50 @@
++/*
++ * Pictures in Java's memory, which URE's windows take as they are.
++ * GPL version 2 with the Classpath Exception, as the rest of OpenJFX.
++ */
++package com.sun.glass.ui.ure;
++
++import com.sun.glass.ui.Pixels;
++import java.nio.ByteBuffer;
++import java.nio.IntBuffer;
++
++final class UrePixels extends Pixels {
++    UrePixels(int width, int height, ByteBuffer data) {
++        super(width, height, data);
++    }
++
++    UrePixels(int width, int height, ByteBuffer data, float scalex, float scaley) {
++        super(width, height, data, scalex, scaley);
++    }
++
++    UrePixels(int width, int height, IntBuffer data) {
++        super(width, height, data);
++    }
++
++    UrePixels(int width, int height, IntBuffer data, float scalex, float scaley) {
++        super(width, height, data, scalex, scaley);
++    }
++
++    @Override
++    protected void _fillDirectByteBuffer(ByteBuffer bb) {
++        if (this.bytes != null) {
++            this.bytes.rewind();
++            bb.put(this.bytes);
++            this.bytes.rewind();
++        } else {
++            this.ints.rewind();
++            bb.asIntBuffer().put(this.ints);
++            this.ints.rewind();
++        }
++    }
++
++    @Override
++    protected void _attachInt(long ptr, int w, int h, IntBuffer ints, int[] array, int offset) {
++        throw new UnsupportedOperationException("URE's pictures are not attached to native ones");
++    }
++
++    @Override
++    protected void _attachByte(long ptr, int w, int h, ByteBuffer bytes, byte[] array, int offset) {
++        throw new UnsupportedOperationException("URE's pictures are not attached to native ones");
++    }
++}
+--- a/modules/javafx.graphics/src/main/java/com/sun/glass/ui/ure/UrePlatformFactory.java
++++ b/modules/javafx.graphics/src/main/java/com/sun/glass/ui/ure/UrePlatformFactory.java
+@@ -0,0 +1,94 @@
++/*
++ * Glass for URE (URE's ADR 0022), chosen when os.name is "wasi".
++ * GPL version 2 with the Classpath Exception, as the rest of OpenJFX.
++ */
++package com.sun.glass.ui.ure;
++
++import com.sun.glass.ui.Application;
++import com.sun.glass.ui.Clipboard;
++import com.sun.glass.ui.Menu;
++import com.sun.glass.ui.MenuBar;
++import com.sun.glass.ui.MenuItem;
++import com.sun.glass.ui.PlatformFactory;
++import com.sun.glass.ui.SystemClipboard;
++import com.sun.glass.ui.delegate.ClipboardDelegate;
++import com.sun.glass.ui.delegate.MenuBarDelegate;
++import com.sun.glass.ui.delegate.MenuDelegate;
++import com.sun.glass.ui.delegate.MenuItemDelegate;
++import java.util.HashMap;
++
++public final class UrePlatformFactory extends PlatformFactory {
++    @Override
++    public Application createApplication() {
++        return new UreApplication();
++    }
++
++    /** No system menu bar: JavaFX draws menus in its windows, as on Linux. */
++    @Override
++    public MenuBarDelegate createMenuBarDelegate(MenuBar menubar) {
++        throw new UnsupportedOperationException("URE has no system menu bar");
++    }
++
++    @Override
++    public MenuDelegate createMenuDelegate(Menu menu) {
++        throw new UnsupportedOperationException("URE has no system menu bar");
++    }
++
++    @Override
++    public MenuItemDelegate createMenuItemDelegate(MenuItem menuItem) {
++        throw new UnsupportedOperationException("URE has no system menu bar");
++    }
++
++    @Override
++    public ClipboardDelegate createClipboardDelegate() {
++        return name -> {
++            if (Clipboard.SYSTEM.equals(name)) {
++                return new OwnClipboard(name);
++            }
++            if (Clipboard.DND.equals(name)) {
++                return new OwnClipboard(name);
++            }
++            throw new IllegalArgumentException("no clipboard " + name + " in URE");
++        };
++    }
++
++    /** URE has no clipboard for programs yet, as AWT's says: this one is the program's own, so copying and pasting work inside it. */
++    private static final class OwnClipboard extends SystemClipboard {
++        private HashMap<String, Object> data = new HashMap<>();
++        private int actions = Clipboard.ACTION_NONE;
++
++        OwnClipboard(String name) {
++            super(name);
++        }
++
++        @Override
++        protected boolean isOwner() {
++            return true;
++        }
++
++        @Override
++        protected void pushToSystem(HashMap<String, Object> cacheData, int supportedActions) {
++            data = new HashMap<>(cacheData);
++            actions = supportedActions;
++        }
++
++        @Override
++        protected void pushTargetActionToSystem(int actionDone) {
++        }
++
++        @Override
++        protected Object popFromSystem(String mimeType) {
++            return data.get(mimeType);
++        }
++
++        @Override
++        protected int supportedSourceActionsFromSystem() {
++            return actions;
++        }
++
++        @Override
++        protected String[] mimesFromSystem() {
++            return data.keySet().toArray(new String[0]);
++        }
++    }
++}
+--- a/modules/javafx.graphics/src/main/java/com/sun/glass/ui/ure/UreTimer.java
++++ b/modules/javafx.graphics/src/main/java/com/sun/glass/ui/ure/UreTimer.java
+@@ -0,0 +1,55 @@
++/*
++ * JavaFX's pulses, from a thread of their own, as the headless platform makes them.
++ * GPL version 2 with the Classpath Exception, as the rest of OpenJFX.
++ */
++package com.sun.glass.ui.ure;
++
++import com.sun.glass.ui.Timer;
++import java.util.concurrent.ScheduledFuture;
++import java.util.concurrent.ScheduledThreadPoolExecutor;
++import java.util.concurrent.TimeUnit;
++
++final class UreTimer extends Timer {
++    private static ScheduledThreadPoolExecutor scheduler;
++    private ScheduledFuture<?> task;
++
++    UreTimer(Runnable runnable) {
++        super(runnable);
++    }
++
++    @Override
++    protected long _start(Runnable runnable) {
++        throw new UnsupportedOperationException("URE has no vsync timer");
++    }
++
++    @Override
++    protected synchronized long _start(Runnable runnable, int period) {
++        synchronized (UreTimer.class) {
++            if (scheduler == null) {
++                scheduler = new ScheduledThreadPoolExecutor(1, target -> {
++                    Thread thread = new Thread(target, "URE Glass timer");
++                    thread.setDaemon(true);
++                    return thread;
++                });
++            }
++        }
++        task = scheduler.scheduleAtFixedRate(runnable, 0, period, TimeUnit.MILLISECONDS);
++        return 1;
++    }
++
++    @Override
++    protected synchronized void _stop(long timer) {
++        if (task != null) {
++            task.cancel(false);
++            task = null;
++        }
++    }
++
++    @Override
++    protected void _pause(long timer) {
++    }
++
++    @Override
++    protected void _resume(long timer) {
++    }
++}
+--- a/modules/javafx.graphics/src/main/java/com/sun/glass/ui/ure/UreView.java
++++ b/modules/javafx.graphics/src/main/java/com/sun/glass/ui/ure/UreView.java
+@@ -0,0 +1,150 @@
++/*
++ * The inside of a URE window: Prism's pictures go out, and the window's keys, typed text, pointer and wheel come in, as GTK's Glass
++ * gives them to JavaFX.
++ * GPL version 2 with the Classpath Exception, as the rest of OpenJFX.
++ */
++package com.sun.glass.ui.ure;
++
++import com.sun.glass.events.KeyEvent;
++import com.sun.glass.events.MouseEvent;
++import com.sun.glass.ui.Pixels;
++import com.sun.glass.ui.View;
++import java.util.Map;
++
++final class UreView extends View {
++    /** Whether the pointer is over the view, as far as JavaFX was told. */
++    private boolean under;
++    private int lastX, lastY;
++
++    @Override
++    protected void _enableInputMethodEvents(long ptr, boolean enable) {
++    }
++
++    @Override
++    protected long _create(Map capabilities) {
++        return 1;
++    }
++
++    @Override
++    protected long _getNativeView(long ptr) {
++        return ptr;
++    }
++
++    @Override
++    protected int _getX(long ptr) {
++        return 0;
++    }
++
++    @Override
++    protected int _getY(long ptr) {
++        return 0;
++    }
++
++    @Override
++    protected void _setParent(long ptr, long parentPtr) {
++    }
++
++    @Override
++    protected boolean _close(long ptr) {
++        return true;
++    }
++
++    @Override
++    protected void _scheduleRepaint(long ptr) {
++    }
++
++    @Override
++    protected void _begin(long ptr) {
++    }
++
++    @Override
++    protected void _end(long ptr) {
++    }
++
++    @Override
++    protected long _getNativeFrameBuffer(long ptr) {
++        return 0;
++    }
++
++    @Override
++    protected void _uploadPixels(long ptr, Pixels pixels) {
++        UreWindow w = (UreWindow) getWindow();
++        if (w != null) {
++            w.present(pixels);
++        }
++    }
++
++    /** URE windows are made full screen by the user only. */
++    @Override
++    protected boolean _enterFullscreen(long ptr, boolean animate, boolean keepRatio, boolean hideCursor) {
++        return false;
++    }
++
++    @Override
++    protected void _exitFullscreen(long ptr, boolean animate) {
++    }
++
++    @Override
++    protected void notifyResize(int width, int height) {
++        super.notifyResize(width, height);
++    }
++
++    void typed(String text, int[] e) {
++        int modifiers = UreKeys.modifiers(e[UreWindows.MODIFIERS], 0);
++        for (char c : text.toCharArray()) {
++            notifyKey(KeyEvent.TYPED, KeyEvent.VK_UNDEFINED, new char[] { c }, modifiers);
++        }
++    }
++
++    /** A key, the pointer or the wheel. */
++    void handle(int[] e, int windowX, int windowY) {
++        int type = e[UreWindows.TYPE], x = e[UreWindows.X], y = e[UreWindows.Y], buttons = e[UreWindows.BUTTONS];
++        int modifiers = UreKeys.modifiers(e[UreWindows.MODIFIERS], buttons);
++        switch (type) {
++            case UreWindows.KEY_DOWN, UreWindows.KEY_UP -> {
++                int symbol = e[UreWindows.SYMBOL], code = UreKeys.code(e[UreWindows.KEY], symbol);
++                boolean down = type == UreWindows.KEY_DOWN;
++                int m = down ? modifiers | UreKeys.modifier(code) : modifiers & ~UreKeys.modifier(code);
++                char[] chars = symbol > 0 && symbol < 0xffff && !Character.isISOControl(symbol) ? new char[] { (char) symbol } : new char[0];
++                notifyKey(down ? KeyEvent.PRESS : KeyEvent.RELEASE, code, chars, m);
++            }
++            case UreWindows.POINTER_MOVE, UreWindows.POINTER_DOWN, UreWindows.POINTER_UP -> {
++                if (!under) {
++                    under = true;
++                    notifyMouse(MouseEvent.ENTER, MouseEvent.BUTTON_NONE, x, y, windowX + x, windowY + y, modifiers, false, false);
++                }
++                lastX = x;
++                lastY = y;
++                if (type == UreWindows.POINTER_MOVE) {
++                    int held = UreKeys.held(buttons);
++                    notifyMouse(held != MouseEvent.BUTTON_NONE ? MouseEvent.DRAG : MouseEvent.MOVE, held, x, y, windowX + x, windowY + y, modifiers, false, false);
++                    return;
++                }
++                int button = UreKeys.button(e[UreWindows.BUTTON]);
++                if (button == MouseEvent.BUTTON_NONE) {
++                    return;
++                }
++                boolean down = type == UreWindows.POINTER_DOWN;
++                boolean menu = down && button == MouseEvent.BUTTON_RIGHT;
++                notifyMouse(down ? MouseEvent.DOWN : MouseEvent.UP, button, x, y, windowX + x, windowY + y, modifiers, menu, false);
++                if (menu) {
++                    notifyMenu(x, y, windowX + x, windowY + y, false);
++                }
++            }
++            case UreWindows.POINTER_LEAVE -> {
++                if (under) {
++                    under = false;
++                    notifyMouse(MouseEvent.EXIT, MouseEvent.BUTTON_NONE, lastX, lastY, windowX + lastX, windowY + lastY, modifiers, false, false);
++                }
++            }
++            case UreWindows.WHEEL -> {
++                // URE gives the wheel in pixels, about 100 a notch, down positive; GTK's Glass gives notches, up positive, of 40 pixels.
++                double dx = -e[UreWindows.DX] / 100.0, dy = -e[UreWindows.DY] / 100.0;
++                if (dx != 0 || dy != 0) {
++                    notifyScroll(x, y, windowX + x, windowY + y, dx, dy, modifiers, 0, 0, 0, 0, 40.0, 40.0);
++                }
++            }
++            default -> {}
++        }
++    }
++}
+--- a/modules/javafx.graphics/src/main/java/com/sun/glass/ui/ure/UreWindow.java
++++ b/modules/javafx.graphics/src/main/java/com/sun/glass/ui/ure/UreWindow.java
+@@ -0,0 +1,263 @@
++/*
++ * A JavaFX stage as a URE window. It opens when shown and closes when hidden. URE decides its size and place: the user can resize
++ * it, and what it reports is what JavaFX lays out for. The frame is URE's, outside the picture, so the window is its content.
++ * GPL version 2 with the Classpath Exception, as the rest of OpenJFX.
++ */
++package com.sun.glass.ui.ure;
++
++import com.sun.glass.events.WindowEvent;
++import com.sun.glass.ui.Cursor;
++import com.sun.glass.ui.Pixels;
++import com.sun.glass.ui.Screen;
++import com.sun.glass.ui.View;
++import com.sun.glass.ui.Window;
++import java.nio.IntBuffer;
++import java.nio.charset.StandardCharsets;
++import java.util.concurrent.atomic.AtomicLong;
++
++final class UreWindow extends Window {
++    private static final AtomicLong COUNT = new AtomicLong();
++
++    private final UreApplication app;
++    private int fd = -1;
++    private String title = "";
++    private int minWidth, minHeight, maxWidth = -1, maxHeight = -1;
++
++    UreWindow(UreApplication app, Window owner, Screen screen, int styleMask) {
++        super(owner, screen, styleMask);
++        this.app = app;
++    }
++
++    int descriptor() {
++        return fd;
++    }
++
++    @Override
++    protected long _createWindow(long ownerPtr, long screenPtr, int mask) {
++        return COUNT.incrementAndGet();
++    }
++
++    @Override
++    protected boolean _close(long ptr) {
++        shut();
++        notifyDestroy();
++        return true;
++    }
++
++    /** Closes the URE window, if it is open. */
++    void shut() {
++        if (fd >= 0) {
++            app.closed(this);
++            UreWindows.close(fd);
++            fd = -1;
++        }
++    }
++
++    @Override
++    protected boolean _setView(long ptr, View view) {
++        if (view != null && fd >= 0) {
++            ((UreView) view).notifyResize(getWidth(), getHeight());
++        }
++        return true;
++    }
++
++    @Override
++    protected void _updateViewSize(long ptr) {
++        UreView view = (UreView) getView();
++        if (view != null) {
++            view.notifyResize(getWidth(), getHeight());
++        }
++    }
++
++    @Override
++    protected boolean _setMenubar(long ptr, long menubarPtr) {
++        return false;
++    }
++
++    /** URE windows are minimized and maximized by the user only. */
++    @Override
++    protected boolean _minimize(long ptr, boolean minimize) {
++        return false;
++    }
++
++    @Override
++    protected boolean _maximize(long ptr, boolean maximize, boolean wasMaximized) {
++        return false;
++    }
++
++    @Override
++    protected void _setBounds(long ptr, int x, int y, boolean xSet, boolean ySet, int w, int h, int cw, int ch, float xGravity, float yGravity) {
++        if (xSet || ySet) {
++            notifyMove(xSet ? x : getX(), ySet ? y : getY());
++        }
++        // Once open, the window has the size the user gives it.
++        if (fd >= 0) {
++            return;
++        }
++        int width = w > 0 ? w : cw > 0 ? cw : getWidth(), height = h > 0 ? h : ch > 0 ? ch : getHeight();
++        if (maxWidth >= 0) width = Math.min(width, maxWidth);
++        if (maxHeight >= 0) height = Math.min(height, maxHeight);
++        width = Math.max(width, minWidth);
++        height = Math.max(height, minHeight);
++        if (width != getWidth() || height != getHeight()) {
++            resized(width, height);
++        }
++    }
++
++    private void resized(int width, int height) {
++        notifyResize(WindowEvent.RESIZE, width, height);
++        UreView view = (UreView) getView();
++        if (view != null) {
++            view.notifyResize(width, height);
++        }
++    }
++
++    @Override
++    protected boolean _setVisible(long ptr, boolean visible) {
++        if (visible && fd < 0) {
++            int opened = UreWindows.open(title, Math.max(getWidth(), 1), Math.max(getHeight(), 1));
++            if (opened < 0) {
++                throw new IllegalStateException("URE did not open a window: " + opened);
++            }
++            fd = opened;
++            app.opened(this);
++        } else if (!visible) {
++            shut();
++        }
++        return visible;
++    }
++
++    @Override
++    protected boolean _setResizable(long ptr, boolean resizable) {
++        return true;
++    }
++
++    /** URE gives the keyboard to the window the user chose; JavaFX is told at once that this one has it, and URE says otherwise. */
++    @Override
++    protected boolean _requestFocus(long ptr, int event) {
++        notifyFocus(event);
++        return isFocused();
++    }
++
++    @Override
++    protected void _setFocusable(long ptr, boolean isFocusable) {
++    }
++
++    @Override
++    protected boolean _grabFocus(long ptr) {
++        return true;
++    }
++
++    @Override
++    protected void _ungrabFocus(long ptr) {
++    }
++
++    @Override
++    protected boolean _setTitle(long ptr, String title) {
++        this.title = title == null ? "" : title;
++        if (fd >= 0) {
++            UreWindows.title(fd, this.title);
++        }
++        return true;
++    }
++
++    @Override
++    protected void _setLevel(long ptr, int level) {
++    }
++
++    @Override
++    protected void _setAlpha(long ptr, float alpha) {
++    }
++
++    @Override
++    protected boolean _setBackground(long ptr, float r, float g, float b) {
++        return true;
++    }
++
++    @Override
++    protected void _setEnabled(long ptr, boolean enabled) {
++    }
++
++    @Override
++    protected boolean _setMinimumSize(long ptr, int width, int height) {
++        minWidth = width;
++        minHeight = height;
++        return true;
++    }
++
++    @Override
++    protected boolean _setMaximumSize(long ptr, int width, int height) {
++        maxWidth = width;
++        maxHeight = height;
++        return true;
++    }
++
++    @Override
++    protected void _setIcon(long ptr, Pixels pixels) {
++    }
++
++    @Override
++    protected void _setCursor(long ptr, Cursor cursor) {
++    }
++
++    @Override
++    protected void _toFront(long ptr) {
++    }
++
++    @Override
++    protected void _toBack(long ptr) {
++    }
++
++    @Override
++    protected void _requestInput(long ptr, String text, int type, double width, double height,
++            double Mxx, double Mxy, double Mxz, double Mxt,
++            double Myx, double Myy, double Myz, double Myt,
++            double Mzx, double Mzy, double Mzz, double Mzt) {
++    }
++
++    @Override
++    protected void _releaseInput(long ptr) {
++    }
++
++    /** Shows what Prism drew. */
++    void present(Pixels pixels) {
++        if (fd < 0) {
++            return;
++        }
++        IntBuffer ints = (IntBuffer) pixels.getBuffer();
++        int w = pixels.getWidth(), h = pixels.getHeight();
++        if (ints.hasArray()) {
++            UreWindows.present(fd, ints.array(), ints.arrayOffset(), w, w, h);
++        } else if (ints.isDirect()) {
++            UreWindows.presentDirect(fd, ints, 0, w, w, h);
++        } else {
++            int[] copy = new int[w * h];
++            ints.get(0, copy);
++            UreWindows.present(fd, copy, 0, w, w, h);
++        }
++    }
++
++    /** One event from URE. Called by the event thread. */
++    void handle(int[] e, byte[] text) {
++        UreView view = (UreView) getView();
++        switch (e[UreWindows.TYPE]) {
++            case UreWindows.CLOSE -> notifyClose();
++            case UreWindows.RESIZE -> {
++                int w = Math.max(e[UreWindows.WIDTH], 1), h = Math.max(e[UreWindows.HEIGHT], 1);
++                if (w != getWidth() || h != getHeight() || view == null || view.getWidth() != w || view.getHeight() != h) {
++                    resized(w, h);
++                }
++            }
++            case UreWindows.FOCUS -> notifyFocus(WindowEvent.FOCUS_GAINED);
++            case UreWindows.BLUR -> notifyFocus(WindowEvent.FOCUS_LOST);
++            case UreWindows.TEXT -> {
++                int n = 0;
++                while (n < text.length && text[n] != 0) n++;
++                if (view != null) view.typed(new String(text, 0, n, StandardCharsets.UTF_8), e);
++            }
++            default -> {
++                if (view != null) view.handle(e, getX(), getY());
++            }
++        }
++    }
++}
+--- a/modules/javafx.graphics/src/main/java/com/sun/glass/ui/ure/UreWindows.java
++++ b/modules/javafx.graphics/src/main/java/com/sun/glass/ui/ure/UreWindows.java
+@@ -0,0 +1,37 @@
++/*
++ * URE's windows (URE's ADR 0008): a window is a descriptor that shows RGBA pictures and gives events.
++ * GPL version 2 with the Classpath Exception, as the rest of OpenJFX.
++ */
++package com.sun.glass.ui.ure;
++
++import java.nio.IntBuffer;
++
++final class UreWindows {
++    private UreWindows() {}
++
++    /** Events, as URE numbers them. */
++    static final int CLOSE = 1, RESIZE = 2, FOCUS = 3, BLUR = 4, KEY_DOWN = 5, KEY_UP = 6, TEXT = 7,
++            POINTER_MOVE = 8, POINTER_DOWN = 9, POINTER_UP = 10, POINTER_LEAVE = 11, WHEEL = 12;
++    /** Where each field of an event is in the array that {@link #event} fills. */
++    static final int TYPE = 0, MODIFIERS = 1, X = 2, Y = 3, WIDTH = 4, HEIGHT = 5, DX = 6, DY = 7, SCALE = 8,
++            BUTTON = 9, BUTTONS = 10, KEY = 11, SYMBOL = 12, REPEAT = 13, FIELDS = 14, TEXT_BYTES = 40;
++    static final int SHIFT = 1, CTRL = 2, ALT = 4, META = 8;
++
++    /** Opens a window with this much room inside. Returns its descriptor, or -errno. */
++    static native int open(String title, int width, int height);
++    static native int title(int window, String title);
++    /** Shows pixels 0xAARRGGBB, a row every {@code stride} ints from {@code offset}, as an opaque picture.
++     *  Returns when the screen is ready for more. */
++    static native int present(int window, int[] pixels, int offset, int stride, int width, int height);
++    /** The same, from a direct buffer. */
++    static native int presentDirect(int window, IntBuffer pixels, int offset, int stride, int width, int height);
++    /** Waits until one of the descriptors can be read, or {@code timeout} ms (-1: no limit). Sets {@code ready[i]} to 1 for each that can. */
++    static native int await(int[] descriptors, int count, int timeout, int[] ready);
++    /** Takes the next event if there is one: returns 1 and fills the fields and the typed text (UTF-8, ended by 0). */
++    static native int event(int window, int[] fields, byte[] text);
++    static native void close(int window);
++    /** A pipe that wakes {@link #await}: returns the end to wait on. */
++    static native int wakeup();
++    static native void wake();
++    static native void drain();
++}
+--- a/modules/javafx.graphics/src/main/java/com/sun/javafx/font/FontConfigManager.java
++++ b/modules/javafx.graphics/src/main/java/com/sun/javafx/font/FontConfigManager.java
+@@ -410,6 +410,22 @@
+             "serif.bolditalic.0.file", "LucidaBrightDemiItalic.ttf"
+         };
+ 
++        // URE's Java has DejaVu, as OpenJDK's own builds for Linux do without fontconfig.
++        static String[] dejaVuProperties = {
++            "sans.regular.0.font", "DejaVu Sans", "sans.regular.0.file", "DejaVuSans.ttf",
++            "sans.bold.0.font", "DejaVu Sans Bold", "sans.bold.0.file", "DejaVuSans-Bold.ttf",
++            "sans.italic.0.font", "DejaVu Sans Oblique", "sans.italic.0.file", "DejaVuSans-Oblique.ttf",
++            "sans.bolditalic.0.font", "DejaVu Sans Bold Oblique", "sans.bolditalic.0.file", "DejaVuSans-BoldOblique.ttf",
++            "serif.regular.0.font", "DejaVu Serif", "serif.regular.0.file", "DejaVuSerif.ttf",
++            "serif.bold.0.font", "DejaVu Serif Bold", "serif.bold.0.file", "DejaVuSerif-Bold.ttf",
++            "serif.italic.0.font", "DejaVu Serif Italic", "serif.italic.0.file", "DejaVuSerif-Italic.ttf",
++            "serif.bolditalic.0.font", "DejaVu Serif Bold Italic", "serif.bolditalic.0.file", "DejaVuSerif-BoldItalic.ttf",
++            "monospace.regular.0.font", "DejaVu Sans Mono", "monospace.regular.0.file", "DejaVuSansMono.ttf",
++            "monospace.bold.0.font", "DejaVu Sans Mono Bold", "monospace.bold.0.file", "DejaVuSansMono-Bold.ttf",
++            "monospace.italic.0.font", "DejaVu Sans Mono Oblique", "monospace.italic.0.file", "DejaVuSansMono-Oblique.ttf",
++            "monospace.bolditalic.0.font", "DejaVu Sans Mono Bold Oblique", "monospace.bolditalic.0.file", "DejaVuSansMono-BoldOblique.ttf",
++        };
++
+         /**
+          * Logical Font Support for FX on embedded platforms
+          *
+@@ -444,8 +460,9 @@
+                     // Our fontDir is in the JRE (at least relative to our Jar)
+                     // we have no logicalfonts.properties, but we can see
+                     // if we can intuit one.... this is checked next.
+-                    for(int i=0; i < jreFontsProperties.length; i += 2) {
+-                        props.setProperty(jreFontsProperties[i],jreFontsProperties[i+1]);
++                    String[] implied = com.sun.javafx.PlatformUtil.isURE() ? dejaVuProperties : jreFontsProperties;
++                    for(int i=0; i < implied.length; i += 2) {
++                        props.setProperty(implied[i],implied[i+1]);
+                     }
+                     if (debugFonts) {
+                         System.err.println("Using fallback implied logicalfonts.properties");
+--- a/modules/javafx.graphics/src/main/native-glass/ure/ure_glass.c
++++ b/modules/javafx.graphics/src/main/native-glass/ure/ure_glass.c
+@@ -0,0 +1,129 @@
++/*
++ * The natives of com.sun.glass.ui.ure.UreWindows: URE's window calls (URE's sdk/c/ure.h).
++ * GPL version 2 with the Classpath Exception, as the rest of OpenJFX.
++ */
++#include <errno.h>
++#include <fcntl.h>
++#include <jni.h>
++#include <poll.h>
++#include <stdint.h>
++#include <stdlib.h>
++#include <string.h>
++#include <unistd.h>
++
++#define URE_IMPORT(name) __attribute__((import_module("ure_v0"), import_name(#name)))
++typedef struct {
++  uint32_t type, modifiers;
++  int32_t x, y, width, height, dx, dy;
++  uint32_t scale, button, buttons, key, symbol, repeat;
++  char text[40];
++} ure_event;
++int ure_window_open_n(const char *title, uint32_t length, uint32_t width, uint32_t height) URE_IMPORT(window_open);
++int ure_window_title_n(int window, const char *title, uint32_t length) URE_IMPORT(window_title);
++int ure_window_present(int window, const void *pixels, uint32_t width, uint32_t height) URE_IMPORT(window_present);
++int ure_window_event(int window, ure_event *event, int timeout_ms) URE_IMPORT(window_event);
++
++JNIEXPORT jint JNICALL Java_com_sun_glass_ui_ure_UreWindows_open(JNIEnv *env, jclass c, jstring title, jint width, jint height) {
++  const char *t = (*env)->GetStringUTFChars(env, title, NULL);
++  if (!t) return -ENOMEM;
++  jint fd = ure_window_open_n(t, (uint32_t)strlen(t), (uint32_t)width, (uint32_t)height);
++  (*env)->ReleaseStringUTFChars(env, title, t);
++  return fd;
++}
++
++JNIEXPORT jint JNICALL Java_com_sun_glass_ui_ure_UreWindows_title(JNIEnv *env, jclass c, jint window, jstring title) {
++  const char *t = (*env)->GetStringUTFChars(env, title, NULL);
++  if (!t) return -ENOMEM;
++  jint r = ure_window_title_n(window, t, (uint32_t)strlen(t));
++  (*env)->ReleaseStringUTFChars(env, title, t);
++  return r;
++}
++
++/* Pictures are presented one at a time, by the event thread, so one buffer is enough. */
++static uint8_t *rgba;
++static size_t room;
++
++static jint present(int window, const uint32_t *p, jint stride, jint width, jint height) {
++  uint8_t *o = rgba;
++  for (jint y = 0; y < height; y++) {
++    const uint32_t *row = p + (size_t)y * stride;
++    for (jint x = 0; x < width; x++, o += 4) {
++      uint32_t v = row[x];
++      o[0] = (uint8_t)(v >> 16); o[1] = (uint8_t)(v >> 8); o[2] = (uint8_t)v; o[3] = 255;
++    }
++  }
++  return ure_window_present(window, rgba, (uint32_t)width, (uint32_t)height);
++}
++
++static int fits(jint width, jint height) {
++  size_t need = (size_t)width * (size_t)height * 4;
++  if (width <= 0 || height <= 0) return -EINVAL;
++  if (need > room) {
++    free(rgba);
++    rgba = malloc(need);
++    room = rgba ? need : 0;
++    if (!rgba) return -ENOMEM;
++  }
++  return 0;
++}
++
++JNIEXPORT jint JNICALL Java_com_sun_glass_ui_ure_UreWindows_present(JNIEnv *env, jclass c, jint window, jintArray pixels, jint offset, jint stride, jint width, jint height) {
++  int r = fits(width, height);
++  if (r) return r;
++  jint *p = (*env)->GetPrimitiveArrayCritical(env, pixels, NULL);
++  if (!p) return -ENOMEM;
++  r = present(window, (const uint32_t *)p + offset, stride, width, height);
++  (*env)->ReleasePrimitiveArrayCritical(env, pixels, p, JNI_ABORT);
++  return r;
++}
++
++JNIEXPORT jint JNICALL Java_com_sun_glass_ui_ure_UreWindows_presentDirect(JNIEnv *env, jclass c, jint window, jobject pixels, jint offset, jint stride, jint width, jint height) {
++  int r = fits(width, height);
++  if (r) return r;
++  const uint32_t *p = (*env)->GetDirectBufferAddress(env, pixels);
++  if (!p) return -EINVAL;
++  return present(window, p + offset, stride, width, height);
++}
++
++JNIEXPORT jint JNICALL Java_com_sun_glass_ui_ure_UreWindows_await(JNIEnv *env, jclass c, jintArray descriptors, jint count, jint timeout, jintArray ready) {
++  struct pollfd p[64];
++  jint fds[64], out[64];
++  if (count > 64) count = 64;
++  if (count > 0) (*env)->GetIntArrayRegion(env, descriptors, 0, count, fds);
++  for (jint i = 0; i < count; i++) p[i] = (struct pollfd){.fd = fds[i], .events = POLLIN};
++  int n = poll(p, (nfds_t)count, timeout);
++  for (jint i = 0; i < count; i++) out[i] = n > 0 && p[i].revents ? 1 : 0;
++  if (count > 0) (*env)->SetIntArrayRegion(env, ready, 0, count, out);
++  return n < 0 ? -errno : n;
++}
++
++JNIEXPORT jint JNICALL Java_com_sun_glass_ui_ure_UreWindows_event(JNIEnv *env, jclass c, jint window, jintArray fields, jbyteArray text) {
++  ure_event e;
++  int r = ure_window_event(window, &e, 0);
++  if (r != 1) return r;
++  jint f[14] = {(jint)e.type, (jint)e.modifiers, e.x, e.y, e.width, e.height, e.dx, e.dy, (jint)e.scale, (jint)e.button, (jint)e.buttons, (jint)e.key, (jint)e.symbol, (jint)e.repeat};
++  (*env)->SetIntArrayRegion(env, fields, 0, 14, f);
++  (*env)->SetByteArrayRegion(env, text, 0, 40, (const jbyte *)e.text);
++  return 1;
++}
++
++JNIEXPORT void JNICALL Java_com_sun_glass_ui_ure_UreWindows_close(JNIEnv *env, jclass c, jint window) {
++  close(window);
++}
++
++static int wakeup[2] = {-1, -1};
++
++JNIEXPORT jint JNICALL Java_com_sun_glass_ui_ure_UreWindows_wakeup(JNIEnv *env, jclass c) {
++  if (wakeup[0] < 0 && pipe2(wakeup, O_NONBLOCK | O_CLOEXEC) < 0) return -errno;
++  return wakeup[0];
++}
++
++JNIEXPORT void JNICALL Java_com_sun_glass_ui_ure_UreWindows_wake(JNIEnv *env, jclass c) {
++  char b = 1;
++  if (wakeup[1] >= 0 && write(wakeup[1], &b, 1) < 0) { /* Full: it will wake anyway. */ }
++}
++
++JNIEXPORT void JNICALL Java_com_sun_glass_ui_ure_UreWindows_drain(JNIEnv *env, jclass c) {
++  char b[64];
++  while (wakeup[0] >= 0 && read(wakeup[0], b, sizeof b) > 0) {}
++}
