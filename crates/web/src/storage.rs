@@ -4,7 +4,7 @@ use async_trait::async_trait;
 use js_sys::{Array, Uint8Array};
 use std::{cell::{Cell, RefCell}, collections::HashMap, rc::Rc};
 use usi::{Code, Error, NodeKind, Result};
-use vfs::{Backend, BackendStat, Blob, names::{on_disk, shown}, path::{basename, dirname}};
+use vfs::{Backend, BackendStat, Blob, names::{on_disk, otherwise, shown}, path::{basename, dirname}};
 use wasm_bindgen::{JsCast, JsValue};
 use wasm_bindgen_futures::JsFuture;
 
@@ -36,6 +36,11 @@ const MOVABLE: &str = "txt md c h cc cpp cxx hpp hh hxx o a d tmp s i inc in rs 
 fn movable(path: &str) -> bool { match basename(path).rsplit_once('.') { None => true, Some((_, end)) => MOVABLE.split(' ').any(|m| m.eq_ignore_ascii_case(end)) } }
 fn stat_of(f: &web_sys::File) -> BackendStat { BackendStat { kind: NodeKind::File, size: f.size() as u64, mtime_ms: f.last_modified() } }
 const DIR: BackendStat = BackendStat { kind: NodeKind::Dir, size: 0, mtime_ms: 0.0 };
+/// Gives the browser `name` as URE stores it, and if the browser refuses that name, its second form (`vfs::names::otherwise`):
+/// Chrome refuses more names on some systems than URE knows of, such as `mypy.ini` on Windows.
+async fn named<T, F: std::future::Future<Output = std::result::Result<T, JsValue>>>(name: &str, call: impl Fn(String) -> F) -> std::result::Result<T, JsValue> {
+    match call(on_disk(name)).await { Err(e) if js::get(&e, "name").as_string().as_deref() == Some("TypeError") => call(otherwise(name)).await, r => r }
+}
 
 /// `mismatch` is what finding the other kind of entry means for this operation.
 fn translate(e: JsValue, path: &str, mismatch: Code) -> Error {
@@ -69,7 +74,7 @@ impl HandleBackend {
         for part in path.split('/').filter(|s| !s.is_empty()) {
             p = format!("{p}/{part}");
             let hit = self.dirs.borrow().get(&p).cloned();
-            at = match hit { Some(h) => h, None => { let h: DirHandle = at.dir(&on_disk(part), &JsValue::UNDEFINED).await.map_err(|e| translate(e, &p, Code::ENOTDIR))?.unchecked_into(); self.dirs.borrow_mut().insert(p.clone(), h.clone()); h } };
+            at = match hit { Some(h) => h, None => { let h: DirHandle = named(part, |n| { let at = at.clone(); async move { at.dir(&n, &JsValue::UNDEFINED).await } }).await.map_err(|e| translate(e, &p, Code::ENOTDIR))?.unchecked_into(); self.dirs.borrow_mut().insert(p.clone(), h.clone()); h } };
         }
         Ok(at)
     }
@@ -81,7 +86,7 @@ impl HandleBackend {
         let absent = |e: Error| if e.code == Code::EINVAL && !create { Error::new(Code::ENOENT, path) } else { e };
         for attempt in 0.. {
             let cached = !self.dirs.borrow().is_empty() && (create || now - self.renewed.get() > BELIEVED_MS);
-            let r = match self.dir(dirname(path)).await { Ok(d) => d.file(&on_disk(basename(path)), &options).await.map_err(|e| absent(translate(e, path, Code::EISDIR))), Err(e) => Err(absent(e)) };
+            let r = match self.dir(dirname(path)).await { Ok(d) => named(basename(path), |n| { let (d, o) = (d.clone(), options.clone()); async move { d.file(&n, &o).await } }).await.map_err(|e| absent(translate(e, path, Code::EISDIR))), Err(e) => Err(absent(e)) };
             match r { Ok(h) => return Ok(h.unchecked_into()), Err(e) if e.code == Code::ENOENT && cached && attempt == 0 => { self.renewed.set(now); self.dirs.borrow_mut().clear(); } Err(e) => return Err(e) }
         }
         unreachable!()
@@ -159,13 +164,15 @@ impl Backend for HandleBackend {
     }
     async fn mkdir(&self, path: &str) -> Result<()> {
         match self.stat(path).await { Ok(_) => return Err(Error::new(Code::EEXIST, path)), Err(e) if e.code != Code::ENOENT => return Err(e), _ => {} }
-        let made = self.dir(dirname(path)).await?.dir(&on_disk(basename(path)), &js::create()).await;
+        let d = self.dir(dirname(path)).await?;
+        let made = named(basename(path), |n| { let d = d.clone(); async move { d.dir(&n, &js::create()).await } }).await;
         self.changed(path);
         made.map_err(|e| translate(e, path, Code::ENOTDIR))?;
         Ok(())
     }
     async fn remove(&self, path: &str) -> Result<()> {
-        let gone = self.dir(dirname(path)).await?.remove_entry(&on_disk(basename(path))).await;
+        let d = self.dir(dirname(path)).await?;
+        let gone = named(basename(path), |n| { let d = d.clone(); async move { d.remove_entry(&n).await } }).await;
         self.changed(path);
         gone.map_err(|e| translate(e, path, Code::ENOTDIR))?;
         self.dirs.borrow_mut().retain(|k, _| !vfs::path::within(k, path));
@@ -178,7 +185,7 @@ impl Backend for HandleBackend {
         let dir = self.dir(dirname(to)).await?;
         if js::get(&h, "move").is_undefined() { return Ok(false); }
         // Any refusal falls back to copying; the source is still in place.
-        let moved = h.move_to(&dir, &on_disk(basename(to))).await.is_ok();
+        let moved = named(basename(to), |n| { let (h, dir) = (h.clone(), dir.clone()); async move { h.move_to(&dir, &n).await } }).await.is_ok();
         self.changed(from); self.changed(to);
         Ok(moved)
     }

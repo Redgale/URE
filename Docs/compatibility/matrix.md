@@ -45,7 +45,7 @@ Programs not built by URE also treat a relative path that starts with the name o
 |---|---|---|---|
 | Chrome 158, Linux | Folder you choose | Works | Works, also from a `blob:` URL that an isolated page opens |
 | Firefox 161, Linux | Browser storage or memory | Works, memory only | Works, browser storage. The first start takes one to two minutes, as Firefox stores 2,400 files slowly |
-| Edge, Opera, Brave, Chrome on Windows and macOS | Folder expected | Not tested | Not tested |
+| Edge, Opera, Brave, Chrome on Windows and macOS | Folder expected | Not tested | Not tested. Names that Chrome on Windows refuses beyond those URE knows, such as `mypy.ini`, are stored in a second form: tested by refusing them in Chrome on Linux (`builtin.test.mjs`) |
 | Safari, mobile browsers | No folder access | Not tested | Not tested |
 
 Chrome tests use a real folder and the released files. The native folder *picker* cannot be automated, so tests drop the folder onto the page instead; both give the page the same kind of handle.
