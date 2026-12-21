@@ -1,4 +1,4 @@
-/* Sockets, for connections between programs in URE. An address becomes a name for the kernel: `host:port` or a path. */
+/* Sockets, for connections and datagrams between programs in URE. An address becomes a name for the kernel: `host:port` or a path. */
 #include "ure.h"
 #include <arpa/inet.h>
 #include <fcntl.h>
@@ -24,6 +24,9 @@ IMPORT("listen") int ure_listen(int fd, int backlog);
 IMPORT("connect") int ure_connect(int fd, const char *name, size_t n);
 IMPORT("accept") int ure_accept(int fd);
 IMPORT("socket_name") int ure_socket_name(int fd, int peer, char *to, size_t size);
+IMPORT("datagram") int ure_datagram(const char *unnamed, size_t n);
+IMPORT("send_to") int ure_send_to(int fd, const char *name, size_t n, const void *data, size_t length);
+IMPORT("receive_from") int ure_receive_from(int fd, void *to, size_t length, int peek, char *name, size_t size, size_t *name_length);
 enum { NAME = 4200 };
 
 static int wrong(int e) { errno = e; return -1; }
@@ -37,16 +40,20 @@ static int made(int fd, int type) {
   if (type & SOCK_NONBLOCK) fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) | O_NONBLOCK);
   return fd;
 }
+/* Connections, and datagrams to ports of this machine. */
 static int usable(int family, int type, int protocol) {
   if (family != AF_INET && family != AF_INET6 && family != AF_UNIX) return wrong(EAFNOSUPPORT);
-  /* There is nobody to send datagrams to. */
-  if ((type & ~(SOCK_CLOEXEC | SOCK_NONBLOCK)) != SOCK_STREAM || (protocol && (family == AF_UNIX || protocol != IPPROTO_TCP))) return wrong(EPROTONOSUPPORT);
+  int kind = type & ~(SOCK_CLOEXEC | SOCK_NONBLOCK);
+  if (kind == SOCK_DGRAM && family != AF_UNIX && (!protocol || protocol == IPPROTO_UDP)) return 0;
+  if (kind != SOCK_STREAM || (protocol && (family == AF_UNIX || protocol != IPPROTO_TCP))) return wrong(EPROTONOSUPPORT);
   return 0;
 }
 int socket(int family, int type, int protocol) {
   const char *name = family == AF_INET ? "0.0.0.0:0" : family == AF_INET6 ? "[::]:0" : "";
-  return usable(family, type, protocol) < 0 ? -1 : made(ure_socket(name, strlen(name), NULL), type);
+  if (usable(family, type, protocol) < 0) return -1;
+  return made((type & ~(SOCK_CLOEXEC | SOCK_NONBLOCK)) == SOCK_DGRAM ? ure_datagram(name, strlen(name)) : ure_socket(name, strlen(name), NULL), type);
 }
+static int datagrams(int fd) { __wasi_fdstat_t s; return !__wasi_fd_fdstat_get(fd, &s) && s.fs_filetype == __WASI_FILETYPE_SOCKET_DGRAM; }
 int socketpair(int family, int type, int protocol, int fds[2]) {
   if (usable(family, type, protocol) < 0) return -1;
   if (family != AF_UNIX) return wrong(EOPNOTSUPP);
@@ -119,6 +126,8 @@ int bind(int fd, const struct sockaddr *a, socklen_t n) {
 int listen(int fd, int backlog) { return result(ure_listen(fd, backlog < 0 ? 0 : backlog)); }
 int connect(int fd, const struct sockaddr *a, socklen_t n) {
   char name[NAME];
+  /* A socket for datagrams forgets where it was connected. */
+  if (a && n >= (socklen_t)sizeof a->sa_family && a->sa_family == AF_UNSPEC) return result(ure_connect(fd, "", 0));
   int length = name_of(a, n, name, 1);
   if (length < 0) return -1;
   int r = result(ure_connect(fd, name, length));
@@ -167,13 +176,55 @@ static ssize_t transmit(int fd, const struct iovec *v, int n, int flags) {
   if (flags & MSG_NOSIGNAL) sigaction(SIGPIPE, &was, NULL);
   return e ? wrong(e) : (ssize_t)sent;
 }
-ssize_t recv(int fd, void *b, size_t n, int flags) { struct iovec v = {b, n}; return receive(fd, &v, 1, flags); }
+/* One datagram, or what a connection has: in one call, with where it came from. Waiting for all of it is for connections. */
+ssize_t recvfrom(int fd, void *restrict b, size_t n, int flags, struct sockaddr *restrict a, socklen_t *restrict size) {
+  if (flags & MSG_WAITALL) { if (a && size) *size = 0; struct iovec v = {b, n}; return receive(fd, &v, 1, flags); }
+  if (flags & ~(MSG_PEEK | MSG_DONTWAIT | MSG_NOSIGNAL)) return wrong(EOPNOTSUPP);
+  if (would_wait(fd, flags, POLLIN)) return wrong(EAGAIN);
+  char name[NAME];
+  size_t length = 0;
+  int got = result(ure_receive_from(fd, b, n, !!(flags & MSG_PEEK), name, sizeof name - 1, &length));
+  if (got < 0 || !a || !size) return got;
+  if (!length || length >= sizeof name) { *size = 0; return got; }
+  name[length] = 0;
+  address(name, a, size);
+  return got;
+}
+ssize_t recv(int fd, void *b, size_t n, int flags) { return recvfrom(fd, b, n, flags, NULL, NULL); }
 ssize_t send(int fd, const void *b, size_t n, int flags) { struct iovec v = {(void *)b, n}; return transmit(fd, &v, 1, flags); }
-ssize_t recvfrom(int fd, void *restrict b, size_t n, int flags, struct sockaddr *restrict a, socklen_t *restrict size) { if (a && size) *size = 0; return recv(fd, b, n, flags); }
-ssize_t sendto(int fd, const void *b, size_t n, int flags, const struct sockaddr *a, socklen_t size) { (void)size; return a ? wrong(EISCONN) : send(fd, b, n, flags); }
-/* Descriptors cannot be sent along. */
-ssize_t recvmsg(int fd, struct msghdr *m, int flags) { m->msg_controllen = 0; m->msg_flags = 0; if (m->msg_name) m->msg_namelen = 0; return receive(fd, m->msg_iov, m->msg_iovlen, flags); }
-ssize_t sendmsg(int fd, const struct msghdr *m, int flags) { return m->msg_controllen ? wrong(EOPNOTSUPP) : transmit(fd, m->msg_iov, m->msg_iovlen, flags); }
+ssize_t sendto(int fd, const void *b, size_t n, int flags, const struct sockaddr *a, socklen_t size) {
+  if (!a) return send(fd, b, n, flags);
+  if (flags & ~(MSG_DONTWAIT | MSG_NOSIGNAL)) return wrong(EOPNOTSUPP);
+  char name[NAME];
+  int length = name_of(a, size, name, 1);
+  return length < 0 ? -1 : result(ure_send_to(fd, name, length, b, n));
+}
+/* Descriptors cannot be sent along. Parts are gathered, so that one datagram is one call. */
+ssize_t recvmsg(int fd, struct msghdr *m, int flags) {
+  m->msg_controllen = 0; m->msg_flags = 0;
+  size_t total = 0;
+  for (size_t i = 0; i < (size_t)m->msg_iovlen; i++) total += m->msg_iov[i].iov_len;
+  if (m->msg_iovlen == 1) return recvfrom(fd, m->msg_iov[0].iov_base, total, flags, m->msg_name, m->msg_name ? &m->msg_namelen : NULL);
+  if (flags & MSG_WAITALL) { if (m->msg_name) m->msg_namelen = 0; return receive(fd, m->msg_iov, m->msg_iovlen, flags); }
+  char *all = malloc(total ? total : 1);
+  if (!all) return -1;
+  ssize_t got = recvfrom(fd, all, total, flags, m->msg_name, m->msg_name ? &m->msg_namelen : NULL);
+  for (size_t i = 0, at = 0; got > 0 && i < (size_t)m->msg_iovlen && at < (size_t)got; at += m->msg_iov[i++].iov_len) memcpy(m->msg_iov[i].iov_base, all + at, (size_t)got - at < m->msg_iov[i].iov_len ? (size_t)got - at : m->msg_iov[i].iov_len);
+  free(all);
+  return got;
+}
+ssize_t sendmsg(int fd, const struct msghdr *m, int flags) {
+  if (m->msg_controllen) return wrong(EOPNOTSUPP);
+  if (!m->msg_name) return transmit(fd, m->msg_iov, m->msg_iovlen, flags);
+  size_t total = 0;
+  for (size_t i = 0; i < (size_t)m->msg_iovlen; i++) total += m->msg_iov[i].iov_len;
+  char *all = malloc(total ? total : 1);
+  if (!all) return -1;
+  for (size_t i = 0, at = 0; i < (size_t)m->msg_iovlen; at += m->msg_iov[i++].iov_len) memcpy(all + at, m->msg_iov[i].iov_base, m->msg_iov[i].iov_len);
+  ssize_t sent = sendto(fd, all, total, flags, m->msg_name, m->msg_namelen);
+  free(all);
+  return sent;
+}
 
 /* Options about networks change nothing here, and are accepted. Time limits would, and are not. */
 int setsockopt(int fd, int level, int option, const void *value, socklen_t n) {
@@ -198,9 +249,9 @@ int getsockopt(int fd, int level, int option, void *restrict value, socklen_t *r
   int length = result(ure_socket_name(fd, 0, name, sizeof name));
   if (length < 0) return -1;
   if (level == SOL_SOCKET) switch (option) {
-    case SO_TYPE: v = SOCK_STREAM; break;
+    case SO_TYPE: v = datagrams(fd) ? SOCK_DGRAM : SOCK_STREAM; break;
     case SO_DOMAIN: v = !length || *name == '/' ? AF_UNIX : *name == '[' ? AF_INET6 : AF_INET; break;
-    case SO_PROTOCOL: v = !length || *name == '/' ? 0 : IPPROTO_TCP; break;
+    case SO_PROTOCOL: v = !length || *name == '/' ? 0 : datagrams(fd) ? IPPROTO_UDP : IPPROTO_TCP; break;
     case SO_SNDBUF: case SO_RCVBUF: v = 65536; break;
   }
   memcpy(value, &v, *n < sizeof v ? *n : sizeof v);

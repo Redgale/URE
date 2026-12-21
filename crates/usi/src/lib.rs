@@ -26,7 +26,7 @@ pub type Pid = u32;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum NodeKind { File, Dir, /** Like `/dev/null`: there is nothing to keep. */ Device }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum FdKind { File, Dir, Pipe, Tty, Null, Window, Socket, Event, Sound }
+pub enum FdKind { File, Dir, Pipe, Tty, Null, Window, Socket, Event, Sound, Datagram }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Stat { pub kind: NodeKind, pub size: u64, pub mtime_ms: f64, pub ino: u64 }
@@ -243,6 +243,13 @@ pub enum Req {
     Shutdown { fd: Fd, read: bool, write: bool },
     /// Like `Read`, but the data stays.
     Peek { fd: Fd, len: u32 },
+    /// A socket for datagrams between programs in URE, which go whole to the socket of the port they name, or are lost. Their ports
+    /// are apart from those of connections. `Bind`, `Connect`, `SocketName`, `Read`, `Write` and `Peek` work on it as well.
+    Datagram { unnamed: String },
+    /// Sends a datagram to `to`, or to where the socket is connected. On a connection, `to` must be absent.
+    SendTo { fd: Fd, to: Option<String>, #[serde(with = "serde_bytes")] data: Vec<u8> },
+    /// The next datagram, cut to `len`, and where it came from (`Val::Received`). From a connection, what `Read` would give, from "".
+    ReceiveFrom { fd: Fd, len: u32, peek: bool },
     /// A counter that reads of 8 bytes take, all of it or in `semaphore` mode one, and writes of 8 bytes add to (Linux's `eventfd`).
     EventFd { count: u64, semaphore: bool },
 }
@@ -358,6 +365,7 @@ pub enum Val {
     Change(Option<(Pid, Change)>),
     TtyMode(TtyMode),
     Lock(Option<LockInfo>),
+    Received { #[serde(with = "serde_bytes")] data: Vec<u8>, from: String },
 }
 pub type Reply = Result<Val>;
 

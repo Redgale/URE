@@ -1,7 +1,7 @@
 //! The system calls themselves.
 use super::*;
 use exec::Program;
-use socket::Socket;
+use socket::{Datagram, Socket};
 use futures::{FutureExt, pin_mut, select_biased};
 use std::future::{Future, poll_fn};
 use std::task::Poll;
@@ -157,6 +157,21 @@ impl Kernel {
                 Ok(Val::Fds(a, p.add_fd(self.socket(b))?))
             }
             Req::Socket { unnamed } => p.add_fd(self.socket(Socket::new(&self.sockets, unnamed))).map(|fd| Val::Num(fd as u64)),
+            Req::Datagram { unnamed } => p.add_fd(self.desc(File::Datagram(Datagram::new(&self.sockets, unnamed)), FdFlags { read: true, write: true, ..FdFlags::default() }, (0, 0))).map(|fd| Val::Num(fd as u64)),
+            Req::Bind { fd, name } if let Some((d, _)) = p.datagram(fd)? => unit(d.bind(&name)),
+            Req::Connect { fd, name } if let Some((d, _)) = p.datagram(fd)? => unit(d.connect(&name)),
+            Req::SocketName { fd, peer } if let Some((d, _)) = p.datagram(fd)? => d.name(peer).map(Val::Text),
+            Req::Shutdown { fd, .. } if p.datagram(fd)?.is_some() => Ok(Val::Unit),
+            Req::Peek { fd, len } if let Some((d, wait)) = p.datagram(fd)? => self.interruptible(p, d.receive(len as usize, true, wait)).await?.map(|(data, _)| Val::Data(data)),
+            Req::SendTo { fd, to, data } => match p.datagram(fd)? {
+                Some((d, _)) => d.send(to.as_deref(), &data).map(|n| Val::Num(n as u64)),
+                None if to.is_some() => Err(if p.socket(fd)?.0.pipes().is_ok() { Code::EISCONN } else { Code::ENOTCONN }.into()),
+                None => self.write(p, fd, &data, None).await,
+            },
+            Req::ReceiveFrom { fd, len, peek } => match p.datagram(fd)? {
+                Some((d, wait)) => self.interruptible(p, d.receive(len as usize, peek, wait)).await?.map(|(data, from)| Val::Received { data, from }),
+                None => Box::pin(self.dispatch(p, if peek { Req::Peek { fd, len } } else { Req::Read { fd, len, at: None } }, None)).await.and_then(|v| Ok(Val::Received { data: v.data()?, from: String::new() })),
+            },
             Req::Bind { fd, name } => unit(p.socket(fd)?.0.bind(&name)),
             Req::Listen { fd, backlog } => unit(p.socket(fd)?.0.listen(backlog)),
             Req::Connect { fd, name } => { let (s, wait) = p.socket(fd)?; unit(self.interruptible(p, s.connect(&name, wait)).await?) }
@@ -341,7 +356,7 @@ impl Kernel {
     async fn read(&self, p: &Proc, fd: Fd, len: usize, at: Option<u64>) -> Result<Vec<u8>> {
         let d = p.fd(fd)?;
         if !matches!(d.file, File::Dir { .. }) && !d.flags.get().read { return Err(Code::EBADF.into()); }
-        if at.is_some() && matches!(d.file, File::PipeRead(_) | File::Tty(_) | File::Socket(_) | File::Event(_)) { return Err(Code::ESPIPE.into()); }
+        if at.is_some() && matches!(d.file, File::PipeRead(_) | File::Tty(_) | File::Socket(_) | File::Datagram(_) | File::Event(_)) { return Err(Code::ESPIPE.into()); }
         if matches!(d.file, File::Event(_)) && len < 8 { return Err(Code::EINVAL.into()); }
         let idle = d.flags.get().nonblock && !self.ready(&d, Want::Read);
         match &d.file {
@@ -351,6 +366,7 @@ impl Kernel {
             _ if idle => Err(Code::EAGAIN.into()),
             File::PipeRead(pipe) => self.interruptible(p, pipe.read(len)).await,
             File::Socket(s) => { let (from, _) = s.pipes()?; self.interruptible(p, from.read(len)).await }
+            File::Datagram(s) => self.interruptible(p, s.receive(len, false, true)).await?.map(|(data, _)| data),
             File::Tty(t) => self.read_tty(p, t, len).await,
             File::Null => Ok(vec![]),
             File::Zero => Ok(vec![0; len]),
@@ -384,6 +400,7 @@ impl Kernel {
                 }
             }
             File::Tty(t) => self.interruptible(p, t.write(data)).await??,
+            File::Datagram(s) => return s.send(None, data).map(|n| Val::Num(n as u64)),
             File::Sound(s) => return Ok(Val::Num((if d.flags.get().nonblock { s.write(data, true).await } else { self.interruptible(p, s.write(data, false)).await? })? as u64)),
             File::Null | File::Zero | File::Random => {}
             File::Event(e) => {
@@ -404,6 +421,7 @@ impl Kernel {
             File::Dir { path, preopen } => { i.kind = FdKind::Dir; i.preopen = preopen.clone(); if let Ok(s) = self.vfs.stat(path).await { i.ino = s.ino; i.mtime_ms = s.mtime_ms; } }
             File::PipeRead(pipe) | File::PipeWrite(pipe) => { i.kind = FdKind::Pipe; i.size = pipe.len() as u64; }
             File::Socket(_) => i.kind = FdKind::Socket,
+            File::Datagram(_) => i.kind = FdKind::Datagram,
             File::Tty(_) => i.kind = FdKind::Tty,
             File::Window(_) => i.kind = FdKind::Window,
             File::Sound(_) => i.kind = FdKind::Sound,
@@ -415,7 +433,7 @@ impl Kernel {
     }
 
     fn ready(&self, d: &Desc, want: Want) -> bool {
-        match (&d.file, want) { (File::PipeRead(p), Want::Read) => p.readable(), (File::PipeWrite(p), Want::Write) => p.writable(), (File::PipeWrite(p), Want::Read) => p.reader_gone(), (File::PipeRead(_), Want::Write) => false, (File::Tty(t), Want::Read) => t.readable(), (File::Tty(t), Want::Write) => t.writable(), (File::Window(w), Want::Read) => w.readable(), (File::Sound(s), Want::Write) => s.writable(), (File::Sound(_), Want::Read) => false, (File::Socket(s), Want::Read) => s.readable(), (File::Socket(s), Want::Write) => s.writable(), (File::Event(e), Want::Read) => e.readable(), (File::Event(e), Want::Write) => e.writable(), _ => true }
+        match (&d.file, want) { (File::PipeRead(p), Want::Read) => p.readable(), (File::PipeWrite(p), Want::Write) => p.writable(), (File::PipeWrite(p), Want::Read) => p.reader_gone(), (File::PipeRead(_), Want::Write) => false, (File::Tty(t), Want::Read) => t.readable(), (File::Tty(t), Want::Write) => t.writable(), (File::Window(w), Want::Read) => w.readable(), (File::Sound(s), Want::Write) => s.writable(), (File::Sound(_), Want::Read) => false, (File::Socket(s), Want::Read) => s.readable(), (File::Socket(s), Want::Write) => s.writable(), (File::Datagram(s), Want::Read) => s.readable(), (File::Event(e), Want::Read) => e.readable(), (File::Event(e), Want::Write) => e.writable(), _ => true }
     }
     /// Whether the other end of a pipe has gone. Someone who wants to read from the end for writing waits for just that.
     fn gone(d: &Desc) -> bool { match &d.file { File::PipeRead(p) => p.writer_gone(), File::PipeWrite(p) => p.reader_gone(), _ => false } }
@@ -427,7 +445,7 @@ impl Kernel {
             let ready: Vec<u32> = subs.iter().enumerate().filter(|(_, (d, w))| self.ready(d, *w)).map(|(i, (d, _))| i as u32 | if Self::gone(d) { usi::GONE } else { 0 }).collect();
             if !ready.is_empty() || timer.0.get() { return Poll::Ready(ready); }
             timer.1.add(cx.waker());
-            for (d, _) in &subs { match &d.file { File::PipeRead(p) | File::PipeWrite(p) => p.changed.add(cx.waker()), File::Tty(t) => t.changed.add(cx.waker()), File::Window(w) => w.changed.add(cx.waker()), File::Sound(s) => s.changed.add(cx.waker()), File::Event(e) => e.changed.add(cx.waker()), File::Socket(s) => { s.changed.add(cx.waker()); if let Ok((a, b)) = s.pipes() { a.changed.add(cx.waker()); b.changed.add(cx.waker()); } } _ => {} } }
+            for (d, _) in &subs { match &d.file { File::PipeRead(p) | File::PipeWrite(p) => p.changed.add(cx.waker()), File::Tty(t) => t.changed.add(cx.waker()), File::Window(w) => w.changed.add(cx.waker()), File::Sound(s) => s.changed.add(cx.waker()), File::Event(e) => e.changed.add(cx.waker()), File::Socket(s) => { s.changed.add(cx.waker()); if let Ok((a, b)) = s.pipes() { a.changed.add(cx.waker()); b.changed.add(cx.waker()); } } File::Datagram(s) => s.changed.add(cx.waker()), _ => {} } }
             Poll::Pending
         });
         self.interruptible(p, wait).await.map(Val::Ready)

@@ -36,6 +36,7 @@ imports! {
     81 ure "tty_group" 82 ure "tty_mode" 83 ure "tty_size" 84 ure "poll_signals" 85 ure "pause" 86 ure "getppid" 87 ure "sync" 88 ure "fd_path" 89 ure "max_fds" 90 ure "lock" 91 ure "locked_by" 92 ure "spawn_with"
     93 ure "socket" 94 ure "bind" 95 ure "listen" 96 ure "connect" 97 ure "accept" 98 ure "socket_name" 99 ure "eventfd"
     100 ure "window_create" 101 ure "window_set" 102 ure "window_cursor" 103 ure "choose" 104 ure "sound_open" 105 ure "sound_control"
+    106 ure "datagram" 107 ure "send_to" 108 ure "receive_from"
 }
 
 #[wasm_bindgen]
@@ -56,6 +57,7 @@ pub fn dispatch(c: Rc<Core>, id: u32, a: Vec<i64>) -> Pin<Box<dyn Future<Output 
             62..=65 => return window(&c, id, &a).await.unwrap_or_else(|e| -(e.code as i32)),
             66..=99 => return process(&c, id, &a).await.unwrap_or_else(|e| -(e.code as i32)),
             100..=105 => return window(&c, id, &a).await.unwrap_or_else(|e| -(e.code as i32)),
+            106..=108 => return process(&c, id, &a).await.unwrap_or_else(|e| -(e.code as i32)),
             _ => {}
         }
         wasi(&c, id, &a).await.map_or_else(|e| e.code as i32, |_| 0)
@@ -145,6 +147,21 @@ async fn process(c: &Core, id: u32, a: &[i64]) -> Result<i32> {
         96 => { let name = c.memory.text(u(a, 1), u(a, 2))?; c.sys(Req::Connect { fd: u(a, 0), name }).await.map(|_| 0) }
         97 => number(c, Req::Accept { fd: u(a, 0) }).await,
         99 => number(c, Req::EventFd { count: u(a, 0) as u64, semaphore: u(a, 1) != 0 }).await,
+        // datagram(unnamed, n); send_to(fd, name, n, data, len), with no name for where it is connected;
+        // receive_from(fd, to, len, peek, name, size, *name_length): the length of the datagram, cut to `len`.
+        106 => number(c, Req::Datagram { unnamed: c.memory.text(u(a, 0), u(a, 1))? }).await,
+        107 => {
+            let to = if u(a, 2) == 0 { None } else { Some(c.memory.text(u(a, 1), u(a, 2))?) };
+            number(c, Req::SendTo { fd: u(a, 0), to, data: c.memory.get(u(a, 3), u(a, 4))? }).await
+        }
+        108 => {
+            let Val::Received { data, from } = c.sys(Req::ReceiveFrom { fd: u(a, 0), len: u(a, 2).min(usi::MAX_IO as u32), peek: u(a, 3) != 0 }).await? else { return Err(Code::EIO.into()) };
+            let from = usi::bytes_of(&from);
+            c.memory.put(u(a, 1), &data)?;
+            let n = from.len().min(u(a, 5) as usize);
+            c.memory.put(u(a, 4), &from[..n])?; c.memory.put_u32(u(a, 6), from.len() as u32)?;
+            Ok(data.len() as i32)
+        }
         98 => {
             let name = c.sys(Req::SocketName { fd: u(a, 0), peer: u(a, 1) != 0 }).await?.text()?;
             let name = usi::bytes_of(&name);
@@ -309,14 +326,14 @@ impl Core {
 }
 const DEVICE: u8 = 255;
 fn node_type(k: NodeKind) -> u8 { match k { NodeKind::Dir => 3, NodeKind::File => 4, NodeKind::Device => DEVICE } }
-fn fd_type(k: FdKind) -> u8 { match k { FdKind::Dir => 3, FdKind::File => 4, FdKind::Tty | FdKind::Null => 2, FdKind::Pipe | FdKind::Window | FdKind::Event | FdKind::Sound => 0, FdKind::Socket => 6 } }
+fn fd_type(k: FdKind) -> u8 { match k { FdKind::Dir => 3, FdKind::File => 4, FdKind::Tty | FdKind::Null => 2, FdKind::Pipe | FdKind::Window | FdKind::Event | FdKind::Sound => 0, FdKind::Socket => 6, FdKind::Datagram => 5 } }
 fn rights(i: &FdInfo) -> (u64, u64) {
     if i.rights.0 & RIGHTS_SET != 0 { return (i.rights.0 & !RIGHTS_SET, i.rights.1); }
     if i.kind == FdKind::Dir { return (RIGHTS_DIR, RIGHTS_ALL); }
     let mut r = RIGHTS_FILE;
     if !i.flags.read { r &= !RIGHT_READ; }
     if !i.flags.write { r &= !RIGHT_WRITE; }
-    if matches!(i.kind, FdKind::Tty | FdKind::Pipe | FdKind::Window | FdKind::Socket | FdKind::Event | FdKind::Sound) { r &= !(RIGHT_SEEK | RIGHT_TELL); }
+    if matches!(i.kind, FdKind::Tty | FdKind::Pipe | FdKind::Window | FdKind::Socket | FdKind::Datagram | FdKind::Event | FdKind::Sound) { r &= !(RIGHT_SEEK | RIGHT_TELL); }
     (r, 0)
 }
 
@@ -404,7 +421,7 @@ async fn wasi(c: &Rc<Core>, id: u32, a: &[i64]) -> Result<()> {
             Ok(())
         }
         41 => Ok(()),
-        42..=45 if c.info(fd).await?.kind != FdKind::Socket => Err(Code::ENOTSOCK.into()),
+        42..=45 if !matches!(c.info(fd).await?.kind, FdKind::Socket | FdKind::Datagram) => Err(Code::ENOTSOCK.into()),
         42 => {
             let n = c.sys(Req::Accept { fd }).await?.num()? as Fd;
             c.forget(n);

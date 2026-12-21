@@ -60,7 +60,7 @@ const UNASKED_KEPT: usize = 10_000;
 
 /// What an open descriptor refers to. Shared by every descriptor inherited or duplicated from it.
 struct Desc { file: File, pos: Cell<u64>, flags: Cell<FdFlags>, rights: Cell<(u64, u64)>, vfs: Vfs, locks: Rc<lock::Locks> }
-enum File { Node(NodeRef), Dir { path: String, preopen: Option<String> }, PipeRead(Rc<Pipe>), PipeWrite(Rc<Pipe>), Tty(Rc<Tty>), Null, Zero, Random, Window(Rc<Window>), Sound(Rc<Sound>), Socket(Rc<socket::Socket>), Event(Rc<event::Event>), /** Text made when it was opened, like the files in `/proc`. */ Made(Rc<Vec<u8>>) }
+enum File { Node(NodeRef), Dir { path: String, preopen: Option<String> }, PipeRead(Rc<Pipe>), PipeWrite(Rc<Pipe>), Tty(Rc<Tty>), Null, Zero, Random, Window(Rc<Window>), Sound(Rc<Sound>), Socket(Rc<socket::Socket>), Datagram(Rc<socket::Datagram>), Event(Rc<event::Event>), /** Text made when it was opened, like the files in `/proc`. */ Made(Rc<Vec<u8>>) }
 impl Drop for Desc {
     fn drop(&mut self) { self.locks.desc_gone(self); match &self.file { File::Node(n) => self.vfs.release(n.clone()), File::PipeRead(p) => p.close_reader(), File::PipeWrite(p) => p.close_writer(), _ => {} } }
 }
@@ -80,8 +80,9 @@ impl Proc {
         if write && path::within(p, "/.ure") { return false; }
         self.grants.borrow().iter().any(|g| path::within(p, &g.path) && (!write || g.access == Access::ReadWrite))
     }
-    /// A socket, and whether calls on it wait.
-    fn socket(&self, fd: Fd) -> Result<(Rc<socket::Socket>, bool)> { let d = self.fd(fd)?; match &d.file { File::Socket(s) => Ok((s.clone(), !d.flags.get().nonblock)), _ => Err(Code::ENOTSOCK.into()) } }
+    /// A socket, and whether calls on it wait. One for datagrams does not do what only connections do.
+    fn socket(&self, fd: Fd) -> Result<(Rc<socket::Socket>, bool)> { let d = self.fd(fd)?; match &d.file { File::Socket(s) => Ok((s.clone(), !d.flags.get().nonblock)), File::Datagram(_) => Err(Code::ENOTSUP.into()), _ => Err(Code::ENOTSOCK.into()) } }
+    fn datagram(&self, fd: Fd) -> Result<Option<(Rc<socket::Datagram>, bool)>> { let d = self.fd(fd)?; match &d.file { File::Datagram(s) => Ok(Some((s.clone(), !d.flags.get().nonblock))), File::Socket(_) => Ok(None), _ => Err(Code::ENOTSOCK.into()) } }
     fn check(&self, p: &str, write: bool) -> Result<()> { if self.allowed(p, write) { Ok(()) } else { Err(Error::new(Code::EACCES, p)) } }
     fn info(&self) -> ProcInfo {
         ProcInfo { pid: self.pid, ppid: self.ppid, argv: self.argv.borrow().clone(), cwd: self.cwd.borrow().clone(), status: self.status.borrow().clone(), started_ms: self.started_ms, ended_ms: self.ended_ms.get(), syscalls: self.syscalls.get(),

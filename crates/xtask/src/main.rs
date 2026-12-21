@@ -29,6 +29,11 @@ pub fn remap() -> String { format!("--remap-path-prefix={}=/cargo --remap-path-p
 pub fn run(c: &mut Command) -> Res { let s = c.status()?; if s.success() { Ok(()) } else { Err(format!("{c:?} failed").into()) } }
 pub fn cargo() -> Command { let mut c = Command::new(env::var("CARGO").unwrap_or("cargo".into())); c.current_dir(root()); c }
 
+/// Programs that tests run unchanged.
+const FIXTURES: &[(&str, packages::Source)] = &[
+    ("drjava", packages::Source { url: "https://sourceforge.net/projects/drjava/files/1.%20DrJava%20Stable%20Releases/drjava-stable-20120818-r5686/drjava-stable-20120818-r5686.jar/download", sha256: "c0d6506b201bd8af1b327fbf9bccc4c7da73e61b30c382b2584f0653fe5d4fc0" }),
+];
+
 fn main() {
     let args: Vec<String> = env::args().skip(1).collect();
     let r = match args.first().map(String::as_str) {
@@ -39,7 +44,9 @@ fn main() {
         Some("finish-library") if args.len() == 2 => fs::read(&args[1]).map_err(Into::into).and_then(|b| casts::forgive(&b)).and_then(|mut b| { usi::module::own_variables(&mut b); Ok(fs::write(&args[1], b)?) }),
         Some("javafx-tree") if args.len() == 2 => javafx::work_tree(Path::new(&args[1])),
         Some("serve") => serve::serve(args.get(1).and_then(|p| p.parse().ok()).unwrap_or(8787)),
-        _ => Err("usage: cargo xtask build [--testing] | packages rust|python|java|javafx|maven|jedit|bluej | serve [port]".into()),
+        // A program that tests run as its makers publish it: its path, downloaded once.
+        Some("fixture") if args.len() == 2 => FIXTURES.iter().find(|(n, _)| *n == args[1]).ok_or_else(|| format!("no fixture {}", args[1]).into()).and_then(|(_, s)| packages::download(s.url, s.sha256)).map(|p| println!("{}", p.display())),
+        _ => Err("usage: cargo xtask build [--testing] | packages rust|python|java|javafx|maven|jedit|bluej | fixture drjava | serve [port]".into()),
     };
     if let Err(e) = r { eprintln!("error: {e}"); std::process::exit(1); }
 }

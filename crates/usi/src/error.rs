@@ -17,7 +17,7 @@ codes! {
     ENOTDIR = 54, "not a directory"; ENOTEMPTY = 55, "directory not empty"; ENOTSOCK = 57, "not a socket"; ENOTSUP = 58, "not supported"; ENOTTY = 59, "not a terminal";
     EPERM = 63, "operation not permitted"; EPIPE = 64, "broken pipe"; ERANGE = 68, "result too large"; ESPIPE = 70, "illegal seek"; ESRCH = 71, "no such process";
     EADDRINUSE = 3, "address in use"; ECONNREFUSED = 14, "connection refused"; EISCONN = 30, "already connected"; ENOTCONN = 53, "not connected";
-    ENOTCAPABLE = 76, "outside the granted directory"; ECANCELED = 11, "cancelled"; ENXIO = 60, "no such device";
+    ENOTCAPABLE = 76, "outside the granted directory"; ECANCELED = 11, "cancelled"; ENXIO = 60, "no such device"; EDESTADDRREQ = 17, "destination address required"; EMSGSIZE = 35, "message too long";
 }
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]

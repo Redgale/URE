@@ -116,6 +116,9 @@ pub(crate) fn java_files() -> Res<std::path::PathBuf> {
         let home = files.join(HOME.trim_start_matches('/'));
         fs::create_dir_all(home.parent().ok_or("home")?)?;
         run(Command::new(boot.join("bin/jlink")).arg("--module-path").arg(&jmods).args(["--add-modules", &KEPT.join(","), "--output"]).arg(&home))?;
+        // Programs made before Java 9 read the platform's classes from lib/rt.jar, and cannot read those of this JDK: there they
+        // are, as Java 6 class files with the API only (ADR 0031).
+        run(Command::new(boot.join("bin/java")).arg(ours.join("OldApi.java")).arg(&jmods).arg(home.join("lib/rt.jar")))?;
         fs::create_dir_all(home.join("bin"))?;
         // DejaVu as the logical fonts: Dialog, SansSerif, Serif, Monospaced and DialogInput.
         let fonts = dir.join("fonts");
@@ -141,6 +144,7 @@ pub(crate) fn java_files() -> Res<std::path::PathBuf> {
         fs::copy(dejavu.join("LICENSE"), licenses.join("dejavu-fonts.txt"))?;
         // The source of these programs: the archive, and all that was changed and done to build it.
         fs::copy(ours.join("ure.patch"), licenses.join("ure.patch"))?;
+        fs::copy(ours.join("OldApi.java"), licenses.join("OldApi.java"))?;
         fs::write(licenses.join("java.rs"), include_bytes!("java.rs"))?;
         fs::write(licenses.join("SOURCE.txt"), format!("This is OpenJDK, built for URE from
   {}
@@ -148,6 +152,7 @@ pub(crate) fn java_files() -> Res<std::path::PathBuf> {
 with the changes in ure.patch, by the steps in java.rs (URE's crates/xtask/src/java.rs), with the JDK
   {}
   (SHA-256 {})
+lib/rt.jar is the API of these classes, written by OldApi.java.
 URE's C library, which these programs contain, is in URE's sdk/libc.
 ", SOURCE.url, SOURCE.sha256, BOOT.url, BOOT.sha256))?;
         for d in [&source, &build, &jmods, &tools] { fs::remove_dir_all(d)?; }
