@@ -74,4 +74,21 @@ describe('browsers with fewer features', { timeout: 90000 }, () => {
   test('the multithreaded file without isolation headers falls back to JSPI', () => on({ build: 'st', open: async o => { fs.copyFileSync(path.join(ROOT, 'dist/ure-mt.html'), path.join(o.folder, 'ure.html')); return launch({ ...o, dir: o.folder }); } }, async ({ page }) => {
     await page.click('button:has-text("Try without saving")'); await terminal(page); assert.equal(await sh(page, 'echo works | cat'), 'works');
   }));
+  // A launcher that opens HTML files as blob: URLs in new tabs, which keep the isolation of the page that made them. An inline
+  // script's address is then empty, and a blob: URL cannot resolve it.
+  test('the multithreaded file opened from a blob: URL by an isolated page has its threads', () => on({ build: 'mt', open: async o => {
+    const dir = tempFolder(); process.on('exit', () => fs.rmSync(dir, { recursive: true, force: true })); fs.copyFileSync(path.join(ROOT, 'dist/ure-mt.html'), path.join(dir, 'ure-mt.html'));
+    fs.writeFileSync(path.join(dir, 'launcher.html'), '<!DOCTYPE html><title>launcher</title><link rel="icon" href="data:,">'); return launch({ ...o, dir });
+  } }, async ({ page, context, server }, folder) => {
+    await page.goto(`${server.origin}/launcher.html`); assert.equal(await page.evaluate(() => crossOriginIsolated), true);
+    const [tab] = await Promise.all([context.waitForEvent('page'), page.evaluate(async () => {
+      const html = await (await fetch('ure-mt.html')).text(); open(URL.createObjectURL(new Blob([html], { type: 'text/html' })));
+    })]);
+    const errors = []; tab.on('pageerror', e => errors.push(String(e))); tab.on('console', m => { if (m.type() === 'error') errors.push(m.text()); });
+    await tab.waitForLoadState(); assert.match(tab.url(), /^blob:/); assert.equal(await tab.evaluate(() => crossOriginIsolated), true);
+    await tab.waitForSelector('.boot', { timeout: 30000 }).catch(() => {}); assert.deepEqual(errors, []);
+    await dropFolder(tab, '.boot', folder); await tab.waitForSelector('.taskbar');
+    fs.writeFileSync(path.join(folder, 'home/user/threads.wasm'), await wat(THREADS, { threads: true })); await terminal(tab);
+    assert.equal(await sh(tab, './threads.wasm'), 'from a thread\njoined'); assert.deepEqual(errors, []);
+  }));
 });

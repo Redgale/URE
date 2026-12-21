@@ -43,7 +43,7 @@ Programs not built by URE also treat a relative path that starts with the name o
 ## Browsers
 | Browser | Files in | `ure.html` from disk | `ure-mt.html` from a server |
 |---|---|---|---|
-| Chrome 158, Linux | Folder you choose | Works | Works |
+| Chrome 158, Linux | Folder you choose | Works | Works, also from a `blob:` URL that an isolated page opens |
 | Firefox 161, Linux | Browser storage or memory | Works, memory only | Works, browser storage. The first start takes one to two minutes, as Firefox stores 2,400 files slowly |
 | Edge, Opera, Brave, Chrome on Windows and macOS | Folder expected | Not tested | Not tested |
 | Safari, mobile browsers | No folder access | Not tested | Not tested |

@@ -76,6 +76,11 @@ fn bindgen(krate: &str, features: &[&str]) -> Res<(String, Vec<u8>)> {
     run(cargo().env("RUSTFLAGS", remap()).args(["build", "--quiet", "--release", "--target", "wasm32-unknown-unknown", "-p", krate, "--features", &features.join(",")]))?;
     let mut b = wasm_bindgen_cli_support::Bindgen::new();
     let mut out = b.input_path(root().join(format!("target/wasm32-unknown-unknown/release/{krate}.wasm"))).no_modules(true)?.typescript(false).remove_name_section(true).remove_producers_section(true).generate_output().map_err(|e| format!("{e:#}"))?;
-    Ok((out.js().to_string(), out.wasm_mut().emit_wasm()))
+    // The glue works out its own script's address, which is never used: URE hands it the module's bytes. Inline in the page, that
+    // address is empty, and a page opened from a blob: URL cannot resolve an empty address, so the glue would stop there.
+    const WHERE: &str = "script_src = new URL(document.currentScript.src, location.href).toString();";
+    let js = out.js().to_string();
+    if !js.contains(WHERE) { return Err(format!("{krate}: wasm-bindgen's glue no longer has `{WHERE}`").into()); }
+    Ok((js.replace(WHERE, "if (document.currentScript.src) { script_src = new URL(document.currentScript.src, location.href).toString(); }"), out.wasm_mut().emit_wasm()))
 }
 fn pack(b: &[u8]) -> Res<String> { let mut z = flate2::write::GzEncoder::new(vec![], flate2::Compression::best()); z.write_all(b)?; Ok(BASE64_STANDARD.encode(z.finish()?)) }
