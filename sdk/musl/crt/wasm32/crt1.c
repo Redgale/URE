@@ -1,0 +1,20 @@
+/* Where a program starts. As on Linux, URE lays out the arguments, the environment and the auxiliary vector on the stack. */
+#include <features.h>
+#include <stddef.h>
+#define FROM_URE(n) __attribute__((__import_module__("linux"), __import_name__(n)))
+FROM_URE("start_size") size_t start_size(void);
+FROM_URE("start") void fill(long *);
+int __main_void(void);
+int __libc_start_main(int (*)(int, char **, char **), int, char **, void (*)(), void (*)(), void (*)());
+extern int __ure_argc;
+extern char **__ure_argv;
+
+/* Clang names a main after its parameters: __main_void without any, __main_argc_argv with two, main with three. The linker takes
+   from the C library whatever leads from the first of these to the one that the program has (src/ure/main*.c). */
+static int start(int argc, char **argv, char **envp) { __ure_argc = argc; __ure_argv = argv; return __main_void(); }
+__attribute__((__export_name__("_start"))) void _start(void)
+{
+	long p[start_size() / sizeof(long) + 4] __attribute__((__aligned__(16)));
+	fill(p);
+	__libc_start_main(start, p[0], (char **)(p + 1), 0, 0, 0);
+}

@@ -186,7 +186,7 @@ impl Kernel {
     fn launch(&self, p: &Proc, module: Module, info: Rc<ModuleInfo>, fork: Option<(u32, Box<dyn Any>)>) -> Result<()> {
         let (stack, image) = fork.unzip();
         *p.program.borrow_mut() = Some((module.clone(), info.clone()));
-        let init = ProcessInit { pid: p.pid, argv: p.argv.borrow().clone(), env: p.env.borrow().clone(), thread: None, shared_memory: info.shared_memory, fork: stack };
+        let init = ProcessInit { booted_ms: self.booted_ms, pid: p.pid, argv: p.argv.borrow().clone(), env: p.env.borrow().clone(), thread: None, shared_memory: info.shared_memory, fork: stack };
         match self.host.start(init, &module, image) {
             Ok(w) => *p.worker.borrow_mut() = Some(w),
             Err(e) => { if stack.is_some() { p.reaped.set(true); } self.finish(p, ExitStatus { code: 126, signal: None, error: Some(e.to_string()) }); return Err(e); }

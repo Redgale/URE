@@ -16,11 +16,11 @@ const RIGHTS_FILE: u64 = 0x820_01ff | 1 << 27;
 const RIGHTS_DIR: u64 = 0xfff_fe00 & !(1 << 22) | 0x18;
 const RIGHTS_ALL: u64 = (1 << 30) - 1;
 
-pub struct Dirent { name: Vec<u8>, kind: u8, ino: u64 }
+pub struct Dirent { pub name: Vec<u8>, pub kind: u8, pub ino: u64 }
 
 macro_rules! imports { ($($id:literal $module:ident $name:literal)*) => {
     pub fn import_id(module: &str, name: &str) -> i32 { match (module, name) { $((m, $name) if imports!(@m $module m) => $id,)* _ => -1 } }
-}; (@m p1 $m:ident) => { $m == P1 }; (@m wasi $m:ident) => { $m == "wasi" && cfg!(feature = "threads") }; (@m ure $m:ident) => { $m == "ure_v0" }; }
+}; (@m p1 $m:ident) => { $m == P1 }; (@m wasi $m:ident) => { $m == "wasi" && cfg!(feature = "threads") }; (@m ure $m:ident) => { $m == "ure_v0" }; (@m linux $m:ident) => { $m == "linux" }; }
 imports! {
     0 p1 "args_get" 1 p1 "args_sizes_get" 2 p1 "environ_get" 3 p1 "environ_sizes_get" 4 p1 "clock_res_get" 5 p1 "clock_time_get"
     6 p1 "fd_advise" 7 p1 "fd_allocate" 8 p1 "fd_close" 9 p1 "fd_datasync" 10 p1 "fd_fdstat_get" 11 p1 "fd_fdstat_set_flags" 12 p1 "fd_fdstat_set_rights"
@@ -37,13 +37,18 @@ imports! {
     93 ure "socket" 94 ure "bind" 95 ure "listen" 96 ure "connect" 97 ure "accept" 98 ure "socket_name" 99 ure "eventfd"
     100 ure "window_create" 101 ure "window_set" 102 ure "window_cursor" 103 ure "choose" 104 ure "sound_open" 105 ure "sound_control"
     106 ure "datagram" 107 ure "send_to" 108 ure "receive_from"
+    110 linux "start_size" 111 linux "start" 112 linux "syscall" 113 linux "borrow"
 }
 
 #[wasm_bindgen]
 extern "C" {
     #[wasm_bindgen(js_namespace = performance, js_name = now)]
     pub fn performance_now() -> f64;
+    #[wasm_bindgen(js_namespace = performance, js_name = timeOrigin, thread_local_v2)]
+    static TIME_ORIGIN: f64;
 }
+/// When this worker's `performance.now` was 0.
+pub fn time_origin() -> f64 { TIME_ORIGIN.with(|t| *t) }
 fn monotonic_ns() -> u64 { (performance_now() * 1e6) as u64 }
 fn realtime_ns() -> u64 { (js_sys::Date::now() * 1e6) as u64 }
 
@@ -57,6 +62,11 @@ pub fn dispatch(c: Rc<Core>, id: u32, a: Vec<i64>) -> Pin<Box<dyn Future<Output 
             62..=65 => return window(&c, id, &a).await.unwrap_or_else(|e| -(e.code as i32)),
             66..=99 => return process(&c, id, &a).await.unwrap_or_else(|e| -(e.code as i32)),
             100..=105 => return window(&c, id, &a).await.unwrap_or_else(|e| -(e.code as i32)),
+            110 => return crate::linux::start_size(&c),
+            111 => return crate::linux::start(&c, u(&a, 0)).map_or(-1, |_| 0),
+            // A child in its parent's memory: not yet (Docs/plans/2026-12-21-linux.md, step 2).
+            113 => return -crate::linux::errno(Code::ENOSYS),
+            112 => return crate::linux::call(&c, u(&a, 0), std::array::from_fn(|i| u(&a, i + 1))).await,
             106..=108 => return process(&c, id, &a).await.unwrap_or_else(|e| -(e.code as i32)),
             _ => {}
         }
@@ -175,16 +185,7 @@ async fn process(c: &Core, id: u32, a: &[i64]) -> Result<i32> {
             c.memory.put_u32(u(a, 3), unix_status(&s))?;
             Ok(pid as i32)
         }
-        68 => {
-            let (pid, n) = (u(a, 0) as i32, u(a, 1));
-            let signal = if n == 0 { None } else { Some(usi::Signal::from_number(n).ok_or(Code::EINVAL)?) };
-            match (pid, signal) {
-                (-1, _) => Err(Code::EPERM.into()),
-                (p, signal) if p <= 0 => c.sys(Req::KillGroup { group: p.unsigned_abs(), signal }).await.map(|_| 0),
-                (p, Some(signal)) => c.sys(Req::Kill { pid: p as u32, signal }).await.map(|_| 0),
-                (p, None) => { let all = c.sys(Req::Ps).await?.procs()?; if all.iter().any(|q| q.pid == p as u32 && q.status.is_none()) { Ok(0) } else { Err(Code::ESRCH.into()) } }
-            }
-        }
+        68 => kill(c, u(a, 0) as i32, u(a, 1)).await,
         69 => Ok(c.init.pid as i32),
         73 => { let req = Req::Exec { path: c.memory.text(u(a, 0), u(a, 1))?, argv: list(2)?, env: env(4)?, cwd: c.memory.text(u(a, 6), u(a, 7))? }; c.sys(req).await?; Err(Code::EIO.into()) }
         74 => {
@@ -229,21 +230,37 @@ async fn process(c: &Core, id: u32, a: &[i64]) -> Result<i32> {
         _ => { let to = Some(u(a, 1)).filter(|t| *t != u32::MAX); if let Some(t) = to.filter(|t| *t != u(a, 0)) { c.forget(t); } Ok(c.sys(Req::Dup { fd: u(a, 0), to }).await?.num()? as i32) }
     }
 }
+/// Sends a signal, or with 0 only asks whether the process is there. A negative number means a group.
+pub async fn kill(c: &Core, pid: i32, n: u32) -> Result<i32> {
+    let signal = if n == 0 { None } else { Some(usi::Signal::from_number(n).ok_or(Code::EINVAL)?) };
+    match (pid, signal) {
+        (-1, _) => Err(Code::EPERM.into()),
+        (p, signal) if p <= 0 => c.sys(Req::KillGroup { group: p.unsigned_abs(), signal }).await.map(|_| 0),
+        (p, Some(signal)) => c.sys(Req::Kill { pid: p as u32, signal }).await.map(|_| 0),
+        (p, None) => { let all = c.sys(Req::Ps).await?.procs()?; if all.iter().any(|q| q.pid == p as u32 && q.status.is_none()) { Ok(0) } else { Err(Code::ESRCH.into()) } }
+    }
+}
+/// Fills with random bytes from the browser.
+pub fn random(b: &mut [u8]) -> Result<()> {
+    let crypto = js_sys::global().unchecked_into::<web_sys::WorkerGlobalScope>().crypto().map_err(|_: JsValue| Code::ENOTSUP)?;
+    for part in b.chunks_mut(65536) { crypto.get_random_values_with_u8_array(part).map_err(|_| Code::EIO)?; }
+    Ok(())
+}
 async fn number(c: &Core, r: Req) -> Result<i32> { Ok(c.sys(r).await?.num()? as i32) }
 fn unix_status(s: &usi::ExitStatus) -> u32 { s.signal.map_or(((s.code & 255) << 8) as u32, |s| s.number() as u32) }
 fn u(a: &[i64], i: usize) -> u32 { a.get(i).copied().unwrap_or_default() as u32 }
 
 impl Core {
-    async fn info(&self, fd: Fd) -> Result<FdInfo> { self.sys(Req::FdInfo { fd }).await?.fd_info() }
-    fn forget(&self, fd: Fd) { self.listings.borrow_mut().remove(&fd); self.synced.borrow_mut().remove(&fd); }
+    pub async fn info(&self, fd: Fd) -> Result<FdInfo> { self.sys(Req::FdInfo { fd }).await?.fd_info() }
+    pub fn forget(&self, fd: Fd) { self.listings.borrow_mut().remove(&fd); self.places.borrow_mut().remove(&fd); self.synced.borrow_mut().remove(&fd); }
     fn at(&self, dir: Fd, ptr: u32, len: u32) -> Result<At> { let path = self.memory.text(ptr, len)?; if path.is_empty() { return Err(Code::ENOENT.into()); } Ok(At { dir: Some(dir), path }) }
     fn strings(&self, items: &[String], mut table: u32, mut buf: u32) -> Result<()> {
         for s in items { let s = usi::bytes_of(s); self.memory.put_u32(table, buf)?; self.memory.put(buf, &s)?; self.memory.put(buf + s.len() as u32, &[0])?; table += 4; buf += s.len() as u32 + 1; }
         Ok(())
     }
-    fn env(&self) -> Vec<String> { self.init.env.iter().map(|(k, v)| format!("{k}={v}")).collect() }
+    pub fn env(&self) -> Vec<String> { self.init.env.iter().map(|(k, v)| format!("{k}={v}")).collect() }
     /// Scatter list as (pointer, length), and its total length.
-    fn iovs(&self, ptr: u32, n: u32) -> Result<(Vec<(u32, u32)>, u64)> {
+    pub fn iovs(&self, ptr: u32, n: u32) -> Result<(Vec<(u32, u32)>, u64)> {
         if n > 1024 { return Err(Code::EINVAL.into()); }
         let v = (0..n).map(|i| Ok((self.memory.u32(ptr + i * 8)?, self.memory.u32(ptr + i * 8 + 4)?))).collect::<Result<Vec<_>>>()?;
         let total = v.iter().map(|(_, l)| *l as u64).sum();
@@ -279,7 +296,7 @@ impl Core {
         if flags & 12 == 0 { return unit(self.sys(Req::Stat { at }).await.map(|_| Val::Unit)); }
         unit(self.sys(Req::SetTime { at, mtime_ms: ms }).await)
     }
-    async fn listing(&self, fd: Fd, cookie: u64) -> Result<Rc<Vec<Dirent>>> {
+    pub async fn listing(&self, fd: Fd, cookie: u64) -> Result<Rc<Vec<Dirent>>> {
         if cookie != 0 && let Some(l) = self.listings.borrow().get(&fd) { return Ok(l.clone()); }
         let entries = self.sys(Req::Readdir { fd }).await?.entries()?;
         let own = self.info(fd).await?.ino;
@@ -416,8 +433,7 @@ async fn wasi(c: &Rc<Core>, id: u32, a: &[i64]) -> Result<()> {
         40 => {
             let (ptr, len) = (u(a, 0), u(a, 1));
             m.get(ptr, 0)?;
-            let crypto = js_sys::global().unchecked_into::<web_sys::WorkerGlobalScope>().crypto().map_err(|_: JsValue| Code::ENOTSUP)?;
-            for o in (0..len).step_by(65536) { let mut b = vec![0u8; (len - o).min(65536) as usize]; crypto.get_random_values_with_u8_array(&mut b).map_err(|_| Code::EIO)?; m.put(ptr + o, &b)?; }
+            for o in (0..len).step_by(65536) { let mut b = vec![0u8; (len - o).min(65536) as usize]; random(&mut b)?; m.put(ptr + o, &b)?; }
             Ok(())
         }
         41 => Ok(()),

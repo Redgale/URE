@@ -1,0 +1,63 @@
+//! The C library of Linux programs (ADR 0032): upstream musl with URE as its processor (sdk/musl), and Linux's headers for programs.
+use crate::{Res, packages::{Files, Source, add, download, fetch, only_entry}, root, run, unix::{contents, kept}};
+use std::{fs, path::{Path, PathBuf}, process::Command, thread::available_parallelism};
+
+const MUSL: Source = Source { url: "https://musl.libc.org/releases/musl-1.2.6.tar.gz", sha256: "d585fd3b613c66151fc3249e8ed44f77020cb5e6c1e635a616d3f9f82460512a" };
+const LINUX: Source = Source { url: "https://cdn.kernel.org/pub/linux/kernel/v6.x/linux-6.18.70.tar.xz", sha256: "92226180b2aebb92a50e71842f84d94d032ac5bbca38adbb9fd975ddeba4c31c" };
+/// For Clang on this computer. Its driver does not link for Linux on WebAssembly, so only the compiler proper hears of it.
+pub const TARGET: &str = "--target=wasm32-wasip1 -Xclang -triple -Xclang wasm32-unknown-linux-musl -matomics -mbulk-memory -mllvm -wasm-enable-sjlj -mllvm -wasm-use-legacy-eh=false -mexception-handling";
+
+fn make(dir: &Path) -> Command { let mut c = Command::new("make"); c.current_dir(dir).arg("--silent").arg(format!("-j{}", available_parallelism().map_or(4, |n| n.get()))); c }
+fn copy(from: &Path, to: &Path) -> Res { run(Command::new("cp").arg("-r").arg(from).arg(to)) }
+
+/// `include/` and `lib/`.
+pub fn musl() -> Res<PathBuf> {
+    let (source, port) = (only_entry(&fetch(&MUSL)?)?, root().join("sdk/musl"));
+    let version = Command::new("clang").arg("--version").output()?.stdout;
+    kept("musl", &[MUSL.sha256.as_bytes(), TARGET.as_bytes(), &version, &contents(&port)?], |out| {
+        let work = out.join("source");
+        copy(&source, &work)?;
+        copy(&port.join("."), &work)?;
+        fs::write(work.join("config.mak"), format!("ARCH = wasm32\nsrcdir = .\nprefix = {}\nCC = clang {TARGET} -nostdlibinc\nCFLAGS = -O2 -fno-builtin -Wno-everything -Werror=implicit-function-declaration\nCFLAGS_AUTO = -pipe\nAR = llvm-ar\nRANLIB = llvm-ranlib\n", out.display()))?;
+        run(make(&work).args(["lib/libc.a", "lib/crt1.o", "install-headers"]).stdout(std::process::Stdio::null()))?;
+        fs::create_dir_all(out.join("lib"))?;
+        for f in ["libc.a", "crt1.o"] { fs::copy(work.join("lib").join(f), out.join("lib").join(f))?; }
+        // Their functions are in libc.a, as everywhere with musl.
+        for l in ["m", "rt", "pthread", "crypt", "util", "xnet", "resolv", "dl"] { fs::write(out.join(format!("lib/lib{l}.a")), "!<arch>\n")?; }
+        fs::copy(work.join("COPYRIGHT"), out.join("COPYRIGHT"))?;
+        Ok(fs::remove_dir_all(&work)?)
+    })
+}
+/// The kernel's headers for programs, as its own build makes them. Those for a processor are RISC-V's, whose 32-bit kind URE's
+/// system calls follow.
+pub fn linux_headers() -> Res<PathBuf> {
+    kept("linux-headers", &[LINUX.sha256.as_bytes()], |out| {
+        let archive = download(LINUX.url, LINUX.sha256)?;
+        let work = out.join("source");
+        fs::create_dir_all(&work)?;
+        run(Command::new("tar").arg("xJf").arg(&archive).arg("-C").arg(&work).arg("--strip-components=1"))?;
+        run(make(&work).args(["ARCH=riscv", "headers"]))?;
+        let mut f = Files::new();
+        // musl has its own <scsi/...>.
+        add(&mut f, &work.join("usr/include"), "", &|p| p.ends_with(".h") && !p.starts_with("scsi/"))?;
+        for (name, data) in f { let to = out.join("include").join(name.trim_start_matches('/')); fs::create_dir_all(to.parent().ok_or("no parent")?)?; fs::write(to, data)?; }
+        for n in ["COPYING", "LICENSES/exceptions/Linux-syscall-note"] { fs::copy(work.join(n), out.join(n.rsplit('/').next().unwrap_or(n)))?; }
+        Ok(fs::remove_dir_all(&work)?)
+    })
+}
+/// What the package `clang` has for Linux programs. `setjmp` comes with the C library for WASI, and asks nothing of either.
+pub fn files(setjmp: &Path) -> Res<Files> {
+    let (musl, linux, mut f) = (musl()?, linux_headers()?, Files::new());
+    add(&mut f, &linux.join("include"), "/usr/include/wasm32-linux-musl", &|_| true)?;
+    // Where both have a header, musl's is the one that fits its structures.
+    let mut own = Files::new();
+    add(&mut own, &musl.join("include"), "/usr/include/wasm32-linux-musl", &|_| true)?;
+    let names: std::collections::HashSet<_> = own.iter().map(|(n, _)| n.clone()).collect();
+    f.retain(|(n, _)| !names.contains(n));
+    f.extend(own);
+    add(&mut f, &musl.join("lib"), "/usr/lib/wasm32-linux-musl", &|_| true)?;
+    f.push(("/usr/lib/wasm32-linux-musl/libsetjmp.a".into(), fs::read(setjmp)?));
+    f.push(("/usr/share/licenses/clang/musl.txt".into(), fs::read(musl.join("COPYRIGHT"))?));
+    f.push(("/usr/share/licenses/clang/linux-headers.txt".into(), [fs::read(linux.join("COPYING"))?, fs::read(linux.join("Linux-syscall-note"))?].concat()));
+    Ok(f)
+}

@@ -80,3 +80,5 @@ const alone = proc => ({
 // Calls that wait for something outside the program, so that its other threads run meanwhile. What is written usually goes at once;
 // until then nobody else may touch the buffers of the C library. All other calls are short.
 const PATIENCE = { fd_write: 10, sock_send: 10, fd_read: 0, poll_oneoff: 0, sock_accept: 0, sock_recv: 0, receive_from: 0, call: 0, spawn: 0, spawn_with: 0, wait: 0, wait_for: 0, pause: 0, lock: 0, connect: 0, accept: 0, window_event: 0, choose: 0, sound_control: 0, sync: 0, fd_sync: 0 };
+// The same for Linux's system calls, by number: those that read, wait for descriptors, time, locks, sockets or children.
+const LINUX_WAITS = new Set([22, 25, 32, 63, 65, 67, 71, 73, 95, 137, 202, 203, 207, 212, 242, 407, 413, 414, 417, 421]);

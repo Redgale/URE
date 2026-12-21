@@ -1,4 +1,4 @@
-use cc::{defaults, library, link_line, messages, steps, translate};
+use cc::{defaults, library, link_line, linux_defaults, linux_link_line, messages, steps, take_linux, translate};
 use std::process::exit;
 use ure_sys::{ExitStatus, Fd, Pid, Req, SpawnArgs, Val, close, read_to_end, sys, write_all};
 
@@ -18,9 +18,10 @@ fn main() {
     let name = args.first().map_or("clang", |a| a.rsplit('/').next().unwrap_or(a));
     let name = if name.ends_with("++") { "clang++" } else { "clang" }.to_string();
     if !args.is_empty() { args.remove(0); }
+    let linux = take_linux(&mut args);
     let args: Vec<String> = args.into_iter().map(translate).collect();
     let columns = match sys(Req::TtySize { fd: 2 }) { Ok(Val::Size { cols, .. }) => Some(cols), _ => None };
-    let command = |extra: &[&str]| -> Vec<String> { [name.clone()].into_iter().chain(extra.iter().map(|s| s.to_string())).chain(defaults(&args, columns)).chain(args.iter().cloned()).collect() };
+    let command = |extra: &[&str]| -> Vec<String> { [name.clone()].into_iter().chain(extra.iter().map(|s| s.to_string())).chain(if linux { linux_defaults(&args, columns) } else { defaults(&args, columns) }).chain(args.iter().cloned()).collect() };
 
     // The compiler proper, and requests that only print something.
     if args.first().is_some_and(|a| a == "-cc1") { exit(wait(start([name].into_iter().chain(args).collect(), [0, 1, 2])).code); }
@@ -40,7 +41,7 @@ fn main() {
     let temporary: Vec<String> = todo.iter().filter_map(|s| Some(s[s.iter().position(|a| a == "-o")? + 1..].first()?.clone())).filter(|f| f.starts_with("/tmp/") && !args.contains(f)).collect();
     let mut code = 0;
     for s in todo {
-        let s = link_line(s);
+        let s = if linux { linux_link_line(s) } else { link_line(s) };
         let made = library(&s).map(String::from);
         let end = wait(start(s, [0, 1, 2]));
         if let Some(e) = end.error { eprintln!("clang: {e}"); }

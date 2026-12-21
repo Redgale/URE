@@ -11,8 +11,9 @@ Phases follow the master guide (sections 60 onwards).
 | 6 | Python and pip | [Done 2026-12-17](plans/2026-12-17-python.md), from files: there is no network |
 | 6½ | Threads for C, C++ and Python | [Done 2026-12-17](plans/2026-12-17-threads.md); they take turns |
 | 7 | JVM: OpenJDK 25, AWT and Swing in URE windows, Maven | [Done 2026-12-19](plans/2026-12-19-java.md) ([windows and Maven](plans/2026-12-19-java-windows.md)); interpreted, so slow; no JNI libraries of one's own yet |
-| 8 | A real Java desktop application: jEdit, then JavaFX for BlueJ | [jEdit done 2026-12-19](plans/2026-12-19-jedit.md); JavaFX next |
-| 9-11 | More ecosystems, `.urepkg`, hardening | Planned |
+| 8 | A real Java desktop application: jEdit, then JavaFX for BlueJ | [jEdit done 2026-12-19](plans/2026-12-19-jedit.md); [JavaFX and BlueJ](plans/2026-12-19-javafx.md) done as well |
+| 9 | [Linux programs](plans/2026-12-21-linux.md) from unmodified source, with musl and Linux's system calls ([ADR 0032](architecture/decisions/0032-linux-programs.md)) | Step 1 of 7 done 2026-12-21: files, terminals, time, identity |
+| 10-12 | More ecosystems, `.urepkg`, hardening | Planned |
 
 ## Gaps to close first
 1. **Permissions, symbolic links and named pipes.** The browser stores none of them. URE would have to keep them itself, in `/.ure`. They cause most of what still fails in Bash's own test suite.

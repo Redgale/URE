@@ -18,7 +18,7 @@ pub fn identify(path: &str, head: &[u8]) -> Result<Program> {
 }
 
 #[derive(Debug, Default, PartialEq)]
-pub struct ModuleInfo { /** Imported shared memory limits, in pages: the program uses threads. */ pub shared_memory: Option<(u32, u32)>, /** Enters its working directory by itself (tools/ure-start.c). */ pub enters_cwd: bool, /** And then removes the variable that says which one it is. */ pub hides_cwd: bool, /** Looks for its directories at `usi::PREOPENS`. */ pub high_preopens: bool }
+pub struct ModuleInfo { /** Imported shared memory limits, in pages: the program uses threads. */ pub shared_memory: Option<(u32, u32)>, /** Enters its working directory by itself (tools/ure-start.c). */ pub enters_cwd: bool, /** And then removes the variable that says which one it is. */ pub hides_cwd: bool, /** Looks for its directories at `usi::PREOPENS`. */ pub high_preopens: bool, /** Makes Linux's system calls (sdk/musl). */ pub linux: bool }
 
 /// Reads the few facts the kernel needs. The engine does the real validation when compiling.
 pub fn inspect(wasm: &[u8]) -> ModuleInfo {
@@ -28,19 +28,20 @@ pub fn inspect(wasm: &[u8]) -> ModuleInfo {
         loop {
             let (id, len) = (r.byte()?, r.leb()? as usize);
             let mut s = Reader(r.take(len)?);
-            match id { 0 if s.name() == Some(b"ure.cwd") => { info.enters_cwd = true; info.high_preopens = matches!(s.0.first(), Some(b'2' | b'3')); info.hides_cwd = s.0.starts_with(b"3"); } 2 => info.shared_memory = shared_memory(s), _ => {} }
+            match id { 0 if s.name() == Some(b"ure.cwd") => { info.enters_cwd = true; info.high_preopens = matches!(s.0.first(), Some(b'2' | b'3')); info.hides_cwd = s.0.starts_with(b"3"); } 2 => { imports(s, &mut info); } _ => {} }
         }
     };
     sections();
     info
 }
-fn shared_memory(mut s: Reader) -> Option<(u32, u32)> {
+fn imports(mut s: Reader, info: &mut ModuleInfo) -> Option<()> {
     for _ in 0..s.leb()? {
-        s.name()?; s.name()?;
+        info.linux |= s.name()? == b"linux";
+        s.name()?;
         match s.byte()? {
             0 => { s.leb()?; }
             1 => { s.byte()?; s.limits()?; }
-            2 => { let (f, min, max) = s.limits()?; if f & 2 != 0 { return Some((min as u32, max as u32)); } }
+            2 => { let (f, min, max) = s.limits()?; if f & 2 != 0 { info.shared_memory = Some((min as u32, max as u32)); } }
             3 => { s.take(2)?; }
             _ => return None,
         }
