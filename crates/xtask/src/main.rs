@@ -32,6 +32,8 @@ pub fn cargo() -> Command { let mut c = Command::new(env::var("CARGO").unwrap_or
 /// Programs that tests run unchanged.
 const FIXTURES: &[(&str, packages::Source)] = &[
     ("drjava", packages::Source { url: "https://sourceforge.net/projects/drjava/files/1.%20DrJava%20Stable%20Releases/drjava-stable-20120818-r5686/drjava-stable-20120818-r5686.jar/download", sha256: "c0d6506b201bd8af1b327fbf9bccc4c7da73e61b30c382b2584f0653fe5d4fc0" }),
+    // Its licence allows no redistribution: only tests fetch it, from Auburn University's own site, and URE never ships it.
+    ("jgrasp", packages::Source { url: "https://www.jgrasp.org/dl4g/jgrasp/jgrasp210_02.zip", sha256: "fc4235af609e50ad3c1539e6de4ae85a2c306df7542f84717687fd4a9208f72a" }),
 ];
 
 fn main() {
@@ -46,7 +48,7 @@ fn main() {
         Some("serve") => serve::serve(args.get(1).and_then(|p| p.parse().ok()).unwrap_or(8787)),
         // A program that tests run as its makers publish it: its path, downloaded once.
         Some("fixture") if args.len() == 2 => FIXTURES.iter().find(|(n, _)| *n == args[1]).ok_or_else(|| format!("no fixture {}", args[1]).into()).and_then(|(_, s)| packages::download(s.url, s.sha256)).map(|p| println!("{}", p.display())),
-        _ => Err("usage: cargo xtask build [--testing] | packages rust|python|java|javafx|maven|jedit|bluej | fixture drjava | serve [port]".into()),
+        _ => Err("usage: cargo xtask build [--testing] | packages rust|python|java|javafx|maven|jedit|bluej | fixture drjava|jgrasp | serve [port]".into()),
     };
     if let Err(e) = r { eprintln!("error: {e}"); std::process::exit(1); }
 }
