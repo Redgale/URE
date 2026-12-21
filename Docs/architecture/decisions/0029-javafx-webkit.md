@@ -16,6 +16,7 @@ Status: accepted, 2026-12-20.
     - WebAssembly joins double-conversion's list of processors with exact doubles, and simde's portable 16-bit float;
     - two places where `size_t` and `uintptr_t` are `unsigned long` on WebAssembly, as on Darwin;
     - one misspelled macro of the Java port (`ENABLE(CLOOP)`).
+  - **JNI's variable arguments.** WebKit's Java port gives Java a resource's 64-bit identifier where Java's method takes an `int`, in three calls (`FrameLoaderClientJava.cpp`). On 64-bit Linux every variable argument takes 8 bytes, so Java gets the low half and nothing moves. In WebAssembly they are packed, so the arguments after it are read from the wrong place: a URL or a content type became a pointer that was not one. It showed as a hang in BlueJ's documentation view. Java now gets the low 32 bits explicitly. All 283 such calls of WebKit's Java port, and those of JavaFX's graphics and media, were checked against their methods' signatures for this; no other was wrong.
   - **SQLite** is built without its write-ahead log and without mapping files into memory, as URE's Python's.
 - **Visibility.** The library is built with hidden visibility. Only what Java calls, its `JNIEXPORT` functions, and what WebKit marks for export are visible. wasm-ld makes a library import each visible function it defines inline, so that the loader can choose one copy. Everything visible gave 92,000 imports and 143,000 exports; hidden visibility gives about 4,400 imports and 16,000 exports.
 - **Garbage collection.** JavaScriptCore's collector scans the stack conservatively for pointers. In WebAssembly, the values in a function's locals are not in memory, so a scan finds only what the compiler has spilled to the stack in linear memory. A collection started in the middle of an allocation, as JavaScriptCore starts them, could free an object that only a local holds. So on WebAssembly:
@@ -29,6 +30,7 @@ Status: accepted, 2026-12-20.
   - adds `sched_getscheduler` and the other scheduling calls, as Linux answers a user without privileges (the ordinary policy, no real time);
   - adds `prctl`'s thread names;
   - reports its memory as 4 GiB less a page. With a full 4 GiB, a program that multiplies the pages by their size in a 32-bit `long`, as WebKit's `ramSize` does, got 0, and JavaScriptCore sized its heap by that.
+- **URE's Java has `jdk.jsobject` again**, as Linux's JDK 25 has. It was left out of URE's Java as if it were JavaFX's. Since JavaFX 24 it is both: JavaFX's directory has a copy for its module path, and the JDK's is what a program with JavaFX on its class path, such as BlueJ, finds `netscape.javascript.JSObject` in. Without it, WebKit's DOM classes could not load, and WebKit kept a null class, which hung the next call.
 - The compiler wrapper drops the libraries that WebKit links on Linux and that are in `java` in URE (the JVM, `-lrt`, `-lpthread`, `-ldl`), and GNU ld's options that wasm-ld lacks (`--no-undefined`, version scripts). It keeps all of the data of the programs that WebKit's build reads for offsets and never runs.
 
 **Tests.** `tests/browser/javafx.test.mjs`, in both builds:
@@ -41,6 +43,7 @@ Status: accepted, 2026-12-20.
   - `alert` to `setOnAlert`;
   - the DOM changed from Java and from JavaScript, each seeing the other's change;
   - 5,000 MB of buffers made and dropped in turns of the event loop, more than WebAssembly's 4 GB can hold, while 10,000 objects that the page keeps are all still there.
+- `DomEdit.java`, with JavaFX on the class path as BlueJ runs it and `-Xcheck:jni`, adds links to a javadoc-like page from Java when its document arrives, and a click on one reaches Java, as on Linux.
 `tests/browser/unix.test.mjs`: the clocks, scheduling, thread names and memory sizes from C.
 
 **Limits.**

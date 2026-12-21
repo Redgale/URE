@@ -5001,6 +5001,37 @@
  };
  
  } // namespace WebCore
+--- a/modules/javafx.web/src/main/native/Source/WebKitLegacy/java/WebCoreSupport/FrameLoaderClientJava.cpp
++++ b/modules/javafx.web/src/main/native/Source/WebKitLegacy/java/WebCoreSupport/FrameLoaderClientJava.cpp
+@@ -252,7 +252,9 @@
+     initRefs(env);
+ 
+     JLString urlJavaString(url.toJavaString(env));
+-    env->CallVoidMethod(m_webPage, setRequestURLMID, ptr_to_jlong(f), identifier, (jstring)urlJavaString);
++    // An identifier is 64 bits, and Java's is an int: a variable argument of the wrong size misplaces those after it where they are
++    // not all 8 bytes, as in WebAssembly. Java gets the identifier's low 32 bits, as it does on 64-bit Linux.
++    env->CallVoidMethod(m_webPage, setRequestURLMID, ptr_to_jlong(f), static_cast<jint>(identifier.toRawValue()), (jstring)urlJavaString);
+     WTF::CheckAndClearException(env);
+ }
+ 
+@@ -262,7 +264,7 @@
+     JNIEnv* env = WTF::GetJavaEnv();
+     initRefs(env);
+ 
+-    env->CallVoidMethod(m_webPage, removeRequestURLMID, ptr_to_jlong(f), identifier);
++    env->CallVoidMethod(m_webPage, removeRequestURLMID, ptr_to_jlong(f), static_cast<jint>(identifier.toRawValue()));
+     WTF::CheckAndClearException(env);
+ }
+ 
+@@ -308,7 +310,7 @@
+     JLString contentTypeJavaString(contentType.toJavaString(env));
+     // notification for resource event listeners
+     env->CallVoidMethod(m_webPage, fireResourceLoadEventMID,
+-                        ptr_to_jlong(f), state, id,
++                        ptr_to_jlong(f), state, static_cast<jint>(id.toRawValue()),
+                         (jstring)contentTypeJavaString, progress, errorCode);
+     WTF::CheckAndClearException(env);
+ }
 --- a/modules/javafx.web/src/main/native/Source/WTF/wtf/dtoa/utils.h
 +++ b/modules/javafx.web/src/main/native/Source/WTF/wtf/dtoa/utils.h
 @@ -93,7 +93,7 @@
