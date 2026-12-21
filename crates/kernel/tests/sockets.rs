@@ -37,3 +37,32 @@ t!(waiting_connections, |t| { let p = t.one().await; let l = t.listening(p, "127
     let (r, s) = futures::join!(t.connect(p, e, "127.0.0.1:9"), async { tokio::task::yield_now().await; t.accept(p, l).await }); r.unwrap(); s.unwrap(); t.accept(p, l).await.unwrap();
     let f = t.socket(p).await; t.connect(p, f, "127.0.0.1:9").await.unwrap(); t.ask(p, Req::Close { fd: l }).await.unwrap(); assert_eq!(t.recv(p, f).await.unwrap(), "", "nobody will accept it"); });
 t!(only_sockets_are_sockets, |t| { t.file("/tmp/f", b"").await; let p = t.one().await; let f = t.fd(p, "/tmp/f", R).await.unwrap(); err!(t.ask(p, Req::Listen { fd: f, backlog: 1 }), ENOTSOCK); let s = t.socket(p).await; err!(t.accept(p, s), EINVAL); err!(t.name(p, s, true), ENOTCONN); assert_eq!(t.name(p, s, false).await.unwrap(), "0.0.0.0:0"); });
+
+impl T {
+    async fn datagram(&self, p: Pid) -> Fd { self.ask(p, Req::Datagram { unnamed: "0.0.0.0:0".into() }).await.unwrap().num().unwrap() as Fd }
+    async fn send_to(&self, p: Pid, fd: Fd, to: &str, s: &str) -> Result<Val> { self.ask(p, Req::SendTo { fd, to: Some(to.into()), data: s.into() }).await }
+    async fn receive(&self, p: Pid, fd: Fd, len: u32, peek: bool) -> Result<(String, String)> {
+        self.ask(p, Req::ReceiveFrom { fd, len, peek }).await.map(|v| match v { Val::Received { data, from } => (String::from_utf8(data).unwrap(), from), v => panic!("{v:?}") })
+    }
+}
+t!(datagrams_go_to_the_port_they_name, |t| { let (a, b) = (t.one().await, t.one().await); let x = t.datagram(a).await; t.ask(a, Req::Bind { fd: x, name: "127.0.0.1:4444".into() }).await.unwrap();
+    // Ports of datagrams and of connections are apart, as on Linux.
+    t.listening(b, "127.0.0.1:4444", 1).await; let y = t.datagram(b).await; err!(t.ask(b, Req::Bind { fd: y, name: "0.0.0.0:4444".into() }), EADDRINUSE);
+    assert_eq!(t.ask(a, Req::FdInfo { fd: x }).await.unwrap().fd_info().unwrap().kind, FdKind::Datagram); assert!(!t.ready(a, x, Want::Read).await && t.ready(a, x, Want::Write).await);
+    // Nobody is there: it is lost, as on a network.
+    assert_eq!(t.send_to(b, y, "127.0.0.1:4445", "lost").await.unwrap().num().unwrap(), 4);
+    // Sending gives a name, and each datagram stays whole and apart.
+    t.send_to(b, y, "127.0.0.1:4444", "first").await.unwrap(); t.send_to(b, y, "localhost:4444", "second").await.unwrap(); let me = t.name(b, y, false).await.unwrap(); assert!(me.starts_with("0.0.0.0:") && !me.ends_with(":0"), "{me}");
+    assert!(t.ready(a, x, Want::Read).await); let from = me.replace("0.0.0.0", "127.0.0.1");
+    assert_eq!(t.receive(a, x, 100, true).await.unwrap(), ("first".into(), from.clone())); assert_eq!(t.receive(a, x, 3, false).await.unwrap(), ("fir".into(), from.clone()), "the rest of it is gone");
+    assert_eq!(t.recv(a, x).await.unwrap(), "second"); assert!(!t.ready(a, x, Want::Read).await);
+    // One connected hears only from where it is connected, and writes go there.
+    let z = t.datagram(b).await; t.connect(a, x, &from).await.unwrap(); assert_eq!(t.name(a, x, true).await.unwrap(), from); t.send_to(b, z, "127.0.0.1:4444", "stranger").await.unwrap(); t.send(a, x, "back").await.unwrap();
+    assert_eq!(t.receive(b, y, 100, false).await.unwrap(), ("back".into(), "127.0.0.1:4444".into())); t.send_to(b, y, "127.0.0.1:4444", "friend").await.unwrap(); assert_eq!(t.recv(a, x).await.unwrap(), "friend");
+    // Waiting, and not waiting.
+    let mut waiting = Box::pin(t.receive(a, x, 100, false)); assert!(blocked(&mut waiting).await); t.send_to(b, y, "127.0.0.1:4444", "at last").await.unwrap(); assert_eq!(waiting.await.unwrap().0, "at last");
+    t.ask(a, Req::SetFdFlags { fd: x, append: false, nonblock: true }).await.unwrap(); err!(t.receive(a, x, 100, false), EAGAIN);
+    // What only connections do, and only datagrams.
+    err!(t.ask(a, Req::Listen { fd: x, backlog: 1 }), ENOTSUP); err!(t.accept(a, x), ENOTSUP); let s = t.socket(b).await; err!(t.send_to(b, s, "127.0.0.1:4444", "x"), ENOTCONN);
+    // Closing frees the port.
+    t.ask(a, Req::Close { fd: x }).await.unwrap(); let w = t.datagram(b).await; t.ask(b, Req::Bind { fd: w, name: "127.0.0.1:4444".into() }).await.unwrap(); });

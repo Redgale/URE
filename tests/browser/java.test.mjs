@@ -6,6 +6,44 @@ import path from 'node:path';
 import { after, afterEach, before, describe, test } from 'node:test';
 import { BUILDS, ROOT, boot, screen, sh, tempFolder, terminal, until, win } from './helpers.mjs';
 
+// What programs made before Java 9 expect: the platform's classes in lib/rt.jar, in class files that they can read (ADR 0031).
+const OLD = `import java.io.*;
+import java.util.jar.*;
+public class Old {
+  public static void main(String[] args) throws Exception {
+    try (JarFile j = new JarFile(System.getProperty("java.home") + "/lib/rt.jar")) {
+      for (String c : new String[] { "java/lang/Object", "java/util/List", "javax/swing/JFrame", "java/lang/AbstractStringBuilder", "jdk/internal/misc/Unsafe", "java/util/ArrayList$Itr" }) {
+        JarEntry e = j.getJarEntry(c + ".class");
+        if (e == null) { System.out.println(c + " none"); continue; }
+        DataInputStream in = new DataInputStream(j.getInputStream(e)); in.readInt(); in.readUnsignedShort();
+        System.out.println(c + " " + in.readUnsignedShort());
+      }
+    }
+  }
+}
+`;
+const UDP = `import java.net.*;
+import java.nio.ByteBuffer;
+import java.nio.channels.DatagramChannel;
+public class Udp {
+  public static void main(String[] args) throws Exception {
+    InetAddress lo = InetAddress.getLoopbackAddress();
+    try (DatagramSocket s = new DatagramSocket(4444, lo); DatagramSocket c = new DatagramSocket()) {
+      c.setSoTimeout(300);
+      try { c.receive(new DatagramPacket(new byte[10], 10)); } catch (SocketTimeoutException e) { System.out.println("nothing yet"); }
+      // A thread waits for it without a time limit, as servers do, while the others go on.
+      DatagramPacket p = new DatagramPacket(new byte[100], 100);
+      Thread waiting = new Thread(() -> { try { s.receive(p); } catch (java.io.IOException e) { throw new RuntimeException(e); } }); waiting.start();
+      Thread.sleep(500); c.send(new DatagramPacket("ping".getBytes(), 4, lo, 4444)); waiting.join();
+      System.out.println(new String(p.getData(), 0, p.getLength()) + " from " + p.getAddress().getHostAddress() + (p.getPort() == c.getLocalPort() ? " and its port" : ""));
+      s.send(new DatagramPacket("pong".getBytes(), 4, p.getSocketAddress()));
+      DatagramPacket q = new DatagramPacket(new byte[100], 100); c.receive(q); System.out.println(new String(q.getData(), 0, q.getLength()));
+      try (DatagramSocket t = new DatagramSocket(4444, lo)) { System.out.println("twice"); } catch (BindException e) { System.out.println("taken"); }
+      try (DatagramChannel ch = DatagramChannel.open()) { ch.connect(new InetSocketAddress(lo, 4444)); ch.write(ByteBuffer.wrap("by channel".getBytes())); s.receive(p); System.out.println(new String(p.getData(), 0, p.getLength())); }
+    }
+  }
+}
+`;
 const BASICS = `import java.util.*;
 import java.util.concurrent.*;
 import java.util.stream.*;
@@ -572,7 +610,7 @@ for (const build of Object.keys(BUILDS)) describe(`Java, ${build}`, { timeout: 9
     folder = tempFolder(); b = await boot({ build, folder, packages: true, viewport: { width: 1200, height: 800 } }); await terminal(b.page);
     fs.copyFileSync(path.join(ROOT, 'dist/java.urepkg'), user('java.urepkg'));
     assert.match(await sh(b.page, 'pkg install java.urepkg', 300000), /^Installed java /m);
-    for (const [n, t] of Object.entries({ 'Basics.java': BASICS, 'Spawn.java': SPAWN, 'Wait.java': WAIT, 'Deeper.java': DEEPER, 'Busy.java': BUSY, 'Pictures.java': PICTURES, 'Shown.java': SHOWN, 'Input.java': INPUT, 'Windows.java': WINDOWS, 'Popups.java': POPUPS, 'Choosing.java': FILES, 'Features.java': FEATURES, 'Zone.java': ZONE, 'Shaping.java': SHAPING, 'Target.java': TARGET, 'Debugger.java': DEBUGGER, ...JNI })) fs.writeFileSync(user(n), t);
+    for (const [n, t] of Object.entries({ 'Basics.java': BASICS, 'Spawn.java': SPAWN, 'Wait.java': WAIT, 'Deeper.java': DEEPER, 'Busy.java': BUSY, 'Pictures.java': PICTURES, 'Shown.java': SHOWN, 'Input.java': INPUT, 'Windows.java': WINDOWS, 'Popups.java': POPUPS, 'Choosing.java': FILES, 'Features.java': FEATURES, 'Zone.java': ZONE, 'Old.java': OLD, 'Udp.java': UDP, 'Shaping.java': SHAPING, 'Target.java': TARGET, 'Debugger.java': DEBUGGER, ...JNI })) fs.writeFileSync(user(n), t);
     for (const [n, t] of Object.entries(PROJECT)) { fs.mkdirSync(path.dirname(user('p', n)), { recursive: true }); fs.writeFileSync(user('p', n), t); }
   });
   after(async () => { await b?.close(); fs.rmSync(folder, { recursive: true, force: true }); });
@@ -582,6 +620,13 @@ for (const build of Object.keys(BUILDS)) describe(`Java, ${build}`, { timeout: 9
     const r = await run('java -version');
     assert.equal(r.code, 0); assert.equal(r.out, '');
     assert.match(r.err, /^openjdk version "25\.0\.5\.1" \d{4}-\d\d-\d\d\nOpenJDK Runtime Environment \(build 25\.0\.5\.1\+2-ure\)\nOpenJDK Zero VM \(build 25\.0\.5\.1\+2-ure, interpreted mode, static\)\n$/);
+  });
+  test('what programs made before Java 9 expect: -Xnoagent, and the platform\'s classes as Java 6 class files in lib/rt.jar', async () => {
+    assert.deepEqual(await run('java -Xnoagent Old.java'), { code: 0, out: 'java/lang/Object 50\njava/util/List 50\njavax/swing/JFrame 50\njava/lang/AbstractStringBuilder 50\njdk/internal/misc/Unsafe none\njava/util/ArrayList$Itr 50\n',
+      err: 'OpenJDK Zero VM warning: Option -Xnoagent was deprecated in JDK 22 and will likely be removed in a future release.\n' });
+  });
+  test('datagrams between programs: DatagramSocket with and without a time limit, a port that is taken, and DatagramChannel', async () => {
+    assert.deepEqual(await run('java Udp.java'), { code: 0, out: 'nothing yet\nping from 127.0.0.1 and its port\npong\ntaken\nby channel\n', err: '' });
   });
   test('a program from its source: records, streams, exceptions, threads, System.exit and an uncaught exception', async () => {
     const t = Date.now(), r = await run('java Basics.java 7');
