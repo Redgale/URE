@@ -1,13 +1,14 @@
 //! `cargo xtask build` makes dist/ure.html and dist/ure-mt.html. `cargo xtask serve` serves dist/ with the isolation
 //! headers that the multithreaded build needs. `cargo xtask packages rust` makes the experimental
 //! package for Rust in dist/, and `cargo xtask packages python` the one for Python that the HTML files contain, and
-//! `cargo xtask packages java` the optional one for Java, `cargo xtask packages maven` Maven, `cargo xtask packages jedit` jEdit.
+//! `cargo xtask packages java` the optional one for Java, `cargo xtask packages maven` Maven, `cargo xtask packages jedit` jEdit, `cargo xtask packages bluej` BlueJ.
 mod casts;
 mod cxx;
 mod host;
 mod image;
 mod java;
 mod javafx;
+mod bluej;
 mod jedit;
 mod maven;
 mod packages;
@@ -38,7 +39,7 @@ fn main() {
         Some("finish-library") if args.len() == 2 => fs::read(&args[1]).map_err(Into::into).and_then(|b| casts::forgive(&b)).and_then(|mut b| { usi::module::own_variables(&mut b); Ok(fs::write(&args[1], b)?) }),
         Some("javafx-tree") if args.len() == 2 => javafx::work_tree(Path::new(&args[1])),
         Some("serve") => serve::serve(args.get(1).and_then(|p| p.parse().ok()).unwrap_or(8787)),
-        _ => Err("usage: cargo xtask build [--testing] | packages rust|python|java|maven|jedit | serve [port]".into()),
+        _ => Err("usage: cargo xtask build [--testing] | packages rust|python|java|javafx|maven|jedit|bluej | serve [port]".into()),
     };
     if let Err(e) = r { eprintln!("error: {e}"); std::process::exit(1); }
 }

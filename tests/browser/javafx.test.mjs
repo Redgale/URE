@@ -213,7 +213,7 @@ for (const build of Object.keys(BUILDS)) describe(`JavaFX, ${build}`, { timeout:
 
   // linux.png is the same scene drawn by JavaFX 27 on Linux (tests/browser/javafx/reference.mjs).
   const PICTURE = 'Picture.java /usr/lib/jvm/java-25-openjdk/lib/fonts/DejaVuSans.ttf picture.png', PIPELINE = `java --module-path ${LIB} --add-modules javafx.graphics --enable-native-access=javafx.graphics --add-exports javafx.graphics/com.sun.prism=ALL-UNNAMED Pipeline.java 2>&1`;
-  const copy = () => { for (const f of ['Picture.java', 'Compare.java', 'Pipeline.java', 'Web.java', 'Script.java', 'picture.png', 'linux.png', 'linux-web.png']) fs.copyFileSync(path.join(ROOT, 'tests/browser/javafx', f), user(f)); };
+  const copy = () => { for (const f of ['Picture.java', 'Compare.java', 'Pipeline.java', 'Web.java', 'Script.java', 'DomEdit.java', 'picture.png', 'linux.png', 'linux-web.png']) fs.copyFileSync(path.join(ROOT, 'tests/browser/javafx', f), user(f)); };
   test('pixels: shapes, text, an image, CSS and an effect are drawn by the software pipeline as JavaFX draws them on Linux', async () => {
     copy(); fs.writeFileSync(user('picture.sh'), `${FX} -Dprism.order=sw ${PICTURE} ure.png 2>&1 && java Compare.java ure.png linux.png 2>&1\n`);
     assert.equal(await sh(b.page, 'sh picture.sh', 600000), 'picture 320x240\nsame 320x240');
@@ -233,6 +233,12 @@ for (const build of Object.keys(BUILDS)) describe(`JavaFX, ${build}`, { timeout:
   test('a WebView\'s scripts and DOM, from Java and back, and their garbage collected, as on Linux', async () => {
     copy(); fs.writeFileSync(user('script.sh'), `java --module-path ${LIB} --add-modules javafx.web --enable-native-access=javafx.graphics,javafx.web Script.java 2>&1\n`);
     assert.equal(await sh(b.page, 'sh script.sh', 900000), SCRIPT.join('\n'));
+  });
+  // BlueJ's documentation view: JavaFX on the class path, and links added to a javadoc page from Java. -Xcheck:jni stops at a JNI
+  // call whose arguments are wrong, such as WebKit's 64-bit resource identifiers given where Java takes an int (ADR 0029).
+  test('a WebView with JavaFX on the class path, its DOM changed from Java as BlueJ does, with JNI checked, as on Linux', async () => {
+    copy(); fs.writeFileSync(user('domedit.sh'), `java -Xcheck:jni -cp $(ls ${LIB}/javafx.*.jar | tr '\\n' :) DomEdit.java 2>&1 | grep -E '^(document|script|clicked) '\n`);
+    assert.equal(await sh(b.page, 'sh domedit.sh', 900000), 'document with 4 sections, 2 links added\nscript Counter[source], add[source], count\nclicked add(int)');
   });
   // javafx.media (ADR 0027): GStreamer, as on Linux, with URE's sound in place of ALSA.
   // The same tone in each file: tone.wav from wav(); tone.mp3 made from it by LAME 4.0 on Linux (`lame -b 128 --noreplaygain`), whose

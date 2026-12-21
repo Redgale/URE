@@ -5,6 +5,7 @@ import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import zlib from 'node:zlib';
 
 export const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 export const BUILDS = { st: 'ure.html', mt: 'ure-mt.html' };
@@ -103,3 +104,18 @@ export async function dropFiles(page, files, x, y) {
 export const middle = async l => { const b = await l.boundingBox(); return [b.x + b.width / 2, b.y + b.height / 2]; };
 /** Opens a folder in a new Files window. */
 export async function files(page, dir) { await app(page, 'Files'); const w = win(page, 'files'); await w.waitFor(); await page.keyboard.press('Control+l'); await page.keyboard.press('Control+a'); await page.keyboard.type(`${dir}\n`); await w.locator(`.view[data-path="${dir}"]`).waitFor(); return w; }
+/** The pixels of a PNG screenshot, 8-bit RGB or RGBA without interlacing, as Chrome takes them: { width, height, at(x, y) → [r, g, b] }. */
+export function pixels(png) {
+  const width = png.readUInt32BE(16), height = png.readUInt32BE(20), type = png[25], n = type === 6 ? 4 : 3, row = width * n, idat = [];
+  if (png[24] !== 8 || (type !== 2 && type !== 6) || png[28]) throw new Error('not an 8-bit RGB(A) PNG without interlacing');
+  for (let i = 8; i < png.length;) { const len = png.readUInt32BE(i), kind = png.toString('latin1', i + 4, i + 8); if (kind === 'IDAT') idat.push(png.subarray(i + 8, i + 8 + len)); i += 12 + len; }
+  const raw = zlib.inflateSync(Buffer.concat(idat)), out = Buffer.alloc(row * height);
+  for (let y = 0; y < height; y++) {
+    const f = raw[y * (row + 1)], src = raw.subarray(y * (row + 1) + 1, (y + 1) * (row + 1)), cur = out.subarray(y * row, (y + 1) * row), up = y ? out.subarray((y - 1) * row, y * row) : Buffer.alloc(row);
+    for (let x = 0; x < row; x++) {
+      const a = x >= n ? cur[x - n] : 0, b = up[x], c = x >= n ? up[x - n] : 0, p = a + b - c, pa = Math.abs(p - a), pb = Math.abs(p - b), pc = Math.abs(p - c);
+      cur[x] = (src[x] + [0, a, b, (a + b) >> 1, pa <= pb && pa <= pc ? a : pb <= pc ? b : c][f]) & 255;
+    }
+  }
+  return { width, height, at: (x, y) => [...out.subarray(y * row + x * n, y * row + x * n + 3)] };
+}
