@@ -4,6 +4,7 @@
 //! `cargo xtask packages java` the optional one for Java, `cargo xtask packages maven` Maven, `cargo xtask packages jedit` jEdit.
 mod casts;
 mod cxx;
+mod host;
 mod image;
 mod java;
 mod javafx;
@@ -35,6 +36,7 @@ fn main() {
         Some("frames") if args.len() == 3 => fs::read(&args[1]).map_err(Into::into).and_then(|b| stack::show_frames(&b)).and_then(|b| Ok(fs::write(&args[2], b)?)),
         // For the compilers of the JavaFX build (javafx.rs): a library as URE's cc leaves it, whose calls through pointers forgive as native ones do.
         Some("finish-library") if args.len() == 2 => fs::read(&args[1]).map_err(Into::into).and_then(|b| casts::forgive(&b)).and_then(|mut b| { usi::module::own_variables(&mut b); Ok(fs::write(&args[1], b)?) }),
+        Some("javafx-tree") if args.len() == 2 => javafx::work_tree(Path::new(&args[1])),
         Some("serve") => serve::serve(args.get(1).and_then(|p| p.parse().ok()).unwrap_or(8787)),
         _ => Err("usage: cargo xtask build [--testing] | packages rust|python|java|maven|jedit | serve [port]".into()),
     };

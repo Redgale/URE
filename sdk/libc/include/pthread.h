@@ -11,6 +11,9 @@ extern "C" {
 _Noreturn
 #endif
 void pthread_exit(void *);
+/* As sched_setscheduler, for one thread (sched.h). */
+int pthread_getschedparam(pthread_t, int *__restrict, struct sched_param *__restrict);
+int pthread_setschedparam(pthread_t, int, const struct sched_param *);
 #ifdef __cplusplus
 }
 #endif

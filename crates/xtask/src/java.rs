@@ -8,18 +8,18 @@ pub(crate) const SOURCE: Source = Source { url: "https://github.com/openjdk/jdk2
 /// The JDK that builds it, and that runs its tools during the build.
 pub(crate) const BOOT: Source = Source { url: "https://github.com/adoptium/temurin25-binaries/releases/download/jdk-25.0.5.1%2B2/OpenJDK25U-jdk_x64_linux_hotspot_25.0.5.1_2.tar.gz", sha256: "760f91b22c3efc9bd1b64ff950598231be82928cc807e30691a0e7a2995a62c0" };
 pub const HOME: &str = "/usr/lib/jvm/java-25-openjdk";
-/// Modules that need what URE does not have: agents and debuggers, JFR, assistive technologies, smart cards, SCTP, native packaging.
-const LEFT_OUT: &str = "java.instrument java.management.rmi java.se jdk.accessibility jdk.attach jdk.crypto.cryptoki jdk.editpad jdk.hotspot.agent jdk.incubator.vector jdk.internal.ed jdk.internal.le jdk.jcmd jdk.jconsole jdk.jdi jdk.jfr jdk.jpackage jdk.jshell jdk.jsobject jdk.jstatd jdk.management jdk.management.agent jdk.management.jfr jdk.net jdk.sctp jdk.security.auth java.smartcardio jdk.jdwp.agent";
+/// Modules that need what URE does not have: agents that change classes, the serviceability agent, JFR, assistive technologies, smart cards, SCTP, native packaging.
+const LEFT_OUT: &str = "java.instrument java.management.rmi java.se jdk.accessibility jdk.crypto.cryptoki jdk.editpad jdk.hotspot.agent jdk.incubator.vector jdk.internal.ed jdk.internal.le jdk.jcmd jdk.jconsole jdk.jfr jdk.jpackage jdk.jshell jdk.jsobject jdk.jstatd jdk.management jdk.management.agent jdk.management.jfr jdk.net jdk.sctp jdk.security.auth java.smartcardio";
 /// What is left of the others. Graal and JVMCI are built but need compilers that Zero does not have. Each module's `requires` are among these.
-const KEPT: [&str; 39] = ["java.base", "java.compiler", "java.datatransfer", "java.desktop", "java.logging", "java.management", "java.naming", "java.net.http", "java.prefs", "java.rmi", "java.scripting", "java.security.jgss", "java.security.sasl", "java.sql",
-    "java.sql.rowset", "java.transaction.xa", "java.xml", "java.xml.crypto", "jdk.charsets", "jdk.compiler", "jdk.crypto.ec", "jdk.dynalink", "jdk.httpserver", "jdk.internal.jvmstat", "jdk.internal.md", "jdk.internal.opt", "jdk.jartool",
-    "jdk.javadoc", "jdk.jdeps", "jdk.jlink", "jdk.localedata", "jdk.naming.dns", "jdk.naming.rmi", "jdk.nio.mapmode", "jdk.security.jgss", "jdk.unsupported", "jdk.unsupported.desktop", "jdk.xml.dom", "jdk.zipfs"];
+const KEPT: [&str; 42] = ["java.base", "java.compiler", "java.datatransfer", "java.desktop", "java.logging", "java.management", "java.naming", "java.net.http", "java.prefs", "java.rmi", "java.scripting", "java.security.jgss", "java.security.sasl", "java.sql",
+    "java.sql.rowset", "java.transaction.xa", "java.xml", "java.xml.crypto", "jdk.attach", "jdk.charsets", "jdk.compiler", "jdk.crypto.ec", "jdk.dynalink", "jdk.httpserver", "jdk.internal.jvmstat", "jdk.internal.md", "jdk.internal.opt", "jdk.jartool",
+    "jdk.javadoc", "jdk.jdeps", "jdk.jdi", "jdk.jdwp.agent", "jdk.jlink", "jdk.localedata", "jdk.naming.dns", "jdk.naming.rmi", "jdk.nio.mapmode", "jdk.security.jgss", "jdk.unsupported", "jdk.unsupported.desktop", "jdk.xml.dom", "jdk.zipfs"];
 /// Fonts for Java 2D and Swing, as there is no fontconfig to find others.
 const FONTS: Source = Source { url: "https://github.com/dejavu-fonts/dejavu-fonts/releases/download/version_2_37/dejavu-fonts-ttf-2.37.tar.bz2", sha256: "fa9ca4d13871dd122f61258a80d01751d603b4d3ee14095d65453b4e846e17d7" };
 /// The JDK's other commands are its launcher with a main class, from make/modules/*/Launcher.gmk.
-const TOOLS: [(&str, &str, &str); 16] = [
+const TOOLS: [(&str, &str, &str); 17] = [
     ("jar", "jdk.jartool/sun.tools.jar.Main", ""), ("jarsigner", "jdk.jartool/sun.security.tools.jarsigner.Main", ""), ("javac", "jdk.compiler/com.sun.tools.javac.Main", "--add-modules ALL-DEFAULT"),
-    ("javadoc", "jdk.javadoc/jdk.javadoc.internal.tool.Main", "--add-modules ALL-DEFAULT"), ("javap", "jdk.jdeps/com.sun.tools.javap.Main", ""), ("jdeprscan", "jdk.jdeps/com.sun.tools.jdeprscan.Main", ""),
+    ("javadoc", "jdk.javadoc/jdk.javadoc.internal.tool.Main", "--add-modules ALL-DEFAULT"), ("javap", "jdk.jdeps/com.sun.tools.javap.Main", ""), ("jdb", "jdk.jdi/com.sun.tools.example.debug.tty.TTY", ""), ("jdeprscan", "jdk.jdeps/com.sun.tools.jdeprscan.Main", ""),
     ("jdeps", "jdk.jdeps/com.sun.tools.jdeps.Main", ""), ("jimage", "jdk.jlink/jdk.tools.jimage.Main", ""), ("jlink", "jdk.jlink/jdk.tools.jlink.internal.Main", "--add-modules ALL-DEFAULT"), ("jmod", "jdk.jlink/jdk.tools.jmod.Main", ""),
     ("jnativescan", "jdk.jdeps/com.sun.tools.jnativescan.Main", ""), ("jrunscript", "java.scripting/com.sun.tools.script.shell.Main", "--add-modules ALL-DEFAULT"), ("jwebserver", "jdk.httpserver/sun.net.httpserver.simpleserver.JWebServer", ""),
     ("keytool", "java.base/sun.security.tools.keytool.Main", ""), ("rmiregistry", "java.rmi/sun.rmi.registry.RegistryImpl", ""), ("serialver", "jdk.compiler/sun.tools.serialver.SerialVer", ""),
@@ -85,8 +85,8 @@ pub(crate) fn java_files() -> Res<std::path::PathBuf> {
         c.arg(source.join("configure")).args(["--openjdk-target=wasm32-unknown-linux-gnu", "--with-jvm-variants=zero", "--with-toolchain-type=clang", "--enable-headless-only", "--disable-warnings-as-errors",
             "--with-debug-level=release", "--with-native-debug-symbols=none", "--disable-precompiled-headers", "--with-version-pre=", "--with-version-build=2", "--with-version-opt=ure",
             "--with-freetype=bundled", "--with-zlib=bundled", "--with-libjpeg=bundled", "--with-giflib=bundled", "--with-libpng=bundled", "--with-lcms=bundled", "--with-harfbuzz=bundled",
-            // Zero interprets; the rest needs code made at run time, or services that are left out.
-            "--with-jvm-features=-cds,-jfr,-jvmti,-services,-epsilongc,-g1gc,-parallelgc,-shenandoahgc,-zgc,-compiler1,-compiler2,-jvmci"])
+            // Zero interprets; the rest needs code made at run time. JVMTI, which needs services, is for debuggers (ADR 0028).
+            "--with-jvm-features=-cds,-jfr,-epsilongc,-g1gc,-parallelgc,-shenandoahgc,-zgc,-compiler1,-compiler2,-jvmci"])
             .arg(format!("--with-boot-jdk={b}")).arg(format!("--with-build-jdk={b}")).arg(format!("--with-libffi={t}/ffi")).arg(format!("--with-cups={s}")).arg(format!("--with-fontconfig={s}"))
             .arg(format!("CC={t}/cc")).arg(format!("CXX={t}/cxx")).args(["BUILD_CC=clang", "BUILD_CXX=clang++", "AR=llvm-ar", "NM=llvm-nm", "STRIP=llvm-strip", "OBJCOPY=llvm-objcopy", "OBJDUMP=llvm-objdump"]);
         quiet(&mut c, &build)?;
