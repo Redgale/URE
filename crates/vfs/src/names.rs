@@ -1,5 +1,7 @@
 //! Browsers refuse some names that Unix programs use: `a*b`, `aux.c`, names that end in a dot, and Chrome those that end in `~`, as editors' backups do. Such characters are stored in Unicode's
-//! private area at U+F000 plus their number, the way Cygwin and WSL store them on Windows.
+//! private area at U+F000 plus their number, the way Cygwin and WSL store them on Windows. Chrome refuses still more on some systems,
+//! as names with endings that Windows counts as dangerous (`mypy.ini` there): a name that the browser refuses anyway is stored in a
+//! second form without its ending (`otherwise`).
 const BASE: u32 = 0xf000;
 /// Windows takes these for devices, whatever their ending.
 const DEVICES: &[&str] = &["con", "prn", "aux", "nul", "conin$", "conout$", "clock$"];
@@ -18,8 +20,17 @@ pub fn on_disk(name: &str) -> String {
     let end = name.chars().count().saturating_sub(1);
     name.chars().enumerate().map(|(i, c)| if refused(c) || c.is_ascii() && (i == 0 && first || i == end && last) { char::from_u32(BASE + c as u32).unwrap_or(c) } else { c }).collect()
 }
+/// The name to give to the browser when it refuses `on_disk(name)` anyway. Chrome refuses more on some systems, such as names whose
+/// ending Windows counts as dangerous (`mypy.ini` there): this form has no ending, because its last dot, or else its last
+/// character, is stored as above.
+pub fn otherwise(name: &str) -> String {
+    let mut d: Vec<char> = on_disk(name).chars().collect();
+    let at = name.char_indices().rev().find(|&(i, c)| c == '.' && i > 0).map(|(i, _)| name[..i].chars().count()).unwrap_or(d.len().saturating_sub(1));
+    if let Some(c) = d.get_mut(at) && (*c as u32) < 0x100 { *c = char::from_u32(BASE + *c as u32).unwrap_or(*c); }
+    d.into_iter().collect()
+}
 /// The name that programs see.
 pub fn shown(stored: &str) -> String {
     let name: String = stored.chars().map(|c| (c as u32).checked_sub(BASE).filter(|n| (1..0x100).contains(n)).and_then(char::from_u32).unwrap_or(c)).collect();
-    if on_disk(&name) == stored { name } else { stored.into() }
+    if on_disk(&name) == stored || otherwise(&name) == stored { name } else { stored.into() }
 }

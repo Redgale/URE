@@ -24,6 +24,32 @@ for (const build of ['st', 'mt']) describe(`built in, ${build}`, { timeout: 3000
       await again(); assert.equal(await sh(page, `js -e 'console.log(1)'; make -v | head -n 1; cat /usr/bin/make.yours`), '1\nGNU Make 4.4.1\nmine'); assert.deepEqual(b.errors, []);
     } finally { await b.close(); fs.rmSync(folder, { recursive: true, force: true }); }
   });
+  // Chrome on Windows refuses more names than on Linux, such as those it counts as dangerous downloads: Python's mypy.ini there.
+  // The workers that use the folder get a script that refuses names ending in .ini as Chrome does there, with a TypeError.
+  test('names that the browser refuses beyond those URE knows are stored otherwise, as on Windows', async () => {
+    const init = () => {
+      const refuse = () => {
+        const no = name => /\.ini$/i.test(name) ? Promise.reject(new TypeError('Name is not allowed.')) : null;
+        const D = globalThis.FileSystemDirectoryHandle?.prototype, H = globalThis.FileSystemHandle?.prototype;
+        if (!D) return;
+        for (const m of ['getFileHandle', 'getDirectoryHandle', 'removeEntry']) { const f = D[m]; D[m] = function (name, o) { return no(name) ?? f.call(this, name, o); }; }
+        if (H?.move) { const f = H.move; H.move = function (...a) { return no(a.at(-1)) ?? f.apply(this, a); }; }
+      };
+      refuse(); const shim = `(${refuse})();\n`, B = Blob;
+      globalThis.Blob = function (parts, o) { return new B(/javascript/.test(o?.type ?? '') ? [shim, ...parts] : parts, o); }; globalThis.Blob.prototype = B.prototype;
+    };
+    const folder = tempFolder(), at = (...p) => path.join(folder, ...p), b = await boot({ build, folder, packages: true, init });
+    try {
+      const { page } = b; await terminal(page);
+      assert.equal(await page.locator('.toast:has-text("could not be set up")').count(), 0);
+      const tomllib = 'usr/lib/python3.15/tomllib';
+      assert.ok(fs.existsSync(at(tomllib, 'mypy\u{f02e}ini')) && !fs.existsSync(at(tomllib, 'mypy.ini')), 'mypy.ini stored otherwise');
+      await sh(page, `t=/${tomllib}`); assert.equal(await sh(page, 'ls $t | grep mypy; head -c 6 $t/mypy.ini; echo; pkg check python'), `mypy.ini\n${fs.readFileSync(at(tomllib, 'mypy\u{f02e}ini'), 'utf8').slice(0, 6)}\npython: ok`);
+      assert.equal(await sh(page, 'echo one > a.ini && mv a.ini b.ini && cat b.ini && ls *.ini'), 'one\nb.ini');
+      assert.equal(await sh(page, 'rm b.ini && ls | grep -c ini'), '0');
+      assert.equal(fs.readdirSync(at('home/user')).filter(n => n.includes('ini')).length, 0); assert.deepEqual(b.errors, []);
+    } finally { await b.close(); fs.rmSync(folder, { recursive: true, force: true }); }
+  });
   test('a package file installs from Files, after a question', async () => {
     const folder = tempFolder(), b = await boot({ build, folder }), at = path.join(folder, 'home/user/greet.urepkg'), body = '#!/bin/sh\necho hello from a package\n';
     try {
