@@ -34,7 +34,20 @@
              }
          }
  
-@@ -5784,7 +5811,7 @@
+@@ -4090,6 +4117,12 @@
+                         def exeFlags = webkitProperties.linkFlags?.join(' ')?.replace('-shared', '') ?: ''
+                         cmakeArgs = "$cmakeArgs -DCMAKE_C_FLAGS='${cFlags}' -DCMAKE_CXX_FLAGS='${cFlags}'"
+                         cmakeArgs = "$cmakeArgs -DCMAKE_SHARED_LINKER_FLAGS='${lFlags}' -DCMAKE_EXE_LINKER_FLAGS='${exeFlags}'"
++                    } else if (t.name == "ure") {
++                        // URE (URE's ADR 0029): Linux with a processor that WebKit does not know, so JavaScriptCore runs its C loop.
++                        def cFlags = webkitProperties.ccFlags.join(' ')
++                        cmakeArgs = "$cmakeArgs -DCMAKE_SYSTEM_NAME=Linux -DCMAKE_SYSTEM_PROCESSOR=wasm32 -DCMAKE_CXX_COMPILER='${webkitProperties.cxx}'"
++                        cmakeArgs = "$cmakeArgs -DCMAKE_AR=${"which llvm-ar".execute().text.trim()} -DCMAKE_RANLIB=${"which llvm-ranlib".execute().text.trim()} -DCMAKE_C_FLAGS='${cFlags}' -DCMAKE_CXX_FLAGS='${cFlags}'"
++                        cmakeArgs = "$cmakeArgs -DCMAKE_SHARED_LINKER_FLAGS='${webkitProperties.linkFlags.join(' ')}'"
+                     } else if (t.name.startsWith("arm")) {
+                         fail("ARM target is not supported as of now.")
+                     }
+@@ -5784,7 +5817,7 @@
              if (IS_COMPILE_PANGO) {
                  libs += ['fontFreetype', 'fontPango'];
              }
@@ -43,7 +56,7 @@
                  def variants = targetProperties[lib].containsKey('variants') && !useLipo ? targetProperties[lib].variants : [null]
                  variants.each { variant ->
                      def variantProperties = variant ? targetProperties[lib][variant] : targetProperties[lib]
-@@ -5859,7 +5886,10 @@
+@@ -5859,7 +5892,10 @@
                          from ("${mediaProject.buildDir}/native/${t.name}/${mediaBuildType}/${library(name)}") }
                  } else if (t.name == "linux") {
                      from("${mediaProject.buildDir}/native/${t.name}/${mediaBuildType}") { include "libavplugin*.so" }
@@ -4696,3 +4709,391 @@
 +$(TARGET): $(OBJECTS)
 +	@mkdir -p $(BUILD_DIR)
 +	$(LINKER) -shared $(OBJECTS) $(LDFLAGS) -o $@
+--- a/modules/javafx.web/src/main/native/Source/cmake/WebKitMacros.cmake
++++ b/modules/javafx.web/src/main/native/Source/cmake/WebKitMacros.cmake
+@@ -338,7 +338,7 @@
+         get_property(_linked_into GLOBAL PROPERTY ${framework}_LINKED_INTO)
+ 
+         # See if the target is linking a framework that the specified framework is already linked into
+-        if ((NOT _linked_into) OR (${framework} STREQUAL ${_linked_into}) OR (NOT ${_linked_into} IN_LIST ${_target}_FRAMEWORKS))
++        if ((NOT _linked_into) OR ("${framework}" STREQUAL "${_linked_into}") OR (NOT "${_linked_into}" IN_LIST ${_target}_FRAMEWORKS))
+             list(APPEND ${_target}_PRIVATE_LIBRARIES WebKit::${framework})
+ 
+             # The WebKit:: alias targets do not propagate OBJECT libraries so the
+--- a/modules/javafx.web/src/main/native/Source/JavaScriptCore/heap/GCActivityCallback.cpp
++++ b/modules/javafx.web/src/main/native/Source/JavaScriptCore/heap/GCActivityCallback.cpp
+@@ -31,6 +31,7 @@
+ 
+ #include "HeapInlines.h"
+ #include "VM.h"
++#include <wtf/ScopedLambda.h>
+ 
+ namespace JSC {
+ 
+@@ -63,7 +64,12 @@
+         return;
+     }
+ 
++#if defined(__wasm__)
++    // URE's ADR 0029: a GC timer is a collection point (Heap::collectAtCollectionPoint).
++    heap.collectAtCollectionPoint(scopedLambda<void()>([&] { doCollection(vm); }));
++#else
+     doCollection(vm);
++#endif
+ }
+ 
+ void GCActivityCallback::scheduleTimer(Seconds newDelay)
+--- a/modules/javafx.web/src/main/native/Source/JavaScriptCore/heap/GCActivityCallback.h
++++ b/modules/javafx.web/src/main/native/Source/JavaScriptCore/heap/GCActivityCallback.h
+@@ -58,6 +58,15 @@
+ 
+     static bool s_shouldCreateGCTimer;
+ 
++#if defined(__wasm__)
++    // URE's ADR 0029: fire after this delay, whatever was planned (scheduleTimer would keep a shorter delay that has passed).
++    void fireAfter(Seconds delay)
++    {
++        cancel();
++        scheduleTimer(delay);
++    }
++#endif
++
+ protected:
+     virtual Seconds lastGCLength(Heap&) = 0;
+     virtual double gcTimeSlice(size_t bytes) = 0;
+--- a/modules/javafx.web/src/main/native/Source/JavaScriptCore/heap/Heap.cpp
++++ b/modules/javafx.web/src/main/native/Source/JavaScriptCore/heap/Heap.cpp
+@@ -89,6 +89,7 @@
+ #include <wtf/ListDump.h>
+ #include <wtf/RAMSize.h>
+ #include <wtf/Scope.h>
++#include <wtf/SetForScope.h>
+ #include <wtf/SimpleStats.h>
+ #include <wtf/SystemTracing.h>
+ #include <wtf/Threading.h>
+@@ -1313,6 +1314,15 @@
+     if (alreadyRequested)
+         return;
+ 
++#if defined(__wasm__)
++    if (!atCollectionPoint()) {
++        waitForCollectionPoint(request);
++        return;
++    }
++    // Here, at once: a request still waiting when the lock is let go would be the collector thread's.
++    waitForCollection(requestCollection(request));
++    return;
++#endif
+     requestCollection(request);
+ }
+ 
+@@ -1327,9 +1337,62 @@
+     if (!m_isSafeToCollect)
+         return;
+ 
++#if defined(__wasm__)
++    if (!atCollectionPoint()) {
++        waitForCollectionPoint(request);
++        return;
++    }
++#endif
+     waitForCollection(requestCollection(request));
+ }
+ 
++#if defined(__wasm__)
++bool Heap::atCollectionPoint()
++{
++    return m_isAtCollectionPoint && !vm().entryScope;
++}
++
++void Heap::waitForCollectionPoint(GCRequest request)
++{
++    for (const GCRequest& previousRequest : m_requestsForCollectionPoint) {
++        if (request.subsumedBy(previousRequest))
++            return;
++    }
++    dataLogLnIf(Options::logGC(), "Collection for the collection point: ", request, ", JavaScript running: ", !!vm().entryScope);
++    m_requestsForCollectionPoint.append(WTFMove(request));
++    // Soon, or a little later if JavaScript is running in a nested event loop, so as not to spin while it waits.
++    scheduleCollectionPoint(vm().entryScope ? 100_ms : 0_s);
++}
++
++void Heap::scheduleCollectionPoint(Seconds delay)
++{
++    if (m_collectionPointScheduler)
++        m_collectionPointScheduler(delay);
++    else if (m_fullActivityCallback)
++        m_fullActivityCallback->fireAfter(delay);
++}
++
++void Heap::collectAtCollectionPoint()
++{
++    collectAtCollectionPoint(scopedLambda<void()>([] { }));
++}
++
++void Heap::collectAtCollectionPoint(const ScopedLambda<void()>& timersCollection)
++{
++    dataLogLnIf(Options::logGC(), "At the collection point: ", m_requestsForCollectionPoint.size(), " waiting, JavaScript running: ", !!vm().entryScope);
++    if (vm().entryScope) {
++        if (!m_requestsForCollectionPoint.isEmpty())
++            scheduleCollectionPoint(100_ms);
++        return;
++    }
++    JSLockHolder lock(vm());
++    SetForScope atPoint(m_isAtCollectionPoint, true);
++    for (auto requests = std::exchange(m_requestsForCollectionPoint, { }); auto& request : requests)
++        collectSync(WTFMove(request));
++    timersCollection();
++}
++#endif
++
+ bool Heap::shouldCollectInCollectorThread(const AbstractLocker&)
+ {
+     RELEASE_ASSERT(m_requests.isEmpty() == (m_lastServedTicket == m_lastGrantedTicket));
+--- a/modules/javafx.web/src/main/native/Source/JavaScriptCore/heap/Heap.h
++++ b/modules/javafx.web/src/main/native/Source/JavaScriptCore/heap/Heap.h
+@@ -57,6 +57,7 @@
+ #include <wtf/Markable.h>
+ #include <wtf/NotFound.h>
+ #include <wtf/ParallelHelperPool.h>
++#include <wtf/ScopedLambda.h>
+ #include <wtf/Threading.h>
+ 
+ WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
+@@ -409,6 +410,20 @@
+ 
+     JS_EXPORT_PRIVATE void collect(Synchronousness, GCRequest = GCRequest());
+ 
++#if defined(__wasm__)
++    // WebAssembly (URE's ADR 0029): the stack that the collector scans for pointers is only part of what a thread holds, since the
++    // values in WebAssembly's locals are not in memory. So a collection runs only where nothing below it on this thread holds a
++    // cell: at a collection point, which the embedder arranges from its event loop, and only when no JavaScript is running there,
++    // as it would in a nested event loop. Collections asked for anywhere else wait for it. It runs on this thread, synchronously:
++    // the collector thread would have to stop this one to scan it, which URE's threads cannot be.
++    // The embedder says how to come back to collectAtCollectionPoint after a delay: WebCore with a timer of its own, as the GC
++    // timers, of WTF's RunLoop, do not fire in JavaFX's port. Without one, the GC timer is used.
++    void setCollectionPointScheduler(Function<void(Seconds)>&& scheduler) { m_collectionPointScheduler = WTFMove(scheduler); }
++    JS_EXPORT_PRIVATE void collectAtCollectionPoint();
++    // The GC timer's: the collections that waited, then its own.
++    void collectAtCollectionPoint(const ScopedLambda<void()>& timersCollection);
++#endif
++
+     // Like collect(), but in the case of Async this will stopIfNecessary() and in the case of
+     // Sync this will sweep synchronously.
+     JS_EXPORT_PRIVATE void collectNow(Synchronousness, GCRequest = GCRequest());
+@@ -880,6 +895,14 @@
+ 
+     Lock m_parallelSlotVisitorLock;
+     bool m_isSafeToCollect { false };
++#if defined(__wasm__)
++    bool atCollectionPoint();
++    void waitForCollectionPoint(GCRequest);
++    void scheduleCollectionPoint(Seconds);
++    bool m_isAtCollectionPoint { false };
++    Function<void(Seconds)> m_collectionPointScheduler;
++    Vector<GCRequest> m_requestsForCollectionPoint;
++#endif
+     bool m_isShuttingDown { false };
+     bool m_mutatorShouldBeFenced { Options::forceFencedBarrier() };
+     bool m_isMarkingForGCVerifier { false };
+--- a/modules/javafx.web/src/main/native/Source/JavaScriptCore/runtime/Options.cpp
++++ b/modules/javafx.web/src/main/native/Source/JavaScriptCore/runtime/Options.cpp
+@@ -227,7 +227,8 @@
+     return std::nullopt;
+ }
+ 
+-#if CPU(ADDRESS64) || OS(DARWIN) || OS(HAIKU)
++// (On WebAssembly, as on Darwin, size_t is unsigned long and unsigned is not: URE's ADR 0029.)
++#if CPU(ADDRESS64) || OS(DARWIN) || OS(HAIKU) || defined(__wasm__)
+ template<>
+ std::optional<OptionsStorage::Size> parse(const char* string)
+ {
+@@ -236,7 +237,7 @@
+         return value;
+     return std::nullopt;
+ }
+-#endif // CPU(ADDRESS64) || OS(DARWIN) || OS(HAIKU)
++#endif // CPU(ADDRESS64) || OS(DARWIN) || OS(HAIKU) || defined(__wasm__)
+ 
+ template<>
+ std::optional<OptionsStorage::Double> parse(const char* string)
+--- a/modules/javafx.web/src/main/native/Source/ThirdParty/icu/CMakeLists.txt
++++ b/modules/javafx.web/src/main/native/Source/ThirdParty/icu/CMakeLists.txt
+@@ -634,6 +634,15 @@
+     set(ICU_DATA_SYMBOL_FILE "${CMAKE_BINARY_DIR}/icu/data/${ICU_DATA_FILE_NAME}_dat.obj")
+     message(STATUS "ICU_DATA_SYMBOL_FILE = ${ICU_DATA_SYMBOL_FILE}")
+     set_source_files_properties(${ICU_DATA_SYMBOL_FILE} PROPERTIES EXTERNAL_OBJECT TRUE GENERATED TRUE)
++elseif (CMAKE_SYSTEM_PROCESSOR STREQUAL "wasm32")
++    # WebAssembly (URE's ADR 0029): data_as_asm, built for it, cannot run here, and its assembly is for other systems. The data
++    # is an array with the symbol that data_as_asm gives it, which C23's #embed fills from the file.
++    set(ICU_DATA_SYMBOL_FILE "${CMAKE_BINARY_DIR}/icu/data/${ICU_DATA_FILE_NAME}_dat.c")
++    string(LENGTH ${ICU_DATA_FILE_NAME} _icu_length)
++    math(EXPR _icu_length "${_icu_length} - 1")
++    string(SUBSTRING ${ICU_DATA_FILE_NAME} 0 ${_icu_length} _icu_entry)
++    file(WRITE ${ICU_DATA_SYMBOL_FILE} "__attribute__((aligned(16))) const unsigned char ${_icu_entry}_dat[] = {\n#embed \"${ICU_DATA_FILE_NAME}.dat\"\n};\n")
++    set_source_files_properties(${ICU_DATA_SYMBOL_FILE} PROPERTIES OBJECT_DEPENDS "${CMAKE_BINARY_DIR}/icu/data/${ICU_DATA_FILE_NAME}.dat" COMPILE_OPTIONS "-Wno-c23-extensions")
+ else ()
+     set(ICU_DATA_SYMBOL_FILE "${CMAKE_BINARY_DIR}/icu/data/${ICU_DATA_FILE_NAME}_dat.S")
+     enable_language(ASM)
+@@ -652,12 +661,14 @@
+     set(ICU_DATA_ASSEMBLER_TYPE masm)
+ endif ()
+ 
++if (NOT CMAKE_SYSTEM_PROCESSOR STREQUAL "wasm32")
+ add_custom_command(
+     COMMAND $<TARGET_FILE:data_as_asm> ${ICU_DATA_ASSEMBLER_TYPE} "${CMAKE_BINARY_DIR}/icu/data/${ICU_DATA_FILE_NAME}.dat" ${CMAKE_BINARY_DIR}/icu/data ${ICU_DATA_ENTRY_POINT}
+     OUTPUT ${ICU_DATA_SYMBOL_FILE}
+     DEPENDS "${CMAKE_BINARY_DIR}/icu/data/${ICU_DATA_FILE_NAME}.dat"
+     VERBATIM
+ )
++endif ()
+ 
+ if (APPLE)
+     set(CMAKE_ASM_FLAGS "-mmacosx-version-min=${CMAKE_OSX_DEPLOYMENT_TARGET}")
+--- a/modules/javafx.web/src/main/native/Source/WebCore/bindings/js/WebCoreJSClientData.cpp
++++ b/modules/javafx.web/src/main/native/Source/WebCore/bindings/js/WebCoreJSClientData.cpp
+@@ -149,6 +149,9 @@
+     m_clients.forEach([](auto& client) {
+         client.willDestroyVM();
+     });
++#if defined(__wasm__)
++    m_vm->heap.setCollectionPointScheduler(nullptr);
++#endif
+ 
+     ASSERT(m_worldSet.contains(m_normalWorld.get()));
+     ASSERT(m_worldSet.size() == 1);
+@@ -200,6 +203,16 @@
+ 
+     clientData->m_normalWorld = DOMWrapperWorld::create(*vm, DOMWrapperWorld::Type::Normal);
+     vm->m_typedArrayController = adoptRef(new WebCoreTypedArrayController(type == WorkerThreadType::DedicatedWorker || type == WorkerThreadType::Worklet));
++#if defined(__wasm__)
++    // URE's ADR 0029: the collections that JavaScriptCore keeps for a collection point run from a timer of this thread's, which
++    // fires from its event loop, with nothing below that holds a cell.
++    clientData->m_vm = vm;
++    clientData->m_collectionPointTimer = makeUnique<Timer>([vm] { vm->heap.collectAtCollectionPoint(); });
++    vm->heap.setCollectionPointScheduler([timer = clientData->m_collectionPointTimer.get()](Seconds delay) {
++        if (!timer->isActive() || delay < timer->nextFireInterval())
++            timer->startOneShot(delay);
++    });
++#endif
+ }
+ 
+ String JSVMClientData::overrideSourceURL(const JSC::StackFrame& frame, const String& originalSourceURL) const
+--- a/modules/javafx.web/src/main/native/Source/WebCore/bindings/js/WebCoreJSClientData.h
++++ b/modules/javafx.web/src/main/native/Source/WebCore/bindings/js/WebCoreJSClientData.h
+@@ -22,6 +22,7 @@
+ #pragma once
+ 
+ #include "DOMWrapperWorld.h"
++#include "Timer.h"
+ #include "WebCoreBuiltinNames.h"
+ #include "WebCoreJSBuiltins.h"
+ #include "WorkerThreadType.h"
+@@ -200,6 +201,11 @@
+     const UniqueRef<ExtendedDOMClientIsoSubspaces> m_clientSubspaces;
+ 
+     WeakHashSet<JSVMClientDataClient> m_clients;
++#if defined(__wasm__)
++    // Where JavaScriptCore's collections run on WebAssembly (URE's ADR 0029, JSC::Heap::setCollectionPointScheduler).
++    JSC::VM* m_vm;
++    std::unique_ptr<Timer> m_collectionPointTimer;
++#endif
+ };
+ 
+ } // namespace WebCore
+--- a/modules/javafx.web/src/main/native/Source/WTF/wtf/dtoa/utils.h
++++ b/modules/javafx.web/src/main/native/Source/WTF/wtf/dtoa/utils.h
+@@ -93,7 +93,7 @@
+     defined(__AARCH64EL__) || defined(__aarch64__) || defined(__AARCH64EB__) || \
+     defined(__riscv) || \
+     defined(__or1k__) || defined(__arc__) || \
+-    defined(__EMSCRIPTEN__)
++    defined(__EMSCRIPTEN__) || defined(__wasm__)
+ #define DOUBLE_CONVERSION_CORRECT_DOUBLE_OPERATIONS 1
+ #elif defined(__mc68000__) || \
+     defined(__pnacl__) || defined(__native_client__)
+--- a/modules/javafx.web/src/main/native/Source/WTF/wtf/PlatformRegisters.h
++++ b/modules/javafx.web/src/main/native/Source/WTF/wtf/PlatformRegisters.h
+@@ -39,6 +39,8 @@
+ typedef ucontext_t mcontext_t;
+ #elif OS(QNX)
+ #include <ucontext.h>
++#elif defined(__wasm__)
++// WebAssembly's registers cannot be read: only the stack pointer is known (URE's ADR 0029).
+ #else
+ #include <sys/ucontext.h>
+ #endif
+--- a/modules/javafx.web/src/main/native/Source/WTF/wtf/posix/ThreadingPOSIX.cpp
++++ b/modules/javafx.web/src/main/native/Source/WTF/wtf/posix/ThreadingPOSIX.cpp
+@@ -225,7 +225,12 @@
+ #if OS(LINUX)
+ ThreadIdentifier Thread::currentID()
+ {
++#if defined(__wasm__)
++    // URE's C library has gettid and no system calls (URE's ADR 0029).
++    return static_cast<ThreadIdentifier>(gettid());
++#else
+     return static_cast<ThreadIdentifier>(syscall(SYS_gettid));
++#endif
+ }
+ #endif
+ 
+@@ -462,6 +467,11 @@
+     if (result != KERN_SUCCESS)
+         return makeUnexpected(result);
+     return { };
++#elif defined(__wasm__)
++    // URE's threads cannot be stopped from another, as a signal would be delivered to the thread that sends it. JavaScriptCore asks
++    // for this only to scan another thread that has used the collecting VM, and in URE a VM's collections are on the thread that
++    // uses it (URE's ADR 0029): one that is asked for anyway is a bug, which would otherwise be a hang.
++    RELEASE_ASSERT_NOT_REACHED_WITH_MESSAGE("URE cannot suspend another thread");
+ #else
+     if (!m_suspendCount) {
+         targetThread.store(this);
+--- a/modules/javafx.web/src/main/native/Source/WTF/wtf/RawHex.h
++++ b/modules/javafx.web/src/main/native/Source/WTF/wtf/RawHex.h
+@@ -48,7 +48,8 @@
+         : RawHex(static_cast<uintptr_t>(value))
+     { }
+ 
+-#if CPU(ADDRESS64) || OS(DARWIN) || OS(HAIKU)
++#if CPU(ADDRESS64) || OS(DARWIN) || OS(HAIKU) || defined(__wasm__)
++    // (On WebAssembly, as on Darwin, uintptr_t is unsigned long and uint32_t unsigned int: URE's ADR 0029.)
+     // These causes build errors for CPU(ADDRESS32) on some ports because int32_t
+     // is already handled by intptr_t, and uint32_t is handled by uintptr_t.
+     explicit RawHex(int32_t value)
+--- a/modules/javafx.web/src/main/native/Source/WTF/wtf/simde/arm/neon.h
++++ b/modules/javafx.web/src/main/native/Source/WTF/wtf/simde/arm/neon.h
+@@ -8784,6 +8784,9 @@
+ #if !defined(SIMDE_FLOAT16_API)
+   #if defined(__ARM_FP16_FORMAT_IEEE) && (defined(SIMDE_ARM_NEON_FP16) || defined(__ARM_FP16_ARGS))
+     #define SIMDE_FLOAT16_API SIMDE_FLOAT16_API_FP16
++  #elif defined(__wasm__) && !defined(__wasm_simd128__)
++    /* WebAssembly without SIMD has no _Float16 (URE's ADR 0029). */
++    #define SIMDE_FLOAT16_API SIMDE_FLOAT16_API_PORTABLE
+   #elif !defined(__EMSCRIPTEN__) && !(defined(__clang__) && defined(SIMDE_ARCH_POWER)) && \
+     !(defined(HEDLEY_MSVC_VERSION) && defined(__clang__)) && \
+     !(defined(SIMDE_ARCH_MIPS) && defined(__clang__)) && \
+--- a/modules/javafx.web/src/main/native/Source/WTF/wtf/StackBounds.cpp
++++ b/modules/javafx.web/src/main/native/Source/WTF/wtf/StackBounds.cpp
+@@ -147,7 +147,8 @@
+ StackBounds StackBounds::currentThreadStackBoundsInternal()
+ {
+     auto ret = newThreadStackBounds(pthread_self());
+-#if OS(LINUX)
++#if OS(LINUX) && !defined(__wasm__)
++    // (URE's C library, for WebAssembly, gives the main thread's stack as it is, which is not the size that its limit says.)
+     // on glibc, pthread_attr_getstack will generally return the limit size (minus a guard page)
+     // for the main thread; this is however not necessarily always true on every libc - for example
+     // on musl, it will return the currently reserved size - since the stack bounds are expected to
+--- a/modules/javafx.web/src/main/native/Source/WTF/wtf/StackPointer.h
++++ b/modules/javafx.web/src/main/native/Source/WTF/wtf/StackPointer.h
+@@ -48,7 +48,7 @@
+ #endif
+     return stackPointer;
+ }
+-#elif !ENABLE(CLOOP) && !ASAN_ENABLED && !OS(WINDOWS) && PLATFORM(JAVA)
++#elif !ENABLE(C_LOOP) && !ASAN_ENABLED && !OS(WINDOWS) && PLATFORM(JAVA)
+ #define USE_ASM_CURRENT_STACK_POINTER 1
+ extern "C" WTF_EXPORT_PRIVATE void* CDECL currentStackPointer(void);
+ 

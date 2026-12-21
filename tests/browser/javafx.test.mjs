@@ -8,7 +8,7 @@ import { BUILDS, ROOT, boot, screen, sh, tempFolder, terminal, until, win } from
 const have = ['java', 'javafx'].every(p => fs.existsSync(path.join(ROOT, `dist/${p}.urepkg`)));
 const LIB = '/usr/share/openjfx/lib';
 // JavaFX's version, then each native library, loaded as JavaFX loads them: found next to the jars of the module path.
-const LIBRARIES = ['prism_common', 'prism_sw', 'prism_es2', 'decora_sse', 'javafx_font', 'javafx_font_freetype', 'javafx_iio', 'glib-lite', 'gstreamer-lite', 'fxplugins', 'jfxmedia', 'avplugin'];
+const LIBRARIES = ['prism_common', 'prism_sw', 'prism_es2', 'decora_sse', 'javafx_font', 'javafx_font_freetype', 'javafx_iio', 'glib-lite', 'gstreamer-lite', 'fxplugins', 'jfxmedia', 'avplugin', 'jfxwebkit'];
 const LOADS = `public class Loads {
   public static void main(String[] args) {
     System.out.println(com.sun.javafx.runtime.VersionInfo.getRuntimeVersion().split("[-+]")[0]);
@@ -84,7 +84,8 @@ for (const build of Object.keys(BUILDS)) describe(`JavaFX, ${build}`, { timeout:
     assert.equal(await sh(b.page, `ls ${LIB} | grep -c '\\.jar$'`), String(jars.length));
     fs.writeFileSync(user('Loads.java'), LOADS);
     const exports = ['javafx.graphics/com.sun.glass.utils', 'javafx.base/com.sun.javafx.runtime'].map(e => `--add-exports ${e}=ALL-UNNAMED`).join(' ');
-    fs.writeFileSync(user('loads.sh'), `java --module-path ${LIB} --add-modules javafx.graphics --enable-native-access=javafx.graphics ${exports} Loads.java 2>&1\n`);
+    // javafx.web too: jfxwebkit's JNI_OnLoad looks up its classes.
+    fs.writeFileSync(user('loads.sh'), `java --module-path ${LIB} --add-modules javafx.graphics,javafx.web --enable-native-access=javafx.graphics ${exports} Loads.java 2>&1\n`);
     assert.equal(await sh(b.page, 'sh loads.sh', 300000), ['27', ...LIBRARIES.map(l => `loaded ${l}`)].join('\n'));
   });
 
@@ -212,7 +213,7 @@ for (const build of Object.keys(BUILDS)) describe(`JavaFX, ${build}`, { timeout:
 
   // linux.png is the same scene drawn by JavaFX 27 on Linux (tests/browser/javafx/reference.mjs).
   const PICTURE = 'Picture.java /usr/lib/jvm/java-25-openjdk/lib/fonts/DejaVuSans.ttf picture.png', PIPELINE = `java --module-path ${LIB} --add-modules javafx.graphics --enable-native-access=javafx.graphics --add-exports javafx.graphics/com.sun.prism=ALL-UNNAMED Pipeline.java 2>&1`;
-  const copy = () => { for (const f of ['Picture.java', 'Compare.java', 'Pipeline.java', 'picture.png', 'linux.png']) fs.copyFileSync(path.join(ROOT, 'tests/browser/javafx', f), user(f)); };
+  const copy = () => { for (const f of ['Picture.java', 'Compare.java', 'Pipeline.java', 'Web.java', 'Script.java', 'picture.png', 'linux.png', 'linux-web.png']) fs.copyFileSync(path.join(ROOT, 'tests/browser/javafx', f), user(f)); };
   test('pixels: shapes, text, an image, CSS and an effect are drawn by the software pipeline as JavaFX draws them on Linux', async () => {
     copy(); fs.writeFileSync(user('picture.sh'), `${FX} -Dprism.order=sw ${PICTURE} ure.png 2>&1 && java Compare.java ure.png linux.png 2>&1\n`);
     assert.equal(await sh(b.page, 'sh picture.sh', 600000), 'picture 320x240\nsame 320x240');
@@ -221,6 +222,17 @@ for (const build of Object.keys(BUILDS)) describe(`JavaFX, ${build}`, { timeout:
   test('Prism draws with OpenGL ES over WebGL2 by default, and its picture is close to the software one', async () => {
     copy(); fs.writeFileSync(user('es2.sh'), `${PIPELINE} && ${FX} ${PICTURE} es2.png 2>&1 && ${FX} -Dprism.order=sw ${PICTURE} sw.png 2>&1 && java Compare.java es2.png sw.png 32 2>&1\n`);
     assert.equal(await sh(b.page, 'sh es2.sh', 600000), 'ES2Pipeline\npicture 320x240\npicture 320x240\nclose 320x240');
+  });
+  // javafx.web (ADR 0029): JavaFX's WebKit. linux-web.png is the same page in a WebView on Linux (reference.mjs).
+  test('a WebView shows a page with CSS, a web font, an image and a script, as JavaFX draws it on Linux', async () => {
+    copy(); fs.writeFileSync(user('web.sh'), `java --module-path ${LIB} --add-modules javafx.web --enable-native-access=javafx.graphics,javafx.web -Dprism.order=sw Web.java /usr/lib/jvm/java-25-openjdk/lib/fonts/DejaVuSans.ttf picture.png web.png 2>&1 && java Compare.java web.png linux-web.png 2>&1\n`);
+    assert.equal(await sh(b.page, 'sh web.sh', 900000), 'Web test\nscript 42 123\nweb 320x240\nsame 320x240');
+  });
+  // What Script.java prints with JavaFX 27 on Linux. Its garbage, 5,000 MB in buffers, is more than WebAssembly's memory holds.
+  const SCRIPT = ['title Script test', 'number 42', 'double 0.25', 'string abbb', 'boolean true', 'undefined undefined', 'array 3 123', 'call 42', 'exception ReferenceError: Can\'t find variable: nothing', 'twice 42', 'page says hello', 'page says clicked b', 'alert from the page', 'dom from Java, new, 2', 'from js changed', 'page says churned 500', 'kept 49995000'];
+  test('a WebView\'s scripts and DOM, from Java and back, and their garbage collected, as on Linux', async () => {
+    copy(); fs.writeFileSync(user('script.sh'), `java --module-path ${LIB} --add-modules javafx.web --enable-native-access=javafx.graphics,javafx.web Script.java 2>&1\n`);
+    assert.equal(await sh(b.page, 'sh script.sh', 900000), SCRIPT.join('\n'));
   });
   // javafx.media (ADR 0027): GStreamer, as on Linux, with URE's sound in place of ALSA.
   // The same tone in each file: tone.wav from wav(); tone.mp3 made from it by LAME 4.0 on Linux (`lame -b 128 --noreplaygain`), whose

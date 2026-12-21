@@ -11,7 +11,7 @@ URE.includeSWT = false
 URE.includeGTK = false
 URE.includeMonocle = false
 URE.includeEGL = false
-URE.compileWebnodeNative = false
+URE.compileWebnodeNative = true
 URE.compileMediaNative = true
 URE.libDest = "lib"
 URE.library = { name -> return "lib${name}.so" as String }
@@ -40,3 +40,9 @@ URE.font = [nativeSource: [file("${project(":graphics").projectDir}/src/main/nat
 def freetype = System.getenv("URE_FREETYPE")
 URE.fontFreetype = [nativeSource: ["src/main/native-font/freetype.c", fileTree("${freetype}/src").include("**/*.c").files].flatten(), compiler: cc,
     ccFlags: ["-DJFXFONT_PLUS", "-D_ENABLE_HARFBUZZ", "-DFT2_BUILD_LIBRARY", "-DFT_CONFIG_OPTION_SUBPIXEL_RENDERING", "-I${freetype}/include", cFlags].flatten(), linker: cc, linkFlags: linkFlags, lib: "javafx_font_freetype"]
+
+// WebKit for javafx.web (ADR 0029), built by its CMake with these compilers. SQLite without its write-ahead log, which needs memory
+// that processes share, as in URE's Python, and without mapping files into memory, which it would do as on Linux.
+// Its symbols are hidden but for what Java calls (JNIEXPORT): visible ones would each be imported too, as a library's own copy of
+// an inline function is, so that the loader can choose one.
+URE.webkit = [compiler: cc, cxx: cxx, ccFlags: ["-O2", "-DNDEBUG", "-Wno-unused", "-DSQLITE_OMIT_WAL", "-DSQLITE_MAX_MMAP_SIZE=0", "-fvisibility=hidden", "-fvisibility-inlines-hidden"], linkFlags: ["-shared"]]

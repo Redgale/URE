@@ -62,12 +62,16 @@ int main(int argc, char **argv) {
 
 const MORE = String.raw`#include <errno.h>
 #include <fcntl.h>
+#include <pthread.h>
+#include <sched.h>
 #include <signal.h>
 #include <spawn.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/file.h>
+#include <sys/prctl.h>
+#include <sys/sysinfo.h>
 #include <sys/time.h>
 #include <sys/wait.h>
 #include <time.h>
@@ -84,6 +88,19 @@ int main(int argc, char **argv) {
   /* Sleeping, undisturbed and not, for a time and until one. */
   struct sigaction act = {.sa_handler = nothing}; sigaction(SIGALRM, &act, 0); struct itimerval soon = {.it_value.tv_usec = 50000}; struct timespec t = {1, 0}, left; double start = now();
   IS(!setitimer(ITIMER_REAL, &soon, 0)); IS(nanosleep(&t, &left) < 0 && errno == EINTR); IS(now() - start < .6 && left.tv_sec == 0 && left.tv_nsec > 400000000);
+  /* Scheduling as Linux gives it to a user without privileges: the ordinary kind is what there is, and real time is refused. */
+  struct sched_param sp = {0}; int policy;
+  IS(sched_get_priority_min(SCHED_OTHER) == 0 && sched_get_priority_max(SCHED_OTHER) == 0 && sched_get_priority_min(SCHED_RR) == 1 && sched_get_priority_max(SCHED_FIFO) == 99 && sched_get_priority_max(42) == -1 && errno == EINVAL);
+  IS(sched_getscheduler(0) == SCHED_OTHER && !sched_setscheduler(0, SCHED_OTHER | SCHED_RESET_ON_FORK, &sp) && !sched_getparam(0, &sp) && sp.sched_priority == 0);
+  sp.sched_priority = 10; IS(sched_setscheduler(0, SCHED_RR, &sp) == -1 && errno == EPERM);
+  IS(!pthread_getschedparam(pthread_self(), &policy, &sp) && policy == SCHED_OTHER && sp.sched_priority == 0); sp.sched_priority = 5; IS(pthread_setschedparam(pthread_self(), SCHED_FIFO, &sp) == EPERM);
+  /* The thread's name, as prctl sets it: at most 15 characters. */
+  char nm[16]; IS(!prctl(PR_SET_NAME, "a name longer than fifteen") && !prctl(PR_GET_NAME, nm) && !strcmp(nm, "a name longer t") && prctl(12345) == -1 && errno == EINVAL);
+  /* How much memory there is, multiplied out as programs do in a long (WebKit's ramSize): 4 GiB less a page, so that it fits. */
+  struct sysinfo si; IS(!sysinfo(&si) && si.totalram * si.mem_unit == 4294901760UL && si.freeram * si.mem_unit < si.totalram * si.mem_unit);
+  IS(sysconf(_SC_PHYS_PAGES) * sysconf(_SC_PAGESIZE) == 4294901760UL && sysconf(_SC_AVPHYS_PAGES) < sysconf(_SC_PHYS_PAGES));
+  /* Linux's coarse clocks, as other programs ask for them. */
+  struct timespec c, r; IS(!clock_gettime(CLOCK_MONOTONIC_COARSE, &c) && !clock_gettime(CLOCK_REALTIME_COARSE, &r) && r.tv_sec > 1700000000 && c.tv_sec + c.tv_nsec / 1e9 <= now());
   start = now(); t = (struct timespec){0, 30000000}; IS(!nanosleep(&t, &left) && now() - start >= .029); clock_gettime(CLOCK_MONOTONIC, &t); t.tv_nsec += 30000000; if (t.tv_nsec >= 1000000000) t.tv_sec++, t.tv_nsec -= 1000000000;
   start = now(); IS(!clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &t, 0) && now() - start >= .028 && now() - start < .3); t = (struct timespec){0, 1000000000}; IS(nanosleep(&t, 0) < 0 && errno == EINVAL);
   /* What a program started with posix_spawn finds open. */

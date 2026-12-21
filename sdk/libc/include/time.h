@@ -5,6 +5,9 @@
 #ifdef __cplusplus
 extern "C" {
 #endif
+/* Linux's coarse clocks are its others, less precise: here they are the same clocks. */
+#define CLOCK_MONOTONIC_COARSE CLOCK_MONOTONIC
+#define CLOCK_REALTIME_COARSE CLOCK_REALTIME
 /* There is only UTC, as in the C library's localtime. */
 extern char *tzname[2];
 extern long timezone;

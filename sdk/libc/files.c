@@ -266,12 +266,14 @@ FILE *tmpfile(void) {
   return f;
 }
 long libc_sysconf(int) __asm__("sysconf");
-/* The memory is what a program can grow to, 4 GiB, as sysinfo says. */
+/* The memory is what a program can grow to, 4 GiB, as sysinfo says: less a page, so that programs that multiply the pages by their
+   size in a long, as on 32-bit Linux, get it rather than 0 (WebKit's ramSize). */
 long sysconf(int what) {
+  long used = __builtin_wasm_memory_size(0);
   switch (what) {
   case _SC_OPEN_MAX: return ure_max_fds(UNCHANGED);
-  case _SC_PHYS_PAGES: return 65536;
-  case _SC_AVPHYS_PAGES: return 65536 - (long)__builtin_wasm_memory_size(0);
+  case _SC_PHYS_PAGES: return 65535;
+  case _SC_AVPHYS_PAGES: return used < 65535 ? 65535 - used : 0;
   default: return libc_sysconf(what);
   }
 }

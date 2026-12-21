@@ -224,7 +224,7 @@ int sysinfo(struct sysinfo *i) {
   struct timespec t;
   clock_gettime(CLOCK_MONOTONIC, &t);
   memset(i, 0, sizeof *i);
-  i->uptime = t.tv_sec; i->mem_unit = 65536; i->totalram = 65536; i->freeram = 65536 - __builtin_wasm_memory_size(0); i->procs = 1;
+  i->uptime = t.tv_sec; i->mem_unit = 65536; i->totalram = sysconf(_SC_PHYS_PAGES); i->freeram = sysconf(_SC_AVPHYS_PAGES); i->procs = 1;
   return 0;
 }
 

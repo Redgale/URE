@@ -7,11 +7,13 @@
 #include <pthread.h>
 #include <sched.h>
 #include <semaphore.h>
+#include <stdarg.h>
 #include <signal.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/prctl.h>
 #include <threads.h>
 #include <time.h>
 #include <unistd.h>
@@ -191,10 +193,38 @@ int pthread_getattr_np(pthread_t t, pthread_attr_t *a) {
   a->__u.__s[0] = high - low; a->__u.__s[2] = (size_t)high; a->__u.__i[3] = t->detached;
   return 0;
 }
+/* Scheduling as Linux gives it to a user without privileges: the ordinary kind, at priority 0, and no real time. */
+static int policy_error(int policy, const struct sched_param *p) {
+  switch (policy & ~SCHED_RESET_ON_FORK) {
+    case SCHED_OTHER: case SCHED_BATCH: case SCHED_IDLE: return p->sched_priority ? EINVAL : 0;
+    case SCHED_FIFO: case SCHED_RR: return p->sched_priority < 1 || p->sched_priority > 99 ? EINVAL : EPERM;
+  }
+  return EINVAL;
+}
+int sched_get_priority_max(int policy) { return policy == SCHED_FIFO || policy == SCHED_RR ? 99 : policy == SCHED_OTHER || policy == SCHED_BATCH || policy == SCHED_IDLE ? 0 : (errno = EINVAL, -1); }
+int sched_get_priority_min(int policy) { return policy == SCHED_FIFO || policy == SCHED_RR ? 1 : sched_get_priority_max(policy); }
+int sched_getscheduler(pid_t pid) { return pid < 0 ? (errno = EINVAL, -1) : SCHED_OTHER; }
+int sched_getparam(pid_t pid, struct sched_param *p) { if (pid < 0) { errno = EINVAL; return -1; } p->sched_priority = 0; return 0; }
+int sched_setscheduler(pid_t pid, int policy, const struct sched_param *p) { int e = pid < 0 ? EINVAL : policy_error(policy, p); if (e) { errno = e; return -1; } return 0; }
+int sched_setparam(pid_t pid, const struct sched_param *p) { return sched_setscheduler(pid, SCHED_OTHER, p); }
+int pthread_getschedparam(pthread_t t, int *policy, struct sched_param *p) { (void)t; *policy = SCHED_OTHER; p->sched_priority = 0; return 0; }
+int pthread_setschedparam(pthread_t t, int policy, const struct sched_param *p) { return t->done ? ESRCH : policy_error(policy, p); }
 int pthread_setname_np(pthread_t t, const char *s) { if (strlen(s) > 15) return ERANGE; strcpy(t->name, s); return 0; }
 int pthread_getname_np(pthread_t t, char *s, size_t n) { if (n <= strlen(t->name)) return ERANGE; strcpy(s, t->name); return 0; }
 void _pthread_cleanup_push(struct __ptcb *c, void (*f)(void *), void *x) { *c = (struct __ptcb){f, x, me->cleanup}; me->cleanup = c; }
 void _pthread_cleanup_pop(struct __ptcb *c, int run) { me->cleanup = c->__next; if (run) c->__f(c->__x); }
+
+/* The calling thread's name, cut to 15 characters as Linux does. */
+int prctl(int option, ...) {
+  va_list a;
+  va_start(a, option);
+  char *s = option == PR_SET_NAME || option == PR_GET_NAME ? va_arg(a, char *) : NULL;
+  va_end(a);
+  if (option == PR_SET_NAME) { strncpy(me->name, s, 15); me->name[15] = 0; return 0; }
+  if (option == PR_GET_NAME) { memcpy(s, me->name, 16); return 0; }
+  errno = EINVAL;
+  return -1;
+}
 
 /* What destroys the variables of a thread in C++. */
 static void main_exits(void) { for (struct at_exit *e; (e = first.exits);) { first.exits = e->next; e->f(e->object); free(e); } }
