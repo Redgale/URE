@@ -712,8 +712,8 @@ for (const build of Object.keys(BUILDS)) describe(`Java, ${build}`, { timeout: 9
     assert.deepEqual(await run('java Shaping.java'), { code: 0, out: 'latin 12 glyphs, as wide as unshaped true\narabic contextual forms true\n', err: '' });
   });
   test('the time zone is the browser\'s', async () => {
-    const ahead = -await b.page.evaluate(() => new Date().getTimezoneOffset()), hm = `${ahead < 0 ? '-' : '+'}${String(Math.trunc(Math.abs(ahead) / 60)).padStart(2, '0')}:${String(Math.abs(ahead) % 60).padStart(2, '0')}`;
-    assert.deepEqual(await run('java Zone.java'), { code: 0, out: ahead ? `GMT${hm} ${hm}\n` : 'GMT Z\n', err: '' });
+    const [ahead, name] = await b.page.evaluate(() => [-new Date().getTimezoneOffset(), Intl.DateTimeFormat().resolvedOptions().timeZone]), hm = `${ahead < 0 ? '-' : '+'}${String(Math.trunc(Math.abs(ahead) / 60)).padStart(2, '0')}:${String(Math.abs(ahead) % 60).padStart(2, '0')}`;
+    assert.deepEqual(await run('java Zone.java'), { code: 0, out: `${name} ${ahead ? hm : 'Z'}\n`, err: '' });
   });
   test('JNI libraries of one\'s own: built with cc and c++ in URE, loaded by System.loadLibrary', async () => {
     assert.deepEqual(await run('sh jni.sh'), { code: 0, out: 'hello URE x2, sum 46, parse 123\nthrown: not a number: x\n', err: '' });

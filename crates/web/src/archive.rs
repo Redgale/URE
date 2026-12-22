@@ -76,6 +76,10 @@ pub async fn import(c: &Client, zip: Vec<u8>, dir: &str, strip: bool) -> Result<
         if let (Some(d), true) = (&data, link) { links.push((path, usi::text_of(d))); n += 1; continue; }
         if let Some(d) = data { c.write_file(&path, &d).await?; n += 1; }
     }
-    for (path, target) in links { c.call(Req::LinkMake { target, at: path.as_str().into() }).await?; }
+    for (path, target) in links {
+        let make = || c.call(Req::LinkMake { target: target.clone(), at: path.as_str().into() });
+        // As with files, what is there is replaced.
+        match make().await { Err(e) if e.code == Code::EEXIST => { c.call(Req::Unlink { at: path.as_str().into() }).await?; make().await?; } r => { r?; } }
+    }
     Ok(n)
 }

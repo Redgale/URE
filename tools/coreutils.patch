@@ -511,6 +511,27 @@
  fn display_symlink_count(_metadata: &Metadata) -> String {
      // Currently not sure of how to get this on Windows, so I'm punting.
      // Git Bash looks like it may do the same thing.
+--- a/uu_ls-0.9.0/src/ls.rs
++++ b/uu_ls-0.9.0/src/ls.rs
+@@ -1567,7 +1567,17 @@
+             SizeFormat::Bytes => raw_blocks / config.block_size,
+         }
+     }
+-    #[cfg(not(unix))]
++    #[cfg(target_os = "wasi")]
++    {
++        use uucore::format::human::SizeFormat;
++        // Nothing says it: as on a disk with blocks of 4 KiB.
++        let raw_blocks = if md.is_file() { md.len().div_ceil(4096) * 4096 } else { 0 };
++        match config.size_format {
++            SizeFormat::Binary | SizeFormat::Decimal => raw_blocks,
++            SizeFormat::Bytes => raw_blocks / config.block_size,
++        }
++    }
++    #[cfg(not(any(unix, target_os = "wasi")))]
+     {
+         // no way to get block size for windows, fall-back to file size
+         md.len()
 --- a/uu_mkdir-0.9.0/src/mkdir.rs
 +++ b/uu_mkdir-0.9.0/src/mkdir.rs
 @@ -277,8 +277,20 @@

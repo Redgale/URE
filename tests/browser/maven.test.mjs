@@ -32,8 +32,10 @@ for (const build of Object.keys(BUILDS)) describe(`Maven, ${build}`, { timeout: 
     const log = await output('mvn.txt', 'BUILD SUCCESS');
     assert.match(log, /Tests run: 1, Failures: 0, Errors: 0, Skipped: 0/);
     assert.doesNotMatch(log, /Download|WARNING|ERROR/, 'nothing is missing, and there are no warnings');
-    assert.ok(fs.existsSync(user('.m2/repository/demo/hello/1.0/hello-1.0.jar')), 'installed in the local repository');
-    assert.equal(await sh(b.page, 'java -cp hello/target/hello-1.0.jar demo.Hello', 120000), 'Hello from Maven, 25');
+    // Maven makes a hard link where it can, so the folder on disk shows the jar under one of its names only (ADR 0041).
+    fs.writeFileSync(user('kept'), 'cd ~/.m2/repository/demo/hello/1.0; stat -c %h *.jar; rm -r ~/hello/target; java -cp *.jar demo.Hello\n');
+    assert.equal(await sh(b.page, 'sh kept', 120000), '2\nHello from Maven, 25');
+    assert.ok(fs.existsSync(user('.m2/repository/demo/hello/1.0/hello-1.0.jar')), 'the last name has the file');
   });
 
   test('a project that needs what the repository lacks fails and says what is missing', async () => {

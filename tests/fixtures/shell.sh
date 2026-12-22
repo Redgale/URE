@@ -12,3 +12,4 @@ dd if=/dev/zero bs=1M count=3 2>/dev/null | wc -c; dd if=h of=i bs=4 skip=1 coun
 printf 0123456789 > i; printf xy | dd of=i bs=1 seek=4 conv=notrunc status=none; cat i; echo; dd if=h conv=ucase status=none > j; cat j; echo; dd if=h bs=5 count=1 status=none >> j; cat j; echo; dd if=none 2>&1; dd if=h ibs=3 obs=7 2>&1 >/dev/null | head -2
 getconf ARG_MAX; /bin/echo "$(head -c 131071 /dev/zero | tr '\0' a)" | wc -c; (/bin/echo "$(head -c 131072 /dev/zero | tr '\0' a)") 2>&1 | sed 's/.*: //'
 x=$(head -c 100000 /dev/zero | tr '\0' a); /bin/echo $x $x $x $x $x $x $x $x $x $x $x $x $x $x $x $x $x $x $x $x | wc -c; (/bin/echo $x $x $x $x $x $x $x $x $x $x $x $x $x $x $x $x $x $x $x $x $x) 2>&1 | sed 's/.*: //'
+mkdir t; head -c 5000 /dev/zero > t/5k; head -c 100 /dev/zero > t/100; ls -l t | head -1; ls -s t; ls -lh t | head -1

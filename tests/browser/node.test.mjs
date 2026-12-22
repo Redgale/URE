@@ -77,7 +77,9 @@ new (require('worker_threads').Worker)('const f = k => k ? 1 + f(k - 1) : 0; con
   test('the prompt of node evaluates, keeps variables, completes names and ends', async () => {
     const { page } = b; await page.keyboard.type('clear; node\n'); await until(async () => /\n> ?\s*$/.test(await screen(page)), () => screen(page), 30000);
     await page.keyboard.type('const a = [1, 2].map(x => x * 21)\n'); await page.keyboard.type('a\n'); await until(async () => /\[ 21, 42 \]/.test(await screen(page)), () => screen(page));
-    await page.keyboard.type('process.versio'); await page.keyboard.press('Tab'); await until(async () => /process\.version/.test(await screen(page)), () => screen(page)); await page.keyboard.type('.length > 5\n'); await page.keyboard.type('await Promise.resolve(7 * 11)\n'); await until(async () => /\ntrue\n[^]*\n77\n/.test(await screen(page)), () => screen(page));
+    await page.keyboard.type('process.versio'); await page.keyboard.press('Tab'); await until(async () => /process\.version/.test(await screen(page)), () => screen(page)); await page.keyboard.type('.length > 5\n');
+    // While it evaluates, Node lets the terminal show what is typed, on Linux too: so not before it has answered.
+    await until(async () => /\ntrue\n> /.test(await screen(page)), () => screen(page)); await page.keyboard.type('await Promise.resolve(7 * 11)\n'); await until(async () => /\ntrue\n[^]*\n77\n/.test(await screen(page)), () => screen(page));
     await page.keyboard.type('.exit\n'); await until(async () => /\n[^>\n]*\$ $/.test((await screen(page)).trimEnd() + ' '), () => screen(page));
   });
   test('Ctrl-C ends a program that computes, and one that waits', async () => {

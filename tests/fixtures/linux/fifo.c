@@ -13,7 +13,7 @@
 #define TRY(e) ({ errno = 0; long r_ = (e); printf("%s: %ld %d\n", #e, r_, r_ < 0 ? errno : 0); fflush(stdout); r_; })
 #define OPENS(e) ({ errno = 0; int r_ = (e); printf("%s: %s %d\n", #e, r_ < 0 ? "no" : "yes", r_ < 0 ? errno : 0); fflush(stdout); r_; })
 static void *writer(void *a) { usleep(100000); int f = open("p", O_WRONLY); if (write(f, "hello", 5) != 5) puts("?"); usleep(50000); if (write(f, " you", 4) != 4) puts("?"); close(f); return a; }
-static void *reader(void *a) { usleep(100000); int f = open("p", O_RDONLY); char b[9] = {0}; ssize_t n = read(f, b, 8); printf("the reader got %zd %s\n", n, b); fflush(stdout); close(f); return a; }
+static void *reader(void *a) { usleep(100000); int f = open("p", O_RDONLY); char b[9] = {0}; ssize_t n = read(f, b, 8); usleep(50000); printf("the reader got %zd %s\n", n, b); fflush(stdout); close(f); return a; }
 static int events(int f, int want) { struct pollfd p = {f, want, 0}; poll(&p, 1, 0); return p.revents; }
 
 int main(void) {

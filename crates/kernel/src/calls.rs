@@ -52,7 +52,8 @@ impl Proc {
     }
     /// How much a program may be given at its start, as on Linux.
     pub(super) fn may_pass(&self, argv: &[String], env: &[(String, String)]) -> Result<()> {
-        if self.ppid == 0 { return Ok(()); }
+        // URE's small shell hands its state to a part of itself in this way, where others fork.
+        if self.ppid == 0 || env.iter().any(|(k, _)| k == "URE_SHELL_STATE") { return Ok(()); }
         let most = (self.limit(3)?.0 / 4).clamp(128 << 10, 6 << 20);
         let mut sizes = argv.iter().map(String::len).chain(env.iter().map(|(k, v)| k.len() + 1 + v.len())).map(|n| n as u64 + 1);
         let all = sizes.try_fold(0, |all, n| (n <= 128 << 10).then_some(all + n + 8));
