@@ -10,6 +10,7 @@ pub struct Signals { handled: Cell<u64>, ignored: Cell<u64>, blocked: Cell<u64>,
 impl Signals {
     /// The program has a handler to run.
     pub fn waiting(&self) -> bool { self.due() != 0 }
+    pub fn pending(&self) -> u64 { self.pending.get() }
     fn due(&self) -> u64 { self.pending.get() & self.handled.get() & !self.blocked.get() }
     fn set(&self, (handled, ignored, blocked): (u64, u64, u64)) {
         let never = Signal::Kill.bit() | Signal::Stop.bit();
@@ -159,6 +160,21 @@ impl Kernel {
         }
     }
 
+    /// Takes the first waiting signal of a set, as Linux's `struct signalfd_siginfo`.
+    pub(super) fn take_signal_info(&self, p: &Proc, set: u64) -> Option<Vec<u8>> {
+        let g = &p.signals;
+        let due = g.pending.get() & set;
+        if due == 0 { return None; }
+        let n = due.trailing_zeros() + 1;
+        g.pending.set(g.pending.get() & !(1 << (n - 1)));
+        let sender = g.senders.borrow().get(&(n as i32)).copied().unwrap_or(0);
+        let child = (n == Signal::Chld.number() as u32).then(|| self.procs.borrow().values().find_map(|c| if c.ppid == p.pid && !c.reaped.get() { c.status.borrow().as_ref().map(|s| (c.pid, s.clone())) } else { None })).flatten();
+        // Its code: from a process, from the kernel, or a child that exited or was ended by a signal.
+        let (code, pid, status) = match &child { Some((pid, s)) => match s.signal { None => (1, *pid, s.code & 255), Some(n) => (2, *pid, n.number()) }, None => (if sender == 0 { 0x80 } else { 0 }, sender, 0) };
+        let mut b = vec![0; 128];
+        for (at, v) in [(0, n), (8, code), (12, pid), (16, if pid == 0 { 0 } else { 1000 }), (40, status as u32)] { b[at..at + 4].copy_from_slice(&v.to_le_bytes()); }
+        Some(b)
+    }
     fn fork(&self, p: &Rc<Proc>, stack: u32, image: Box<dyn Any>) -> Result<Pid> {
         if p.threads.get() > 1 { return Err(Error::new(Code::ENOTSUP, "a program with threads cannot fork")); }
         let (module, info) = p.program.borrow().clone().ok_or(Code::ENOTSUP)?;

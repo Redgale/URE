@@ -263,7 +263,26 @@ pub enum Req {
     SignalSender { signal: Signal },
     /// Takes one of these signals, which the program holds back, and returns its number. EAGAIN when none came in time.
     WaitSignal { set: u64, ms: Option<f64> },
+    /// Linux's `epoll`, `timerfd` and `signalfd`: descriptors that tell what happens to others, to time and to signals.
+    Epoll,
+    EpollControl { fd: Fd, of: Fd, change: EpollChange },
+    EpollWait { fd: Fd, most: u32, timeout_ms: Option<f64> },
+    Timer { /** Its absolute times count from the start of the system, not from 1970. */ since_start: bool },
+    /// Returns what was left and the interval, in ms. A time of 0 turns the timer off.
+    TimerSet { fd: Fd, to: Option<TimerSetting> },
+    /// Changes `fd`, or makes a new one. Reads give `struct signalfd_siginfo`.
+    SignalFd { fd: Option<Fd>, set: u64 },
+    /// Like `Write`, but nobody at the other end is only an error, and sends no signal.
+    WriteQuietly { fd: Fd, #[serde(with = "serde_bytes")] data: Vec<u8> },
 }
+/// What `epoll` waits for: Linux's bits, and what the program wants to be told with them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Interest { pub events: u32, pub data: u64 }
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum EpollChange { Add(Interest), Modify(Interest), Remove }
+pub mod epoll { pub const IN: u32 = 1; pub const OUT: u32 = 4; pub const ERR: u32 = 8; pub const HUP: u32 = 0x10; pub const RDHUP: u32 = 0x2000; pub const ONESHOT: u32 = 1 << 30; pub const EDGE: u32 = 1 << 31; }
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct TimerSetting { pub ms: f64, pub absolute: bool, pub interval_ms: f64 }
 /// Whom a lock belongs to: the process, or the open file with all its descriptors. Those of `flock` are a world of their own.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum LockKind { Process, File, Flock }
@@ -377,6 +396,10 @@ pub enum Val {
     TtyMode(TtyMode),
     Lock(Option<LockInfo>),
     Received { #[serde(with = "serde_bytes")] data: Vec<u8>, from: String },
+    /// Linux's bits, and what the program gave with its interest.
+    Events(Vec<(u32, u64)>),
+    /// What is left of a time, and its interval.
+    Span(f64, f64),
 }
 pub type Reply = Result<Val>;
 
@@ -397,4 +420,4 @@ pub fn encode<T: Serialize>(v: &T) -> Vec<u8> { postcard::to_stdvec(v).expect("U
 pub fn decode<T: DeserializeOwned>(b: &[u8]) -> Result<T> { postcard::from_bytes(b).map_err(|_| Error::new(Code::EINVAL, "malformed message")) }
 
 macro_rules! accessors { ($($name:ident: $variant:ident($v:ident) -> $t:ty;)*) => { impl Val { $(pub fn $name(self) -> Result<$t> { match self { Val::$variant($v) => Ok($v), _ => Err(Error::new(Code::EIO, "unexpected reply")) } })* } } }
-accessors! { lock: Lock(v) -> Option<LockInfo>; num: Num(v) -> u64; data: Data(v) -> Vec<u8>; text: Text(v) -> String; fd_info: FdInfo(v) -> FdInfo; stat: Stat(v) -> Stat; entries: Entries(v) -> Vec<DirEntry>; ready: Ready(v) -> Vec<u32>; status: Status(v) -> ExitStatus; procs: Procs(v) -> Vec<ProcInfo>; window_event: WindowEvent(v) -> Option<WindowEvent>; child: Child(v) -> Option<(Pid, ExitStatus)>; change: Change(v) -> Option<(Pid, Change)>; tty_mode: TtyMode(v) -> TtyMode; }
+accessors! { events: Events(v) -> Vec<(u32, u64)>; lock: Lock(v) -> Option<LockInfo>; num: Num(v) -> u64; data: Data(v) -> Vec<u8>; text: Text(v) -> String; fd_info: FdInfo(v) -> FdInfo; stat: Stat(v) -> Stat; entries: Entries(v) -> Vec<DirEntry>; ready: Ready(v) -> Vec<u32>; status: Status(v) -> ExitStatus; procs: Procs(v) -> Vec<ProcInfo>; window_event: WindowEvent(v) -> Option<WindowEvent>; child: Child(v) -> Option<(Pid, ExitStatus)>; change: Change(v) -> Option<(Pid, Change)>; tty_mode: TtyMode(v) -> TtyMode; }

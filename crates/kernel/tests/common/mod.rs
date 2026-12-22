@@ -8,7 +8,7 @@ use vfs::{Clock, MemoryBackend, MemoryJournal, Options, Vfs};
 
 struct TokioClock;
 impl Clock for TokioClock {
-    fn now_ms(&self) -> f64 { 1.7e12 }
+    fn now_ms(&self) -> f64 { thread_local!(static START: std::time::Instant = std::time::Instant::now()); 1.7e12 + START.with(|s| s.elapsed().as_secs_f64() * 1000.0) }
     fn after(&self, ms: f64, f: LocalBoxFuture<'static, ()>) { tokio::task::spawn_local(async move { tokio::time::sleep(Duration::from_secs_f64(ms / 1000.0)).await; f.await }); }
 }
 /// Starts nothing: tests act as the process by calling the kernel with its pid.

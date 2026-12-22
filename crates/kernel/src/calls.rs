@@ -163,6 +163,41 @@ impl Kernel {
             Req::SocketName { fd, peer } if let Some((d, _)) = p.datagram(fd)? => d.name(peer).map(Val::Text),
             Req::Shutdown { fd, .. } if p.datagram(fd)?.is_some() => Ok(Val::Unit),
             Req::Peek { fd, len } if let Some((d, wait)) = p.datagram(fd)? => self.interruptible(p, d.receive(len as usize, true, wait)).await?.map(|(data, _)| Val::Data(data)),
+            Req::WriteQuietly { fd, data } => self.write_to(p, fd, &data, None, true).await,
+            Req::Epoll => { let d = self.desc(File::Epoll(Rc::default()), FdFlags { read: true, write: true, ..FdFlags::default() }, (0, 0)); Ok(Val::Num(p.add_fd(d)? as u64)) }
+            Req::EpollControl { fd, of, change } => { let (own, d) = (p.fd(fd)?, p.fd(of)?); let File::Epoll(e) = &own.file else { return Err(Code::EINVAL.into()) }; e.control(&own, of, &d, change).map(|_| Val::Unit) }
+            Req::EpollWait { fd, most, timeout_ms } => {
+                let d = p.fd(fd)?;
+                let File::Epoll(e) = &d.file else { return Err(Code::EINVAL.into()) };
+                if most == 0 { return Err(Code::EINVAL.into()); }
+                let now = |e: &crate::watch::Epoll| e.events(self, most as usize, true);
+                // The usual case of a busy loop needs no timer.
+                let first = now(e);
+                if !first.is_empty() || timeout_ms.is_some_and(|ms| ms <= 0.0) { return Ok(Val::Events(first)); }
+                let timer = Rc::new((Cell::new(false), Waiters::default()));
+                if let Some(ms) = timeout_ms { let t = timer.clone(); self.clock.after(ms, async move { t.0.set(true); t.1.wake(); }.boxed_local()); }
+                let wait = poll_fn(|cx| {
+                    let out = now(e);
+                    if !out.is_empty() || timer.0.get() { return Poll::Ready(out); }
+                    timer.1.add(cx.waker()); e.watch(cx);
+                    Poll::Pending
+                });
+                self.interruptible(p, wait).await.map(Val::Events)
+            }
+            Req::Timer { since_start } => { let d = self.desc(File::Timer { timer: Rc::default(), since_start }, FdFlags { read: true, ..FdFlags::default() }, (0, 0)); Ok(Val::Num(p.add_fd(d)? as u64)) }
+            Req::TimerSet { fd, to } => {
+                let d = p.fd(fd)?;
+                let File::Timer { timer, since_start } = &d.file else { return Err(Code::EINVAL.into()) };
+                let now = self.clock.now_ms();
+                let (left, interval) = timer.left(now);
+                if let Some(t) = to {
+                    let from = if !t.absolute { now } else if *since_start { self.booted_ms } else { 0.0 };
+                    timer.set(&self.clock, (t.ms > 0.0).then_some(from + t.ms), t.interval_ms.max(0.0));
+                }
+                Ok(Val::Span(left, interval))
+            }
+            Req::SignalFd { fd: Some(fd), set } => { let d = p.fd(fd)?; let File::Signals(s) = &d.file else { return Err(Code::EINVAL.into()) }; s.set.set(set); p.changed.wake(); Ok(Val::Num(fd as u64)) }
+            Req::SignalFd { fd: None, set } => { let of = self.proc(p.pid).map(|p| Rc::downgrade(&p)).ok_or(Code::ESRCH)?; let d = self.desc(File::Signals(crate::watch::SignalFd { set: Cell::new(set), of }), FdFlags { read: true, ..FdFlags::default() }, (0, 0)); Ok(Val::Num(p.add_fd(d)? as u64)) }
             Req::SendTo { fd, to, data } => match p.datagram(fd)? {
                 Some((d, _)) => d.send(to.as_deref(), &data).map(|n| Val::Num(n as u64)),
                 None if to.is_some() => Err(if p.socket(fd)?.0.pipes().is_ok() { Code::EISCONN } else { Code::ENOTCONN }.into()),
@@ -356,8 +391,8 @@ impl Kernel {
     async fn read(&self, p: &Proc, fd: Fd, len: usize, at: Option<u64>) -> Result<Vec<u8>> {
         let d = p.fd(fd)?;
         if !matches!(d.file, File::Dir { .. }) && !d.flags.get().read { return Err(Code::EBADF.into()); }
-        if at.is_some() && matches!(d.file, File::PipeRead(_) | File::Tty(_) | File::Socket(_) | File::Datagram(_) | File::Event(_)) { return Err(Code::ESPIPE.into()); }
-        if matches!(d.file, File::Event(_)) && len < 8 { return Err(Code::EINVAL.into()); }
+        if at.is_some() && matches!(d.file, File::PipeRead(_) | File::Tty(_) | File::Socket(_) | File::Datagram(_) | File::Event(_) | File::Timer { .. } | File::Signals(_) | File::Epoll(_)) { return Err(Code::ESPIPE.into()); }
+        if matches!(d.file, File::Event(_) | File::Timer { .. }) && len < 8 || matches!(d.file, File::Signals(_)) && len < 128 { return Err(Code::EINVAL.into()); }
         let idle = d.flags.get().nonblock && !self.ready(&d, Want::Read);
         match &d.file {
             File::Node(n) => { let b = self.vfs.read(n, at.unwrap_or(d.pos.get()), len).await?; if at.is_none() { d.pos.set(d.pos.get() + b.len() as u64); } Ok(b) }
@@ -374,9 +409,18 @@ impl Kernel {
             File::Window(_) => Err(Code::EINVAL.into()),
             File::PipeWrite(_) | File::Sound(_) => Err(Code::EBADF.into()),
             File::Event(e) => self.interruptible(p, e.take()).await.map(|v| v.to_le_bytes().to_vec()),
+            File::Timer { timer, .. } => self.interruptible(p, timer.changed.until(|| Some(timer.take(&self.clock)).filter(|n| *n > 0))).await.map(|n| n.to_le_bytes().to_vec()),
+            File::Signals(s) => {
+                let mut out = vec![];
+                self.interruptible(p, p.changed.until(|| self.ready(&d, Want::Read).then_some(()))).await?;
+                while out.len() + 128 <= len && let Some(b) = self.take_signal_info(p, s.set.get()) { out.extend(b); }
+                Ok(out)
+            }
+            File::Epoll(_) => Err(Code::EINVAL.into()),
         }
     }
-    async fn write(&self, p: &Proc, fd: Fd, data: &[u8], at: Option<u64>) -> Reply {
+    async fn write(&self, p: &Proc, fd: Fd, data: &[u8], at: Option<u64>) -> Reply { self.write_to(p, fd, data, at, false).await }
+    async fn write_to(&self, p: &Proc, fd: Fd, data: &[u8], at: Option<u64>, quiet: bool) -> Reply {
         let d = p.fd(fd)?;
         if !d.flags.get().write { return Err(Code::EBADF.into()); }
         match &d.file {
@@ -394,7 +438,7 @@ impl Kernel {
                     Ok(Err(e)) if e.code == Code::EAGAIN => return Err(e),
                     Ok(Ok(())) => {}
                     // As on Unix, writing to a pipe nobody reads ends the program quietly (`yes | head`), unless it asked otherwise.
-                    Ok(Err(e)) => { if p.ppid != 0 { self.signal(p, Signal::Pipe); } return Err(e); }
+                    Ok(Err(e)) => { if p.ppid != 0 && !quiet { self.signal(p, Signal::Pipe); } return Err(e); }
                     Err(_) if done.get() > 0 => return Ok(Val::Num(done.get() as u64)),
                     Err(e) => return Err(e),
                 }
@@ -409,6 +453,7 @@ impl Kernel {
                 return Ok(Val::Num(8));
             }
             File::Dir { .. } | File::PipeRead(_) | File::Window(_) | File::Made(_) => return Err(Code::EBADF.into()),
+            File::Timer { .. } | File::Signals(_) | File::Epoll(_) => return Err(Code::EINVAL.into()),
         }
         Ok(Val::Num(data.len() as u64))
     }
@@ -426,14 +471,15 @@ impl Kernel {
             File::Window(_) => i.kind = FdKind::Window,
             File::Sound(_) => i.kind = FdKind::Sound,
             File::Event(e) => { i.kind = FdKind::Event; i.ino = e.ino; }
+            File::Timer { .. } | File::Signals(_) | File::Epoll(_) => i.kind = FdKind::Event,
             File::Made(_) => i.kind = FdKind::File,
             File::Null | File::Zero | File::Random => {}
         }
         Ok(Val::FdInfo(i))
     }
 
-    fn ready(&self, d: &Desc, want: Want) -> bool {
-        match (&d.file, want) { (File::PipeRead(p), Want::Read) => p.readable(), (File::PipeWrite(p), Want::Write) => p.writable(), (File::PipeWrite(p), Want::Read) => p.reader_gone(), (File::PipeRead(_), Want::Write) => false, (File::Tty(t), Want::Read) => t.readable(), (File::Tty(t), Want::Write) => t.writable(), (File::Window(w), Want::Read) => w.readable(), (File::Sound(s), Want::Write) => s.writable(), (File::Sound(_), Want::Read) => false, (File::Socket(s), Want::Read) => s.readable(), (File::Socket(s), Want::Write) => s.writable(), (File::Datagram(s), Want::Read) => s.readable(), (File::Event(e), Want::Read) => e.readable(), (File::Event(e), Want::Write) => e.writable(), _ => true }
+    pub(super) fn ready(&self, d: &Desc, want: Want) -> bool {
+        match (&d.file, want) { (File::PipeRead(p), Want::Read) => p.readable(), (File::PipeWrite(p), Want::Write) => p.writable(), (File::PipeWrite(p), Want::Read) => p.reader_gone(), (File::PipeRead(_), Want::Write) => false, (File::Tty(t), Want::Read) => t.readable(), (File::Tty(t), Want::Write) => t.writable(), (File::Window(w), Want::Read) => w.readable(), (File::Sound(s), Want::Write) => s.writable(), (File::Sound(_), Want::Read) => false, (File::Socket(s), Want::Read) => s.readable(), (File::Socket(s), Want::Write) => s.writable(), (File::Datagram(s), Want::Read) => s.readable(), (File::Event(e), Want::Read) => e.readable(), (File::Timer { timer, .. }, Want::Read) => timer.expired(self.clock.now_ms()) > 0, (File::Signals(s), Want::Read) => s.of.upgrade().is_some_and(|p| p.signals.pending() & s.set.get() != 0), (File::Epoll(e), Want::Read) => !e.events(self, 1, false).is_empty(), (File::Timer { .. } | File::Signals(_) | File::Epoll(_), Want::Write) => false, (File::Event(e), Want::Write) => e.writable(), _ => true }
     }
     /// Whether the other end of a pipe has gone. Someone who wants to read from the end for writing waits for just that.
     fn gone(d: &Desc) -> bool { match &d.file { File::PipeRead(p) => p.writer_gone(), File::PipeWrite(p) => p.reader_gone(), _ => false } }
@@ -445,7 +491,7 @@ impl Kernel {
             let ready: Vec<u32> = subs.iter().enumerate().filter(|(_, (d, w))| self.ready(d, *w)).map(|(i, (d, _))| i as u32 | if Self::gone(d) { usi::GONE } else { 0 }).collect();
             if !ready.is_empty() || timer.0.get() { return Poll::Ready(ready); }
             timer.1.add(cx.waker());
-            for (d, _) in &subs { match &d.file { File::PipeRead(p) | File::PipeWrite(p) => p.changed.add(cx.waker()), File::Tty(t) => t.changed.add(cx.waker()), File::Window(w) => w.changed.add(cx.waker()), File::Sound(s) => s.changed.add(cx.waker()), File::Event(e) => e.changed.add(cx.waker()), File::Socket(s) => { s.changed.add(cx.waker()); if let Ok((a, b)) = s.pipes() { a.changed.add(cx.waker()); b.changed.add(cx.waker()); } } File::Datagram(s) => s.changed.add(cx.waker()), _ => {} } }
+            for (d, _) in &subs { d.watch(cx); }
             Poll::Pending
         });
         self.interruptible(p, wait).await.map(Val::Ready)

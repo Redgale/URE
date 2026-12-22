@@ -41,10 +41,10 @@ const O_CREAT: u32 = 0o100;
 const O_EXCL: u32 = 0o200;
 const O_TRUNC: u32 = 0o1000;
 const O_APPEND: u32 = 0o2000;
-const O_NONBLOCK: u32 = 0o4000;
+pub const O_NONBLOCK: u32 = 0o4000;
 const O_DSYNC: u32 = 0o10000;
 const O_DIRECTORY: u32 = 0o200000;
-const O_CLOEXEC: u32 = 0o2000000;
+pub const O_CLOEXEC: u32 = 0o2000000;
 const O_PATH: u32 = 0o10000000;
 
 pub fn errno(c: Code) -> i32 {
@@ -149,7 +149,7 @@ fn clock_ns(c: &Core, id: u32) -> Result<u64> {
     Ok(match id { 0 | 5 | 8 | 11 => js_sys::Date::now() * 1e6, 1 | 4 | 6 | 7 | 9 => uptime_ms(c) * 1e6, 2 | 3 => wasi::performance_now() * 1e6, _ => return Err(Code::EINVAL.into()) } as u64)
 }
 /// A length of time from `struct __kernel_timespec`. Null is none.
-fn span_ms(c: &Core, ptr: u32) -> Result<Option<f64>> {
+pub fn span_ms(c: &Core, ptr: u32) -> Result<Option<f64>> {
     if ptr == 0 { return Ok(None); }
     let (s, ns) = (c.memory.u64(ptr)? as i64, c.memory.u32(ptr + 8)? as i32);
     if s < 0 || !(0..1_000_000_000).contains(&ns) { return Err(Code::EINVAL.into()); }
@@ -191,9 +191,9 @@ async fn link(c: &Core, path: &str) -> Result<Option<String>> {
     })
 }
 
-async fn number(c: &Core, r: Req) -> Result<i32> { Ok(c.sys(r).await?.num()? as i32) }
-async fn done(c: &Core, r: Req) -> Result<i32> { unit(c.sys(r).await).map(|_| 0) }
-async fn keep(c: &Core, fd: i32, flags: u32) -> Result<i32> { if flags & O_CLOEXEC != 0 { c.sys(Req::CloseOnExec { fd: fd as Fd, to: Some(true) }).await?; } Ok(fd) }
+pub async fn number(c: &Core, r: Req) -> Result<i32> { Ok(c.sys(r).await?.num()? as i32) }
+pub async fn done(c: &Core, r: Req) -> Result<i32> { unit(c.sys(r).await).map(|_| 0) }
+pub async fn keep(c: &Core, fd: i32, flags: u32) -> Result<i32> { if flags & O_CLOEXEC != 0 { c.sys(Req::CloseOnExec { fd: fd as Fd, to: Some(true) }).await?; } Ok(fd) }
 
 async fn open(c: &Core, dir: u32, path: u32, flags: u32) -> Result<i32> {
     let only_place = flags & O_PATH != 0;
@@ -643,7 +643,7 @@ async fn answer(c: &Rc<Core>, n: u32, a: [u32; 6]) -> Result<i32> {
             m.put(a[0], &b).map(|_| 0)
         }
         278 => { let mut b = vec![0; a[1].min(1 << 20) as usize]; wasi::random(&mut b)?; m.put(a[0], &b).map(|_| b.len() as i32) }
-        _ => no(Code::ENOSYS),
+        _ => crate::linux_socket::answer(c, n, a).await.unwrap_or(no(Code::ENOSYS)),
     }
 }
 #[cfg(test)]

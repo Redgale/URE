@@ -13,9 +13,11 @@ pub struct Socket { state: RefCell<State>, unnamed: String, /** None: not bound.
 #[derive(Default)]
 pub struct Names { bound: RefCell<BTreeMap<String, Weak<Socket>>>, datagrams: RefCell<BTreeMap<String, Weak<Datagram>>>, next: Cell<u16> }
 
+/// A path, or a name beside the file system, which starts with `@` here (Linux's abstract names).
+fn local(name: &str) -> bool { name.starts_with(['/', '@']) }
 /// `:port` for an internet address, and a path as it is.
 fn key(name: &str) -> Result<String> {
-    if name.starts_with('/') { return Ok(name.into()); }
+    if local(name) { return Ok(name.into()); }
     let port = name.rsplit_once(':').and_then(|(_, p)| p.parse::<u16>().ok()).ok_or_else(|| Error::new(Code::EINVAL, name))?;
     Ok(format!(":{port}"))
 }
@@ -42,7 +44,7 @@ impl Socket {
     pub fn bind(self: &Rc<Self>, name: &str) -> Result<()> {
         let names = self.names.upgrade().ok_or(Code::EINVAL)?;
         if self.name.borrow().is_some() { return Err(Error::new(Code::EINVAL, "the socket has a name already")); }
-        let name = match name.strip_suffix(":0") { Some(host) => format!("{host}:{}", names.free_port(|k| names.taken(k))?), None => name.into() };
+        let name = match name.strip_suffix(":0").filter(|_| !local(name)) { Some(host) => format!("{host}:{}", names.free_port(|k| names.taken(k))?), None => name.into() };
         let key = key(&name)?;
         if names.taken(&key) { return Err(Error::new(Code::EADDRINUSE, name)); }
         names.bound.borrow_mut().insert(key, Rc::downgrade(self));
@@ -62,7 +64,7 @@ impl Socket {
         if waiting.len() >= *limit { return None; }
         let other = Socket::new(names, self.unnamed.clone());
         self.join(&other);
-        if !at.starts_with('/') && let Ok((a, b)) = self.pipes() { a.unaware.set(true); b.unaware.set(true); }
+        if !local(at) && let Ok((a, b)) = self.pipes() { a.unaware.set(true); b.unaware.set(true); }
         *other.name.borrow_mut() = Some(at.into());
         *other.peer.borrow_mut() = self.name.borrow().clone().unwrap_or_default();
         *self.peer.borrow_mut() = at.into();
@@ -73,7 +75,7 @@ impl Socket {
         match &*self.state.borrow() { State::New => {} State::Connected { .. } => return Err(Code::EISCONN.into()), State::Listening { .. } => return Err(Code::EINVAL.into()) }
         let names = self.names.upgrade().ok_or(Code::EINVAL)?;
         let to = Rc::downgrade(&names.find(name)?);
-        if !name.starts_with('/') && self.name.borrow().is_none() { self.bind(if self.unnamed.starts_with('[') { "[::1]:0" } else { "127.0.0.1:0" })?; }
+        if !local(name) && self.name.borrow().is_none() { self.bind(if self.unnamed.starts_with('[') { "[::1]:0" } else { "127.0.0.1:0" })?; }
         loop {
             // Waiting must not keep the other socket open.
             let Some(l) = to.upgrade() else { return Err(Error::new(Code::ECONNREFUSED, name)) };

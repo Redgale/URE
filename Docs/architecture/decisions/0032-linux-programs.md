@@ -26,6 +26,10 @@ Without the kernel's headers its configuration stops at once.
 
 Programs for WASI go on working on the same kernel: Java, Python, Bash and the rest move when there is a reason. `cc` keeps building for WASI until C++ and loaded libraries work for Linux as well; until then `--target=wasm32-linux-musl` asks for Linux.
 
+**Children.** WebAssembly cannot copy a running stack, so a child that shares the memory (`posix_spawn`, `vfork`) runs at once, on the stack of the thread that made it. The kernel gives it its own number, descriptors, directory and signals from the start (`Req::Borrow`), and the thread's calls carry the child's number (`Req::As`) until it runs a program or ends; then the thread goes on as the parent, by `longjmp`. `fork` works the same way, and the memory is afterwards put back as it was. This fits the usual use, to start another program. A child that waits for its parent, or returns from the function that called `fork`, needs a program built for a real fork (Asyncify, ADR 0014), which `cc` does not offer for Linux programs yet. `fork` and `vfork` are macros in `<unistd.h>` for this reason.
+
+**Event loops.** `epoll`, `timerfd` and `signalfd` are descriptors in URE's kernel, not a layer in the C library as for WASI, so children inherit them and they can contain each other.
+
 **Limits.** URE runs programs compiled for WebAssembly from their source. It does not run Linux's x86 or ARM binaries: that would need an emulated processor, which this project rules out. Inline assembly, code made at run time and page protection do not exist in WebAssembly. Memory cannot be shared between processes. The network is not reachable by sockets.
 
 **Alternatives.**

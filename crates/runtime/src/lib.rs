@@ -4,6 +4,7 @@
 
 mod ffi;
 mod linux;
+mod linux_socket;
 mod memory;
 mod wasi;
 
@@ -28,6 +29,8 @@ pub(crate) struct Core {
     /// How far a Linux program has read a directory.
     pub places: RefCell<HashMap<Fd, u64>>,
     pub umask: Cell<u32>,
+    /// What a Linux program has set about its sockets: descriptor, level, option.
+    pub options: RefCell<HashMap<(Fd, u32, u32), Vec<u8>>>,
     /// How many threads a Linux program has made.
     pub last_thread: Cell<u32>,
     /// The children that each thread speaks for, because they run in this memory (`linux::borrow`). The last is the innermost.
@@ -79,6 +82,8 @@ impl Core {
             if !(go_on && interrupted() && matches!(usi::decode(req), Ok(Req::Open { .. } | Req::Read { .. } | Req::ReadLine { .. } | Req::Write { .. } | Req::Wait { .. } | Req::WaitAny { .. } | Req::WaitFor { .. }))) { return reply; }
         }
     }
+    /// Whether the running call is not the first thread's, which signals do not interrupt.
+    pub fn in_thread(&self) -> bool { self.thread.get() != 0 }
     /// What precedes the requests of a child that runs in this memory (`Req::As`).
     fn child(&self) -> Vec<u8> {
         let nothing = usi::encode(&Req::Getpid).len();
@@ -152,7 +157,7 @@ impl Process {
     pub fn new(init: &[u8], port: MessagePort, shared: JsValue) -> Result<Process, JsError> {
         #[cfg(not(feature = "threads"))]
         let _ = shared;
-        let core = Rc::new(Core { init: usi::decode(init).map_err(|e| JsError::new(&e.to_string()))?, memory: Memory::default(), reply: RefCell::default(), listings: RefCell::default(), synced: RefCell::default(), places: RefCell::default(), borrowed: RefCell::default(), last_thread: Cell::default(), umask: Cell::new(0o22), ended: Cell::default(), handlers: RefCell::default(), thrown: RefCell::default(), thread: Cell::default(), last_call: Cell::default(), sizes: RefCell::default(), port,
+        let core = Rc::new(Core { init: usi::decode(init).map_err(|e| JsError::new(&e.to_string()))?, memory: Memory::default(), reply: RefCell::default(), listings: RefCell::default(), synced: RefCell::default(), places: RefCell::default(), borrowed: RefCell::default(), last_thread: Cell::default(), options: RefCell::default(), umask: Cell::new(0o22), ended: Cell::default(), handlers: RefCell::default(), thrown: RefCell::default(), thread: Cell::default(), last_call: Cell::default(), sizes: RefCell::default(), port,
             #[cfg(feature = "threads")] shared: RefCell::new(shared.dyn_into().ok()), next_id: Cell::new(1), waiting: RefCell::default() });
         let c = core.clone();
         let on_message = Closure::<dyn Fn(MessageEvent)>::new(move |e: MessageEvent| {
