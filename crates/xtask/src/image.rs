@@ -8,7 +8,9 @@ const COREUTILS: &str = "0.9.0";
 const FILETIME: crate::packages::Source = crate::packages::Source { url: "https://static.crates.io/crates/filetime/filetime-0.2.29.crate", sha256: "5c287a33c7f0a620c38e641e7f60827713987b3c0f26e8ddc9462cc69cf75759" };
 /// Its parts that `tools/coreutils.patch` changes: on WASI they guess where URE knows, as whether two names mean the same file, and refuse symbolic links.
 const SOURCE: crate::packages::Source = crate::packages::Source { url: "https://static.crates.io/crates/coreutils/coreutils-0.9.0.crate", sha256: "b92df9b821533650f3797aadae46e547f72db281c1f8a27f381f36d54284d34b" };
-const PARTS: [(&str, crate::packages::Source); 5] = [("uu_ls", crate::packages::Source { url: "https://static.crates.io/crates/uu_ls/uu_ls-0.9.0.crate", sha256: "69c715c1f9e3860a0529da09c1cb3f447b039b484645a0871258d5adeff91a4a" }),
+const PARTS: [(&str, crate::packages::Source); 7] = [("uu_dd", crate::packages::Source { url: "https://static.crates.io/crates/uu_dd/uu_dd-0.9.0.crate", sha256: "a19b526a0e7b919499008f0c754e086051faff397a80e9fc534218b4448697c4" }),
+    ("uu_touch", crate::packages::Source { url: "https://static.crates.io/crates/uu_touch/uu_touch-0.9.0.crate", sha256: "6b3a21ec9d6a78317f046aab8b5a40fec9efe98832f2a4c2b67d44f2dd82c774" }),
+    ("uu_ls", crate::packages::Source { url: "https://static.crates.io/crates/uu_ls/uu_ls-0.9.0.crate", sha256: "69c715c1f9e3860a0529da09c1cb3f447b039b484645a0871258d5adeff91a4a" }),
     ("uu_mkdir", crate::packages::Source { url: "https://static.crates.io/crates/uu_mkdir/uu_mkdir-0.9.0.crate", sha256: "038c393054ee3931c7e241dedd6f60a7c82a32de2db8d3414a6691b1ed13a64b" }),
     ("uu_cat", crate::packages::Source { url: "https://static.crates.io/crates/uu_cat/uu_cat-0.9.0.crate", sha256: "fa0d90201534fe51276c19d3afe220fd45535358635b8a05d0eba0e4fe18f1f9" }),
     ("uu_cp", crate::packages::Source { url: "https://static.crates.io/crates/uu_cp/uu_cp-0.9.0.crate", sha256: "c0a69a45bfd715ab216312745890e1cca464bdd8d218d86c1e901058b44c1439" }),
@@ -17,9 +19,12 @@ const APPLETS: &str = include_str!("../../../tools/coreutils-applets.txt");
 
 /// Linked into every program URE builds, see tools/ure-start.c.
 pub fn start_object() -> Res<PathBuf> {
-    let out = root().join("target/system/ure-start.o");
+    let source = root().join("tools/ure-start.c");
+    // By another name when it changes: Cargo does not see that a file to link has other contents.
+    let out = root().join(format!("target/system/ure-start-{}.o", &pkg::hash(&fs::read(&source)?)[..12]));
+    if out.exists() { return Ok(out); }
     fs::create_dir_all(root().join("target/system"))?;
-    run(Command::new("clang").args(["--target=wasm32-wasip1", "-O2", "-c"]).arg(root().join("tools/ure-start.c")).arg("-o").arg(&out))?;
+    run(Command::new("clang").args(["--target=wasm32-wasip1", "-O2", "-c"]).arg(source).arg("-o").arg(&out))?;
     Ok(out)
 }
 fn wasi(c: &mut Command, dir: &str, level: &str, more: &str) -> Res {
@@ -34,20 +39,22 @@ pub fn guest(krate: &str) -> Res<Vec<u8>> {
 
 /// Builds a program that contains C code. It gets speed and the 8 MB stack that C programs have.
 pub fn guest_with_c(krate: &str, flags: &str) -> Res<Vec<u8>> {
-    wasi(cargo().args(["build", "--quiet", "--release", "-p", krate]).env("CC_wasm32_wasip1", "clang").env("AR_wasm32_wasip1", "llvm-ar").env("CFLAGS_wasm32_wasip1", flags), "target/guest-c", "3", "-C link-arg=-zstack-size=8388608")?;
+    let zones = root().join(format!("target/system/zones-{}.o", &pkg::hash(&fs::read(root().join("sdk/libc/tz.c"))?)[..12]));
+    run(Command::new("clang").args(["-O2", "-D_GNU_SOURCE", "-DWRAPPED", "-c"]).args(flags.split(' ')).arg(root().join("sdk/libc/tz.c")).arg("-o").arg(&zones))?;
+    wasi(cargo().args(["build", "--quiet", "--release", "-p", krate]).env("CC_wasm32_wasip1", "clang").env("AR_wasm32_wasip1", "llvm-ar").env("CFLAGS_wasm32_wasip1", flags), "target/guest-c", "3", &format!("-C link-arg=-zstack-size=8388608 -C link-arg={} -C link-arg=--wrap=__secs_to_zone -C link-arg=--wrap=__tm_to_tzname", zones.display()))?;
     Ok(fs::read(root().join(format!("target/guest-c/wasm32-wasip1/release/{krate}.wasm")))?)
 }
 
 pub fn build(version: &str) -> Res<Image> {
     let (modes, times, changes) = (root().join("tools/modes.c"), root().join("tools/filetime-wasm.rs"), root().join("tools/coreutils.patch"));
-    let dir = root().join("target/system").join(format!("coreutils-{}", &pkg::hash(&[fs::read(&modes)?, fs::read(&times)?, fs::read(&changes)?, b"with texts".to_vec()].concat())[..12]));
+    let dir = root().join("target/system").join(format!("coreutils-{}", &pkg::hash(&[fs::read(&modes)?, fs::read(&times)?, fs::read(&changes)?, fs::read(root().join("tools/ure-start.c"))?, b"with texts".to_vec()].concat())[..12]));
     let coreutils = dir.join("bin/coreutils.wasm");
     if !coreutils.exists() {
         println!("building coreutils {COREUTILS}");
         fs::create_dir_all(&dir)?;
         let object = dir.join("modes.o");
         run(Command::new("clang").args(["--target=wasm32-wasip1", "-O2", "-c"]).arg(&modes).arg("-o").arg(&object))?;
-        let wrap = format!("-C link-arg={} {}", object.display(), ["chmod", "fchmod", "fchmodat", "stat", "lstat", "fstat", "fstatat"].map(|f| format!("-C link-arg=--wrap={f}")).join(" "));
+        let wrap = format!("-C link-arg={} {}", object.display(), ["chmod", "fchmod", "fchmodat", "stat", "lstat", "fstat", "fstatat", "getenv"].map(|f| format!("-C link-arg=--wrap={f}")).join(" "));
         crate::unix::unpack(&FILETIME, &dir)?;
         let filetime = dir.join("filetime-0.2.29");
         fs::copy(&times, filetime.join("src/wasm.rs"))?;

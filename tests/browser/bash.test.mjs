@@ -59,20 +59,22 @@ for (const build of ['st', 'mt']) describe(`Bash (${build})`, () => {
     assert.match(await sh(page, 'ps'), /COMMAND[^]*bash/); assert.match(await sh(page, 'sleep 9 & kill %1; wait; echo ok'), /ok$/);
     assert.match(await sh(page, 'confine --rw /tmp ls /home/user; echo $?'), /ermission denied|not allowed|Capabilities/);
   });
-  test('symbolic links and copies are as on Linux', async () => {
-    const script = path.join(ROOT, 'tests/fixtures/links.sh'), dir = tempFolder(); fs.mkdirSync(path.join(dir, 'w')); fs.mkdirSync(home('links/w'), { recursive: true }); fs.copyFileSync(script, home('links.sh'));
-    let want; try { want = execFileSync('bash', [script], { cwd: path.join(dir, 'w'), encoding: 'utf8', env: { ...process.env, LC_ALL: 'C' } }); } finally { fs.rmSync(dir, { recursive: true, force: true }); }
-    assert.equal(await sh(page, 'cd ~/links/w; bash ~/links.sh > ~/links.log; cd; sync; echo ran', 60000), 'ran'); assert.equal(fs.readFileSync(home('links.log'), 'utf8'), want);
-  });
-  test('modes, umask and named pipes are as on Linux', async () => {
-    const script = path.join(ROOT, 'tests/fixtures/modes.sh'), dir = tempFolder(); fs.mkdirSync(path.join(dir, 'w')); fs.mkdirSync(home('modes/w'), { recursive: true }); fs.copyFileSync(script, home('modes.sh'));
-    let want; try { want = execFileSync('bash', [script], { cwd: path.join(dir, 'w'), encoding: 'utf8', env: { ...process.env, LC_ALL: 'C' } }); } finally { fs.rmSync(dir, { recursive: true, force: true }); }
-    assert.equal(await sh(page, 'cd ~/modes/w; bash ~/modes.sh > ~/modes.log; cd; sync; echo ran', 60000), 'ran'); assert.equal(fs.readFileSync(home('modes.log'), 'utf8'), want);
-  });
-  test('hard links and times are as on Linux', async () => {
-    const script = path.join(ROOT, 'tests/fixtures/hardlinks.sh'), dir = tempFolder(); fs.mkdirSync(path.join(dir, 'w')); fs.mkdirSync(home('hardlinks/w'), { recursive: true }); fs.copyFileSync(script, home('hardlinks.sh'));
-    let want; try { want = execFileSync('bash', [script], { cwd: path.join(dir, 'w'), encoding: 'utf8', env: { ...process.env, LC_ALL: 'C' } }); } finally { fs.rmSync(dir, { recursive: true, force: true }); }
-    assert.equal(await sh(page, 'cd ~/hardlinks/w; bash ~/hardlinks.sh > ~/hardlinks.log; cd; sync; echo ran', 60000), 'ran'); assert.equal(fs.readFileSync(home('hardlinks.log'), 'utf8'), want);
+  /** Runs a script of tests/fixtures in an empty folder, here and in URE: both must print the same. */
+  const same = async (name, ...files) => {
+    const dir = tempFolder(), env = { ...process.env, LC_ALL: 'C' }; delete env.TZ;
+    for (const d of [dir, home(name)]) { fs.mkdirSync(path.join(d, 'w'), { recursive: true }); for (const f of files) fs.copyFileSync(path.join(ROOT, 'tests/fixtures', f), path.join(d, 'w', f)); }
+    fs.copyFileSync(path.join(ROOT, `tests/fixtures/${name}.sh`), home(`${name}.sh`));
+    let want; try { want = execFileSync('bash', [path.join(ROOT, `tests/fixtures/${name}.sh`)], { cwd: path.join(dir, 'w'), encoding: 'utf8', env }); } finally { execFileSync('chmod', ['-R', 'u+rwX', dir]); fs.rmSync(dir, { recursive: true, force: true }); }
+    assert.equal(await sh(page, `cd ~/${name}/w; bash ~/${name}.sh > ~/${name}.log; cd; sync; echo ran`, 90000), 'ran'); assert.equal(fs.readFileSync(home(`${name}.log`), 'utf8'), want);
+  };
+  test('symbolic links and copies are as on Linux', () => same('links'));
+  test('modes, umask and named pipes are as on Linux', () => same('modes'));
+  test('hard links and times are as on Linux', () => same('hardlinks'));
+  test('small things of the shell are as on Linux', () => same('shell', 'empty.c'));
+  test('every program knows the time zone, as on Linux', async () => {
+    assert.equal(await sh(page, 'readlink /etc/localtime; echo "[$TZ]"'), `../usr/share/zoneinfo/${new Intl.DateTimeFormat().resolvedOptions().timeZone}\n[]`);
+    await same('zones', 'zones.c');
+    assert.equal(await sh(page, `js -p '[127e10, 178e10].map(t => new Date(t).getTimezoneOffset())+""'`), String([127e10, 178e10].map(t => new Date(t).getTimezoneOffset())));
   });
   test('Files shows a link and deletes only the link', async () => {
     await sh(page, 'mkdir far seen; echo kept > far/f'); assert.equal(await sh(page, 'ln -s ../far seen/near; readlink seen/near'), '../far');

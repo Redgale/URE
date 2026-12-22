@@ -35,10 +35,17 @@ const CONFIG: &str = "/home/user/.config/ure/desktop.json";
 pub const PATH: &str = "/usr/bin:/system/bin";
 /// What programs started by the user may reach: everything readable, and their usual places writable.
 pub fn shell_grants() -> Vec<Grant> { [Grant::ro("/")].into_iter().chain(["/home", "/tmp", "/usr", "/opt", "/apps", "/var"].map(Grant::rw)).collect() }
-pub fn shell_env() -> Vec<(String, String)> { [("HOME", "/home/user"), ("USER", "user"), ("PATH", PATH), ("TERM", "xterm-256color"), ("LANG", "C.UTF-8"), ("TMPDIR", "/tmp"), ("TZ", &time_zone(js_sys::Date::new_0().get_timezone_offset() as i32))].map(|(k, v)| (k.into(), v.into())).into() }
-/// Minutes behind UTC as a POSIX time zone, for programs without a time zone database. It is today's offset, so daylight
-/// saving is not applied to other dates.
-fn time_zone(behind: i32) -> String { let (h, m) = (behind.abs() / 60, behind.abs() % 60); format!("<{}{h:02}{m:02}>{}{h}:{m:02}", if behind > 0 { '-' } else { '+' }, if behind < 0 { "-" } else { "" }) }
+pub fn shell_env() -> Vec<(String, String)> { [("HOME", "/home/user"), ("USER", "user"), ("PATH", PATH), ("TERM", "xterm-256color"), ("LANG", "C.UTF-8"), ("TMPDIR", "/tmp")].map(|(k, v)| (k.into(), v.into())).into() }
+/// Links /etc/localtime to the browser's time zone, once for each zone that the browser has: who sets another keeps it.
+async fn time_zone(c: &Client) -> Result<()> {
+    const NOTED: &str = "/var/state/timezone";
+    let zone = js::time_zone().filter(|z| z.split('/').all(|p| !matches!(p, "" | "." | ".."))).unwrap_or_else(|| "UTC".into());
+    if c.read_file(NOTED).await.is_ok_and(|b| b == zone.as_bytes()) { return Ok(()); }
+    c.call(Req::Unlink { at: "/etc/localtime".into() }).await.ok();
+    c.call(Req::LinkMake { target: format!("../usr/share/zoneinfo/{zone}"), at: "/etc/localtime".into() }).await?;
+    c.call(Req::Mkdir { at: "/var/state".into() }).await.ok();
+    c.write_file(NOTED, zone.as_bytes()).await
+}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -88,6 +95,7 @@ impl Desktop {
         let desk = desk::Desk::new(&d);
         area.prepend_with_node_1(&desk.view.root).ok();
         d.desk.set(desk.clone()).ok();
+        time_zone(&d.client).await.ok();
         desk.start().await;
         { let k = desk.clone(); std::mem::forget(d.every(2500.0, move || if !dom::doc().hidden() { k.reload() })); }
         std::mem::forget(d.on_files(move || desk.reload()));

@@ -46,3 +46,16 @@
      if (terminating_signal) termsig_handler (terminating_signal); \
      if (interrupt_state) throw_to_top_level (); \
    } while (0)
+--- a/general.c
++++ b/general.c
+@@ -724,6 +724,10 @@
+   if (sample_len >= 4 && sample[0] == 0x7f && sample[1] == 'E' && sample[2] == 'L' && sample[3] == 'F')
+     return 1;
+ 
++  /* Stands for a part of a program, not a script. */
++  if (sample_len >= 12 && !strncmp (sample, "#!ure-applet", 12))
++    return 1;
++
+   /* Generally we check the first line for NULs. If the first line looks like
+      a `#!' interpreter specifier, we look for NULs in the first two lines. */
+   nline = (sample[0] == '#' && sample[1] == '!') ? 2 : 1;

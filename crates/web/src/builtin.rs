@@ -12,7 +12,12 @@ use wasm_bindgen_futures::{JsFuture, spawn_local};
 const NEWS_MS: f64 = 15.0;
 
 /// Unpacks `compressed` onto storage.
-pub async fn unpack(b: &dyn Backend, compressed: &[u8], say: &dyn Fn(Step)) -> usi::Result<()> { place(b, lzma_rust2::XzReader::new(compressed, false), say).await }
+pub async fn unpack(b: &dyn Backend, compressed: &[u8], say: &dyn Fn(Step)) -> usi::Result<()> {
+    // Of all time zones only the user's own is needed at once.
+    const ZONES: &str = "/usr/share/zoneinfo/";
+    let own = js::time_zone().unwrap_or_default();
+    place(b, lzma_rust2::XzReader::new(compressed, false), &|p| p.strip_prefix(ZONES).is_some_and(|z| z != own), say).await
+}
 
 /// Entry point of the worker that sets up a folder. `say` gets each `Arrival`, encoded.
 #[wasm_bindgen]

@@ -171,6 +171,287 @@
  /// Display the permissions of a file
  pub fn display_permissions(metadata: &fs::Metadata, display_file_type: bool) -> String {
      #[cfg(target_os = "wasi")]
+--- a/uu_dd-0.9.0/src/dd.rs
++++ b/uu_dd-0.9.0/src/dd.rs
+@@ -22,16 +22,19 @@
+ use nix::fcntl::OFlag;
+ use parseargs::Parser;
+ use progress::ProgUpdateType;
+-use progress::{ProgUpdate, ReadStat, StatusLevel, WriteStat, gen_prog_updater};
++use progress::{ProgUpdate, ReadStat, StatusLevel, WriteStat};
++#[cfg(not(target_os = "wasi"))]
++use progress::gen_prog_updater;
+ #[cfg(target_os = "linux")]
+ use progress::{check_and_reset_sigusr1, install_sigusr1_handler};
++#[cfg(not(target_os = "wasi"))]
+ use uucore::io::OwnedFileDescriptorOrHandle;
+ use uucore::translate;
+ 
+ use std::cmp;
+ use std::env;
+ use std::ffi::OsString;
+-#[cfg(unix)]
++#[cfg(any(unix, target_os = "wasi"))]
+ use std::fs::Metadata;
+ use std::fs::{File, OpenOptions};
+ use std::io::{self, Read, Seek, SeekFrom, Write};
+@@ -44,12 +47,15 @@
+     fs::FileTypeExt,
+     io::{AsRawFd, FromRawFd},
+ };
++#[cfg(target_os = "wasi")]
++use std::os::fd::{AsRawFd, FromRawFd};
+ #[cfg(windows)]
+ use std::os::windows::{fs::MetadataExt, io::AsHandle};
+ use std::path::Path;
+ use std::sync::atomic::AtomicU8;
+-use std::sync::{Arc, atomic::Ordering::Relaxed, mpsc};
+-use std::thread;
++use std::sync::{Arc, atomic::Ordering::Relaxed};
++#[cfg(not(target_os = "wasi"))]
++use std::{sync::mpsc, thread};
+ use std::time::{Duration, Instant};
+ 
+ use clap::{Arg, Command};
+@@ -62,7 +68,9 @@
+ use uucore::display::Quotable;
+ use uucore::error::{FromIo, UResult};
+ #[cfg(unix)]
+-use uucore::error::{USimpleError, set_exit_code};
++use uucore::error::USimpleError;
++#[cfg(any(unix, target_os = "wasi"))]
++use uucore::error::set_exit_code;
+ #[cfg(target_os = "linux")]
+ use uucore::show_if_err;
+ use uucore::{format_usage, show_error};
+@@ -102,6 +110,8 @@
+ pub struct Alarm {
+     interval: Duration,
+     trigger: Arc<AtomicU8>,
++    #[cfg(target_os = "wasi")]
++    last: std::cell::Cell<Instant>,
+ }
+ 
+ pub const ALARM_TRIGGER_NONE: u8 = 0;
+@@ -113,6 +123,11 @@
+     pub fn with_interval(interval: Duration) -> Self {
+         let trigger = Arc::new(AtomicU8::default());
+ 
++        // There are no threads: get_trigger looks at the clock.
++        #[cfg(target_os = "wasi")]
++        return Self { interval, trigger, last: std::cell::Cell::new(Instant::now()) };
++        #[cfg(not(target_os = "wasi"))]
++        {
+         let weak_trigger = Arc::downgrade(&trigger);
+         thread::spawn(move || {
+             while let Some(trigger) = weak_trigger.upgrade() {
+@@ -122,6 +137,7 @@
+         });
+ 
+         Self { interval, trigger }
++        }
+     }
+ 
+     /// Manually trigger the alarm as a signal event
+@@ -136,6 +152,11 @@
+     /// Returns `ALARM_TRIGGER_SIGNAL` if the event was triggered manually
+     /// by the closure returned from `manual_trigger_fn`
+     pub fn get_trigger(&self) -> u8 {
++        #[cfg(target_os = "wasi")]
++        if self.last.get().elapsed() >= self.interval {
++            self.last.set(Instant::now());
++            return ALARM_TRIGGER_TIMER;
++        }
+         self.trigger.swap(ALARM_TRIGGER_NONE, Relaxed)
+     }
+ 
+@@ -212,14 +233,14 @@
+ /// fine-grained access to reading from stdin.
+ enum Source {
+     /// Input from stdin.
+-    #[cfg(not(unix))]
++    #[cfg(windows)]
+     Stdin(io::Stdin),
+ 
+     /// Input from a file.
+     File(File),
+ 
+     /// Input from stdin, opened from its file descriptor.
+-    #[cfg(unix)]
++    #[cfg(any(unix, target_os = "wasi"))]
+     StdinFile(File),
+ 
+     /// Input from a named pipe, also known as a FIFO.
+@@ -235,7 +256,7 @@
+     /// the [`File`] parameter. You can use this instead of
+     /// `Source::Stdin` to allow reading from stdin without consuming
+     /// the entire contents of stdin when this process terminates.
+-    #[cfg(unix)]
++    #[cfg(any(unix, target_os = "wasi"))]
+     fn stdin_as_file() -> Self {
+         let fd = io::stdin().as_raw_fd();
+         let f = unsafe { File::from_raw_fd(fd) };
+@@ -244,7 +265,7 @@
+ 
+     fn skip(&mut self, n: u64, ibs: usize) -> io::Result<u64> {
+         match self {
+-            #[cfg(not(unix))]
++            #[cfg(windows)]
+             Self::Stdin(stdin) => {
+                 let m = read_and_discard(stdin, n, ibs)?;
+                 if m < n {
+@@ -255,8 +276,9 @@
+                 }
+                 Ok(m)
+             }
+-            #[cfg(unix)]
++            #[cfg(any(unix, target_os = "wasi"))]
+             Self::StdinFile(f) => {
++                #[cfg(unix)]
+                 if let Ok(Some(len)) = try_get_len_of_block_device(f)
+                     && len < n
+                 {
+@@ -332,10 +354,10 @@
+ impl Read for Source {
+     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+         match self {
+-            #[cfg(not(unix))]
++            #[cfg(windows)]
+             Self::Stdin(stdin) => stdin.read(buf),
+             Self::File(f) => f.read(buf),
+-            #[cfg(unix)]
++            #[cfg(any(unix, target_os = "wasi"))]
+             Self::StdinFile(f) => f.read(buf),
+             #[cfg(unix)]
+             Self::Fifo(f) => f.read(buf),
+@@ -379,9 +401,7 @@
+                 Source::Stdin(io::stdin())
+             }
+         };
+-        #[cfg(all(not(unix), not(windows)))]
+-        let mut src = Source::Stdin(io::stdin());
+-        #[cfg(unix)]
++        #[cfg(any(unix, target_os = "wasi"))]
+         let mut src = Source::stdin_as_file();
+         #[cfg(unix)]
+         if let Source::StdinFile(f) = &src
+@@ -830,8 +850,11 @@
+ impl<'a> Output<'a> {
+     /// Instantiate this struct with stdout as a destination.
+     fn new_stdout(settings: &'a Settings) -> UResult<Self> {
+-        let fx = OwnedFileDescriptorOrHandle::from(io::stdout())?;
+-        let mut dst = Dest::Stdout(fx.into_file());
++        #[cfg(not(target_os = "wasi"))]
++        let mut dst = Dest::Stdout(OwnedFileDescriptorOrHandle::from(io::stdout())?.into_file());
++        // No descriptor can be cloned there.
++        #[cfg(target_os = "wasi")]
++        let mut dst = Dest::Stdout(unsafe { File::from_raw_fd(1) });
+         dst.seek(settings.seek, settings.obs)
+             .map_err_context(|| translate!("dd-error-write-error"))?;
+         Ok(Self { dst, settings })
+@@ -891,6 +914,9 @@
+     /// already opened by the system (stdout) and has a state
+     /// (current position) that shall be used.
+     fn new_file_from_stdout(settings: &'a Settings) -> UResult<Self> {
++        #[cfg(target_os = "wasi")]
++        let fx = unsafe { File::from_raw_fd(1) };
++        #[cfg(not(target_os = "wasi"))]
+         let fx = OwnedFileDescriptorOrHandle::from(io::stdout())?;
+         #[cfg(any(target_os = "linux", target_os = "android"))]
+         if let Some(libc_flags) = make_linux_oflags(&settings.oflags) {
+@@ -900,7 +926,9 @@
+             )?;
+         }
+ 
+-        Self::prepare_file(fx.into_file(), settings)
++        #[cfg(not(target_os = "wasi"))]
++        let fx = fx.into_file();
++        Self::prepare_file(fx, settings)
+     }
+ 
+     /// Instantiate this struct with the given named pipe as a destination.
+@@ -1146,8 +1174,12 @@
+     // data. We send a `ProgUpdate` from the transmitter `prog_tx`
+     // to the receives `rx`, and the receiver prints the transfer
+     // information.
++    #[cfg(not(target_os = "wasi"))]
+     let (prog_tx, rx) = mpsc::channel();
++    #[cfg(not(target_os = "wasi"))]
+     let output_thread = thread::spawn(gen_prog_updater(rx, i.settings.status));
++    #[cfg(target_os = "wasi")]
++    let prog_tx = Printer { level: i.settings.status, printed: std::cell::Cell::new(false) };
+ 
+     // Whether to truncate the output file after all blocks have been written.
+     let truncate = !o.settings.oconv.notrunc;
+@@ -1167,6 +1199,7 @@
+             wstat,
+             start,
+             &prog_tx,
++            #[cfg(not(target_os = "wasi"))]
+             output_thread,
+             truncate,
+         );
+@@ -1287,17 +1320,48 @@
+         }
+     }
+ 
+-    finalize(o, rstat, wstat, start, &prog_tx, output_thread, truncate)
++    finalize(
++        o,
++        rstat,
++        wstat,
++        start,
++        &prog_tx,
++        #[cfg(not(target_os = "wasi"))]
++        output_thread,
++        truncate,
++    )
++}
++
++#[cfg(target_os = "wasi")]
++struct Printer {
++    level: Option<StatusLevel>,
++    printed: std::cell::Cell<bool>,
++}
++#[cfg(target_os = "wasi")]
++impl Printer {
++    /// What the thread of gen_prog_updater does with an update.
++    fn send(&self, update: ProgUpdate) -> Result<(), ()> {
++        if update.update_type == ProgUpdateType::Final {
++            update.print_final_stats(self.level, self.printed.get());
++        } else if self.level == Some(StatusLevel::Progress) {
++            update.reprint_prog_line();
++            self.printed.set(true);
++        }
++        Ok(())
++    }
+ }
++#[cfg(not(target_os = "wasi"))]
++type Printer = mpsc::Sender<ProgUpdate>;
+ 
+ /// Flush output, print final stats, and join with the progress thread.
+-fn finalize<T>(
++fn finalize(
+     mut output: BlockWriter,
+     rstat: ReadStat,
+     wstat: WriteStat,
+     start: Instant,
+-    prog_tx: &mpsc::Sender<ProgUpdate>,
+-    output_thread: thread::JoinHandle<T>,
++    prog_tx: &Printer,
++    #[cfg(not(target_os = "wasi"))]
++    output_thread: thread::JoinHandle<()>,
+     truncate: bool,
+ ) -> io::Result<()> {
+     // Flush the output in case a partial write has been buffered but
+@@ -1317,6 +1381,7 @@
+     let prog_update = ProgUpdate::new(rstat, wstat, start.elapsed(), ProgUpdateType::Final);
+     prog_tx.send(prog_update).unwrap_or(());
+     // Wait for the output thread to finish
++    #[cfg(not(target_os = "wasi"))]
+     output_thread
+         .join()
+         .expect("Failed to join with the output thread.");
 --- a/uu_ls-0.9.0/src/display.rs
 +++ b/uu_ls-0.9.0/src/display.rs
 @@ -258,7 +258,9 @@
@@ -264,3 +545,37 @@
  
      match create_dir_with_mode(path, mkdir_mode, shaped_umask) {
          Ok(()) => {
+--- a/uu_touch-0.9.0/src/touch.rs
++++ b/uu_touch-0.9.0/src/touch.rs
+@@ -130,9 +130,6 @@
+     pub(crate) const YYYY_MM_DD_HH_MM: &str = "%Y-%m-%d %H:%M";
+     // "%Y%m%d%H%M" 12 chars
+     pub(crate) const YYYYMMDDHHMM: &str = "%Y%m%d%H%M";
+-    // "%Y-%m-%d %H:%M +offset"
+-    // Used for example in tests/touch/relative.sh
+-    pub(crate) const YYYYMMDDHHMM_OFFSET: &str = "%Y-%m-%d %H:%M %z";
+ }
+ 
+ fn timestamp_to_filetime(ts: Timestamp) -> FileTime {
+@@ -671,7 +668,7 @@
+     //
+     if let Ok(parsed) = strtime::parse(format::POSIX_LOCALE, s)
+         .and_then(|tm| tm.to_datetime())
+-        .and_then(|dt| TimeZone::UTC.to_zoned(dt))
++        .and_then(|dt| TimeZone::system().to_zoned(dt))
+     {
+         return Ok(timestamp_to_filetime(parsed.timestamp()));
+     }
+@@ -683,11 +680,10 @@
+         format::YYYYMMDDHHMMS,
+         format::YYYYMMDDHHMMSS,
+         format::YYYY_MM_DD_HH_MM,
+-        format::YYYYMMDDHHMM_OFFSET,
+     ] {
+         if let Ok(parsed) = strtime::parse(fmt, s)
+             .and_then(|tm| tm.to_datetime())
+-            .and_then(|dt| TimeZone::UTC.to_zoned(dt))
++            .and_then(|dt| TimeZone::system().to_zoned(dt))
+         {
+             return Ok(timestamp_to_filetime(parsed.timestamp()));
+         }

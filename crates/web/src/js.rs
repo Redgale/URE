@@ -108,6 +108,8 @@ pub fn browser() -> String {
     [("Edg/", "Edge"), ("OPR/", "Opera"), ("Firefox/", "Firefox"), ("Chrome/", "Chrome"), ("Version/", "Safari")].iter()
         .find_map(|(mark, name)| Some(format!("{name} {}", agent.split_once(mark)?.1.split(['.', ' ']).next()?))).unwrap_or("a browser".into())
 }
+/// The browser's time zone by its name in the IANA database.
+pub fn time_zone() -> Option<String> { get(&js_sys::Intl::DateTimeFormat::default().resolved_options().into(), "timeZone").as_string() }
 pub fn isolated() -> bool { global("crossOriginIsolated").is_truthy() && !global("SharedArrayBuffer").is_undefined() }
 
 /// Runs a closure once after a delay. The closure frees itself.

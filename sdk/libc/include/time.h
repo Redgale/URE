@@ -8,7 +8,7 @@ extern "C" {
 /* Linux's coarse clocks are its others, less precise: here they are the same clocks. */
 #define CLOCK_MONOTONIC_COARSE CLOCK_MONOTONIC
 #define CLOCK_REALTIME_COARSE CLOCK_REALTIME
-/* There is only UTC, as in the C library's localtime. */
+/* See tz.c. */
 extern char *tzname[2];
 extern long timezone;
 extern int daylight;

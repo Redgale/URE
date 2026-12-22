@@ -59,8 +59,8 @@ impl<R: Read> Counted<R> {
 /// What `place` tells while it works.
 pub enum Step { /** First: every file that it will write. */ Coming(Vec<String>), /** This one is as it should be. */ Here(String), /** What is done, and the total. */ Progress(u64, u64) }
 
-/// Puts the packages in place. Can be interrupted and repeated.
-pub async fn place(b: &dyn Backend, stream: impl Read, say: &dyn Fn(Step)) -> Result<()> {
+/// Puts the packages in place. Can be interrupted and repeated. Files that `can_wait` are kept in memory and written after all others.
+pub async fn place(b: &dyn Backend, stream: impl Read, can_wait: &dyn Fn(&str) -> bool, say: &dyn Fn(Step)) -> Result<()> {
     struct Work { files: Vec<(String, u64)>, at: String, /** Else the user has it already, or removed it. */ wanted: bool, now: Installed }
     let mut from = Counted { from: stream, sum: sha2::Digest::new() };
     let len = u32::from_le_bytes(from.take(4)?.try_into().expect("four bytes"));
@@ -86,24 +86,39 @@ pub async fn place(b: &dyn Backend, stream: impl Read, say: &dyn Fn(Step)) -> Re
     coming.sort();
     say(Step::Coming(coming));
     let (done, from) = (Cell::new(0), RefCell::new(from));
-    for Work { files, at, wanted, mut now } in work {
-        if wanted {
-            save(b, &at, &now).await?;
-            for d in files.iter().map(|f| path::dirname(&f.0)).collect::<BTreeSet<_>>() { mkdirp(b, d).await?; }
-        }
-        let (record, from, done) = (&now, &from, &done);
-        stream::iter(files).map(|(p, size)| (from.borrow_mut().take(size), p)).map(|(data, p)| async move {
-            let data = data?;
-            if wanted { put(b, &p, &data, record).await?; say(Step::Here(p)); }
-            done.set(done.get() + data.len() as u64 + PER_FILE);
-            say(Step::Progress(done.get(), total));
-            Ok::<_, Error>(())
-        }).buffer_unordered(AT_ONCE).try_collect::<Vec<()>>().await?;
-        if !wanted { continue; }
+    let write = async |p: String, data: Vec<u8>, wanted: bool, record: &Installed| {
+        if wanted { put(b, &p, &data, record).await?; say(Step::Here(p)); }
+        done.set(done.get() + data.len() as u64 + PER_FILE);
+        say(Step::Progress(done.get(), total));
+        Ok::<_, Error>(())
+    };
+    let complete = async |at: String, mut now: Installed| {
         for (p, was) in std::mem::take(&mut now.previous) { if !now.manifest.files.contains_key(&p) && read(b, &p).await?.is_some_and(|c| hash(&c) == was) { b.remove(&p).await?; } }
         now.complete = true;
         save(b, &at, &now).await?;
         say(Step::Here(at));
+        Ok::<_, Error>(())
+    };
+    let mut last = vec![];
+    for Work { files, at, wanted, now } in work {
+        if wanted {
+            save(b, &at, &now).await?;
+            for d in files.iter().map(|f| path::dirname(&f.0)).collect::<BTreeSet<_>>() { mkdirp(b, d).await?; }
+        }
+        let (record, from, write, waiting) = (&now, &from, &write, RefCell::new(vec![]));
+        let waits = &waiting;
+        stream::iter(files).map(|(p, size)| (from.borrow_mut().take(size), p)).map(|(data, p)| async move {
+            let data = data?;
+            if wanted && can_wait(&p) { waits.borrow_mut().push((p, data)); return Ok(()); }
+            write(p, data, wanted, record).await
+        }).buffer_unordered(AT_ONCE).try_collect::<Vec<()>>().await?;
+        let waiting = waiting.into_inner();
+        if !waiting.is_empty() { last.push((at, now, waiting)); } else if wanted { complete(at, now).await?; }
+    }
+    for (at, now, files) in last {
+        let (record, write) = (&now, &write);
+        stream::iter(files).map(|(p, data)| write(p, data, true, record)).buffer_unordered(AT_ONCE).try_collect::<Vec<()>>().await?;
+        complete(at, now).await?;
     }
     let sum: String = sha2::Digest::finalize(from.into_inner().sum).iter().map(|b: &u8| format!("{b:02x}")).collect();
     save(b, STATE, &State { id: sum, names }).await?;

@@ -48,7 +48,15 @@ impl Proc {
     pub(super) fn limit(&self, what: u32) -> Result<(u64, u64)> {
         if let Some(l) = self.limits.borrow().get(&what) { return Ok(*l); }
         // The stack, core files, and priorities.
-        Ok(match what { NOFILE => (MAX_FDS as u64, MAX_FDS as u64), 3 => (8 << 20, u64::MAX), 4 | 13 | 14 => (0, 0), 0..=15 => (u64::MAX, u64::MAX), _ => return Err(Code::EINVAL.into()) })
+        Ok(match what { NOFILE => (MAX_FDS as u64, MAX_FDS as u64), 3 => (8 << 20, u64::MAX), 4 => (0, u64::MAX), NPROC => (MAX_WORKERS as u64, MAX_WORKERS as u64), 13 | 14 => (0, 0), 0..=15 => (u64::MAX, u64::MAX), _ => return Err(Code::EINVAL.into()) })
+    }
+    /// How much a program may be given at its start, as on Linux.
+    pub(super) fn may_pass(&self, argv: &[String], env: &[(String, String)]) -> Result<()> {
+        if self.ppid == 0 { return Ok(()); }
+        let most = (self.limit(3)?.0 / 4).clamp(128 << 10, 6 << 20);
+        let mut sizes = argv.iter().map(String::len).chain(env.iter().map(|(k, v)| k.len() + 1 + v.len())).map(|n| n as u64 + 1);
+        let all = sizes.try_fold(0, |all, n| (n <= 128 << 10).then_some(all + n + 8));
+        if all.is_some_and(|n| n <= most) { Ok(()) } else { Err(Code::E2BIG.into()) }
     }
     pub(super) fn set_limit(&self, what: u32, now: u64, most: u64) {
         if what == NOFILE { self.max_fds.set(now as u32); }
@@ -77,6 +85,7 @@ impl Proc {
         };
         let must_be_dir = at.path.ends_with('/') || at.path.ends_with("/.");
         let path = vfs.follow(&path, last == Last::Follow || last == Last::Look && must_be_dir, usr)?;
+        if self.ppid != 0 && at.path.ends_with("/.") && vfs.mode(&path).is_some_and(|m| m & 0o100 == 0) { return Err(Error::new(Code::EACCES, path)); }
         if self.ppid != 0 && !vfs.reachable(&path) { return Err(Error::new(Code::EACCES, path)); }
         Ok(Place { path, must_be_dir })
     }
@@ -525,7 +534,7 @@ impl Kernel {
         p.check(&w.path, f.write || f.create || f.truncate)?;
         self.may(p, &w.path, (f.read as u16) << 2 | ((f.write || f.truncate) as u16) << 1).await?;
         if f.create && self.fixed(p, &w.path) && self.vfs.look(&w.path).await.is_err() { return Err(Error::new(Code::EACCES, w.path)); }
-        let f = OpenFlags { mode: Some(f.mode.unwrap_or(0o666) & !p.umask.get()), ..f };
+        let f = OpenFlags { mode: (p.ppid != 0).then(|| f.mode.unwrap_or(0o666) & !p.umask.get()), ..f };
         if let Some((ino, mode)) = self.vfs.pipe(&w.path) {
             if f.create && f.exclusive { return Err(Error::new(Code::EEXIST, w.path)); }
             if f.directory || w.must_be_dir { return Err(Error::new(Code::ENOTDIR, w.path)); }
@@ -760,8 +769,9 @@ impl Kernel {
 
     /// Whether the user may have one more process.
     pub(super) fn room_for_process(&self, p: &Proc) -> Result<()> {
-        let most = p.limit(NPROC)?.0;
-        if most != u64::MAX && self.processes().iter().filter(|p| p.status.is_none()).count() as u64 >= most { return Err(Code::EAGAIN.into()); }
+        // Without a limit of its own, only how many can run at once counts.
+        let Some(most) = p.limits.borrow().get(&NPROC).map(|l| l.0) else { return Ok(()) };
+        if self.processes().iter().filter(|p| p.status.is_none()).count() as u64 >= most { return Err(Code::EAGAIN.into()); }
         Ok(())
     }
 
@@ -785,7 +795,10 @@ impl Kernel {
             let node = match self.vfs.open(&path, OpenFlags { read: true, ..OpenFlags::default() }).await { Err(e) if e.code == Code::EISDIR => return Err(Error::new(Code::EACCES, format!("{path}: is a directory"))), r => r? };
             let head = self.vfs.read(&node, 0, 512).await;
             self.vfs.release(node);
-            match exec::identify(&path, &head?)? {
+            let head = head?;
+            // Neither its contents nor its mode say that it is a program.
+            if !exec::looks_like_program(&head) && self.vfs.stat(&path).await?.mode.is_none() { return Err(Error::new(Code::EACCES, path)); }
+            match exec::identify(&path, &head)? {
                 Program::Wasm => return Ok((path, argv)),
                 Program::Applet(target) => {
                     // A program of many chooses by this name.
@@ -851,6 +864,7 @@ impl Kernel {
         };
         let mut env = args.env.unwrap_or_else(|| parent.env.borrow().clone());
         let path = self.find_program(parent, &name, &cwd, &env).await?;
+        parent.may_pass(&args.argv, &env)?;
         let (path, argv) = self.resolve_program(parent, path, args.argv, &env, None).await?;
         let (module, info) = self.module(&path).await?;
         if info.shared_memory.is_some() && !self.host.threads() { return Err(Error::new(Code::ENOEXEC, format!("{path}: this program uses threads, which need the multithreaded build of URE"))); }

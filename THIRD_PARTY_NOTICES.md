@@ -11,7 +11,7 @@ The built HTML files contain the complete licence texts of every linked package.
 | [postcard](https://github.com/jamesmunns/postcard), [serde](https://serde.rs) | 1 | MIT OR Apache-2.0 | Messages and settings |
 | Rust standard library, [wasi-libc](https://github.com/WebAssembly/wasi-libc) | | MIT OR Apache-2.0 (with LLVM exception for wasi-libc) | Linked into programs |
 
-The HTML files also carry six packages, which URE unpacks into the folder. `clang` contains these, and installs their licences in `/usr/share/licenses/clang`:
+The HTML files also carry seven packages, which URE unpacks into the folder. `tzdata` is the [IANA time zone database](https://www.iana.org/time-zones) 2026f (public domain), as compiled by [jiff-tzdb](https://github.com/BurntSushi/jiff) 0.1.10 (MIT OR Unlicense). `clang` contains these, and installs their licences in `/usr/share/licenses/clang`:
 
 | Software | Version | Licence |
 |---|---|---|

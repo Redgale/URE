@@ -23,6 +23,9 @@ timeout --foreground 300 bash ./run-$1 > ~/out/$1.diff 2>&1 < /dev/null
 `);
 const all = fs.readdirSync(home('tests')).filter(f => /^run-/.test(f) && !['run-all', 'run-minimal', 'run-gprof'].includes(f)).map(f => f.slice(4)), names = args.length ? args : all, failed = [];
 await terminal(o.page);
+// The folder does not keep modes, so what the archive says of them is said again.
+const started = fs.readdirSync(home('tests')).filter(f => fs.statSync(path.join(ARCHIVE, 'tests', f), { throwIfNoEntry: false })?.mode & 0o100);
+fs.writeFileSync(home('modes.sh'), `cd ~/tests; chmod +x ${started.join(' ')}\n`); await sh(o.page, 'bash modes.sh');
 for (const n of names) {
   const start = Date.now();
   try { await sh(o.page, `bash one.sh ${n}; sync`, 330000); } catch { console.log(`${n} does not end:\n${await screen(o.page)}`); failed.push(n); break; }

@@ -206,9 +206,23 @@ t!(closing_a_file_does_not_look_at_all_others, |d, j| { let (v, _) = boot(&d, &j
     assert_eq!(v.cached(), 4000 * 32); let t = std::time::Instant::now(); for _ in 0..4000 { let f = v.open("/f1", R).await.unwrap(); v.release(f); } let t = t.elapsed(); assert!(t < Duration::from_millis(300), "{t:?}"); });
 t!(what_is_kept_of_closed_files_has_a_limit, |d, j| { let (v, _) = boot(&d, &j, NEVER).await; let big = vec![7; 1 << 20]; for i in 0..150 { d.mem.write(&format!("/f{i}"), &big).await.unwrap(); let f = v.open(&format!("/f{i}"), R).await.unwrap(); v.read(&f, 0, 9).await.unwrap(); v.release(f); assert!(v.cached() <= 66 << 20, "{}", v.cached()); }
     assert!(v.cached() >= 16 << 20, "{}", v.cached()); });
+t!(what_looks_like_a_program_may_be_started, |d, j| {
+    let (v, _) = boot(&d, &j, NEVER).await; let mode = async |v: &Vfs, p: &str| v.stat(p).await.unwrap().mode;
+    v.mkdirp("/usr/bin").await.unwrap(); put(&v, "/usr/bin/x", "x").await; assert_eq!(mode(&v, "/usr/bin/x").await, Some(0o755), "in a folder of programs");
+    put(&v, "/run", "#!/bin/sh").await; put(&v, "/Makefile", "all:").await; put(&v, "/a.out", "\0asm").await; put(&v, "/data.txt", "#!/bin/sh").await;
+    for again in [false, true] {
+        if again { v.sync().await.unwrap(); }
+        assert_eq!((mode(&v, "/run").await, mode(&v, "/Makefile").await, mode(&v, "/a.out").await, mode(&v, "/data.txt").await), (Some(0o755), None, Some(0o755), None), "{again}");
+    }
+    // A script that a program writes is an ordinary file, also after a restart.
+    let n = v.open("/own", OpenFlags { write: true, create: true, mode: Some(0o644), ..R }).await.unwrap(); v.write(&n, Some(0), b"#!/bin/sh").await.unwrap(); assert_eq!(mode(&v, "/own").await.unwrap_or(0o644), 0o644);
+    v.release(n); assert_eq!(mode(&v, "/own").await, Some(0o644)); v.rename("/own", "/mine").await.unwrap();
+    v.sync().await.unwrap(); let (v, _) = boot(&d, &j, NEVER).await; assert_eq!((mode(&v, "/mine").await, mode(&v, "/run").await), (Some(0o644), Some(0o755)));
+    v.set_mode("/mine", 0o755).await.unwrap(); v.set_mode("/usr/bin/x", 0o644).await.unwrap(); assert_eq!((mode(&v, "/mine").await, mode(&v, "/usr/bin/x").await), (Some(0o755), Some(0o644)));
+});
 t!(modes_and_named_pipes_are_kept, |d, j| {
     let (v, _) = boot(&d, &j, NEVER).await; v.mkdirp("/d/e").await.unwrap(); put(&v, "/d/e/f", "f").await; put(&v, "/s", "#!/bin/sh").await; let mode = async |v: &Vfs, p: &str| v.stat(p).await.unwrap().mode;
-    assert_eq!((mode(&v, "/d").await, mode(&v, "/s").await), (None, None)); v.set_mode("/d/e/f", 0o600).await.unwrap(); v.set_mode("/d/e", 0o700).await.unwrap(); v.set_mode("/s", 0o644).await.unwrap(); v.make_pipe("/d/p", 0o640).await.unwrap();
+    assert_eq!((mode(&v, "/d").await, mode(&v, "/s").await), (None, Some(0o755))); v.set_mode("/d/e/f", 0o600).await.unwrap(); v.set_mode("/d/e", 0o700).await.unwrap(); v.set_mode("/s", 0o644).await.unwrap(); v.make_pipe("/d/p", 0o640).await.unwrap();
     assert_eq!(mode(&v, "/s").await, Some(0o644), "or it would count as a program"); v.set_mode("/d", 0o755).await.unwrap(); assert_eq!(mode(&v, "/d").await, None, "as usual"); err!(v.set_mode("/none", 0o600), ENOENT); err!(v.make_pipe("/s", 0o600), EEXIST);
     v.rename("/d", "/g").await.unwrap(); assert_eq!((mode(&v, "/g/e").await, mode(&v, "/g/e/f").await, v.pipe("/g/p").map(|p| p.1), v.link("/g/p")), (Some(0o700), Some(0o600), Some(0o640), None)); assert_eq!(v.follow("/g/p/x", true, |p| p).unwrap_err().code, Code::ENOTDIR);
     v.sync().await.unwrap(); let (v, _) = boot(&d, &j, NEVER).await; assert_eq!((mode(&v, "/g/e").await, mode(&v, "/g/e/f").await, mode(&v, "/s").await, v.pipe("/g/p").map(|p| p.1)), (Some(0o700), Some(0o600), Some(0o644), Some(0o640)));

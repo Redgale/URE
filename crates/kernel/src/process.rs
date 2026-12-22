@@ -223,6 +223,7 @@ impl Kernel {
         let cwd = self.vfs.follow(&calls::absolute(&p.cwd.borrow(), &cwd), true, calls::usr)?;
         let at = self.find_program(p, &if path.contains('/') { path.clone() } else { format!("./{path}") }, &cwd, &env).await?;
         let argv = if argv.is_empty() { vec![path.clone()] } else { argv };
+        p.may_pass(&argv, &env)?;
         let (at, argv) = self.resolve_program(p, at, argv, &env, Some(path)).await?;
         let (module, info) = self.module(&at).await?;
         if info.shared_memory.is_some() && !self.host.threads() { return Err(Error::new(Code::ENOEXEC, format!("{at}: this program uses threads, which need the multithreaded build of URE"))); }

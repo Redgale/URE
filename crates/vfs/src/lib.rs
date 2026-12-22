@@ -69,7 +69,7 @@ struct State {
     data: Option<Vec<u8>>,
     /// Committed contents not loaded yet. `size` applies while `data` is None.
     blob: Option<Rc<dyn Blob>>, size: u64, /** Parts of a large file by their number, with when they were last used. */ parts: HashMap<u64, (u64, Vec<u8>)>,
-    mtime_ms: f64, /** What a program or a move said instead of `mtime_ms`, and whether it is to be kept. */ set_time: Option<(f64, bool)>, /** When it was read, as a program said. */ read_ms: Option<f64>, refs: u32, dirty: bool, generation: u64, journal_id: u64, /** When a program last changed it. */ changed_ms: f64,
+    mtime_ms: f64, /** What a program or a move said instead of `mtime_ms`, and whether it is to be kept. */ set_time: Option<(f64, bool)>, /** When it was read, as a program said. */ read_ms: Option<f64>, /** A program made it and has it open. */ new: bool, refs: u32, dirty: bool, generation: u64, journal_id: u64, /** When a program last changed it. */ changed_ms: f64,
     /// Backend state these contents started from; detects outside edits.
     base: Base,
 }
@@ -183,6 +183,7 @@ impl Inner {
         let _names = self.names.lock().await;
         let path = &*self.real(path);
         if self.is_link(path) { return err(if flags.create && flags.exclusive { Code::EEXIST } else { Code::ELOOP }, path); }
+        let mut made = false;
         let existing = self.node(path).filter(|n| n.st.borrow().dirty);
         let node = if let Some(n) = existing {
             if flags.create && flags.exclusive { return err(Code::EEXIST, path); }
@@ -200,7 +201,7 @@ impl Inner {
                     let _change = self.change();
                     let st = match self.backend.create_file(path).await { Err(e) if e.code == Code::EISDIR && flags.exclusive => return err(Code::EEXIST, path), r => r? };
                     if st.size == 0 { self.known(path, &st); }
-                    self.born(path, flags.mode, false);
+                    self.born(path, flags.mode, false); made = flags.mode.is_some();
                     // Somebody else made it since anyone looked. Of an empty file that cannot be told.
                     if st.size > 0 && flags.exclusive { return err(Code::EEXIST, path); }
                     self.changed(path::dirname(path)); if st.size == 0 { (st, None) } else { self.backend.open(path).await.map(|(s, b)| (s, Some(b)))? } 
@@ -215,12 +216,13 @@ impl Inner {
             }
             node
         };
-        node.st.borrow_mut().refs += 1;
+        { let mut s = node.st.borrow_mut(); s.refs += 1; s.new |= made; }
         if flags.truncate && node.size() > 0 { self.truncate(&node, 0).await?; }
         Ok(node)
     }
     pub fn release(&self, node: NodeRef) {
-        let save = { let mut s = node.st.borrow_mut(); s.refs -= 1; s.dirty && s.path.is_some() };
+        let (save, new) = { let mut s = node.st.borrow_mut(); s.refs -= 1; (s.dirty && s.path.is_some(), s.refs == 0 && std::mem::take(&mut s.new)) };
+        if new { self.settle_mode(&node); }
         if save { return self.schedule(self.options.flush_delay_ms); }
         let (kept, unread) = {
             let s = node.st.borrow();
@@ -355,18 +357,19 @@ impl Inner {
     async fn stat_with(&self, path: &str, fresh: bool) -> Result<Stat> {
         let path = &*self.real(path);
         if let Some(s) = self.stat_link(path) { return Ok(s); }
-        if let Some(n) = self.node(path) && n.st.borrow().dirty { return Ok(Stat { kind: NodeKind::File, size: n.size(), mtime_ms: n.mtime_ms(), atime_ms: n.st.borrow().read_ms.unwrap_or_else(|| n.mtime_ms()), ino: n.ino, mode: self.mode(path), links: self.count_names(path) }); }
+        if let Some(n) = self.node(path) && n.st.borrow().dirty { return Ok(Stat { kind: NodeKind::File, size: n.size(), mtime_ms: n.mtime_ms(), atime_ms: n.st.borrow().read_ms.unwrap_or_else(|| n.mtime_ms()), ino: n.ino, mode: self.mode_of(path, &n), links: self.count_names(path) }); }
         let s = if fresh { self.backend.stat(path).await? } else { self.backend.glance(path).await? };
         let set = self.time(path, s.mtime_ms);
         let unknown = s.kind == NodeKind::Dir && s.mtime_ms == 0.0;
+        let mode = if s.kind == NodeKind::File { self.mode_seen(path, &s).await } else { self.mode(path) };
         let mtime_ms = set.map_or(if unknown { NO_TIME_MS } else { s.mtime_ms }, |t| t.ms);
-        Ok(Stat { kind: s.kind, size: s.size, mtime_ms, atime_ms: set.and_then(|t| t.read).unwrap_or(mtime_ms), ino: self.ino(path), mode: self.mode(path), links: self.count_names(path) })
+        Ok(Stat { kind: s.kind, size: s.size, mtime_ms, atime_ms: set.and_then(|t| t.read).unwrap_or(mtime_ms), ino: self.ino(path), mode, links: self.count_names(path) })
     }
     /// Like `stat`, for an open file: needs no question to storage.
     pub fn stat_open(&self, n: &Node) -> Stat {
         let set = { let s = n.st.borrow(); if s.dirty { None } else { s.path.as_ref().and_then(|p| self.time(p, s.mtime_ms)) } };
         let (mtime_ms, read) = match set { Some(t) => (t.ms, t.read), None => (n.mtime_ms(), n.st.borrow().read_ms) };
-        Stat { kind: NodeKind::File, size: n.size(), mtime_ms, atime_ms: read.unwrap_or(mtime_ms), ino: n.ino, mode: n.path().and_then(|p| self.mode(&p)), links: n.path().map_or(0, |p| self.count_names(&p)) }
+        Stat { kind: NodeKind::File, size: n.size(), mtime_ms, atime_ms: read.unwrap_or(mtime_ms), ino: n.ino, mode: n.path().and_then(|p| self.mode_of(&p, n)), links: n.path().map_or(0, |p| self.count_names(&p)) }
     }
     pub async fn readdir(&self, path: &str) -> Result<Vec<DirEntry>> { let l = self.backend.list(path).await?; self.entries(path, l).await }
     /// What `look` is to `stat`.

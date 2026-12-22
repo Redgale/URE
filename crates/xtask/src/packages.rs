@@ -55,7 +55,7 @@ fn sdk() -> Res<Sdk> {
     let ours = dir.join("libure.a");
     crate::image::start_object()?;
     let sdk = Sdk { headers, libraries: sysroot.join("lib/wasm32-wasip1"), builtins: builtins.join("wasm32-unknown-wasip1/libclang_rt.builtins.a"), ours };
-    let parts = ["process", "signal", "terminal", "files", "start", "environment", "dl", "memory", "socket", "poll", "threads", "linux"].map(|n| (root().join(format!("sdk/libc/{n}.c")), dir.join(format!("{n}.o"))));
+    let parts = ["process", "signal", "terminal", "files", "tz", "regcomp", "start", "environment", "dl", "memory", "socket", "poll", "threads", "linux"].map(|n| (root().join(format!("sdk/libc/{n}.c")), dir.join(format!("{n}.o"))));
     for (source, object) in &parts { run(sdk.clang().args(["-Wall", "-Werror", "-D_GNU_SOURCE", "-mllvm", "-wasm-enable-sjlj", "-mexception-handling", "-c"]).args(source.ends_with("threads.c").then_some("-matomics")).arg(source).arg("-o").arg(object))?; }
     fs::remove_file(&sdk.ours).ok();
     run(Command::new("llvm-ar").arg("rcs").arg(&sdk.ours).args(parts.iter().map(|p| &p.1)))?;
@@ -115,7 +115,7 @@ pub fn applet(target: &str) -> Vec<u8> { format!("#!ure-applet {target}\n").into
 /// The packages that every HTML file contains: their id, and all of them compressed.
 pub fn builtin() -> Res<(String, Vec<u8>)> {
     let sdk = sdk()?;
-    let stream = kernel::builtin::pack(vec![crate::unix::bash()?, crate::unix::toybox()?, make(&sdk)?, js(&sdk)?, clang(&sdk)?, crate::python::python()?])?;
+    let stream = kernel::builtin::pack(vec![crate::unix::bash()?, crate::unix::toybox()?, zones()?, make(&sdk)?, js(&sdk)?, clang(&sdk)?, crate::python::python()?])?;
     let id = kernel::builtin::id(&stream);
     // Compressing takes half a minute, so the result is kept.
     let dir = root().join("target/builtin");
@@ -155,6 +155,18 @@ fn js(sdk: &Sdk) -> Res<(Manifest, Files)> {
         name: "js".into(), version: env!("CARGO_PKG_VERSION").into(), title: "JavaScript and TypeScript".into(),
         description: "Runs JavaScript and TypeScript programs with QuickJS and a part of Node's API: files, paths, processes, events, timers, modules and packages. No network functions and no native addons yet. TypeScript types are removed, not checked.".into(),
         license: "(MIT OR Apache-2.0) AND MIT".into(), homepage: "https://github.com/quickjs-ng/quickjs".into(), ..Manifest::default()
+    }, f))
+}
+/// The IANA time zone database, for whatever asks about places: both C libraries, Python, Java. The desktop links /etc/localtime to one.
+fn zones() -> Res<(Manifest, Files)> {
+    let version = jiff_tzdb::VERSION.ok_or("the time zone database has no version")?;
+    let mut f: Files = jiff_tzdb::available().filter_map(jiff_tzdb::get).map(|(name, data)| (format!("/usr/share/zoneinfo/{name}"), data.to_vec())).collect();
+    if f.len() < 500 { return Err(format!("only {} time zones", f.len()).into()); }
+    f.push(("/usr/share/licenses/tzdata/LICENSE.txt".into(), b"The time zone database (https://www.iana.org/time-zones) is in the public domain. It was compiled by the jiff-tzdb project\n(https://github.com/BurntSushi/jiff), under the MIT licence or the Unlicense.\n".to_vec()));
+    Ok((Manifest {
+        name: "tzdata".into(), version: version.into(), title: "Time zones".into(),
+        description: "The IANA time zone database: the offsets and clock changes of all places.".into(),
+        license: "LicenseRef-Public-Domain".into(), homepage: "https://www.iana.org/time-zones".into(), ..Manifest::default()
     }, f))
 }
 /// GNU make. Its licence asks for the source next to the program, so the package contains all that is needed to build it.

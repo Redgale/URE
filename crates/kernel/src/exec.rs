@@ -4,11 +4,15 @@ use usi::{Code, Error, Result, module::Reader};
 #[derive(Debug, PartialEq)]
 pub enum Program { Wasm, /** Multi-call binary; runs under the file's own name. */ Applet(String), /** `#!` line: interpreter and optional argument. */ Script(String, Option<String>) }
 
+fn native(head: &[u8]) -> bool { head.starts_with(b"\x7fELF") || head.starts_with(b"MZ") || [b"\xcf\xfa\xed\xfe", b"\xca\xfe\xba\xbe"].iter().any(|m| head.starts_with(*m)) }
+/// Also of programs that URE cannot run.
+pub fn looks_like_program(head: &[u8]) -> bool { head.starts_with(b"#!") || head.starts_with(b"\0asm") || native(head) }
+
 pub fn identify(path: &str, head: &[u8]) -> Result<Program> {
     let refuse = |why: &str| Err(Error::new(Code::ENOEXEC, format!("{path}: {why}")));
     if head.starts_with(b"\0asm\x01\0\0\0") { return Ok(Program::Wasm); }
     if head.starts_with(b"\0asm") && head.get(6) == Some(&1) { return refuse("this is a WebAssembly component; URE runs core WASI modules for now"); }
-    if head.starts_with(b"\x7fELF") || head.starts_with(b"MZ") || [b"\xcf\xfa\xed\xfe", b"\xca\xfe\xba\xbe"].iter().any(|m| head.starts_with(*m)) { return refuse("this is native machine code; URE never emulates CPUs, so it must be rebuilt for WebAssembly"); }
+    if native(head) { return refuse("this is native machine code; URE never emulates CPUs, so it must be rebuilt for WebAssembly"); }
     if let Some(rest) = head.strip_prefix(b"#!") {
         let line = String::from_utf8_lossy(rest.split(|b| *b == b'\n').next().unwrap_or_default()).trim().to_string();
         let (cmd, arg) = line.split_once(' ').map_or((line.as_str(), None), |(c, a)| (c, Some(a.trim().to_string()).filter(|a| !a.is_empty())));

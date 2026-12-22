@@ -1,7 +1,7 @@
 //! Modes of files and folders (`chmod`). Browsers have none, so URE keeps those that somebody set, as it keeps links (ADR 0041).
-//! What has none is as usual: 644 for a file, 755 for a folder.
-use crate::{Inner, links::{Notes, escape, unescape}, err};
-use std::{cell::{Cell, RefCell}, collections::BTreeMap, ops::Bound};
+//! What has none is as usual: 644 for a file, 755 for a folder, a program, and whatever is in a folder of programs.
+use crate::{BackendStat, Inner, Node, links::{Notes, escape, unescape}, err};
+use std::{cell::{Cell, RefCell}, collections::{BTreeMap, HashMap}, ops::Bound};
 use usi::{Code, NodeKind, OpenFlags, Result};
 
 /// Each line: the path, and the mode with the kind of file in octal, with a tab between. A path alone: it is as usual again.
@@ -10,9 +10,13 @@ const DIR: u32 = 0o40000;
 const REGULAR: u32 = 0o100000;
 
 #[derive(Default)]
-pub(crate) struct Modes { all: RefCell<BTreeMap<String, u32>>, notes: Notes, /** Folders that do not let everyone through. */ closed: Cell<usize> }
+pub(crate) struct Modes { all: RefCell<BTreeMap<String, u32>>, notes: Notes, /** Folders that do not let everyone through. */ closed: Cell<usize>, /** Whether files begin like programs, by path, with when they were changed. */ heads: RefCell<HashMap<String, (f64, bool)>> }
 fn closes(mode: u32) -> bool { mode & DIR != 0 && mode & 0o100 == 0 }
 fn usual(dir: bool) -> u16 { if dir { 0o755 } else { 0o644 } }
+fn starts_like_program(head: &[u8]) -> bool { head.starts_with(b"#!") || head.starts_with(b"\0asm") }
+fn among_programs(path: &str) -> bool { matches!(crate::path::basename(crate::path::dirname(path)), "bin" | "sbin" | "libexec") }
+/// Only files with such names are looked into when somebody asks for their mode: to read a bit of every file would be slow.
+fn named_like_program(path: &str) -> bool { crate::path::basename(path).rsplit_once('.').is_none_or(|(_, e)| matches!(e, "sh" | "out" | "wasm")) }
 
 impl Inner {
     pub(crate) async fn load_modes(&self) -> Result<()> {
@@ -60,7 +64,8 @@ impl Inner {
         if self.set_pipe_mode(path, mode) { return self.save_notes_of_links().await; }
         let dir = match self.stat(path).await?.kind { NodeKind::Dir => true, NodeKind::File => false, _ => return err(Code::ENOTSUP, path) };
         // Files without a mode count as programs when they look like one. So of a program this has to be kept.
-        if mode != usual(dir) || !dir && self.is_program(path).await { self.put_mode(path, mode as u32 | if dir { DIR } else { REGULAR }); } else { self.drop_mode(path); }
+        let (seen, program) = if dir { (usual(true), false) } else { let program = self.is_program(path).await; (if among_programs(path) || program && named_like_program(path) { 0o755 } else { 0o644 }, program) };
+        if mode != seen || program && mode != 0o755 { self.put_mode(path, mode as u32 | if dir { DIR } else { REGULAR }); } else { self.drop_mode(path); }
         self.save_modes().await
     }
     /// Whether it begins like a program or a script.
@@ -68,7 +73,40 @@ impl Inner {
         let Ok(n) = self.open(path, OpenFlags { read: true, ..OpenFlags::default() }).await else { return false };
         let head = self.read(&n, 0, 4).await;
         self.release(n);
-        head.is_ok_and(|h| h.starts_with(b"#!") || h == b"\0asm")
+        head.is_ok_and(|h| starts_like_program(&h))
+    }
+    /// The mode to show of a file as it is in the folder.
+    pub(crate) async fn mode_seen(&self, path: &str, s: &BackendStat) -> Option<u16> {
+        if let Some(m) = self.mode(path) { return Some(m); }
+        if among_programs(path) { return Some(0o755); }
+        if s.size < 2 || !named_like_program(path) { return None; }
+        let known = self.modes.heads.borrow().get(path).filter(|h| h.0 == s.mtime_ms).map(|h| h.1);
+        let program = match known {
+            Some(p) => p,
+            None => {
+                let head = match self.backend.glance_open(path).await { Ok((_, b)) => b.read(0, s.size.min(4)).await.unwrap_or_default(), Err(_) => vec![] };
+                let mut all = self.modes.heads.borrow_mut();
+                if all.len() >= 10_000 { all.clear(); }
+                let p = starts_like_program(&head); all.insert(path.into(), (s.mtime_ms, p)); p
+            }
+        };
+        program.then_some(0o755)
+    }
+    /// The same of a file whose contents may be in memory only.
+    pub(crate) fn mode_of(&self, path: &str, n: &Node) -> Option<u16> {
+        if let Some(m) = self.mode(path) { return Some(m); }
+        if among_programs(path) { return Some(0o755); }
+        if !named_like_program(path) { return None; }
+        let s = n.st.borrow();
+        let program = match &s.data { Some(d) => starts_like_program(d) && !(s.new && d.starts_with(b"#!")), None => self.modes.heads.borrow().get(path).is_some_and(|h| h.0 == s.mtime_ms && h.1) };
+        program.then_some(0o755)
+    }
+    /// A program has written a new file. A script becomes one that may be started only when somebody says so, unlike a file from
+    /// outside. The output of a compiler may be started at once.
+    pub(crate) fn settle_mode(&self, n: &Node) {
+        let s = n.st.borrow();
+        let Some(path) = s.path.as_deref() else { return };
+        if self.mode(path).is_none() && !among_programs(path) && s.data.as_ref().is_some_and(|d| d.starts_with(b"#!")) { self.put_mode(path, REGULAR | 0o644); }
     }
     /// Whether all folders above a path let their owner through.
     pub fn reachable(&self, path: &str) -> bool {

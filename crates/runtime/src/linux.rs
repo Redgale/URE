@@ -51,7 +51,7 @@ const O_PATH: u32 = 0o10000000;
 pub fn errno(c: Code) -> i32 {
     use Code::*;
     match c {
-        EPERM => 1, ENOENT => 2, ESRCH => 3, EINTR => 4, EIO => 5, ENXIO => 6, ENOEXEC => 8, EBADF => 9, EXDEV => 18, ECHILD => 10, EAGAIN => 11, ENOMEM => 12, EACCES => 13, EFAULT => 14, EBUSY => 16,
+        E2BIG => 7, EPERM => 1, ENOENT => 2, ESRCH => 3, EINTR => 4, EIO => 5, ENXIO => 6, ENOEXEC => 8, EBADF => 9, EXDEV => 18, ECHILD => 10, EAGAIN => 11, ENOMEM => 12, EACCES => 13, EFAULT => 14, EBUSY => 16,
         EEXIST => 17, ENOTDIR => 20, EISDIR => 21, EINVAL => 22, EMFILE => 24, ENOTTY => 25, EFBIG => 27, ENOSPC => 28, ESPIPE => 29, EPIPE => 32, ERANGE => 34, ENAMETOOLONG => 36, ENOSYS => 38,
         ENOTEMPTY => 39, ELOOP => 40, ENOTSOCK => 88, EDESTADDRREQ => 89, EMSGSIZE => 90, ENOTSUP => 95, EADDRINUSE => 98, EISCONN => 106, ENOTCONN => 107, ENETUNREACH => 101, ECONNRESET => 104, ETIMEDOUT => 110, ECONNREFUSED => 111, EALREADY => 114, EINPROGRESS => 115, EHOSTUNREACH => 113, ECANCELED => 125,
         // Where URE does not let a program go, Linux would say that it lacks permission.
@@ -580,7 +580,11 @@ async fn answer(c: &Rc<Core>, n: u32, a: [u32; 6]) -> Result<i32> {
         }
         78 => {
             let at = at(c, a[0], a[1], AT_EMPTY_PATH).await?;
-            let to = match if at.dir.is_none() { link(c, &at.path).await? } else { None } { Some(to) => to, None => c.sys(Req::LinkRead { at }).await?.text()? };
+            let empty = c.memory.c_text(a[1])?.is_empty();
+            let to = match if at.dir.is_none() { link(c, &at.path).await? } else { None } {
+                Some(to) => to,
+                None => match c.sys(Req::LinkRead { at }).await { Err(e) if empty && e.code == Code::EINVAL => return no(Code::ENOENT), r => r?.text()? },
+            };
             let b = usi::bytes_of(&to);
             let n = b.len().min(a[3] as usize);
             m.put(a[2], &b[..n]).map(|_| n as i32)

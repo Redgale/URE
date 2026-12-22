@@ -295,12 +295,6 @@ struct group *getgrent(void) { return group_read++ ? NULL : &group; }
 void setgrent(void) { group_read = 0; }
 void endgrent(void) { group_read = 0; }
 
-/* ---- Time zones ---- */
-char *tzname[2] = {"UTC", "UTC"};
-long timezone;
-int daylight;
-void tzset(void) {}
-
 /* WASI's times() counts in nanoseconds, but sysconf says, as on Linux, that it counts in hundredths of a second. The time of the
    process is how long it has been running: its processor time is not measured. Children are not counted. */
 clock_t times(struct tms *t) {
@@ -309,6 +303,15 @@ clock_t times(struct tms *t) {
   if (t) *t = (struct tms){.tms_utime = clock() / (CLOCKS_PER_SEC / 100)};
   return (clock_t)now.tv_sec * 100 + now.tv_nsec / 10000000;
 }
+
+/* ---- Buffers ---- */
+int libc_setvbuf(FILE *, char *, int, size_t) __asm__("setvbuf");
+int setvbuf(FILE *restrict f, char *restrict buffer, int mode, size_t size) {
+  static char errors[1024];
+  if (!buffer && mode != _IONBF && f == stderr) { buffer = errors; size = sizeof errors; }
+  return libc_setvbuf(f, buffer, mode, size);
+}
+void setlinebuf(FILE *f) { setvbuf(f, NULL, _IOLBF, 0); }
 
 /* ---- Limits ---- */
 int libc_getrusage(int, struct rusage *) __asm__("getrusage");
@@ -360,6 +363,7 @@ long libc_sysconf(int) __asm__("sysconf");
 long sysconf(int what) {
   long used = __builtin_wasm_memory_size(0);
   switch (what) {
+  case _SC_ARG_MAX: { struct rlimit l; return getrlimit(RLIMIT_STACK, &l) < 0 || l.rlim_cur / 4 < 131072 ? 131072 : l.rlim_cur == RLIM_INFINITY ? 6 << 20 : l.rlim_cur / 4; }
   case _SC_OPEN_MAX: return ure_max_fds(UNCHANGED);
   case _SC_PHYS_PAGES: return 65535;
   case _SC_AVPHYS_PAGES: return used < 65535 ? 65535 - used : 0;

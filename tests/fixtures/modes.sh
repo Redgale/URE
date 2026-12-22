@@ -18,3 +18,7 @@ chmod 555 d; touch d/n 2>/dev/null || echo closed; chmod 755 d; touch d/n; rm -f
 mkfifo p; ls -l p | cut -c1-10; [ -p p ] && echo pipe; m p; (echo through; echo it) > p & cat p; wait
 mkfifo -m 600 p6; m p6; find . -type p | sort; (while read -r l; do echo "got $l"; done < p) & echo one > p; wait; rm p p6; [ -e p ] || echo gone
 f=$(mktemp); m $f | cut -c1-14; rm $f
+# What a program writes may be started once somebody says so; a copy of a program may be started like the program.
+printf '#!/bin/sh\necho hi\n' > n; m n; ./n 2>/dev/null; echo $?; cp n n2; m n2; mv n n3; ./n3 2>/dev/null; echo $?; chmod +x n3; ./n3
+echo 'echo bar' > x.sh; (exec ./x.sh) 2>/dev/null; echo $?; ./x.sh 2>/dev/null; echo $?; [ -x x.sh ] || echo not x; chmod +x x.sh; ./x.sh
+cp /bin/ls /bin/bash .; m ls bash; ./bash -c 'echo a copy runs'; [ -x /bin/ls ] && echo x; ls -lL /bin/ls | cut -c1-10; find -L /bin/ls -perm -100

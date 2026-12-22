@@ -21,6 +21,9 @@ FILE *popen(const char *, const char *);
 int pclose(FILE *);
 FILE *tmpfile(void);
 char *tmpnam(char *);
+/* The C library's own leave stderr without a buffer when they are given none. */
+int setvbuf(FILE *__restrict, char *__restrict, int, size_t) __asm__("ure_setvbuf");
+void setlinebuf(FILE *) __asm__("ure_setlinebuf");
 /* One thread at a time may hold a stream; the same one may take it again. */
 void flockfile(FILE *);
 int ftrylockfile(FILE *);

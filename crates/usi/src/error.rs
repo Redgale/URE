@@ -9,7 +9,7 @@ macro_rules! codes { ($($name:ident = $n:literal, $text:literal;)*) => {
     impl Code { pub fn text(self) -> &'static str { match self { $(Code::$name => $text,)* } } pub fn from_number(n: u64) -> Option<Code> { match n { $($n => Some(Code::$name),)* _ => None } } }
 } }
 codes! {
-    EACCES = 2, "permission denied"; EAGAIN = 6, "try again"; EBADF = 8, "bad file descriptor"; EBUSY = 10, "resource busy";
+    E2BIG = 1, "argument list too long";     EACCES = 2, "permission denied"; EAGAIN = 6, "try again"; EBADF = 8, "bad file descriptor"; EBUSY = 10, "resource busy";
     ECHILD = 12, "no such child process"; EEXIST = 20, "already exists"; EFAULT = 21, "bad address"; EFBIG = 22, "file too large";
     EINTR = 27, "interrupted"; EINVAL = 28, "invalid argument"; EIO = 29, "input/output error"; EISDIR = 31, "is a directory";
     ELOOP = 32, "too many levels of links"; EMFILE = 33, "too many open files"; ENAMETOOLONG = 37, "name too long"; ENOENT = 44, "no such file or directory";

@@ -9,13 +9,13 @@ fn set(version: &str, packages: &[(&str, &[(&str, &str)])]) -> Vec<u8> {
     builtin::pack(packages.iter().map(|(n, files)| (Manifest { name: n.to_string(), version: version.into(), ..Manifest::default() }, files.iter().map(|(p, c)| (p.to_string(), c.as_bytes().to_vec())).collect())).collect()).unwrap()
 }
 async fn current(b: &dyn Backend, s: &[u8]) -> bool { text(b, builtin::STATE).await.is_some_and(|t| builtin::is_current(t.as_bytes(), &builtin::id(s))) }
-async fn place(b: &dyn Backend, s: &[u8]) { builtin::place(b, s, &|_| {}).await.unwrap() }
+async fn place(b: &dyn Backend, s: &[u8]) { builtin::place(b, s, &|_| false, &|_| {}).await.unwrap() }
 async fn record(b: &dyn Backend, n: &str) -> Installed { serde_json::from_str(&text(b, &format!("/var/packages/{n}.json")).await.unwrap()).unwrap() }
 
 #[tokio::test] async fn puts_packages_in_place_once_and_pkg_knows_them() {
     let (b, s) = (MemoryBackend::default(), set("1", &[("cc", &[("/usr/bin/cc", "c"), ("/usr/lib/a/b/x.h", "")]), ("js", &[("/usr/bin/js", "j")])]));
     assert!(!current(&b, &s).await);
-    let (seen, last) = (Cell::new(0), Cell::new((0, 1))); builtin::place(&b, &s[..], &|x| { let Step::Progress(d, t) = x else { return }; assert!(d >= last.get().0); last.set((d, t)); seen.set(seen.get() + 1); }).await.unwrap(); assert!(seen.get() >= 3); assert_eq!(last.get().0, last.get().1);
+    let (seen, last) = (Cell::new(0), Cell::new((0, 1))); builtin::place(&b, &s[..], &|_| false, &|x| { let Step::Progress(d, t) = x else { return }; assert!(d >= last.get().0); last.set((d, t)); seen.set(seen.get() + 1); }).await.unwrap(); assert!(seen.get() >= 3); assert_eq!(last.get().0, last.get().1);
     assert_eq!((text(&b, "/usr/bin/cc").await.unwrap(), text(&b, "/usr/lib/a/b/x.h").await.unwrap()), ("c".into(), "".into()));
     let r = record(&b, "cc").await; assert!(r.complete && r.previous.is_empty()); assert_eq!(r.manifest.files["/usr/bin/js".replace("js", "cc").as_str()], pkg::hash(b"c"));
     assert!(current(&b, &s).await);
@@ -36,9 +36,17 @@ async fn record(b: &dyn Backend, n: &str) -> Installed { serde_json::from_str(&t
 }
 #[tokio::test] async fn continues_after_an_interruption_and_refuses_damage() {
     let (b, s) = (MemoryBackend::default(), set("1", &[("cc", &[("/usr/bin/a", "1234"), ("/usr/bin/b", "5678")])]));
-    builtin::place(&b, &s[..s.len() - 2], &|_| {}).await.unwrap_err(); assert!(!record(&b, "cc").await.complete); assert!(!current(&b, &s).await);
+    builtin::place(&b, &s[..s.len() - 2], &|_| false, &|_| {}).await.unwrap_err(); assert!(!record(&b, "cc").await.complete); assert!(!current(&b, &s).await);
     place(&b, &s).await; assert!(record(&b, "cc").await.complete); assert_eq!(text(&b, "/usr/bin/b").await.unwrap(), "5678"); assert_eq!(text(&b, "/usr/bin/a.yours").await, None);
     let _: BTreeMap<String, String> = record(&b, "cc").await.previous;
+}
+#[tokio::test] async fn what_can_wait_comes_last() {
+    let (b, s) = (MemoryBackend::default(), set("1", &[("zones", &[("/z/a", "a"), ("/z/mine", "m"), ("/z/z", "z")]), ("cc", &[("/usr/bin/cc", "c")])]));
+    let seen = RefCell::new(vec![]); let last = Cell::new((0, 1));
+    builtin::place(&b, &s[..], &|p| p.starts_with("/z/") && p != "/z/mine", &|x| match x { Step::Here(p) => seen.borrow_mut().push(p), Step::Progress(d, t) => last.set((d, t)), _ => {} }).await.unwrap();
+    let mut seen = seen.into_inner(); seen[3..5].sort();
+    assert_eq!(seen, ["/z/mine", "/usr/bin/cc", "/var/packages/cc.json", "/z/a", "/z/z", "/var/packages/zones.json", "/var/state/builtin.json"]);
+    assert_eq!(last.get().0, last.get().1); assert!(record(&b, "zones").await.complete && current(&b, &s).await); assert_eq!(text(&b, "/z/z").await.unwrap(), "z");
 }
 async fn waits<F: Future + Unpin>(f: &mut F) -> bool { tokio::time::timeout(Duration::from_millis(5), f).await.is_err() }
 #[tokio::test] async fn tells_what_is_coming_and_what_has_arrived() {
@@ -48,7 +56,7 @@ async fn waits<F: Future + Unpin>(f: &mut F) -> bool { tokio::time::timeout(Dura
     b.remove("/usr/bin/js").await.unwrap(); b.remove("/var/packages/js.json").await.unwrap();
     let s = set("1", &[("cc", &[("/usr/bin/cc", "c")]), ("js", &[("/usr/bin/js", "j")]), ("sh", &[("/usr/bin/sh", "s"), ("/usr/bin/sh2", "s")])]);
     let seen = RefCell::new(vec![]);
-    builtin::place(&b, &s[..], &|x| if !matches!(x, Step::Progress(..)) { seen.borrow_mut().push(match x { Step::Coming(l) => format!("coming {}", l.join(" ")), Step::Here(p) => p, Step::Progress(..) => unreachable!() }) }).await.unwrap();
+    builtin::place(&b, &s[..], &|_| false, &|x| if !matches!(x, Step::Progress(..)) { seen.borrow_mut().push(match x { Step::Coming(l) => format!("coming {}", l.join(" ")), Step::Here(p) => p, Step::Progress(..) => unreachable!() }) }).await.unwrap();
     let mut seen = seen.into_inner();
     assert_eq!(seen.remove(0), "coming /usr/bin/sh /usr/bin/sh2 /var/packages/sh.json /var/state/builtin.json");
     seen.sort(); assert_eq!(seen, ["/usr/bin/sh", "/usr/bin/sh2", "/var/packages/sh.json", "/var/state/builtin.json"]);

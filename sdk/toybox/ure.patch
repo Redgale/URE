@@ -86,3 +86,71 @@
          else off += sprintf(toybuf+off, "\\%03o", line[i]);
        }
        toybuf[off++] = '$';
+@@ -731,7 +731,7 @@
+       }
+     // Length 1 range (X-X with same X) is "undefined" and makes regcomp err,
+     // but the perl build does it, so we need to filter it out.
+-    } else if (mode && *from == '-' && from[-1] == from[1]) {
++    } else if (mode == ']' && *from == '-' && from[-1] == from[1]) {
+       from+=2;
+       continue;
+     } else if (*from == '\\') {
+--- a/toys/pending/hexdump.c
++++ b/toys/pending/hexdump.c
+@@ -49,7 +49,7 @@
+     case '\n': return "\\n";
+     case '\v': return "\\v";
+     case '\f': return "\\f";
+-    default: return "??";  // for all unprintable bytes
++    default: sprintf(libbuf, "%03o", byte); return libbuf;
+   }
+ }
+ 
+@@ -83,7 +83,7 @@
+     // If a * has already been printed to indicate a skipped line, printing the
+     // * is also skipped.
+     for (i = 0; i < 16 && i < TT.len; i++){
+-      if (FLAG(v) || TT.len < 16 || toybuf[i] != TT.linebuf[i]) goto newline;
++      if (FLAG(v) || !TT.bc || TT.len < 16 || toybuf[i] != TT.linebuf[i]) goto newline;
+     }
+     if (sl == 0) {
+       printf("*\n");
+@@ -96,7 +96,7 @@
+     memcpy(TT.linebuf+(TT.bc%16), toybuf, TT.len);
+     TT.bc = TT.bc % 16 + TT.len;
+     sl = 0;
+-    if (TT.pos + TT.bc == TT.s+TT.n || TT.fn == toys.optc || TT.bc == 16) {
++    if (TT.pos + TT.bc == TT.s+TT.n || TT.fn >= toys.optc || TT.bc == 16) {
+       if (!FLAG(C) && !FLAG(c)) {
+         printf("%07llx", TT.ppos);
+         adv = FLAG(b) ? 1 : 2;
+@@ -105,6 +105,8 @@
+             ? TT.linebuf[i] : (TT.linebuf[i] | TT.linebuf[i+1] << 8);
+           printf(TT.fmt, block);
+         }
++        // Lines are as long as whole ones.
++        for (; i < 16; i += adv) printf("%*s", snprintf(0, 0, TT.fmt, 0), "");
+       } else if (FLAG(C)) {
+         printf("%08llx", TT.ppos);
+         for (i = 0; i < 16; i++) {
+@@ -125,6 +127,7 @@
+             printf("%4c", TT.linebuf[i]);
+           else printf("%4s", make_printable(TT.linebuf[i]));
+         }
++        printf("%*s", 4*(16-TT.bc), "");
+       }
+       putchar('\n');
+       TT.ppos += TT.bc;
+@@ -137,9 +140,9 @@
+ void hexdump_main(void)
+ {
+   if FLAG(b) TT.fmt = " %03o";
+-  else if FLAG(d) TT.fmt = " %05d";
+-  else if FLAG(o) TT.fmt = " %06o";
+-  else TT.fmt = " %04x";
++  else if FLAG(d) TT.fmt = "   %05d";
++  else if FLAG(o) TT.fmt = "  %06o";
++  else TT.fmt = FLAG(x) ? "    %04x" : " %04x";
+ 
+   loopfiles(toys.optargs, do_hexdump);
+   printf("%0*llx\n", 7+FLAG(C), TT.pos);

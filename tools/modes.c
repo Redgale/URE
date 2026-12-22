@@ -40,3 +40,14 @@ int ure_set_times(const char *path, long long read, long long changed, int follo
   int dir = __wasilibc_find_relpath(path, &from, &relative, sizeof buffer);
   return result(dir < 0 ? -44 : -set_times(dir, follow, relative, strlen(relative), read, changed, 1 | 4));
 }
+/* For the crate jiff, which on WASI takes the time zone only from TZ: without it, the name that /etc/localtime leads to. */
+long readlink(const char *, char *, __typeof__(sizeof 0));
+char *__real_getenv(const char *);
+char *__wrap_getenv(const char *name) {
+  static char target[256]; static int read;
+  char *is = __real_getenv(name);
+  if (is || name[0] != 'T' || name[1] != 'Z' || name[2]) return is;
+  if (!read) { read = 1; int e = errno; long n = readlink("/etc/localtime", target, sizeof target - 1); if (n < 0) errno = e; else target[n] = 0; }
+  for (char *p = target; *p; p++) if (!__builtin_strncmp(p, "zoneinfo/", 9)) return p + 9;
+  return 0;
+}
