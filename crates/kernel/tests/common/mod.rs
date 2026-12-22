@@ -57,7 +57,7 @@ impl T {
     pub async fn read(&self, fd: Fd, len: u32, at: Option<u64>) -> Result<Vec<u8>> { self.c(Req::Read { fd, len, at }).await?.data() }
 }
 pub const WASM: &[u8] = b"\0asm\x01\0\0\0";
-pub const R: OpenFlags = OpenFlags { read: true, write: false, append: false, nonblock: false, create: false, exclusive: false, truncate: false, directory: false, rights: (0, 0) };
+pub const R: OpenFlags = OpenFlags { read: true, write: false, append: false, nonblock: false, create: false, exclusive: false, truncate: false, directory: false, rights: (0, 0), mode: None };
 pub const W: OpenFlags = OpenFlags { write: true, create: true, ..R };
 pub fn strs(v: &[&str]) -> Vec<String> { v.iter().map(|s| s.to_string()).collect() }
 pub async fn local<F: Future>(f: F) -> F::Output { tokio::task::LocalSet::new().run_until(async { tokio::time::timeout(Duration::from_secs(5), f).await.expect("test hung") }).await }

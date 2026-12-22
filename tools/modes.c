@@ -1,0 +1,34 @@
+/* Linked into coreutils, with --wrap for each of these. The wasi-libc that Rust uses knows no modes: chmod answers ENOSYS, and stat says
+   that nobody may read or write anything. Here they behave as in URE's C library (sdk/libc/files.c). */
+/* The start of wasi-libc's struct stat, and enough room for the rest. */
+struct stat { _Alignas(16) unsigned long long device; unsigned long long number, links; unsigned mode; unsigned char rest[228]; };
+_Static_assert(__builtin_offsetof(struct stat, mode) == 24, "as in wasi-libc");
+extern _Thread_local int errno;
+extern __typeof__(sizeof 0) strlen(const char *);
+int __wasilibc_find_relpath(const char *path, const char **from, char **relative, __typeof__(sizeof 0) size);
+__attribute__((__import_module__("ure_v0"), __import_name__("chmod"))) int change(int dir, const char *path, __typeof__(sizeof 0) n, unsigned mode);
+#define WRAP(name, params, args, s) extern int __real_##name params; int __wrap_##name params { return known(__real_##name args, s); }
+static int known(int r, struct stat *s) {
+  if (r) return r;
+  /* The device number carries a mode that somebody set. */
+  unsigned set = s->device >> 16;
+  s->device &= 0xffff;
+  if (!(s->mode & 0170000)) s->mode |= 0010000;
+  s->mode |= set ? set & 07777 : (s->mode & 0170000) == 0040000 ? 0755 : (s->mode & 0170000) == 0120000 ? 0777 : 0644;
+  return r;
+}
+WRAP(stat, (const char *path, struct stat *s), (path, s), s)
+WRAP(lstat, (const char *path, struct stat *s), (path, s), s)
+WRAP(fstat, (int fd, struct stat *s), (fd, s), s)
+WRAP(fstatat, (int dir, const char *path, struct stat *s, int flags), (dir, path, s, flags), s)
+/* wasi-libc's numbers of errors are WASI's, which URE uses too. */
+static int result(int r) { if (r >= 0) return 0; errno = -r; return -1; }
+int __wrap_fchmod(int fd, unsigned m) { return result(change(fd, "", 0, m & 07777)); }
+int __wrap_fchmodat(int dir, const char *path, unsigned m, int flags) {
+  char buffer[4096], *relative = buffer; const char *from;
+  (void)flags;
+  if (dir != -2 && *path != '/') return result(change(dir, path, strlen(path), m & 07777));
+  if ((dir = __wasilibc_find_relpath(path, &from, &relative, sizeof buffer)) < 0) return result(-44); /* ENOENT */
+  return result(change(dir, relative, strlen(relative), m & 07777));
+}
+int __wrap_chmod(const char *path, unsigned m) { return __wrap_fchmodat(-2, path, m, 0); }

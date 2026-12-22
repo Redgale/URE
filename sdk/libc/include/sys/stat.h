@@ -6,6 +6,8 @@
 extern "C" {
 #endif
 mode_t umask(mode_t);
+int mkdir(const char *, mode_t) __asm__("ure_mkdir");
+int mkdirat(int, const char *, mode_t) __asm__("ure_mkdirat");
 /* The C library's own versions always fail. */
 int chmod(const char *, mode_t) __asm__("ure_chmod");
 int fchmod(int, mode_t) __asm__("ure_fchmod");
@@ -17,6 +19,8 @@ int fstat(int, struct stat *) __asm__("ure_fstat");
 int fstatat(int, const char *__restrict, struct stat *__restrict, int) __asm__("ure_fstatat");
 int mkfifo(const char *, mode_t);
 int mknod(const char *, mode_t, dev_t);
+int mkfifoat(int, const char *, mode_t);
+int mknodat(int, const char *, mode_t, dev_t);
 #ifdef __cplusplus
 }
 #endif

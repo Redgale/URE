@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 /// Added to an index in `Val::Ready`.
 pub const GONE: u32 = 1 << 31;
 
-pub const VERSION: (u16, u16) = (0, 5);
+pub const VERSION: (u16, u16) = (0, 6);
 /// Largest payload of one read or write.
 pub const MAX_IO: usize = 1 << 20;
 /// Largest width and height of a window's picture.
@@ -24,12 +24,12 @@ pub type Fd = u32;
 pub type Pid = u32;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum NodeKind { File, Dir, /** Like `/dev/null`: there is nothing to keep. */ Device, /** A symbolic link itself, not what it leads to. */ Link }
+pub enum NodeKind { File, Dir, /** Like `/dev/null`: there is nothing to keep. */ Device, /** A symbolic link itself, not what it leads to. */ Link, /** With a name, by `mkfifo`. */ Pipe }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum FdKind { File, Dir, Pipe, Tty, Null, Window, Socket, Event, Sound, Datagram, /** `Req::Watcher`; the size says how many bytes wait. */ Watcher }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-pub struct Stat { pub kind: NodeKind, pub size: u64, pub mtime_ms: f64, pub ino: u64 }
+pub struct Stat { pub kind: NodeKind, pub size: u64, pub mtime_ms: f64, pub ino: u64, /** Who may do what (Linux's 12 bits), if somebody has set it. */ pub mode: Option<u16> }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DirEntry { pub name: String, pub kind: NodeKind, pub ino: u64 }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -40,6 +40,8 @@ pub struct FdInfo {
     pub rights: (u64, u64),
     /// Name under which a directory was handed to the program at start.
     pub preopen: Option<String>,
+    /// As in `Stat`.
+    pub mode: Option<u16>,
 }
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FdFlags { pub read: bool, pub write: bool, pub append: bool, pub nonblock: bool }
@@ -48,6 +50,8 @@ pub struct OpenFlags {
     pub read: bool, pub write: bool, pub append: bool, pub nonblock: bool,
     pub create: bool, pub exclusive: bool, pub truncate: bool, pub directory: bool,
     pub rights: (u64, u64),
+    /// Of a file that this makes, before the process's `Umask` is taken away. None: 666.
+    pub mode: Option<u16>,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Whence { Set, Cur, End }
@@ -325,6 +329,13 @@ pub enum Req {
     /// A limit by Linux's number (`RLIMIT_…`): the present one and the most it may be, after setting them if asked. Those whom this process
     /// starts have the same.
     Limit { what: u32, to: Option<(u64, u64)> },
+    /// Says who may do what: Linux's 12 bits.
+    Chmod { at: At, mode: u16 },
+    /// `Mkdir` and `mkfifo`, with a mode from which the `Umask` is taken away.
+    MakeDir { at: At, mode: u16 },
+    MakePipe { at: At, mode: u16 },
+    /// What new files and folders do not allow. Returns the old one. Those whom this process starts have the same.
+    Umask { to: Option<u16> },
 }
 /// With `Turns`, what comes is spread over the sockets; with `Latest`, the one bound last gets it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]

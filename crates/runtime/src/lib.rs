@@ -30,7 +30,8 @@ pub(crate) struct Core {
     pub synced: RefCell<HashMap<Fd, u8>>,
     /// How far a Linux program has read a directory.
     pub places: RefCell<HashMap<Fd, u64>>,
-    pub umask: Cell<u32>,
+    /// The mode for the next file or folder that a program for WASI makes: `path_open` cannot tell it.
+    pub next_mode: Cell<Option<u16>>,
     /// What a Linux program has set about its sockets: descriptor, level, option.
     pub options: RefCell<HashMap<(Fd, u32, u32), Vec<u8>>>,
     /// How many threads a Linux program has made.
@@ -226,7 +227,7 @@ impl Process {
     pub fn new(init: &[u8], port: MessagePort, shared: JsValue) -> Result<Process, JsError> {
         #[cfg(not(feature = "threads"))]
         let _ = shared;
-        let core = Rc::new(Core { ahead: RefCell::default(), init: usi::decode(init).map_err(|e| JsError::new(&e.to_string()))?, memory: Memory::default(), reply: RefCell::default(), listings: RefCell::default(), synced: RefCell::default(), places: RefCell::default(), borrowed: RefCell::default(), last_thread: Cell::default(), linux: Cell::default(), active: RefCell::default(), next_key: Cell::new(1), nudged: RefCell::default(), spurious: Cell::default(), options: RefCell::default(), umask: Cell::new(0o22), ended: Cell::default(), handlers: RefCell::default(), thrown: RefCell::default(), thread: Cell::default(), last_call: Cell::default(), sizes: RefCell::default(), port,
+        let core = Rc::new(Core { ahead: RefCell::default(), init: usi::decode(init).map_err(|e| JsError::new(&e.to_string()))?, memory: Memory::default(), reply: RefCell::default(), listings: RefCell::default(), synced: RefCell::default(), places: RefCell::default(), borrowed: RefCell::default(), last_thread: Cell::default(), linux: Cell::default(), active: RefCell::default(), next_key: Cell::new(1), nudged: RefCell::default(), spurious: Cell::default(), options: RefCell::default(), next_mode: Cell::new(None), ended: Cell::default(), handlers: RefCell::default(), thrown: RefCell::default(), thread: Cell::default(), last_call: Cell::default(), sizes: RefCell::default(), port,
             #[cfg(feature = "threads")] shared: RefCell::new(shared.dyn_into().ok()), next_id: Cell::new(1), waiting: RefCell::default() });
         {
             let mut a = core.ahead.borrow_mut();

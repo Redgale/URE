@@ -69,16 +69,18 @@ int fcntl(int fd, int what, ...) {
   }
 }
 
-/* ---- Permissions, which a URE folder does not have: one user owns everything, and whatever is a program can be started ---- */
+/* ---- Permissions: one user owns everything. URE keeps the modes that somebody set; what has none can be started if it is a program ---- */
 enum { ME = 1000 };
-static mode_t mask = 022;
-mode_t umask(mode_t m) { mode_t old = mask; mask = m & 0777; return old; }
+mode_t umask(mode_t m) { return ure_umask(m & 0777); }
 int libc_stat(const char *restrict, struct stat *restrict) __asm__("stat");
 int libc_lstat(const char *restrict, struct stat *restrict) __asm__("lstat");
 int libc_fstat(int, struct stat *) __asm__("fstat");
 int libc_fstatat(int, const char *restrict, struct stat *restrict, int) __asm__("fstatat");
 static int complete(int r, struct stat *s) {
   if (r < 0) return r;
+  /* The device number carries a mode that somebody set. */
+  unsigned set = s->st_dev >> 16;
+  s->st_dev &= 0xffff;
   s->st_uid = s->st_gid = ME;
   /* Devices look like files to programs that only know WASI, and have a number of their own. */
   if (s->st_dev == 2) s->st_mode = S_IFCHR;
@@ -89,12 +91,14 @@ static int complete(int r, struct stat *s) {
     case 0: s->st_mode = S_IFIFO | 0600; break;
     default: s->st_mode |= 0644;
   }
+  if (set) s->st_mode = (s->st_mode & S_IFMT) | (set & 07777);
   return 0;
 }
 int libc_openat(int, const char *, int, ...) __asm__("openat");
 int libc_open(const char *, int, ...) __asm__("open");
 static int access_mode(int flags) { flags &= ~O_CLOEXEC; return flags & O_ACCMODE ? flags : flags | O_RDONLY; }
-int open(const char *path, int flags, ...) { return keep_private(libc_open(path, access_mode(flags)), flags); }
+static mode_t creation(int flags, va_list list) { mode_t m = flags & O_CREAT ? va_arg(list, mode_t) : 0; if (flags & O_CREAT) ure_next_mode(m); return m; }
+int open(const char *path, int flags, ...) { va_list list; va_start(list, flags); creation(flags, list); va_end(list); return keep_private(libc_open(path, access_mode(flags)), flags); }
 /* WASI keeps a path inside the directory it is relative to. Unix lets it lead anywhere: this gives such a path from the root. */
 static const char *outside(int dir, const char *path, char *full, size_t size) {
   size_t n = strlen(path);
@@ -106,10 +110,11 @@ static const char *outside(int dir, const char *path, char *full, size_t size) {
   return memcpy(full + at + 1, path, n + 1), full;
 }
 int openat(int dir, const char *path, int flags, ...) {
+  va_list list; va_start(list, flags); mode_t mode = creation(flags, list); va_end(list);
   char full[4096];
   const char *from_root = outside(dir, path, full, sizeof full);
   if (from_root && !*from_root && *path) return -1;
-  return from_root ? open(from_root, flags) : keep_private(libc_openat(dir, path, access_mode(flags)), flags);
+  return from_root ? open(from_root, flags, mode) : keep_private(libc_openat(dir, path, access_mode(flags)), flags);
 }
 /* These names stand for descriptors, which can be something else than a file. */
 static int descriptor(const char *path) {
@@ -122,16 +127,51 @@ static int descriptor(const char *path) {
 int fstat(int fd, struct stat *s) { return complete(libc_fstat(fd, s), s); }
 int stat(const char *restrict path, struct stat *restrict s) { int fd = descriptor(path); return fd >= 0 ? fstat(fd, s) : complete(libc_stat(path, s), s); }
 int lstat(const char *restrict path, struct stat *restrict s) { int fd = descriptor(path); return fd >= 0 ? fstat(fd, s) : complete(libc_lstat(path, s), s); }
+static int has_mode(int dir, const char *path) {
+  char full[4096]; struct stat s;
+  const char *from_root = outside(dir, path, full, sizeof full);
+  if (from_root && !*from_root && *path) return 0;
+  return (from_root ? libc_stat(from_root, &s) : libc_fstatat(dir, path, &s, 0)) == 0 && s.st_dev >> 16;
+}
 int fstatat(int dir, const char *restrict path, struct stat *restrict s, int flags) {
   char full[4096];
   const char *from_root = outside(dir, path, full, sizeof full);
   if (from_root && !*from_root && *path) return -1;
   return from_root ? stat(from_root, s) : complete(libc_fstatat(dir, path, s, flags), s);
 }
-/* Changing permissions only checks that the file exists. */
-int chmod(const char *path, mode_t m) { struct stat s; (void)m; return stat(path, &s); }
-int fchmod(int fd, mode_t m) { struct stat s; (void)m; return fstat(fd, &s); }
-int fchmodat(int dir, const char *path, mode_t m, int flags) { (void)m; return faccessat(dir, path, F_OK, flags); }
+/* An open directory and a path in it, as WASI's calls want them. */
+int __wasilibc_find_relpath(const char *path, const char **from, char **relative, size_t size);
+static int place(int dir, const char *path, char *buffer, size_t size, const char **relative) {
+  char full[4096];
+  const char *from_root = outside(dir, path, full, sizeof full), *from;
+  if (from_root && !*from_root && *path) return -1;
+  if (!*path) { errno = ENOENT; return -1; }
+  if (!from_root) { *relative = path; return dir; }
+  int at = __wasilibc_find_relpath(from_root, &from, &buffer, size);
+  if (at < 0) errno = ENOENT;
+  *relative = buffer;
+  return at;
+}
+int fchmodat(int dir, const char *path, mode_t m, int flags) {
+  char buffer[4096]; const char *relative; struct stat s; int fd = descriptor(path);
+  if (fd >= 0) return fchmod(fd, m);
+  if ((flags & AT_SYMLINK_NOFOLLOW) && !fstatat(dir, path, &s, flags) && S_ISLNK(s.st_mode)) { errno = ENOTSUP; return -1; }
+  int at = place(dir, path, buffer, sizeof buffer, &relative);
+  return at < 0 ? -1 : result(ure_change_mode(at, relative, strlen(relative), m)) < 0 ? -1 : 0;
+}
+int chmod(const char *path, mode_t m) { return fchmodat(AT_FDCWD, path, m, 0); }
+int fchmod(int fd, mode_t m) { return result(ure_change_mode(fd, "", 0, m)) < 0 ? -1 : 0; }
+int libc_mkdirat(int, const char *, mode_t) __asm__("mkdirat");
+int libc_mkdir(const char *, mode_t) __asm__("mkdir");
+int mkdir(const char *path, mode_t m) { ure_next_mode(m & 01777); return libc_mkdir(path, m); }
+int mkdirat(int dir, const char *path, mode_t m) {
+  char full[4096];
+  const char *from_root = outside(dir, path, full, sizeof full);
+  if (from_root && !*from_root && *path) return -1;
+  if (from_root) return mkdir(from_root, m);
+  ure_next_mode(m & 01777);
+  return libc_mkdirat(dir, path, m);
+}
 static int owned(uid_t u, gid_t g) { if ((u == ME || u == (uid_t)-1) && (g == ME || g == (gid_t)-1)) return 0; errno = EPERM; return -1; }
 int chown(const char *path, uid_t u, gid_t g) { struct stat s; return stat(path, &s) < 0 ? -1 : owned(u, g); }
 int lchown(const char *path, uid_t u, gid_t g) { return chown(path, u, g); }
@@ -140,25 +180,40 @@ int fchownat(int dir, const char *path, uid_t u, gid_t g, int flags) { return fa
 int libc_faccessat(int, const char *, int, int) __asm__("faccessat");
 int faccessat(int dir, const char *path, int m, int flags) {
   int fd = descriptor(path);
-  if (fd >= 0) { struct stat s; return fstat(fd, &s); }
-  if (libc_faccessat(dir, path, m & ~X_OK, flags) < 0) return -1;
-  if (!(m & X_OK)) return 0;
-  /* Programs and scripts say what they are at their start. */
-  char head[4];
   struct stat s;
-  if ((fd = openat(dir, path, O_RDONLY)) < 0) return -1;
-  int r = fstat(fd, &s), n = r < 0 || S_ISDIR(s.st_mode) ? 0 : (int)read(fd, head, sizeof head);
-  close(fd);
-  if (r == 0 && (S_ISDIR(s.st_mode) || (n >= 2 && !memcmp(head, "#!", 2)) || (n == 4 && !memcmp(head, "\0asm", 4)))) return 0;
+  if (fd >= 0) return fstat(fd, &s);
+  if ((flags & AT_SYMLINK_NOFOLLOW ? fstatat(dir, path, &s, AT_SYMLINK_NOFOLLOW) : fstatat(dir, path, &s, 0)) < 0) return -1;
+  if (!(m & 7) || S_ISCHR(s.st_mode) || S_ISLNK(s.st_mode)) return 0;
+  if ((s.st_mode >> 6 & m & 7) == (m & 7)) return 0;
+  /* Files without a mode of their own can be started when they look like programs. */
+  if (S_ISREG(s.st_mode) && (s.st_mode >> 6 & m & 6) == (m & 6) && (s.st_mode & 07777) == 0644 && !has_mode(dir, path)) {
+    char head[4];
+    if ((fd = openat(dir, path, O_RDONLY)) < 0) return -1;
+    int n = read(fd, head, sizeof head);
+    close(fd);
+    if ((n >= 2 && !memcmp(head, "#!", 2)) || (n == 4 && !memcmp(head, "\0asm", 4))) return 0;
+  }
   errno = EACCES;
   return -1;
 }
 int access(const char *path, int m) { return faccessat(AT_FDCWD, path, m, 0); }
 int eaccess(const char *path, int m) { return access(path, m); }
 int euidaccess(const char *path, int m) { return access(path, m); }
-/* The browser's folders hold only files and folders. */
-int mkfifo(const char *path, mode_t m) { (void)path; (void)m; errno = ENOTSUP; return -1; }
-int mknod(const char *path, mode_t m, dev_t d) { (void)d; return mkfifo(path, m); }
+int mkfifoat(int dir, const char *path, mode_t m) {
+  char buffer[4096]; const char *relative;
+  int at = place(dir, path, buffer, sizeof buffer, &relative);
+  return at < 0 ? -1 : result(ure_make_pipe(at, relative, strlen(relative), m & 07777)) < 0 ? -1 : 0;
+}
+int mkfifo(const char *path, mode_t m) { return mkfifoat(AT_FDCWD, path, m); }
+/* Pipes and empty files. Devices are for root. */
+int mknodat(int dir, const char *path, mode_t m, dev_t d) {
+  (void)d;
+  if (S_ISFIFO(m)) return mkfifoat(dir, path, m);
+  if (!S_ISREG(m) && (m & S_IFMT)) { errno = S_ISDIR(m) ? EINVAL : EPERM; return -1; }
+  int fd = openat(dir, path, O_CREAT | O_EXCL | O_WRONLY, m & 07777);
+  return fd < 0 ? -1 : close(fd);
+}
+int mknod(const char *path, mode_t m, dev_t d) { return mknodat(AT_FDCWD, path, m, d); }
 
 /* ---- Users ---- */
 uid_t getuid(void) { return ME; }

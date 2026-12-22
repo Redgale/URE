@@ -70,7 +70,7 @@
  pub fn display_permissions(metadata: &fs::Metadata, display_file_type: bool) -> String {
 +    #[cfg(target_os = "wasi")]
 +    {
-+        // What URE says of everything (tools/no-modes.c).
++        // What URE says of everything (tools/modes.c).
 +        let (kind, mode) = if metadata.is_symlink() {
 +            ("l", "rwxrwxrwx")
 +        } else if metadata.is_dir() {
@@ -128,3 +128,86 @@
      {
          if let Ok(file_info) = FileInformation::from_path(dest, false) {
              symlinked_files.insert(file_info);
+--- a/uu_cat-0.9.0/src/cat.rs
++++ b/uu_cat-0.9.0/src/cat.rs
+@@ -467,6 +467,8 @@
+         ft if ft.is_dir() => Ok(InputType::Directory),
+         ft if ft.is_file() => Ok(InputType::File),
+         ft if ft.is_symlink() => Ok(InputType::SymLink),
++        // For WASI pipes have no kind. They read like files.
++        _ if cfg!(target_os = "wasi") => Ok(InputType::File),
+         _ => Err(CatError::UnknownFiletype {
+             ft_debug: format!("{ft:?}"),
+         }),
+--- a/uucore-0.9.0/src/lib/features/fs.rs
++++ b/uucore-0.9.0/src/lib/features/fs.rs
+@@ -457,7 +457,17 @@
+     Ok(result)
+ }
+ 
+-#[cfg(not(unix))]
++/// For WASI, Rust's library has the mode but shows it only in its text for debugging: `0o100644`.
++#[cfg(target_os = "wasi")]
++pub fn display_permissions(metadata: &fs::Metadata, display_file_type: bool) -> String {
++    let text = format!("{:?}", metadata.permissions());
++    let digits = text.split("0o").nth(1).unwrap_or_default();
++    let end = digits.find(|c: char| !c.is_digit(8)).unwrap_or(digits.len());
++    let usual = if metadata.is_dir() { 0o40755 } else { 0o100644 };
++    display_permissions_unix(u32::from_str_radix(&digits[..end], 8).unwrap_or(usual), display_file_type)
++}
++
++#[cfg(not(any(unix, target_os = "wasi")))]
+ /// Display the permissions of a file
+ pub fn display_permissions(metadata: &fs::Metadata, display_file_type: bool) -> String {
+     #[cfg(target_os = "wasi")]
+--- a/uu_ls-0.9.0/src/display.rs
++++ b/uu_ls-0.9.0/src/display.rs
+@@ -606,12 +606,12 @@
+ 
+ #[cfg(not(unix))]
+ fn display_uname(_metadata: &Metadata, _config: &Config, _uid_cache: &mut ()) -> &'static str {
+-    "somebody"
++    if cfg!(target_os = "wasi") { "user" } else { "somebody" }
+ }
+ 
+ #[cfg(not(unix))]
+ fn display_group(_metadata: &Metadata, _config: &Config, _gid_cache: &mut ()) -> &'static str {
+-    "somegroup"
++    if cfg!(target_os = "wasi") { "user" } else { "somegroup" }
+ }
+ 
+ fn display_date(
+--- a/uu_mkdir-0.9.0/src/mkdir.rs
++++ b/uu_mkdir-0.9.0/src/mkdir.rs
+@@ -277,8 +277,20 @@
+ }
+ 
+ #[cfg(not(unix))]
+-fn create_dir_with_mode(path: &Path, _mode: u32, _shaped_umask: u32) -> std::io::Result<()> {
+-    std::fs::create_dir(path)
++fn create_dir_with_mode(path: &Path, _mode: u32, _exact: u32) -> std::io::Result<()> {
++    std::fs::create_dir(path)?;
++    #[cfg(target_os = "wasi")]
++    if _exact != 0 {
++        unsafe extern "C" {
++            fn chmod(path: *const std::ffi::c_char, mode: u32) -> i32;
++        }
++        use std::os::wasi::ffi::OsStrExt;
++        let name = std::ffi::CString::new(path.as_os_str().as_bytes())?;
++        if unsafe { chmod(name.as_ptr(), _mode) } < 0 {
++            return Err(std::io::Error::last_os_error());
++        }
++    }
++    Ok(())
+ }
+ 
+ // Helper function to create a single directory with appropriate permissions
+@@ -307,7 +319,7 @@
+         }
+     };
+     #[cfg(not(unix))]
+-    let (mkdir_mode, shaped_umask) = (config.mode.unwrap_or(DEFAULT_PERM), 0u32);
++    let (mkdir_mode, shaped_umask) = (config.mode.unwrap_or(DEFAULT_PERM), (config.mode.is_some() && !is_parent) as u32);
+ 
+     match create_dir_with_mode(path, mkdir_mode, shaped_umask) {
+         Ok(()) => {

@@ -3,15 +3,33 @@ use std::{cell::{Cell, RefCell}, collections::VecDeque, rc::Rc};
 use usi::{Code, Result};
 
 /// One-way byte stream with a bounded buffer. Each end closes when its last descriptor goes away.
-pub struct Pipe { buf: RefCell<VecDeque<u8>>, capacity: usize, writer: Cell<bool>, reader: Cell<bool>, /** The next write to nobody seems to succeed, as on a network, which hears of it only by the answer. */ pub unaware: Cell<bool>, pub changed: Waiters, /** How many bytes have been taken out. */ out: Cell<u64>, /** Descriptors that travel with bytes, and with which: from, to. */ passed: RefCell<VecDeque<(u64, u64, Vec<Rc<Desc>>)>> }
+pub struct Pipe { buf: RefCell<VecDeque<u8>>, capacity: usize, /** How many have each end open, and how many ever had. */ writers: Cell<u32>, readers: Cell<u32>, wrote: Cell<u32>, did_read: Cell<u32>, /** Its number and mode, if it has a name. */ pub named: Option<(u64, u16)>, /** The next write to nobody seems to succeed, as on a network, which hears of it only by the answer. */ pub unaware: Cell<bool>, pub changed: Waiters, /** How many bytes have been taken out. */ out: Cell<u64>, /** Descriptors that travel with bytes, and with which: from, to. */ passed: RefCell<VecDeque<(u64, u64, Vec<Rc<Desc>>)>> }
 impl Pipe {
-    pub fn new(capacity: usize) -> Rc<Pipe> { Rc::new(Pipe { buf: RefCell::default(), capacity, writer: Cell::new(true), reader: Cell::new(true), unaware: Cell::default(), changed: Waiters::default(), out: Cell::default(), passed: RefCell::default() }) }
-    pub fn close_writer(&self) { self.writer.set(false); self.changed.wake(); }
-    pub fn close_reader(&self) { self.reader.set(false); let never = self.passed.take(); drop(never); self.changed.wake(); }
-    pub fn readable(&self) -> bool { !self.buf.borrow().is_empty() || !self.writer.get() }
-    pub fn writable(&self) -> bool { self.buf.borrow().len() < self.capacity || !self.reader.get() }
-    pub fn writer_gone(&self) -> bool { !self.writer.get() }
-    pub fn reader_gone(&self) -> bool { !self.reader.get() }
+    pub fn new(capacity: usize) -> Rc<Pipe> { Rc::new(Pipe { buf: RefCell::default(), capacity, writers: Cell::new(1), readers: Cell::new(1), wrote: Cell::new(1), did_read: Cell::new(1), named: None, unaware: Cell::default(), changed: Waiters::default(), out: Cell::default(), passed: RefCell::default() }) }
+    /// One with a name (`mkfifo`), which nobody has open yet.
+    pub fn with_name(capacity: usize, ino: u64, mode: u16) -> Rc<Pipe> {
+        let none = || Cell::new(0);
+        Rc::new(Pipe { buf: RefCell::default(), capacity, writers: none(), readers: none(), wrote: none(), did_read: none(), named: Some((ino, mode)), unaware: Cell::default(), changed: Waiters::default(), out: Cell::default(), passed: RefCell::default() })
+    }
+    pub fn open_writer(&self) { self.writers.set(self.writers.get() + 1); self.wrote.set(self.wrote.get().wrapping_add(1)); self.changed.wake(); }
+    pub fn open_reader(&self) { self.readers.set(self.readers.get() + 1); self.did_read.set(self.did_read.get().wrapping_add(1)); self.changed.wake(); }
+    /// Whoever opens one end waits until somebody has the other one, or had it meanwhile.
+    pub async fn meet(&self, writing: bool) {
+        let (now, ever) = if writing { (&self.readers, &self.did_read) } else { (&self.writers, &self.wrote) };
+        let before = ever.get();
+        self.changed.until(|| (now.get() > 0 || ever.get() != before).then_some(())).await;
+    }
+    pub fn close_writer(&self) { self.writers.set(self.writers.get().saturating_sub(1)); self.changed.wake(); }
+    pub fn close_reader(&self) {
+        self.readers.set(self.readers.get().saturating_sub(1));
+        if self.reader_gone() { let never = self.passed.take(); drop(never); }
+        self.changed.wake();
+    }
+    pub fn readable(&self) -> bool { !self.buf.borrow().is_empty() || self.writers.get() == 0 }
+    pub fn writable(&self) -> bool { self.buf.borrow().len() < self.capacity || self.reader_gone() }
+    /// Not before there was one.
+    pub fn writer_gone(&self) -> bool { self.writers.get() == 0 && self.wrote.get() != 0 }
+    pub fn reader_gone(&self) -> bool { self.readers.get() == 0 }
     pub fn len(&self) -> usize { self.buf.borrow().len() }
     pub fn is_empty(&self) -> bool { self.len() == 0 }
     /// Waits for data. Empty means end of stream.

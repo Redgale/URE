@@ -91,7 +91,7 @@ impl Desc {
     /// Everything whose changes may make this ready.
     fn sources(&self, mut f: impl FnMut(&Waiters)) {
         match &self.file {
-            File::PipeRead(p) | File::PipeWrite(p) => f(&p.changed), File::Tty(t) => f(&t.changed), File::Window(w) => f(&w.changed), File::Sound(s) => f(&s.changed), File::Event(e) => f(&e.changed), File::Datagram(s) => f(&s.changed),
+            File::PipeRead(p) | File::PipeWrite(p) | File::PipeBoth(p) => f(&p.changed), File::Tty(t) => f(&t.changed), File::Window(w) => f(&w.changed), File::Sound(s) => f(&s.changed), File::Event(e) => f(&e.changed), File::Datagram(s) => f(&s.changed),
             File::Socket(s) => { f(&s.changed); if let Ok((a, b)) = s.pipes() { f(&a.changed); f(&b.changed); } }
             File::Timer { timer, .. } => f(&timer.changed),
             File::Signals(s) => if let Some(p) = s.of.upgrade() { f(&p.changed) },

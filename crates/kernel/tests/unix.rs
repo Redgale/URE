@@ -125,3 +125,18 @@ t!(event_counters, |t| {
     assert_eq!((a.kind, b.kind), (FdKind::Event, FdKind::Event)); assert_ne!(a.ino, b.ino, "each has its own number, so it can be told apart");
     err!(t.read(f, 8, Some(0)), ESPIPE);
 });
+t!(modes_are_obeyed, |t| {
+    let p = t.spawn(&["/bin/cat"], |_| ()).await.unwrap(); t.file("/tmp/f", b"abc").await; let chmod = async |path: &str, mode| t.p(p, Req::Chmod { at: path.into(), mode }).await; const W: OpenFlags = OpenFlags { read: false, write: true, create: true, ..R };
+    chmod("/tmp/f", 0o400).await.unwrap(); err!(t.fd(p, "/tmp/f", W), EACCES); t.fd(p, "/tmp/f", R).await.unwrap(); err!(t.p(p, Req::TruncateAt { at: "/tmp/f".into(), size: 0 }), EACCES); t.fd(t.d, "/tmp/f", W).await.expect("the desktop may do everything");
+    chmod("/tmp", 0o500).await.unwrap(); err!(t.p(p, Req::Unlink { at: "/tmp/f".into() }), EACCES); err!(t.p(p, Req::Unlink { at: "/tmp/g".into() }), ENOENT); err!(t.fd(p, "/tmp/g", W), EACCES); err!(t.p(p, Req::Mkdir { at: "/tmp/f".into() }), EEXIST);
+    chmod("/tmp", 0o600).await.unwrap(); err!(t.p(p, Req::Stat { at: "/tmp/f".into() }), EACCES); chmod("/tmp", 0o755).await.unwrap(); t.p(p, Req::Unlink { at: "/tmp/f".into() }).await.unwrap(); t.fd(p, "/tmp/f", W).await.expect("a new file has a mode of its own");
+    assert_eq!(t.p(p, Req::Umask { to: Some(0o077) }).await, Ok(Val::Num(0o022))); let c = t.fork(p).await.unwrap(); assert_eq!(t.p(c, Req::Umask { to: None }).await, Ok(Val::Num(0o077))); t.fd(c, "/tmp/h", OpenFlags { mode: Some(0o666), ..W }).await.unwrap(); assert_eq!(t.p(c, Req::Stat { at: "/tmp/h".into() }).await.unwrap().stat().unwrap().mode, Some(0o600));
+    t.file("/bin/own", WASM).await; chmod("/bin/own", 0o644).await.unwrap(); err!(t.exec(p, &["/bin/own"]), EACCES); chmod("/bin/own", 0o755).await.unwrap(); t.exec(p, &["/bin/own"]).await.unwrap();
+});
+t!(named_pipes_join_two_programs, |t| {
+    let p = t.spawn(&["/bin/cat"], |_| ()).await.unwrap(); let q = t.fork(p).await.unwrap(); t.p(p, Req::MakePipe { at: "/tmp/p".into(), mode: 0o666 }).await.unwrap(); const W: OpenFlags = OpenFlags { read: false, write: true, ..R };
+    err!(t.fd(p, "/tmp/p", OpenFlags { nonblock: true, ..W }), ENXIO); err!(t.fd(t.d, "/tmp/p", R), ENOTSUP);
+    let (r, w) = futures::join!(t.fd(p, "/tmp/p", R), t.fd(q, "/tmp/p", W)); let (r, w) = (r.unwrap(), w.unwrap()); let read = async || t.p(p, Req::Read { fd: r, len: 9, at: None }).await.unwrap().data().unwrap();
+    t.p(q, Req::Write { fd: w, data: b"hi".to_vec(), at: None }).await.unwrap(); assert_eq!(read().await, b"hi"); let i = t.p(p, Req::FdInfo { fd: r }).await.unwrap().fd_info().unwrap(); assert_eq!((i.kind, i.mode), (FdKind::Pipe, Some(0o644)));
+    t.p(q, Req::Close { fd: w }).await.unwrap(); assert_eq!(read().await, b""); assert_eq!(t.p(p, Req::Readdir { fd: t.fd(p, "/tmp", OpenFlags { directory: true, ..R }).await.unwrap() }).await.unwrap().entries().unwrap()[0].kind, NodeKind::Pipe);
+});

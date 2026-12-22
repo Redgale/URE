@@ -72,7 +72,7 @@ const UNASKED_KEPT: usize = 10_000;
 
 /// What an open descriptor refers to. Shared by every descriptor inherited or duplicated from it.
 struct Desc { file: File, pos: Cell<u64>, flags: Cell<FdFlags>, rights: Cell<(u64, u64)>, vfs: Vfs, locks: Rc<lock::Locks>, watchers: Rc<inotify::Watchers> }
-enum File { Node(NodeRef), Dir { path: String, preopen: Option<String> }, PipeRead(Rc<Pipe>), PipeWrite(Rc<Pipe>), Tty(Rc<Tty>), Null, Zero, /** Reads like `Zero` and has no room. */ Full, Random, Window(Rc<Window>), Sound(Rc<Sound>), Socket(Rc<socket::Socket>), Datagram(Rc<socket::Datagram>), Event(Rc<event::Event>), Epoll(Rc<watch::Epoll>), Timer { timer: Rc<watch::Timer>, since_start: bool }, Signals(watch::SignalFd), Watcher(Rc<inotify::Watcher>), /** Text made when it was opened, like the files in `/proc`. */ Made(Rc<Vec<u8>>) }
+enum File { Node(NodeRef), Dir { path: String, preopen: Option<String> }, PipeRead(Rc<Pipe>), PipeWrite(Rc<Pipe>), /** One with a name, opened for both. */ PipeBoth(Rc<Pipe>), Tty(Rc<Tty>), Null, Zero, /** Reads like `Zero` and has no room. */ Full, Random, Window(Rc<Window>), Sound(Rc<Sound>), Socket(Rc<socket::Socket>), Datagram(Rc<socket::Datagram>), Event(Rc<event::Event>), Epoll(Rc<watch::Epoll>), Timer { timer: Rc<watch::Timer>, since_start: bool }, Signals(watch::SignalFd), Watcher(Rc<inotify::Watcher>), /** Text made when it was opened, like the files in `/proc`. */ Made(Rc<Vec<u8>>) }
 impl Drop for Desc {
     fn drop(&mut self) {
         self.locks.desc_gone(self);
@@ -80,7 +80,7 @@ impl Drop for Desc {
             let bits = if self.flags.get().write { inotify::CLOSE_WRITE } else { inotify::CLOSE_NOWRITE };
             match &self.file { File::Node(n) => if let Some(p) = n.path() { self.watchers.tell(&p, bits); }, File::Dir { path, .. } => self.watchers.tell(path, bits | inotify::ISDIR), _ => {} }
         }
-        match &self.file { File::Node(n) => self.vfs.release(n.clone()), File::PipeRead(p) => p.close_reader(), File::PipeWrite(p) => p.close_writer(), _ => {} }
+        match &self.file { File::Node(n) => self.vfs.release(n.clone()), File::PipeRead(p) => p.close_reader(), File::PipeWrite(p) => p.close_writer(), File::PipeBoth(p) => { p.close_reader(); p.close_writer(); } _ => {} }
     }
 }
 
@@ -89,7 +89,7 @@ struct Proc {
     argv: RefCell<Vec<String>>, env: RefCell<Vec<(String, String)>>, cwd: RefCell<String>, grants: RefCell<Vec<Grant>>,
     fds: RefCell<BTreeMap<Fd, Rc<Desc>>>, close_on_exec: RefCell<BTreeSet<Fd>>, program: RefCell<Option<(Module, Rc<ModuleInfo>)>>, status: RefCell<Option<ExitStatus>>, changed: Waiters, /** The requests that can be interrupted (`Req::Keyed`), and whether they are. */ keys: RefCell<HashMap<u32, bool>>,
     worker: RefCell<Option<Box<dyn Worker>>>, /** Runs in its parent's memory (`Req::Borrow`). */ borrowing: Cell<bool>, threads: Cell<u32>, next_thread: Cell<u32>,
-    group: Cell<Pid>, max_fds: Cell<u32>, /** Limits that were set, by Linux's numbers. */ limits: RefCell<HashMap<u32, (u64, u64)>>, terminal: RefCell<Option<Rc<Tty>>>, signals: process::Signals, /** Set while stopped. */ stopped: Cell<Option<Signal>>, /** Stopped or continued, and the parent has not been told. */ news: Cell<Option<Option<Signal>>>, /** The parent has been told how it ended. */ reaped: Cell<bool>,
+    group: Cell<Pid>, max_fds: Cell<u32>, umask: Cell<u16>, /** Limits that were set, by Linux's numbers. */ limits: RefCell<HashMap<u32, (u64, u64)>>, terminal: RefCell<Option<Rc<Tty>>>, signals: process::Signals, /** Set while stopped. */ stopped: Cell<Option<Signal>>, /** Stopped or continued, and the parent has not been told. */ news: Cell<Option<Option<Signal>>>, /** The parent has been told how it ended. */ reaped: Cell<bool>,
     started_ms: f64, ended_ms: Cell<Option<f64>>, syscalls: Cell<u64>, memory_bytes: Cell<u64>,
     /** The file of its program. */ exe: RefCell<String>, work: work::Work,
 }
@@ -116,14 +116,14 @@ pub struct Kernel {
     regrants: Cell<u32>,
     me: Weak<Kernel>, pub vfs: Vfs, host: Rc<dyn Host>, clock: Rc<dyn Clock>, /** When the system started. */ booted_ms: f64,
     procs: RefCell<BTreeMap<Pid, Rc<Proc>>>, next_pid: Cell<Pid>, modules: RefCell<HashMap<String, Compiled>>,
-    locks: Rc<lock::Locks>, watchers: Rc<inotify::Watchers>, next_pair: Cell<u64>, sockets: Rc<socket::Names>, windows: RefCell<BTreeMap<u32, Weak<Window>>>, next_window: Cell<u32>,
+    locks: Rc<lock::Locks>, watchers: Rc<inotify::Watchers>, next_pair: Cell<u64>, /** Those with a name that somebody has open, by their number. */ pipes: RefCell<HashMap<u64, Weak<Pipe>>>, sockets: Rc<socket::Names>, windows: RefCell<BTreeMap<u32, Weak<Window>>>, next_window: Cell<u32>,
     sounds: RefCell<BTreeMap<u32, Weak<Sound>>>, next_sound: Cell<u32>, /** The number of the request that runs now, if it has one (`Req::Keyed`). */ key: Cell<u32>, load: work::Load, net: Rc<net::Net>, machine: usi::Machine,
 }
 
 impl Kernel {
     pub fn new(vfs: Vfs, host: Rc<dyn Host>, clock: Rc<dyn Clock>) -> Rc<Kernel> {
         let (also, later) = (clock.clone(), clock.clone());
-        let k = Rc::new_cyclic(|me| Kernel { regrants: Cell::new(0), me: me.clone(), vfs, machine: host.machine(), net: net::Net::new(host.clone()), host, load: work::Load::new(clock.now_ms()), booted_ms: clock.now_ms(), clock, procs: RefCell::default(), next_pid: Cell::new(1), modules: RefCell::default(), locks: Rc::default(), watchers: inotify::Watchers::new(also), next_pair: Cell::default(), sockets: Rc::default(), windows: RefCell::default(), next_window: Cell::new(1), key: Cell::default(), sounds: RefCell::default(), next_sound: Cell::new(1) });
+        let k = Rc::new_cyclic(|me| Kernel { regrants: Cell::new(0), me: me.clone(), vfs, machine: host.machine(), net: net::Net::new(host.clone()), host, load: work::Load::new(clock.now_ms()), booted_ms: clock.now_ms(), clock, procs: RefCell::default(), next_pid: Cell::new(1), modules: RefCell::default(), locks: Rc::default(), watchers: inotify::Watchers::new(also), next_pair: Cell::default(), pipes: RefCell::default(), sockets: Rc::default(), windows: RefCell::default(), next_window: Cell::new(1), key: Cell::default(), sounds: RefCell::default(), next_sound: Cell::new(1) });
         let me = Rc::downgrade(&k);
         k.vfs.on_outside(Box::new(move |path, what| if let Some(k) = me.upgrade().filter(|k| k.watchers.any()) && k.watchers.report(path, what) { later.after(0.0, async move { while let Some((path, what)) = k.watchers.reported() { k.outside(path, what).await; } }.boxed_local()); }));
         k
@@ -131,7 +131,7 @@ impl Kernel {
     fn proc(&self, pid: Pid) -> Option<Rc<Proc>> { self.procs.borrow().get(&pid).cloned() }
     fn add(&self, ppid: Pid, session: Option<Pid>, argv: Vec<String>, env: Vec<(String, String)>, cwd: String, grants: Vec<Grant>) -> Rc<Proc> {
         let pid = self.next_pid.replace(self.next_pid.get() + 1);
-        let p = Rc::new(Proc { pid, ppid, session: session.unwrap_or(pid), argv: RefCell::new(argv), env: RefCell::new(env), cwd: RefCell::new(cwd), grants: RefCell::new(grants), fds: RefCell::default(), close_on_exec: RefCell::default(), program: RefCell::default(), group: Cell::new(pid), max_fds: Cell::new(calls::MAX_FDS), limits: RefCell::default(), terminal: RefCell::default(), signals: process::Signals::default(), stopped: Cell::default(), news: Cell::default(), reaped: Cell::default(), status: RefCell::default(), changed: Waiters::default(), keys: RefCell::default(), worker: RefCell::default(), borrowing: Cell::default(), threads: Cell::new(1), next_thread: Cell::new(1),
+        let p = Rc::new(Proc { pid, ppid, session: session.unwrap_or(pid), argv: RefCell::new(argv), env: RefCell::new(env), cwd: RefCell::new(cwd), grants: RefCell::new(grants), fds: RefCell::default(), close_on_exec: RefCell::default(), program: RefCell::default(), group: Cell::new(pid), max_fds: Cell::new(calls::MAX_FDS), umask: Cell::new(0o022), limits: RefCell::default(), terminal: RefCell::default(), signals: process::Signals::default(), stopped: Cell::default(), news: Cell::default(), reaped: Cell::default(), status: RefCell::default(), changed: Waiters::default(), keys: RefCell::default(), worker: RefCell::default(), borrowing: Cell::default(), threads: Cell::new(1), next_thread: Cell::new(1),
             started_ms: self.clock.now_ms(), ended_ms: Cell::default(), syscalls: Cell::default(), memory_bytes: Cell::default(), exe: RefCell::default(), work: work::Work::default() });
         self.procs.borrow_mut().insert(pid, p.clone());
         p

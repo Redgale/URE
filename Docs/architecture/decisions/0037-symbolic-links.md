@@ -12,7 +12,7 @@ Status: accepted, 2026-12-22.
 - **What is really there wins.** If other software makes a file where a link was, the file is what programs see, and the link is dropped.
 - **Both C libraries and the desktop know links**: `symlink`, `readlink`, `lstat`, `O_NOFOLLOW` for programs for WASI and for Linux; Files marks links, shows in Properties where they lead, and deletes, moves and copies the link itself; ZIP files keep them in both directions.
 
-**coreutils.** On WASI, uutils' coreutils 0.9.0 does without what most WASI systems lack: `cp` refuses links, two files of the same size and kind count as the same file (so `cp a b` could refuse, and `cp -r` left files out), and every file counts as one that may not be written (so `mv` asked before it replaced something). URE answers all of this, so `tools/coreutils.patch` and `tools/no-modes.c` make coreutils ask.
+**coreutils.** On WASI, uutils' coreutils 0.9.0 does without what most WASI systems lack: `cp` refuses links, two files of the same size and kind count as the same file (so `cp a b` could refuse, and `cp -r` left files out), and every file counts as one that may not be written (so `mv` asked before it replaced something). URE answers all of this, so `tools/coreutils.patch` and `tools/modes.c` make coreutils ask.
 
 **Tested.** `tests/fixtures/linux/links.c` (C) and `tests/fixtures/links.sh` (`ln`, `cp`, `mv`, `rm`, `find`, `tar`, `readlink`, `realpath`, Bash's `cd` and tests) print the same as on Linux, in both builds.
 

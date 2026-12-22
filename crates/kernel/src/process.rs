@@ -214,7 +214,7 @@ impl Kernel {
         *c.terminal.borrow_mut() = p.terminal.borrow().clone();
         c.group.set(p.group.get());
         *c.exe.borrow_mut() = p.exe.borrow().clone();
-        c.max_fds.set(p.max_fds.get()); *c.limits.borrow_mut() = p.limits.borrow().clone();
+        c.umask.set(p.umask.get()); c.max_fds.set(p.max_fds.get()); *c.limits.borrow_mut() = p.limits.borrow().clone();
         c.signals.set((p.signals.handled.get(), p.signals.ignored.get(), p.signals.blocked.get()));
         c
     }

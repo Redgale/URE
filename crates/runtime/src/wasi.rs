@@ -37,7 +37,7 @@ imports! {
     93 ure "socket" 94 ure "bind" 95 ure "listen" 96 ure "connect" 97 ure "accept" 98 ure "socket_name" 99 ure "eventfd"
     100 ure "window_create" 101 ure "window_set" 102 ure "window_cursor" 103 ure "choose" 104 ure "sound_open" 105 ure "sound_control"
     106 ure "datagram" 107 ure "send_to" 108 ure "receive_from" 109 ure "socket_error"
-    110 linux "start_size" 111 linux "start" 112 linux "syscall" 113 linux "borrow" 114 ure "limit"
+    110 linux "start_size" 111 linux "start" 112 linux "syscall" 113 linux "borrow" 114 ure "limit" 115 ure "chmod" 116 ure "umask" 117 ure "mkfifo" 118 ure "next_mode"
 }
 
 #[wasm_bindgen]
@@ -66,7 +66,7 @@ pub fn dispatch(c: Rc<Core>, id: u32, a: Vec<i64>) -> Pin<Box<dyn Future<Output 
             111 => return crate::linux::start(&c, u(&a, 0)).map_or(-1, |_| 0),
             113 => return crate::linux::borrow(&c, u(&a, 0)).await,
             112 => return crate::linux::call(&c, u(&a, 0), std::array::from_fn(|i| u(&a, i + 1))).await,
-            106..=109 | 114 => return process(&c, id, &a).await.unwrap_or_else(|e| -(e.code as i32)),
+            106..=109 | 114..=118 => return process(&c, id, &a).await.unwrap_or_else(|e| -(e.code as i32)),
             _ => {}
         }
         wasi(&c, id, &a).await.map_or_else(|e| e.code as i32, |_| 0)
@@ -218,6 +218,18 @@ async fn process(c: &Core, id: u32, a: &[i64]) -> Result<i32> {
             let (what, p) = (u(a, 0), u(a, 2)); let to = if u(a, 1) != 0 { Some((c.memory.u64(p)?, c.memory.u64(p + 8)?)) } else { None };
             let (now, most) = c.sys(Req::Limit { what, to }).await?.limits()?; c.memory.put_u64(p, now)?; c.memory.put_u64(p + 8, most).map(|_| 0)
         }
+        115 | 117 => {
+            let (fd, mode) = (u(a, 0), u(a, 3) as u16 & 0o7777);
+            if id == 115 && u(a, 2) == 0 {
+                // An open file. What is no file has no mode to change.
+                if !matches!(c.info(fd).await?.kind, FdKind::File | FdKind::Dir) { return Ok(0); }
+                return c.sys(Req::Chmod { at: At { dir: Some(fd), path: String::new() }, mode }).await.map(|_| 0);
+            }
+            let at = c.at(fd, u(a, 1), u(a, 2))?;
+            c.sys(if id == 115 { Req::Chmod { at, mode } } else { Req::MakePipe { at, mode } }).await.map(|_| 0)
+        }
+        116 => number(c, Req::Umask { to: option(0).map(|m| m as u16) }).await,
+        118 => { c.next_mode.set(Some(u(a, 0) as u16 & 0o7777)); Ok(0) }
         89 => number(c, Req::MaxFds { to: option(0) }).await,
         90 | 91 => {
             let kind = match u(a, 1) { 0 => usi::LockKind::Process, 1 => usi::LockKind::File, _ => usi::LockKind::Flock };
@@ -285,12 +297,13 @@ impl Core {
         if self.synced.borrow().contains_key(&fd) { self.sys(Req::Sync { fd: Some(fd) }).await?; }
         self.memory.put_u32(out, n as u32)
     }
-    fn put_filestat(&self, ptr: u32, kind: u8, ino: u64, size: u64, mtime_ms: f64) -> Result<()> {
+    fn put_filestat(&self, ptr: u32, kind: u8, ino: u64, size: u64, mtime_ms: f64, mode: Option<u16>) -> Result<()> {
         let mut b = [0u8; 64];
         let t = ((mtime_ms * 1e6) as u64).to_le_bytes();
         // Programs that only know WASI refuse to read from what is neither a file nor a terminal. For others the device number tells.
+        // It carries the mode too, if somebody set one: WASI has no place for it.
         let (kind, device) = match kind { DEVICE => (4, 2), k => (k, 1) };
-        b[0] = device; b[8..16].copy_from_slice(&ino.to_le_bytes()); b[16] = kind; b[24] = 1; b[32..40].copy_from_slice(&size.to_le_bytes());
+        b[0] = device; if let Some(m) = mode { b[2..4].copy_from_slice(&(m | 0x8000).to_le_bytes()); } b[8..16].copy_from_slice(&ino.to_le_bytes()); b[16] = kind; b[24] = 1; b[32..40].copy_from_slice(&size.to_le_bytes());
         for o in [40, 48, 56] { b[o..o + 8].copy_from_slice(&t); }
         self.memory.put(ptr, &b)
     }
@@ -347,7 +360,7 @@ impl Core {
     }
 }
 const DEVICE: u8 = 255;
-fn node_type(k: NodeKind) -> u8 { match k { NodeKind::Dir => 3, NodeKind::File => 4, NodeKind::Device => DEVICE, NodeKind::Link => 7 } }
+fn node_type(k: NodeKind) -> u8 { match k { NodeKind::Dir => 3, NodeKind::File => 4, NodeKind::Device => DEVICE, NodeKind::Link => 7, NodeKind::Pipe => 0 } }
 fn fd_type(k: FdKind) -> u8 { match k { FdKind::Dir => 3, FdKind::File => 4, FdKind::Tty | FdKind::Null => 2, FdKind::Pipe | FdKind::Window | FdKind::Event | FdKind::Sound | FdKind::Watcher => 0, FdKind::Socket => 6, FdKind::Datagram => 5 } }
 fn rights(i: &FdInfo) -> (u64, u64) {
     if i.rights.0 & RIGHTS_SET != 0 { return (i.rights.0 & !RIGHTS_SET, i.rights.1); }
@@ -389,7 +402,7 @@ async fn wasi(c: &Rc<Core>, id: u32, a: &[i64]) -> Result<()> {
             if base & !now.0 != 0 || inheriting & !now.1 != 0 { return Err(Code::ENOTCAPABLE.into()); }
             unit(c.sys(Req::SetRights { fd, rights: (base | RIGHTS_SET, inheriting) }).await)
         }
-        13 => { let i = c.info(fd).await?; c.put_filestat(u(a, 1), if i.kind == FdKind::Null { DEVICE } else { fd_type(i.kind) }, i.ino, if i.kind == FdKind::File { i.size } else { 0 }, i.mtime_ms) }
+        13 => { let i = c.info(fd).await?; c.put_filestat(u(a, 1), if i.kind == FdKind::Null { DEVICE } else { fd_type(i.kind) }, i.ino, if i.kind == FdKind::File { i.size } else { 0 }, i.mtime_ms, i.mode) }
         14 => unit(c.sys(Req::Truncate { fd, size: offset(long(1))?.unwrap_or_default() }).await),
         15 => c.set_times(At { dir: Some(fd), path: String::new() }, true, long(2), u(a, 3)).await,
         16 => c.read_into(fd, (u(a, 1), u(a, 2)), offset(long(3))?, u(a, 4)).await,
@@ -411,8 +424,8 @@ async fn wasi(c: &Rc<Core>, id: u32, a: &[i64]) -> Result<()> {
         23 => { let whence = match u(a, 2) { 0 => Whence::Set, 1 => Whence::Cur, 2 => Whence::End, _ => return Err(Code::EINVAL.into()) }; let n = c.sys(Req::Seek { fd, offset: a.get(1).copied().unwrap_or_default(), whence }).await?.num()?; m.put_u64(u(a, 3), n) }
         25 => { let n = c.sys(Req::Seek { fd, offset: 0, whence: Whence::Cur }).await?.num()?; m.put_u64(u(a, 1), n) }
         26 => c.write_from(fd, (u(a, 1), u(a, 2)), None, u(a, 3)).await,
-        27 => unit(c.sys(Req::Mkdir { at: c.at(fd, u(a, 1), u(a, 2))? }).await),
-        28 => { let at = c.at(fd, u(a, 2), u(a, 3))?; let s = c.sys(if u(a, 1) & 1 != 0 { Req::Stat { at } } else { Req::LinkStat { at } }).await?.stat()?; c.put_filestat(u(a, 4), node_type(s.kind), s.ino, s.size, s.mtime_ms) }
+        27 => { let at = c.at(fd, u(a, 1), u(a, 2))?; unit(c.sys(Req::MakeDir { at, mode: c.next_mode.take().unwrap_or(0o777) }).await) }
+        28 => { let at = c.at(fd, u(a, 2), u(a, 3))?; let s = c.sys(if u(a, 1) & 1 != 0 { Req::Stat { at } } else { Req::LinkStat { at } }).await?.stat()?; c.put_filestat(u(a, 4), node_type(s.kind), s.ino, s.size, s.mtime_ms, s.mode) }
         29 => c.set_times(c.at(fd, u(a, 2), u(a, 3))?, u(a, 1) & 1 != 0, long(5), u(a, 6)).await,
         30 => Err(Error::new(Code::ENOTSUP, "the browser's file access has no hard links")),
         31 => {
@@ -420,7 +433,7 @@ async fn wasi(c: &Rc<Core>, id: u32, a: &[i64]) -> Result<()> {
             let directory = oflags & 2 != 0;
             if directory && oflags & 1 != 0 { return Err(Code::EINVAL.into()); }
             if directory && base & RIGHT_WRITE != 0 { return Err(Code::EISDIR.into()); }
-            let flags = OpenFlags { read: base & RIGHT_READ != 0, write: base & RIGHT_WRITE != 0, append: fdflags & 1 != 0, nonblock: fdflags & 4 != 0, create: oflags & 1 != 0, directory, exclusive: oflags & 4 != 0, truncate: oflags & 8 != 0, rights: (0, 0) };
+            let flags = OpenFlags { read: base & RIGHT_READ != 0, write: base & RIGHT_WRITE != 0, append: fdflags & 1 != 0, nonblock: fdflags & 4 != 0, create: oflags & 1 != 0, directory, exclusive: oflags & 4 != 0, truncate: oflags & 8 != 0, rights: (0, 0), mode: c.next_mode.take() };
             let n = c.sys(if u(a, 1) & 1 != 0 { Req::Open { at, flags } } else { Req::LinkOpen { at, flags } }).await?.num()?;
             c.forget(n as Fd);
             if fdflags & SYNC != 0 { c.synced.borrow_mut().insert(n as Fd, (fdflags & SYNC) as u8); }

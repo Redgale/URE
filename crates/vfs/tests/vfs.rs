@@ -37,7 +37,7 @@ impl Backend for Disk {
     async fn move_file(&self, a: &str, b: &str) -> Result<bool> { self.check()?; self.moves.set(self.moves.get() + 1); if self.no_move.get() { return Ok(false); } self.mem.move_file(a, b).await }
 }
 
-const R: OpenFlags = OpenFlags { read: true, write: false, append: false, nonblock: false, create: false, exclusive: false, truncate: false, directory: false, rights: (0, 0) };
+const R: OpenFlags = OpenFlags { read: true, write: false, append: false, nonblock: false, create: false, exclusive: false, truncate: false, directory: false, rights: (0, 0), mode: None };
 const W: OpenFlags = OpenFlags { write: true, create: true, ..R };
 async fn put(v: &Vfs, p: &str, s: &str) { let f = v.open(p, OpenFlags { truncate: true, ..W }).await.unwrap(); v.write(&f, Some(0), s.as_bytes()).await.unwrap(); v.release(f); }
 async fn read(v: &Vfs, f: &NodeRef) -> Vec<u8> { v.read(f, 0, 1 << 20).await.unwrap() }
@@ -206,3 +206,11 @@ t!(closing_a_file_does_not_look_at_all_others, |d, j| { let (v, _) = boot(&d, &j
     assert_eq!(v.cached(), 4000 * 32); let t = std::time::Instant::now(); for _ in 0..4000 { let f = v.open("/f1", R).await.unwrap(); v.release(f); } let t = t.elapsed(); assert!(t < Duration::from_millis(300), "{t:?}"); });
 t!(what_is_kept_of_closed_files_has_a_limit, |d, j| { let (v, _) = boot(&d, &j, NEVER).await; let big = vec![7; 1 << 20]; for i in 0..150 { d.mem.write(&format!("/f{i}"), &big).await.unwrap(); let f = v.open(&format!("/f{i}"), R).await.unwrap(); v.read(&f, 0, 9).await.unwrap(); v.release(f); assert!(v.cached() <= 66 << 20, "{}", v.cached()); }
     assert!(v.cached() >= 16 << 20, "{}", v.cached()); });
+t!(modes_and_named_pipes_are_kept, |d, j| {
+    let (v, _) = boot(&d, &j, NEVER).await; v.mkdirp("/d/e").await.unwrap(); put(&v, "/d/e/f", "f").await; put(&v, "/s", "#!/bin/sh").await; let mode = async |v: &Vfs, p: &str| v.stat(p).await.unwrap().mode;
+    assert_eq!((mode(&v, "/d").await, mode(&v, "/s").await), (None, None)); v.set_mode("/d/e/f", 0o600).await.unwrap(); v.set_mode("/d/e", 0o700).await.unwrap(); v.set_mode("/s", 0o644).await.unwrap(); v.make_pipe("/d/p", 0o640).await.unwrap();
+    assert_eq!(mode(&v, "/s").await, Some(0o644), "or it would count as a program"); v.set_mode("/d", 0o755).await.unwrap(); assert_eq!(mode(&v, "/d").await, None, "as usual"); err!(v.set_mode("/none", 0o600), ENOENT); err!(v.make_pipe("/s", 0o600), EEXIST);
+    v.rename("/d", "/g").await.unwrap(); assert_eq!((mode(&v, "/g/e").await, mode(&v, "/g/e/f").await, v.pipe("/g/p").map(|p| p.1), v.link("/g/p")), (Some(0o700), Some(0o600), Some(0o640), None)); assert_eq!(v.follow("/g/p/x", true, |p| p).unwrap_err().code, Code::ENOTDIR);
+    v.sync().await.unwrap(); let (v, _) = boot(&d, &j, NEVER).await; assert_eq!((mode(&v, "/g/e").await, mode(&v, "/g/e/f").await, mode(&v, "/s").await, v.pipe("/g/p").map(|p| p.1)), (Some(0o700), Some(0o600), Some(0o644), Some(0o640)));
+    assert!(v.reachable("/g/e/f")); v.set_mode("/g/e", 0o600).await.unwrap(); assert!(!v.reachable("/g/e/f") && v.reachable("/g/e")); v.unlink("/g/e/f").await.unwrap(); put(&v, "/g/e/f", "new").await; assert_eq!(mode(&v, "/g/e/f").await, None); v.unlink("/g/e/f").await.unwrap(); v.rmdir("/g/e").await.unwrap(); v.mkdir("/g/e").await.unwrap(); assert_eq!((mode(&v, "/g/e").await, v.reachable("/g/e/f")), (None, true)); v.unlink("/g/p").await.unwrap(); err!(v.stat("/g/p"), ENOENT);
+});

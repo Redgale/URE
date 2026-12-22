@@ -6,7 +6,7 @@ use usi::{Signal, At, Change, Code, Error, Fd, FdInfo, FdKind, LockKind, NodeKin
 
 /// A child that runs in this process's memory until it starts a program or ends (sdk/musl/src/ure/borrow.c), and what this process
 /// gets back then.
-pub struct Borrowed { pub child: Pid, memory: Option<js_sys::Uint8Array>, listings: HashMap<Fd, Rc<Vec<Dirent>>>, places: HashMap<Fd, u64>, synced: HashMap<Fd, u8>, umask: u32 }
+pub struct Borrowed { pub child: Pid, memory: Option<js_sys::Uint8Array>, listings: HashMap<Fd, Rc<Vec<Dirent>>>, places: HashMap<Fd, u64>, synced: HashMap<Fd, u8> }
 /// 0 ends the innermost one of this thread; 1 begins one; 2 as well, and its end brings the memory back. Returns the child.
 pub async fn borrow(c: &Rc<Core>, kind: u32) -> i32 {
     let thread = c.thread.get();
@@ -14,13 +14,12 @@ pub async fn borrow(c: &Rc<Core>, kind: u32) -> i32 {
         let Some(b) = c.borrowed.borrow_mut().get_mut(&thread).and_then(Vec::pop) else { return -errno(Code::EINVAL) };
         if let Some(m) = b.memory { c.memory.restore(&m).ok(); }
         (*c.listings.borrow_mut(), *c.places.borrow_mut(), *c.synced.borrow_mut()) = (b.listings, b.places, b.synced);
-        c.umask.set(b.umask);
         return b.child as i32;
     }
     let begin = async {
         let child = number(c, Req::Borrow).await? as Pid;
         let memory = if kind == 2 { Some(c.memory.all()?) } else { None };
-        c.borrowed.borrow_mut().entry(thread).or_default().push(Borrowed { child, memory, listings: c.listings.borrow().clone(), places: c.places.borrow().clone(), synced: c.synced.borrow().clone(), umask: c.umask.get() });
+        c.borrowed.borrow_mut().entry(thread).or_default().push(Borrowed { child, memory, listings: c.listings.borrow().clone(), places: c.places.borrow().clone(), synced: c.synced.borrow().clone() });
         Ok(child as i32)
     };
     begin.await.unwrap_or_else(|e: Error| -errno(e.code))
@@ -78,7 +77,8 @@ struct Node { mode: u32, size: u64, mtime_ms: f64, ino: u64, device: (u32, u32) 
 fn numbers(path: &str) -> (u32, u32) { match path { "/dev/null" => (1, 3), "/dev/zero" => (1, 5), "/dev/full" => (1, 7), "/dev/random" => (1, 8), "/dev/urandom" => (1, 9), "/dev/tty" => (5, 0), _ => (0, 0) } }
 impl Node {
     fn of(s: &Stat, path: &str) -> Node {
-        let mode = match s.kind { NodeKind::File => 0o100644, NodeKind::Dir => 0o40755, NodeKind::Device => 0o20666, NodeKind::Link => 0o120777 };
+        let (kind, usual) = match s.kind { NodeKind::File => (0o100000, 0o644), NodeKind::Dir => (0o40000, 0o755), NodeKind::Device => (0o20000, 0o666), NodeKind::Link => (0o120000, 0o777), NodeKind::Pipe => (0o10000, 0o644) };
+        let mode = kind | s.mode.unwrap_or(usual) as u32;
         Node { mode, size: s.size, mtime_ms: s.mtime_ms, ino: if s.kind == NodeKind::Device { numbers(path).1 as u64 } else { s.ino }, device: numbers(path) }
     }
     fn open(i: &FdInfo) -> Node {
@@ -87,6 +87,7 @@ impl Node {
             // Linux gives these no kind either.
             FdKind::Window | FdKind::Event | FdKind::Sound | FdKind::Watcher => 0o600,
         };
+        let mode = i.mode.map_or(mode, |m| mode & 0o170000 | m as u32);
         let device = match i.kind { FdKind::Null => (1, 3), FdKind::Tty => (5, 0), _ => (0, 0) };
         Node { mode, size: if i.kind == FdKind::File { i.size } else { 0 }, mtime_ms: i.mtime_ms, ino: i.ino, device }
     }
@@ -200,12 +201,12 @@ pub async fn number(c: &Core, r: Req) -> Result<i32> { Ok(c.sys(r).await?.num()?
 pub async fn done(c: &Core, r: Req) -> Result<i32> { unit(c.sys(r).await).map(|_| 0) }
 pub async fn keep(c: &Core, fd: i32, flags: u32) -> Result<i32> { if flags & O_CLOEXEC != 0 { c.sys(Req::CloseOnExec { fd: fd as Fd, to: Some(true) }).await?; } Ok(fd) }
 
-async fn open(c: &Core, dir: u32, path: u32, flags: u32) -> Result<i32> {
+async fn open(c: &Core, dir: u32, path: u32, flags: u32, mode: u32) -> Result<i32> {
     let only_place = flags & O_PATH != 0;
     let flags = if only_place { flags & (O_PATH | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW) } else { flags };
     let f = OpenFlags {
         read: !only_place && matches!(flags & 3, 0 | 2), write: matches!(flags & 3, 1 | 2), append: flags & O_APPEND != 0, nonblock: flags & O_NONBLOCK != 0,
-        create: flags & O_CREAT != 0, exclusive: flags & O_CREAT != 0 && flags & O_EXCL != 0, truncate: flags & O_TRUNC != 0, directory: flags & O_DIRECTORY != 0, rights: (0, 0),
+        create: flags & O_CREAT != 0, exclusive: flags & O_CREAT != 0 && flags & O_EXCL != 0, truncate: flags & O_TRUNC != 0, directory: flags & O_DIRECTORY != 0, rights: (0, 0), mode: (flags & O_CREAT != 0).then_some((mode & 0o7777) as u16),
     };
     if f.directory && f.create { return no(Code::EINVAL); }
     let mut at = at(c, dir, path, 0).await?;
@@ -214,6 +215,16 @@ async fn open(c: &Core, dir: u32, path: u32, flags: u32) -> Result<i32> {
     c.forget(fd as Fd);
     if flags & O_DSYNC != 0 { c.synced.borrow_mut().insert(fd as Fd, 0); }
     keep(c, fd, flags).await
+}
+/// Whether a file without a mode looks like a program or a script.
+async fn at_file(c: &Core, dir: u32, path: u32) -> Result<bool> {
+    let known = { let at = at(c, dir, path, 0).await?; c.sys(Req::Stat { at }).await.and_then(Val::stat).is_ok_and(|s| s.mode.is_some()) };
+    if known { return Ok(false); }
+    let fd = open(c, dir, path, 0, 0).await? as Fd;
+    let head = c.sys(Req::Read { fd, len: 4, at: Some(0) }).await;
+    c.sys(Req::Close { fd }).await?;
+    let head = head?.data()?;
+    Ok(head.starts_with(b"#!") || head == b"\0asm")
 }
 async fn node(c: &Core, dir: u32, path: u32, flags: u32) -> Result<Node> {
     let mut at = at(c, dir, path, flags).await?;
@@ -267,7 +278,7 @@ async fn entries(c: &Core, fd: Fd, ptr: u32, room: u32) -> Result<i32> {
         place += 1;
         let end = out.len() + size;
         out.extend(Out::default().u64((*ino).max(1)).u64(place).u16(size as u16).0);
-        out.push(match kind { 3 => 4, 4 => 8, 7 => 10, _ => 2 });
+        out.push(match kind { 0 => 1, 3 => 4, 4 => 8, 7 => 10, _ => 2 });
         out.extend(name);
         out.resize(end, 0);
     }
@@ -461,11 +472,21 @@ async fn answer(c: &Rc<Core>, n: u32, a: [u32; 6]) -> Result<i32> {
             c.sys(Req::Lock { fd, kind: LockKind::Flock, start: 0, len: 0, to, block: a[1] & 4 == 0 }).await.map(|_| 0)
         }
         36 => done(c, Req::LinkMake { target: m.c_text(a[0])?, at: at(c, a[1], a[2], 0).await? }).await,
-        34 => done(c, Req::Mkdir { at: at(c, a[0], a[1], 0).await? }).await,
+        34 => done(c, Req::MakeDir { at: at(c, a[0], a[1], 0).await?, mode: a[2] as u16 & 0o1777 }).await,
+        // Pipes and empty files. Devices are for root.
+        33 => {
+            let mode = a[2] as u16 & 0o7777;
+            match a[2] & 0o170000 {
+                0o10000 => done(c, Req::MakePipe { at: at(c, a[0], a[1], 0).await?, mode }).await,
+                0 | 0o100000 => { let fd = open(c, a[0], a[1], O_CREAT | O_EXCL | 1, mode as u32).await? as Fd; done(c, Req::Close { fd }).await }
+                0o40000 => no(Code::EINVAL),
+                _ => no(Code::EPERM),
+            }
+        }
         35 => { let at = at(c, a[0], a[1], 0).await?; done(c, if a[2] & AT_REMOVEDIR != 0 { Req::Rmdir { at } } else { Req::Unlink { at } }).await }
         // The browser's file access has no links (Docs/roadmap.md).
         // No hard links.
-        37 => no(Code::EPERM),
+        37 => { node(c, a[0], a[1], AT_SYMLINK_NOFOLLOW).await?; no(if node(c, a[2], a[3], AT_SYMLINK_NOFOLLOW).await.is_ok() { Code::EEXIST } else { Code::EPERM }) }
         45 => { let at = at(c, AT_FDCWD as u32, a[0], 0).await?; done(c, Req::TruncateAt { at, size: offset(1)? }).await }
         26 => {
             if a[0] & !(O_NONBLOCK | O_CLOEXEC) != 0 { return no(Code::EINVAL); }
@@ -489,24 +510,30 @@ async fn answer(c: &Rc<Core>, n: u32, a: [u32; 6]) -> Result<i32> {
         48 | 439 => {
             let node = node(c, a[0], a[1], if n == 439 { a[3] } else { 0 }).await?;
             if a[2] & !7 != 0 { return no(Code::EINVAL); }
-            if a[2] & 1 == 0 || node.mode & 0o170000 != 0o100000 { return Ok(0); }
-            // A program or a script can be started.
-            let fd = open(c, a[0], a[1], 0).await? as Fd;
-            let head = c.sys(Req::Read { fd, len: 4, at: Some(0) }).await;
-            c.sys(Req::Close { fd }).await?;
-            let head = head?.data()?;
-            if head.starts_with(b"#!") || head == b"\0asm" { Ok(0) } else { no(Code::EACCES) }
+            let (want, file) = (a[2], node.mode & 0o170000 == 0o100000);
+            if !matches!(node.mode & 0o170000, 0o100000 | 0o40000 | 0o10000) { return Ok(0); }
+            // Files without a mode of their own can be started when they look like programs.
+            let unknown = file && node.mode & 0o7777 == 0o644 && want & 1 != 0 && at_file(c, a[0], a[1]).await?;
+            if node.mode >> 6 & want & if unknown { 6 } else { 7 } == if unknown { want & 6 } else { want } { Ok(0) } else { no(Code::EACCES) }
         }
         49 => done(c, Req::Chdir { path: m.c_text(a[0])? }).await,
         50 => { if c.info(fd).await?.kind != FdKind::Dir { return no(Code::ENOTDIR); } let path = c.sys(Req::PathOf { fd }).await?.text()?; done(c, Req::Chdir { path }).await }
-        // Who may do what with a file is not kept yet; the user is the owner of all of them.
-        52 => c.info(fd).await.map(|_| 0),
-        53 | 452 => node(c, a[0], a[1], if n == 452 { a[3] } else { 0 }).await.map(|_| 0),
+        52 => match c.info(fd).await?.kind {
+            FdKind::File | FdKind::Dir => done(c, Req::Chmod { at: At { dir: Some(fd), path: String::new() }, mode: a[1] as u16 & 0o7777 }).await,
+            _ => Ok(0),
+        },
+        53 | 452 => {
+            let flags = if n == 452 { a[3] } else { 0 };
+            if flags & AT_SYMLINK_NOFOLLOW != 0 && node(c, a[0], a[1], flags).await?.mode & 0o170000 == 0o120000 { return no(Code::ENOTSUP); }
+            let mut at = at(c, a[0], a[1], flags).await?;
+            if at.dir.is_none() && let Some(l) = link(c, &at.path).await? && l.starts_with('/') { at.path = l; }
+            done(c, Req::Chmod { at, mode: a[2] as u16 & 0o7777 }).await
+        }
         54 | 55 => {
             let (uid, gid) = if n == 54 { node(c, a[0], a[1], a[4]).await?; (a[2], a[3]) } else { c.info(fd).await?; (a[1], a[2]) };
             if [uid, gid].iter().all(|i| *i == UID || *i == u32::MAX) { Ok(0) } else { no(Code::EPERM) }
         }
-        56 => open(c, a[0], a[1], a[2]).await,
+        56 => open(c, a[0], a[1], a[2], a[3]).await,
         57 => { c.forget(fd); done(c, Req::Close { fd }).await }
         59 => {
             let Val::Fds(r, w) = c.sys(Req::Pipe).await? else { return no(Code::EIO) };
@@ -544,7 +571,7 @@ async fn answer(c: &Rc<Core>, n: u32, a: [u32; 6]) -> Result<i32> {
         }
         81 => done(c, Req::Sync { fd: None }).await,
         82..=84 | 267 => done(c, Req::Sync { fd: Some(fd) }).await,
-        166 => Ok(c.umask.replace(a[0] & 0o777) as i32),
+        166 => number(c, Req::Umask { to: Some(a[0] as u16 & 0o777) }).await,
         223 => match c.info(fd).await?.kind { FdKind::File => Ok(0), FdKind::Pipe | FdKind::Socket => no(Code::ESPIPE), _ => no(Code::EINVAL) },
         276 => {
             let (from, to) = (at(c, a[0], a[1], 0).await?, at(c, a[2], a[3], 0).await?);
