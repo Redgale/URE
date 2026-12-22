@@ -162,6 +162,7 @@ impl Backend for Arriving {
     async fn write(&self, path: &str, data: &[u8]) -> Result<BackendStat> { self.whole(path).await; self.folder(path).await?; self.real.write(path, data).await }
     async fn mkdir(&self, path: &str) -> Result<()> { if !self.below(path).is_empty() { return Err(Error::new(Code::EEXIST, path)); } self.real.mkdir(path).await }
     async fn remove(&self, path: &str) -> Result<()> { self.still(path).await; self.real.remove(path).await }
+    fn on_outside(&self, heard: vfs::Heard) { self.real.on_outside(heard); }
     fn changed_outside(&self, path: &str) { self.real.changed_outside(path); }
     fn changes(&self) -> Option<usi::Changes> { self.real.changes() }
     async fn move_file(&self, from: &str, to: &str) -> Result<bool> { self.still(from).await; self.still(to).await; self.real.move_file(from, to).await }

@@ -88,7 +88,7 @@ impl Node {
         let mode = match i.kind {
             FdKind::File => 0o100644, FdKind::Dir => 0o40755, FdKind::Tty | FdKind::Null => 0o20666, FdKind::Pipe => 0o10600, FdKind::Socket | FdKind::Datagram => 0o140777,
             // Linux gives these no kind either.
-            FdKind::Window | FdKind::Event | FdKind::Sound => 0o600,
+            FdKind::Window | FdKind::Event | FdKind::Sound | FdKind::Watcher => 0o600,
         };
         let device = match i.kind { FdKind::Null => (1, 3), FdKind::Tty => (5, 0), _ => (0, 0) };
         Node { mode, size: if i.kind == FdKind::File { i.size } else { 0 }, mtime_ms: i.mtime_ms, ino: i.ino, device }
@@ -192,7 +192,7 @@ async fn link(c: &Core, path: &str) -> Result<Option<String>> {
                     FdKind::File | FdKind::Dir => c.sys(Req::PathOf { fd }).await?.text()?,
                     FdKind::Tty => "/dev/tty".into(), FdKind::Null => "/dev/null".into(),
                     FdKind::Pipe => format!("pipe:[{}]", i.ino), FdKind::Socket | FdKind::Datagram => format!("socket:[{}]", i.ino),
-                    FdKind::Event => "anon_inode:[eventfd]".into(), FdKind::Window => "anon_inode:[ure-window]".into(), FdKind::Sound => "anon_inode:[ure-sound]".into(),
+                    FdKind::Event => "anon_inode:[eventfd]".into(), FdKind::Watcher => "anon_inode:inotify".into(), FdKind::Window => "anon_inode:[ure-window]".into(), FdKind::Sound => "anon_inode:[ure-sound]".into(),
                 })
             }
         },
@@ -337,7 +337,7 @@ async fn ioctl(c: &Core, fd: Fd, request: u32, arg: u32) -> Result<i32> {
         0x541b => {
             let i = c.info(fd).await?;
             let n = match i.kind {
-                FdKind::File => i.size.saturating_sub(c.sys(Req::Seek { fd, offset: 0, whence: Whence::Cur }).await?.num()?), FdKind::Pipe => i.size,
+                FdKind::File => i.size.saturating_sub(c.sys(Req::Seek { fd, offset: 0, whence: Whence::Cur }).await?.num()?), FdKind::Pipe | FdKind::Watcher => i.size,
                 FdKind::Socket => match c.sys(Req::Peek { fd, len: usi::MAX_IO as u32 }).await { Ok(v) => v.data()?.len() as u64, Err(e) if e.code == Code::EAGAIN => 0, Err(e) => return Err(e) },
                 _ => return no(Code::ENOTTY),
             };
@@ -469,12 +469,16 @@ async fn answer(c: &Rc<Core>, n: u32, a: [u32; 6]) -> Result<i32> {
         // The browser's file access has no links (Docs/roadmap.md).
         // No hard links.
         37 => no(Code::EPERM),
-        45 => {
-            let fd = number(c, Req::Open { at: at(c, AT_FDCWD as u32, a[0], 0).await?, flags: OpenFlags { write: true, ..OpenFlags::default() } }).await? as Fd;
-            let r = match offset(1) { Ok(size) => done(c, Req::Truncate { fd, size }).await, Err(e) => Err(e) };
-            c.sys(Req::Close { fd }).await?;
-            r
+        45 => { let at = at(c, AT_FDCWD as u32, a[0], 0).await?; done(c, Req::TruncateAt { at, size: offset(1)? }).await }
+        26 => {
+            if a[0] & !(O_NONBLOCK | O_CLOEXEC) != 0 { return no(Code::EINVAL); }
+            let fd = number(c, Req::Watcher).await?;
+            if a[0] & O_NONBLOCK != 0 { c.sys(Req::SetFdFlags { fd: fd as Fd, append: false, nonblock: true }).await?; }
+            keep(c, fd, a[0]).await
         }
+        // IN_DONT_FOLLOW.
+        27 => { let at = at(c, AT_FDCWD as u32, a[1], 0).await?; number(c, Req::Watch { fd, at, mask: a[2], follow: a[2] & 0x0200_0000 == 0 }).await }
+        28 => done(c, Req::Unwatch { fd, watch: a[1] as i32 }).await,
         46 => done(c, Req::Truncate { fd, size: offset(1)? }).await,
         47 => {
             let (from, len) = (offset(2)?, offset(4)?);

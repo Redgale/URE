@@ -10,6 +10,10 @@ pub struct BackendStat { pub kind: NodeKind, pub size: u64, pub mtime_ms: f64 }
 #[async_trait(?Send)]
 pub trait Blob { async fn read(&self, start: u64, end: u64) -> Result<Vec<u8>>; }
 
+/// What somebody did to a file or folder in storage.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Outside { Modified, Appeared, Gone }
+pub type Heard = Box<dyn Fn(&str, Outside)>;
 /// Durable storage under the VFS. Paths are normalised.
 #[async_trait(?Send)]
 pub trait Backend {
@@ -34,6 +38,8 @@ pub trait Backend {
     fn changed_outside(&self, _path: &str) {}
     /// Counts what others changed here, as far as it was heard of. None while nobody would tell.
     fn changes(&self) -> Option<Changes> { None }
+    /// Calls this for changes, as far as storage hears of them. Some of them are URE's own.
+    fn on_outside(&self, _heard: Heard) {}
     /// Moves a file without copying, replacing the target. Returns false, with nothing changed, when that is not possible.
     async fn move_file(&self, from: &str, to: &str) -> Result<bool>;
 }
@@ -41,12 +47,14 @@ pub trait Backend {
 enum Entry { File(Rc<Vec<u8>>, f64), Dir }
 /// Ephemeral storage: tests, and trying URE without choosing a folder.
 #[derive(Default)]
-pub struct MemoryBackend { files: RefCell<BTreeMap<String, Entry>>, ticks: Cell<u32>, /** As if others could change it unnoticed. */ pub unwatched: Cell<bool> }
+pub struct MemoryBackend { files: RefCell<BTreeMap<String, Entry>>, ticks: Cell<u32>, /** As if others could change it unnoticed. */ pub unwatched: Cell<bool>, heard: RefCell<Option<Heard>> }
 struct MemoryBlob(Rc<Vec<u8>>);
 #[async_trait(?Send)]
 impl Blob for MemoryBlob { async fn read(&self, s: u64, e: u64) -> Result<Vec<u8>> { let n = self.0.len() as u64; Ok(self.0[s.min(n) as usize..e.min(n) as usize].to_vec()) } }
 
 impl MemoryBackend {
+    /// As if the browser reported this.
+    pub fn say(&self, path: &str, what: Outside) { if let Some(f) = &*self.heard.borrow() { f(path, what); } }
     fn kind(&self, path: &str) -> Result<NodeKind> {
         if path == "/" { return Ok(NodeKind::Dir); }
         match self.files.borrow().get(path) { Some(Entry::Dir) => return Ok(NodeKind::Dir), Some(_) => return Ok(NodeKind::File), None => {} }
@@ -61,6 +69,7 @@ impl MemoryBackend {
 }
 #[async_trait(?Send)]
 impl Backend for MemoryBackend {
+    fn on_outside(&self, heard: Heard) { *self.heard.borrow_mut() = Some(heard); }
     fn changes(&self) -> Option<Changes> { (!self.unwatched.get()).then(Changes::default) }
     async fn stat(&self, path: &str) -> Result<BackendStat> {
         let kind = self.kind(path)?;

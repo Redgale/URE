@@ -343,14 +343,14 @@ impl Core {
 }
 const DEVICE: u8 = 255;
 fn node_type(k: NodeKind) -> u8 { match k { NodeKind::Dir => 3, NodeKind::File => 4, NodeKind::Device => DEVICE, NodeKind::Link => 7 } }
-fn fd_type(k: FdKind) -> u8 { match k { FdKind::Dir => 3, FdKind::File => 4, FdKind::Tty | FdKind::Null => 2, FdKind::Pipe | FdKind::Window | FdKind::Event | FdKind::Sound => 0, FdKind::Socket => 6, FdKind::Datagram => 5 } }
+fn fd_type(k: FdKind) -> u8 { match k { FdKind::Dir => 3, FdKind::File => 4, FdKind::Tty | FdKind::Null => 2, FdKind::Pipe | FdKind::Window | FdKind::Event | FdKind::Sound | FdKind::Watcher => 0, FdKind::Socket => 6, FdKind::Datagram => 5 } }
 fn rights(i: &FdInfo) -> (u64, u64) {
     if i.rights.0 & RIGHTS_SET != 0 { return (i.rights.0 & !RIGHTS_SET, i.rights.1); }
     if i.kind == FdKind::Dir { return (RIGHTS_DIR, RIGHTS_ALL); }
     let mut r = RIGHTS_FILE;
     if !i.flags.read { r &= !RIGHT_READ; }
     if !i.flags.write { r &= !RIGHT_WRITE; }
-    if matches!(i.kind, FdKind::Tty | FdKind::Pipe | FdKind::Window | FdKind::Socket | FdKind::Datagram | FdKind::Event | FdKind::Sound) { r &= !(RIGHT_SEEK | RIGHT_TELL); }
+    if matches!(i.kind, FdKind::Tty | FdKind::Pipe | FdKind::Window | FdKind::Socket | FdKind::Datagram | FdKind::Event | FdKind::Sound | FdKind::Watcher) { r &= !(RIGHT_SEEK | RIGHT_TELL); }
     (r, 0)
 }
 

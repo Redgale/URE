@@ -4,6 +4,7 @@ mod calls;
 mod event;
 use event::Event;
 mod exec;
+mod inotify;
 mod lock;
 mod pipe;
 mod process;
@@ -26,7 +27,8 @@ pub use pipe::Pipe;
 pub use tty::Tty;
 
 use std::{any::Any, cell::{Cell, RefCell}, collections::{BTreeMap, BTreeSet, HashMap}, rc::{Rc, Weak}};
-use usi::{Access, Choosing, Code, Error, ExitStatus, Fd, FdFlags, Grant, Pid, ProcInfo, ProcessInit, Reply, Req, Result, Signal, SoundFormat, SpawnArgs, Val, WindowEvent, WindowSetting};
+use futures::FutureExt;
+use usi::{Access, Choosing, Code, Error, ExitStatus, Fd, FdFlags, Grant, NodeKind, Pid, ProcInfo, ProcessInit, Reply, Req, Result, Signal, SoundFormat, SpawnArgs, Val, WindowEvent, WindowSetting};
 use vfs::{Clock, NodeRef, Vfs, path};
 use wait::Waiters;
 use window::Window;
@@ -69,10 +71,17 @@ const EXITED_KEPT: usize = 100;
 const UNASKED_KEPT: usize = 10_000;
 
 /// What an open descriptor refers to. Shared by every descriptor inherited or duplicated from it.
-struct Desc { file: File, pos: Cell<u64>, flags: Cell<FdFlags>, rights: Cell<(u64, u64)>, vfs: Vfs, locks: Rc<lock::Locks> }
-enum File { Node(NodeRef), Dir { path: String, preopen: Option<String> }, PipeRead(Rc<Pipe>), PipeWrite(Rc<Pipe>), Tty(Rc<Tty>), Null, Zero, Random, Window(Rc<Window>), Sound(Rc<Sound>), Socket(Rc<socket::Socket>), Datagram(Rc<socket::Datagram>), Event(Rc<event::Event>), Epoll(Rc<watch::Epoll>), Timer { timer: Rc<watch::Timer>, since_start: bool }, Signals(watch::SignalFd), /** Text made when it was opened, like the files in `/proc`. */ Made(Rc<Vec<u8>>) }
+struct Desc { file: File, pos: Cell<u64>, flags: Cell<FdFlags>, rights: Cell<(u64, u64)>, vfs: Vfs, locks: Rc<lock::Locks>, watchers: Rc<inotify::Watchers> }
+enum File { Node(NodeRef), Dir { path: String, preopen: Option<String> }, PipeRead(Rc<Pipe>), PipeWrite(Rc<Pipe>), Tty(Rc<Tty>), Null, Zero, Random, Window(Rc<Window>), Sound(Rc<Sound>), Socket(Rc<socket::Socket>), Datagram(Rc<socket::Datagram>), Event(Rc<event::Event>), Epoll(Rc<watch::Epoll>), Timer { timer: Rc<watch::Timer>, since_start: bool }, Signals(watch::SignalFd), Watcher(Rc<inotify::Watcher>), /** Text made when it was opened, like the files in `/proc`. */ Made(Rc<Vec<u8>>) }
 impl Drop for Desc {
-    fn drop(&mut self) { self.locks.desc_gone(self); match &self.file { File::Node(n) => self.vfs.release(n.clone()), File::PipeRead(p) => p.close_reader(), File::PipeWrite(p) => p.close_writer(), _ => {} } }
+    fn drop(&mut self) {
+        self.locks.desc_gone(self);
+        if self.watchers.any() {
+            let bits = if self.flags.get().write { inotify::CLOSE_WRITE } else { inotify::CLOSE_NOWRITE };
+            match &self.file { File::Node(n) => if let Some(p) = n.path() { self.watchers.tell(&p, bits); }, File::Dir { path, .. } => self.watchers.tell(path, bits | inotify::ISDIR), _ => {} }
+        }
+        match &self.file { File::Node(n) => self.vfs.release(n.clone()), File::PipeRead(p) => p.close_reader(), File::PipeWrite(p) => p.close_writer(), _ => {} }
+    }
 }
 
 struct Proc {
@@ -107,13 +116,17 @@ pub struct Kernel {
     regrants: Cell<u32>,
     me: Weak<Kernel>, pub vfs: Vfs, host: Rc<dyn Host>, clock: Rc<dyn Clock>, /** When the system started. */ booted_ms: f64,
     procs: RefCell<BTreeMap<Pid, Rc<Proc>>>, next_pid: Cell<Pid>, modules: RefCell<HashMap<String, Compiled>>,
-    locks: Rc<lock::Locks>, sockets: Rc<socket::Names>, windows: RefCell<BTreeMap<u32, Weak<Window>>>, next_window: Cell<u32>,
+    locks: Rc<lock::Locks>, watchers: Rc<inotify::Watchers>, sockets: Rc<socket::Names>, windows: RefCell<BTreeMap<u32, Weak<Window>>>, next_window: Cell<u32>,
     sounds: RefCell<BTreeMap<u32, Weak<Sound>>>, next_sound: Cell<u32>, /** The number of the request that runs now, if it has one (`Req::Keyed`). */ key: Cell<u32>, load: work::Load, net: Rc<net::Net>, machine: usi::Machine,
 }
 
 impl Kernel {
     pub fn new(vfs: Vfs, host: Rc<dyn Host>, clock: Rc<dyn Clock>) -> Rc<Kernel> {
-        Rc::new_cyclic(|me| Kernel { regrants: Cell::new(0), me: me.clone(), vfs, machine: host.machine(), net: net::Net::new(host.clone()), host, load: work::Load::new(clock.now_ms()), booted_ms: clock.now_ms(), clock, procs: RefCell::default(), next_pid: Cell::new(1), modules: RefCell::default(), locks: Rc::default(), sockets: Rc::default(), windows: RefCell::default(), next_window: Cell::new(1), key: Cell::default(), sounds: RefCell::default(), next_sound: Cell::new(1) })
+        let (also, later) = (clock.clone(), clock.clone());
+        let k = Rc::new_cyclic(|me| Kernel { regrants: Cell::new(0), me: me.clone(), vfs, machine: host.machine(), net: net::Net::new(host.clone()), host, load: work::Load::new(clock.now_ms()), booted_ms: clock.now_ms(), clock, procs: RefCell::default(), next_pid: Cell::new(1), modules: RefCell::default(), locks: Rc::default(), watchers: inotify::Watchers::new(also), sockets: Rc::default(), windows: RefCell::default(), next_window: Cell::new(1), key: Cell::default(), sounds: RefCell::default(), next_sound: Cell::new(1) });
+        let me = Rc::downgrade(&k);
+        k.vfs.on_outside(Box::new(move |path, what| if let Some(k) = me.upgrade().filter(|k| k.watchers.any()) { if k.watchers.report(path, what) { later.after(0.0, async move { while let Some((path, what)) = k.watchers.reported() { k.outside(path, what).await; } }.boxed_local()); } }));
+        k
     }
     fn proc(&self, pid: Pid) -> Option<Rc<Proc>> { self.procs.borrow().get(&pid).cloned() }
     fn add(&self, ppid: Pid, session: Option<Pid>, argv: Vec<String>, env: Vec<(String, String)>, cwd: String, grants: Vec<Grant>) -> Rc<Proc> {
@@ -214,7 +227,7 @@ impl Terminal {
         let k = self.kernel.upgrade().ok_or(Code::ESRCH)?;
         let root = k.proc(1).ok_or(Code::ESRCH)?;
         let flags = FdFlags { read: true, write: true, ..FdFlags::default() };
-        let d = Rc::new(Desc { file: File::Tty(self.tty.clone()), pos: Cell::default(), flags: Cell::new(flags), rights: Cell::default(), vfs: k.vfs.clone(), locks: k.locks.clone() });
+        let d = Rc::new(Desc { file: File::Tty(self.tty.clone()), pos: Cell::default(), flags: Cell::new(flags), rights: Cell::default(), vfs: k.vfs.clone(), locks: k.locks.clone(), watchers: k.watchers.clone() });
         let pid = k.spawn(&root, args, (0..3).map(|fd| (fd, d.clone())).collect()).await?;
         if let Some(p) = k.proc(pid).filter(|p| p.alive()) { *p.terminal.borrow_mut() = Some(self.tty.clone()); self.tty.set_group(pid); }
         self.sessions.borrow_mut().push(pid);

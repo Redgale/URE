@@ -28,11 +28,20 @@ for (const build of ['st', 'mt']) describe(`Linux programs, ${build}`, { timeout
     put({ 'mains.c': read('mains.c'), 'all.sh': `for n in 0 2 3; do\n  ${LINUX} -Wall -Werror -DN=$n "-DFORM=\\"main$n\\"" mains.c -o m$n && GIVEN=yes ./m$n word\n  echo "code $?"\ndone\n` }, 'mains');
     assert.equal(await sh(b.page, 'cd ~/mains; sh all.sh', 60000), 'main0 0 - yes\ncode 0\nmain2 2 word yes\ncode 2\nmain3 2 word yes\ncode 2');
   });
-  for (const name of ['files', 'links', 'processes', 'events', 'threads', 'system', 'interfaces']) test(`${name}.c does the same as on Linux`, async () => {
+  for (const name of ['files', 'links', 'processes', 'events', 'threads', 'system', 'interfaces', 'watches']) test(`${name}.c does the same as on Linux`, async () => {
     const { page } = b, want = native(name); put({ 'p.c': read(`${name}.c`) }, name); fs.mkdirSync(disk('home/user', name, 'work'));
     assert.equal(await sh(page, `cd ~/${name}; ${LINUX} -Wall -Werror p.c -o p; echo "built $?"`, 60000), 'built 0');
     assert.equal(await sh(page, 'cd work; ../p > ../log 2>&1; cd; sync; echo ran', 60000), 'ran');
     assert.equal(fs.readFileSync(disk('home/user', name, 'log'), 'utf8'), want);
+  });
+  test('a program hears what others change in the folder', async () => {
+    put({ 'p.c': `#include <stdio.h>\n#include <sys/inotify.h>\n#include <unistd.h>\nint main(void) { char b[4096] __attribute__((aligned(8))); int w = inotify_init(); inotify_add_watch(w, ".", IN_CREATE | IN_CLOSE_WRITE | IN_DELETE); fopen("ready", "w"); alarm(20);
+      for (;;) { ssize_t n = read(w, b, sizeof b); for (char *p = b; p < b + n; p += sizeof(struct inotify_event) + ((struct inotify_event *)p)->len) { struct inotify_event *e = (void *)p; if (*e->name == 'x') printf("%x %s\\n", e->mask, e->name); if (e->mask & IN_DELETE) return 0; } } }\n` }, 'heard');
+    assert.equal(await sh(b.page, `cd ~/heard; ${LINUX} p.c -o p; echo "built $?"`, 60000), 'built 0');
+    const ended = sh(b.page, './p; cd', 40000), there = f => disk('home/user/heard', f), pause = ms => new Promise(r => setTimeout(r, ms));
+    while (!fs.existsSync(there('ready'))) await pause(100);
+    await pause(500); fs.writeFileSync(there('x'), 'one'); await pause(1000); fs.writeFileSync(there('x'), 'another'); await pause(1000); fs.unlinkSync(there('x'));
+    assert.equal(await ended, '100 x\n8 x\n8 x\n200 x');
   });
   test('fastfetch, unmodified, tells the truth about URE', async () => {
     const program = execFileSync('cargo', ['xtask', 'fixture', 'fastfetch'], { cwd: ROOT, encoding: 'utf8' }).trim().split('\n').at(-1);

@@ -96,6 +96,7 @@ impl Desc {
             File::Timer { timer, .. } => f(&timer.changed),
             File::Signals(s) => if let Some(p) = s.of.upgrade() { f(&p.changed) },
             File::Epoll(e) => f(&e.changed),
+            File::Watcher(w) => f(&w.changed),
             File::Node(_) | File::Dir { .. } | File::Null | File::Zero | File::Random | File::Made(_) => {}
         }
     }

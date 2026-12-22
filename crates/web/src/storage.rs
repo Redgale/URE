@@ -4,7 +4,7 @@ use async_trait::async_trait;
 use js_sys::{Array, Uint8Array};
 use std::{cell::{Cell, RefCell}, collections::{BTreeMap, HashMap, HashSet}, ops::Bound, rc::Rc};
 use usi::{Changes, Code, Error, NodeKind, Result};
-use vfs::{Backend, BackendStat, Blob, names::{on_disk, otherwise, shown}, path::{basename, dirname}};
+use vfs::{Backend, BackendStat, Blob, Heard, Outside, names::{on_disk, otherwise, shown}, path::{basename, dirname}};
 use wasm_bindgen::{JsCast, JsValue, closure::Closure};
 use wasm_bindgen_futures::JsFuture;
 
@@ -34,7 +34,7 @@ pub struct HandleBackend {
     /// What folders contained a moment ago.
     lists: RefCell<BTreeMap<String, Known<Vec<(String, NodeKind)>>>>, /** Questions to the browser under way. Whatever changes meanwhile strikes those out whose answer it may make wrong. */ asking: RefCell<Vec<Question>>, /** What we make and take away and the browser has not told yet. It may tell before it answers us. */ made: RefCell<HashSet<String>>, taken: RefCell<HashSet<String>>, asked: Cell<u32>, /** Files that were looked at a moment ago. None: nothing is there. */ stats: RefCell<BTreeMap<String, Known<Option<BackendStat>>>>,
     /** The browser's names for files, which stay good while the file is there. */ handles: RefCell<HashMap<String, FileHandle>>,
-    /** Files as they were opened. */ files: RefCell<BTreeMap<String, Known<web_sys::File>>>, /** When all directory handles were last thrown away. */ renewed: Cell<f64> }
+    /** Files as they were opened. */ files: RefCell<BTreeMap<String, Known<web_sys::File>>>, /** When all directory handles were last thrown away. */ renewed: Cell<f64>, /** Who wants to hear what changes here. */ listener: RefCell<Option<Heard>> }
 type Known<T> = (f64, T);
 /// Its number, what it is about, and what we made (or took away) in that folder meanwhile.
 type Question = (u32, String, Vec<(String, Option<NodeKind>)>);
@@ -77,7 +77,7 @@ impl Asked<'_> { /** Whether nothing happened that makes the answer wrong. */ fn
 impl Drop for Asked<'_> { fn drop(&mut self) { self.0.asking.borrow_mut().retain(|q| q.0 != self.1); } }
 impl HandleBackend {
     pub fn new(root: DirHandle) -> Self {
-        HandleBackend { in_place: false, root, dirs: RefCell::default(), seen: RefCell::default(), watched: Cell::default(), heard: Cell::default(), misses: RefCell::default(), lists: RefCell::default(), asking: RefCell::default(), asked: Cell::default(), made: RefCell::default(), taken: RefCell::default(), stats: RefCell::default(), files: RefCell::default(), handles: RefCell::default(), renewed: Cell::default() }
+        HandleBackend { in_place: false, root, dirs: RefCell::default(), seen: RefCell::default(), watched: Cell::default(), heard: Cell::default(), misses: RefCell::default(), lists: RefCell::default(), asking: RefCell::default(), asked: Cell::default(), made: RefCell::default(), taken: RefCell::default(), stats: RefCell::default(), files: RefCell::default(), handles: RefCell::default(), renewed: Cell::default(), listener: RefCell::default() }
     }
     /// An entry of a folder may have appeared or gone. To be called after that, so that no listing from before is kept.
     fn count(&self, names: bool) { let mut c = self.heard.get(); if names { c.names = c.names.wrapping_add(1); } c.contents = c.contents.wrapping_add(1); self.heard.set(c); }
@@ -122,19 +122,24 @@ impl HandleBackend {
         let same = |p: &str| { self.count(false); self.asking.borrow_mut().retain(|(_, q, _)| q != p); self.stats.borrow_mut().remove(p); self.files.borrow_mut().remove(p); };
         match (js::get(record, "type").as_string().as_deref(), place("relativePathComponents"), place("relativePathMovedFrom")) {
             // Chrome writes a file of its own first, and then gives it the name of the one that is replaced.
-            (Some("moved"), Some(p), Some(from)) if self.in_list(&p) == Some(true) && (from.ends_with(".crswap") || self.in_list(&from) == Some(false)) => same(&p),
+            (Some("moved"), Some(p), Some(from)) if self.in_list(&p) == Some(true) && (from.ends_with(".crswap") || self.in_list(&from) == Some(false)) => { same(&p); self.say(&p, Outside::Modified); }
             (Some(_), Some(p), _) if p.ends_with(".crswap") => {}
-            (Some("modified"), Some(p), _) => same(&p),
+            (Some("modified"), Some(p), _) => { same(&p); self.say(&p, Outside::Modified); }
             (Some("appeared"), Some(p), _) if self.made.borrow_mut().remove(&p) => same(&p),
             (Some("disappeared"), Some(p), _) if self.taken.borrow_mut().remove(&p) => {}
             // These say what the listing says already: most often it was URE itself.
             (Some("appeared"), Some(p), _) if self.in_list(&p) == Some(true) && !self.seen.borrow().contains_key(&p) => same(&p),
             (Some("disappeared"), Some(p), _) if self.in_list(&p) == Some(false) => {}
-            (Some("appeared" | "disappeared" | "moved"), Some(to), from) => for p in [Some(to), from].into_iter().flatten() { self.replaced(&p); }
+            (Some(kind @ ("appeared" | "disappeared" | "moved")), Some(to), from) => {
+                for p in [Some(&to), from.as_ref()].into_iter().flatten() { self.replaced(p); }
+                if let Some(from) = from.filter(|f| !f.ends_with(".crswap")) { self.say(&from, Outside::Gone); }
+                self.say(&to, if kind == "disappeared" { Outside::Gone } else { Outside::Appeared });
+            }
             // Too much happened to tell, or it cannot go on.
             (kind, ..) => { if kind == Some("errored") { self.watched.set(false); } self.forget(); }
         }
     }
+    fn say(&self, path: &str, what: Outside) { if let Some(f) = &*self.listener.borrow() { f(path, what); } }
     /// Another file or folder may be here now.
     fn replaced(&self, path: &str) {
         self.changed(path); self.made.borrow_mut().remove(path);
@@ -203,6 +208,7 @@ impl HandleBackend {
 }
 #[async_trait(?Send)]
 impl Backend for HandleBackend {
+    fn on_outside(&self, heard: Heard) { *self.listener.borrow_mut() = Some(heard); }
     fn changed_outside(&self, path: &str) { self.changed(path); }
     fn changes(&self) -> Option<Changes> { self.watched.get().then(|| self.heard.get()) }
     async fn stat(&self, path: &str) -> Result<BackendStat> {

@@ -2,6 +2,7 @@
 use super::*;
 use exec::Program;
 use socket::{Datagram, Socket};
+use crate::inotify;
 use futures::{FutureExt, pin_mut, select_biased};
 use std::future::{Future, poll_fn};
 use std::task::Poll;
@@ -33,6 +34,7 @@ fn window(p: &Proc, fd: Fd) -> Result<Rc<Window>> { match &p.fd(fd)?.file { File
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum Last { Follow, /** What a slash behind the name still follows. */ Look, Itself }
 /// A resolved path. `must_be_dir` records a trailing slash.
+#[derive(Clone)]
 pub(super) struct Place { pub path: String, must_be_dir: bool }
 
 impl Proc {
@@ -74,7 +76,7 @@ impl Proc {
 }
 
 impl Kernel {
-    pub(super) fn desc(&self, file: File, flags: FdFlags, rights: (u64, u64)) -> Rc<Desc> { Rc::new(Desc { file, pos: Cell::new(0), flags: Cell::new(flags), rights: Cell::new(rights), vfs: self.vfs.clone(), locks: self.locks.clone() }) }
+    pub(super) fn desc(&self, file: File, flags: FdFlags, rights: (u64, u64)) -> Rc<Desc> { Rc::new(Desc { file, pos: Cell::new(0), flags: Cell::new(flags), rights: Cell::new(rights), vfs: self.vfs.clone(), locks: self.locks.clone(), watchers: self.watchers.clone() }) }
     /// Programs and scripts expect the system's programs in `/usr/bin`, where one of the user's own comes first.
     async fn program(&self, path: String) -> String {
         let Some(n) = path.strip_prefix("/usr/bin/") else { return path };
@@ -107,7 +109,9 @@ impl Kernel {
                 let File::Node(n) = &d.file else { return Ok(Val::Opened { fd, info: None, data: None }) };
                 if !flags.read || flags.write || Rc::strong_count(&d) != 2 { return Ok(Val::Opened { fd, info: None, data: None }); }
                 // What goes wrong here is told to who reads.
-                let data = if n.size() <= usi::AHEAD_MAX { v.read(n, 0, usi::AHEAD_MAX as usize + 1).await.ok() } else { None };
+                // Who wants to hear that it is read must hear it when it is.
+                let heard = n.path().is_some_and(|p| self.watchers.wanted(&p, inotify::ACCESS));
+                let data = if n.size() <= usi::AHEAD_MAX && !heard { v.read(n, 0, usi::AHEAD_MAX as usize + 1).await.ok() } else { None };
                 Ok(Val::Opened { fd, info: Some(self.fd_info(p, fd).await?.fd_info()?), data })
             }
             Req::After { before, req } => {
@@ -137,7 +141,7 @@ impl Kernel {
             Req::FdInfo { fd } => self.fd_info(p, fd).await,
             Req::SetFdFlags { fd, append, nonblock } => { let d = p.fd(fd)?; d.flags.set(FdFlags { append, nonblock, ..d.flags.get() }); Ok(Val::Unit) }
             Req::SetRights { fd, rights } => { let d = p.fd(fd)?; let mut f = d.flags.get(); f.read &= rights.0 & usi::RIGHT_READ != 0; f.write &= rights.0 & usi::RIGHT_WRITE != 0; d.flags.set(f); d.rights.set(rights); Ok(Val::Unit) }
-            Req::Truncate { fd, size } => { let d = p.fd(fd)?; match &d.file { File::Node(n) if d.flags.get().write => unit(v.truncate(n, size).await), _ => Err(Code::EINVAL.into()) } }
+            Req::Truncate { fd, size } => { let d = p.fd(fd)?; match &d.file { File::Node(n) if d.flags.get().write => { v.truncate(n, size).await?; if let Some(p) = n.path() { self.watchers.tell(&p, inotify::MODIFY); } Ok(Val::Unit) } _ => Err(Code::EINVAL.into()) } }
             Req::Sync { fd: None } => unit(v.sync().await),
             Req::Sync { fd: Some(fd) } => match &p.fd(fd)?.file { File::Node(n) => unit(v.sync_node(n).await), File::Dir { .. } => Ok(Val::Unit), _ => Err(Code::EINVAL.into()) },
             Req::Renumber { from, to } => { let d = p.fd(from)?; p.fd(to)?; if from != to { let old = { let mut f = p.fds.borrow_mut(); f.remove(&from); f.insert(to, d) }; let mut c = p.close_on_exec.borrow_mut(); c.remove(&to); if c.remove(&from) { c.insert(to); } drop(c); if let Some(o) = old { self.closed(p, &o); } } Ok(Val::Unit) }
@@ -154,18 +158,21 @@ impl Kernel {
                 Ok(Val::Looked { found, since: since.filter(|_| plain) })
             }
             Req::Readdir { fd } => match &p.fd(fd)?.file { File::Dir { path, .. } if let Some(n) = self.proc_node(p, path) => Ok(Val::Entries(self.proc_list(&n?)?)), File::Dir { path, .. } => { p.check(path, false)?; if p.ppid == 0 { v.readdir(path).await } else { v.look_in(path).await }.map(Val::Entries) } _ => Err(Code::ENOTDIR.into()) },
-            Req::Mkdir { at } => { let w = p.resolve(v, &at, Last::Itself)?; p.check(&w.path, true)?; unit(v.mkdir(&w.path).await) }
-            Req::Rmdir { at } => { let w = p.resolve(v, &at, Last::Itself)?; p.check(&w.path, true)?; unit(v.rmdir(&w.path).await) }
-            Req::Unlink { at } => { let w = p.resolve(v, &at, Last::Itself)?; p.check(&w.path, true)?; if w.must_be_dir && v.stat(&w.path).await?.kind != NodeKind::Dir { return Err(Error::new(Code::ENOTDIR, w.path)); } unit(v.unlink(&w.path).await) }
+            Req::Mkdir { at } => { let w = p.resolve(v, &at, Last::Itself)?; p.check(&w.path, true)?; v.mkdir(&w.path).await?; self.watchers.tell(&w.path, inotify::CREATE | inotify::ISDIR); Ok(Val::Unit) }
+            Req::Rmdir { at } => { let w = p.resolve(v, &at, Last::Itself)?; p.check(&w.path, true)?; v.rmdir(&w.path).await?; self.watchers.gone(&w.path, true); Ok(Val::Unit) }
+            Req::Unlink { at } => { let w = p.resolve(v, &at, Last::Itself)?; p.check(&w.path, true)?; if w.must_be_dir && v.stat(&w.path).await?.kind != NodeKind::Dir { return Err(Error::new(Code::ENOTDIR, w.path)); } v.unlink(&w.path).await?; self.watchers.gone(&w.path, false); Ok(Val::Unit) }
             Req::Rename { from, to } => {
                 let (a, b) = (p.resolve(v, &from, Last::Itself)?, p.resolve(v, &to, Last::Itself)?);
                 p.check(&a.path, true)?; p.check(&b.path, true)?;
                 if (a.must_be_dir || b.must_be_dir) && v.stat(&a.path).await?.kind != NodeKind::Dir { return Err(Error::new(Code::ENOTDIR, a.path)); }
-                unit(v.rename(&a.path, &b.path).await)
+                let dir = self.watchers.any() && v.stat(&a.path).await.is_ok_and(|s| s.kind == NodeKind::Dir);
+                v.rename(&a.path, &b.path).await?;
+                self.watchers.renamed(&a.path, &b.path, dir);
+                Ok(Val::Unit)
             }
-            Req::SetTime { at, mtime_ms } => { let w = p.resolve(v, &at, Last::Follow)?; p.check(&w.path, true)?; unit(v.set_time(&w.path, mtime_ms).await) }
-            Req::LinkTime { at, mtime_ms } => { let w = p.resolve(v, &at, Last::Look)?; p.check(&w.path, true)?; unit(v.set_time(&w.path, mtime_ms).await) }
-            Req::LinkMake { target, at } => { let w = p.resolve(v, &at, Last::Itself)?; p.check(&w.path, true)?; if w.must_be_dir { return Err(Error::new(Code::ENOENT, w.path)); } unit(v.symlink(&target, &w.path).await) }
+            Req::SetTime { at, mtime_ms } => { let w = p.resolve(v, &at, Last::Follow)?; p.check(&w.path, true)?; v.set_time(&w.path, mtime_ms).await?; self.watchers.tell(&w.path, inotify::ATTRIB); Ok(Val::Unit) }
+            Req::LinkTime { at, mtime_ms } => { let w = p.resolve(v, &at, Last::Look)?; p.check(&w.path, true)?; v.set_time(&w.path, mtime_ms).await?; self.watchers.tell(&w.path, inotify::ATTRIB); Ok(Val::Unit) }
+            Req::LinkMake { target, at } => { let w = p.resolve(v, &at, Last::Itself)?; p.check(&w.path, true)?; if w.must_be_dir { return Err(Error::new(Code::ENOENT, w.path)); } v.symlink(&target, &w.path).await?; self.watchers.tell(&w.path, inotify::CREATE); Ok(Val::Unit) }
             Req::LinkRead { at } => {
                 let w = self.existing(p, &at, Last::Look).await?;
                 if device(&w.path).is_some() || self.proc_node(p, &w.path).is_some() || p.descriptor(&w.path).is_some() { return Err(Error::new(Code::EINVAL, w.path)); }
@@ -196,6 +203,26 @@ impl Kernel {
             Req::Shutdown { fd, .. } if p.datagram(fd)?.is_some() => Ok(Val::Unit),
             Req::Peek { fd, len } if let Some((d, wait)) = p.datagram(fd)? => self.interruptible(p, d.receive(len as usize, true, wait)).await?.map(|(data, _)| Val::Data(data)),
             Req::WriteQuietly { fd, data } => self.write_to(p, fd, &data, None, true).await,
+            Req::Watcher => { let d = self.desc(File::Watcher(self.watchers.open()), FdFlags { read: true, ..FdFlags::default() }, (0, 0)); Ok(Val::Num(p.add_fd(d)? as u64)) }
+            Req::Watch { fd, at, mask, follow } => {
+                let d = p.fd(fd)?;
+                let File::Watcher(watcher) = &d.file else { return Err(Code::EINVAL.into()) };
+                let w = self.existing(p, &at, if follow { Last::Follow } else { Last::Look }).await?;
+                let dir = self.look(p, w.clone()).await?.kind == NodeKind::Dir;
+                if mask & inotify::ONLYDIR != 0 && !dir { return Err(Error::new(Code::ENOTDIR, w.path)); }
+                Ok(Val::Num(watcher.add(w.path, mask)? as u64))
+            }
+            Req::Unwatch { fd, watch } => match &p.fd(fd)?.file { File::Watcher(w) => unit(w.remove(watch)), _ => Err(Code::EINVAL.into()) },
+            Req::TruncateAt { at, size } => {
+                let w = p.resolve(v, &at, Last::Follow)?;
+                p.check(&w.path, true)?;
+                let n = v.open(&w.path, OpenFlags { write: true, ..OpenFlags::default() }).await?;
+                let r = v.truncate(&n, size).await;
+                v.release(n);
+                r?;
+                self.watchers.tell(&w.path, inotify::MODIFY);
+                Ok(Val::Unit)
+            }
             Req::Epoll => { let d = self.desc(File::Epoll(Rc::default()), FdFlags { read: true, write: true, ..FdFlags::default() }, (0, 0)); Ok(Val::Num(p.add_fd(d)? as u64)) }
             Req::EpollControl { fd, of, change } => { let (own, d) = (p.fd(fd)?, p.fd(of)?); let File::Epoll(e) = &own.file else { return Err(Code::EINVAL.into()) }; e.control(&own, of, &d, change).map(|_| Val::Unit) }
             Req::EpollWait { fd, most, timeout_ms } => {
@@ -408,6 +435,8 @@ impl Kernel {
             return Ok(Val::Num(p.add_fd(self.desc(file, flags, f.rights))? as u64));
         }
         p.check(&w.path, f.write || f.create || f.truncate)?;
+        let heard = self.watchers.wanted(&w.path, inotify::CREATE | inotify::MODIFY | inotify::OPEN);
+        let (path, new) = (if heard { w.path.clone() } else { String::new() }, heard && f.create && self.vfs.look(&w.path).await.is_err());
         let dir = |path| File::Dir { path, preopen: None };
         let file = if f.directory || w.must_be_dir {
             let writes = f.write || f.create || f.truncate;
@@ -427,6 +456,11 @@ impl Kernel {
                 Err(e) => return Err(e),
             }
         };
+        if heard {
+            if new { self.watchers.tell(&path, inotify::CREATE); }
+            self.watchers.tell(&path, inotify::OPEN | if matches!(file, File::Dir { .. }) { inotify::ISDIR } else { 0 });
+            if f.truncate && !new { self.watchers.tell(&path, inotify::MODIFY); }
+        }
         // From here the descriptor owns the node, so an error closes it again.
         let d = self.desc(file, flags, f.rights);
         Ok(Val::Num(p.add_fd(d)? as u64))
@@ -434,11 +468,11 @@ impl Kernel {
     async fn read(&self, p: &Proc, fd: Fd, len: usize, at: Option<u64>) -> Result<Vec<u8>> {
         let d = p.fd(fd)?;
         if !matches!(d.file, File::Dir { .. }) && !d.flags.get().read { return Err(Code::EBADF.into()); }
-        if at.is_some() && matches!(d.file, File::PipeRead(_) | File::Tty(_) | File::Socket(_) | File::Datagram(_) | File::Event(_) | File::Timer { .. } | File::Signals(_) | File::Epoll(_)) { return Err(Code::ESPIPE.into()); }
+        if at.is_some() && matches!(d.file, File::PipeRead(_) | File::Tty(_) | File::Socket(_) | File::Datagram(_) | File::Event(_) | File::Timer { .. } | File::Signals(_) | File::Epoll(_) | File::Watcher(_)) { return Err(Code::ESPIPE.into()); }
         if matches!(d.file, File::Event(_) | File::Timer { .. }) && len < 8 || matches!(d.file, File::Signals(_)) && len < 128 { return Err(Code::EINVAL.into()); }
         let idle = d.flags.get().nonblock && !self.ready(&d, Want::Read);
         match &d.file {
-            File::Node(n) => { let b = self.vfs.read(n, at.unwrap_or(d.pos.get()), len).await?; if at.is_none() { d.pos.set(d.pos.get() + b.len() as u64); } Ok(b) }
+            File::Node(n) => { let b = self.vfs.read(n, at.unwrap_or(d.pos.get()), len).await?; if at.is_none() { d.pos.set(d.pos.get() + b.len() as u64); } if !b.is_empty() && self.watchers.any() && let Some(p) = n.path() { self.watchers.tell(&p, inotify::ACCESS); } Ok(b) }
             File::Dir { .. } => Err(Code::EISDIR.into()),
             File::Made(b) => { let from = (at.unwrap_or(d.pos.get()) as usize).min(b.len()); let part = b[from..(from + len).min(b.len())].to_vec(); if at.is_none() { d.pos.set((from + part.len()) as u64); } Ok(part) }
             File::Socket(s) if idle => { s.stream(false).await?; Err(Code::EAGAIN.into()) }
@@ -460,6 +494,7 @@ impl Kernel {
                 while out.len() + 128 <= len && let Some(b) = self.take_signal_info(p, s.set.get()) { out.extend(b); }
                 Ok(out)
             }
+            File::Watcher(w) => self.interruptible(p, w.changed.until(|| w.readable().then(|| w.take(len)))).await?,
             File::Epoll(_) => Err(Code::EINVAL.into()),
         }
     }
@@ -472,6 +507,7 @@ impl Kernel {
                 let pos = if at.is_none() && d.flags.get().append { None } else { Some(at.unwrap_or(d.pos.get())) };
                 let end = self.vfs.write(n, pos, data).await?;
                 if at.is_none() { d.pos.set(end); }
+                if !data.is_empty() && self.watchers.any() && let Some(p) = n.path() { self.watchers.tell(&p, inotify::MODIFY); }
             }
             File::PipeWrite(_) | File::Socket(_) => {
                 let pipe = match &d.file { File::PipeWrite(pipe) => pipe.clone(), File::Socket(s) => self.interruptible(p, s.stream(!d.flags.get().nonblock)).await??.1, _ => unreachable!() };
@@ -496,7 +532,7 @@ impl Kernel {
                 if d.flags.get().nonblock { e.add_now(v)?; } else { self.interruptible(p, e.add(v)).await??; }
                 return Ok(Val::Num(8));
             }
-            File::Dir { .. } | File::PipeRead(_) | File::Window(_) | File::Made(_) => return Err(Code::EBADF.into()),
+            File::Dir { .. } | File::PipeRead(_) | File::Window(_) | File::Made(_) | File::Watcher(_) => return Err(Code::EBADF.into()),
             File::Timer { .. } | File::Signals(_) | File::Epoll(_) => return Err(Code::EINVAL.into()),
         }
         Ok(Val::Num(data.len() as u64))
@@ -530,6 +566,7 @@ impl Kernel {
             File::Sound(_) => i.kind = FdKind::Sound,
             File::Event(e) => { i.kind = FdKind::Event; i.ino = e.ino; }
             File::Timer { .. } | File::Signals(_) | File::Epoll(_) => i.kind = FdKind::Event,
+            File::Watcher(w) => { i.kind = FdKind::Watcher; i.size = w.len() as u64; }
             File::Made(_) => i.kind = FdKind::File,
             File::Null | File::Zero | File::Random => {}
         }
@@ -537,7 +574,7 @@ impl Kernel {
     }
 
     pub(super) fn ready(&self, d: &Desc, want: Want) -> bool {
-        match (&d.file, want) { (File::PipeRead(p), Want::Read) => p.readable(), (File::PipeWrite(p), Want::Write) => p.writable(), (File::PipeWrite(p), Want::Read) => p.reader_gone(), (File::PipeRead(_), Want::Write) => false, (File::Tty(t), Want::Read) => t.readable(), (File::Tty(t), Want::Write) => t.writable(), (File::Window(w), Want::Read) => w.readable(), (File::Sound(s), Want::Write) => s.writable(), (File::Sound(_), Want::Read) => false, (File::Socket(s), Want::Read) => s.readable(), (File::Socket(s), Want::Write) => s.writable(), (File::Datagram(s), Want::Read) => s.readable(), (File::Event(e), Want::Read) => e.readable(), (File::Timer { timer, .. }, Want::Read) => timer.expired(self.clock.now_ms()) > 0, (File::Signals(s), Want::Read) => s.of.upgrade().is_some_and(|p| p.signals.pending() & s.set.get() != 0), (File::Epoll(e), Want::Read) => !e.events(self, 1, false).is_empty(), (File::Timer { .. } | File::Signals(_) | File::Epoll(_), Want::Write) => false, (File::Event(e), Want::Write) => e.writable(), _ => true }
+        match (&d.file, want) { (File::PipeRead(p), Want::Read) => p.readable(), (File::PipeWrite(p), Want::Write) => p.writable(), (File::PipeWrite(p), Want::Read) => p.reader_gone(), (File::PipeRead(_), Want::Write) => false, (File::Tty(t), Want::Read) => t.readable(), (File::Tty(t), Want::Write) => t.writable(), (File::Window(w), Want::Read) => w.readable(), (File::Watcher(w), Want::Read) => w.readable(), (File::Watcher(_), Want::Write) => false, (File::Sound(s), Want::Write) => s.writable(), (File::Sound(_), Want::Read) => false, (File::Socket(s), Want::Read) => s.readable(), (File::Socket(s), Want::Write) => s.writable(), (File::Datagram(s), Want::Read) => s.readable(), (File::Event(e), Want::Read) => e.readable(), (File::Timer { timer, .. }, Want::Read) => timer.expired(self.clock.now_ms()) > 0, (File::Signals(s), Want::Read) => s.of.upgrade().is_some_and(|p| p.signals.pending() & s.set.get() != 0), (File::Epoll(e), Want::Read) => !e.events(self, 1, false).is_empty(), (File::Timer { .. } | File::Signals(_) | File::Epoll(_), Want::Write) => false, (File::Event(e), Want::Write) => e.writable(), _ => true }
     }
     /// Whether the other end of a pipe has gone. Someone who wants to read from the end for writing waits for just that.
     fn gone(d: &Desc) -> bool { match &d.file { File::PipeRead(p) => p.writer_gone(), File::PipeWrite(p) => p.reader_gone(), _ => false } }

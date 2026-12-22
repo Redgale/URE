@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 /// Added to an index in `Val::Ready`.
 pub const GONE: u32 = 1 << 31;
 
-pub const VERSION: (u16, u16) = (0, 4);
+pub const VERSION: (u16, u16) = (0, 5);
 /// Largest payload of one read or write.
 pub const MAX_IO: usize = 1 << 20;
 /// Largest width and height of a window's picture.
@@ -26,7 +26,7 @@ pub type Pid = u32;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum NodeKind { File, Dir, /** Like `/dev/null`: there is nothing to keep. */ Device, /** A symbolic link itself, not what it leads to. */ Link }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum FdKind { File, Dir, Pipe, Tty, Null, Window, Socket, Event, Sound, Datagram }
+pub enum FdKind { File, Dir, Pipe, Tty, Null, Window, Socket, Event, Sound, Datagram, /** `Req::Watcher`; the size says how many bytes wait. */ Watcher }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Stat { pub kind: NodeKind, pub size: u64, pub mtime_ms: f64, pub ino: u64 }
@@ -304,6 +304,13 @@ pub enum Req {
     After { before: Vec<Req>, req: Box<Req> },
     /// Like `Stat` (or `LinkStat`, when not to `follow`). The answer says too for how long it holds (`Val::Looked`).
     Look { at: At, follow: bool },
+    /// A descriptor from which events about files are read, as Linux's `inotify_init` gives.
+    Watcher,
+    /// Watches a file or folder for events, whose bits are Linux's. Gives the watch's number; for a path that is watched already, the same.
+    Watch { fd: Fd, at: At, mask: u32, follow: bool },
+    Unwatch { fd: Fd, watch: i32 },
+    /// Cuts or lengthens a file without opening it.
+    TruncateAt { at: At, size: u64 },
 }
 /// The release of Linux whose answers URE gives.
 pub const LINUX_RELEASE: &str = "6.18.0-ure";

@@ -7,7 +7,7 @@ mod links;
 pub mod names;
 pub mod path;
 
-pub use backend::{Backend, BackendStat, Blob, MemoryBackend};
+pub use backend::{Backend, BackendStat, Blob, Heard, MemoryBackend, Outside};
 pub use journal::{JournalStore, MemoryJournal};
 
 use futures::{FutureExt, future::LocalBoxFuture, lock::Mutex, stream::{self, StreamExt}};
@@ -52,6 +52,8 @@ pub trait Clock {
 pub struct Unsaved { pub files: usize, pub bytes: u64, /** Why saving is failing, if it is. */ pub blocked: Option<String> }
 #[derive(Debug, Default)]
 pub struct RecoveryReport { pub restored: Vec<String>, /** (path, where our version was saved) */ pub conflicts: Vec<(String, String)> }
+/// Of so many files URE knows how it left them.
+const KNOWN_MAX: usize = 4096;
 pub struct Options { pub flush_delay_ms: f64, pub on_unsaved: Option<Box<dyn Fn(Unsaved)>> }
 
 /// An open or recently used file.
@@ -88,6 +90,8 @@ pub struct Inner {
     inos: RefCell<HashMap<String, u64>>, next_ino: Cell<u64>, next_journal: Cell<u64>, part_uses: Cell<u64>, own: Cell<Changes>, changing: Cell<u32>, /** At least how many bytes of closed, unchanged files are in memory. */ spare: Cell<usize>,
     /// Times set by programs (the browser cannot store them): path -> (time, backend time it applies to).
     set_times: RefCell<HashMap<String, (f64, f64)>>,
+    /// How URE left files lately, or how it was told that others did.
+    known: RefCell<HashMap<String, Base>>,
     /// Serialises changes to the namespace and node table.
     names: Mutex<()>, syncing: Mutex<()>,
     links: links::Links,
@@ -101,7 +105,7 @@ fn err<T>(code: Code, path: &str) -> Result<T> { Err(Error::new(code, path)) }
 impl Vfs {
     pub fn new(backend: Rc<dyn Backend>, journal: Rc<dyn JournalStore>, clock: Rc<dyn Clock>, options: Options) -> Vfs {
         Vfs(Rc::new_cyclic(|me| Inner { me: me.clone(), backend, journal, clock, options, nodes: Default::default(), inos: Default::default(), next_ino: Cell::new(2), next_journal: Cell::new(1), part_uses: Cell::new(0), own: Default::default(), changing: Default::default(), spare: Cell::new(0),
-            set_times: Default::default(), names: Mutex::new(()), syncing: Mutex::new(()), links: Default::default(), timer: Cell::new((0, f64::INFINITY)), last_change: Cell::new(0.0), waiting: Cell::new(None), blocked: RefCell::new(None) }))
+            set_times: Default::default(), known: Default::default(), names: Mutex::new(()), syncing: Mutex::new(()), links: Default::default(), timer: Cell::new((0, f64::INFINITY)), last_change: Cell::new(0.0), waiting: Cell::new(None), blocked: RefCell::new(None) }))
     }
 }
 
@@ -120,6 +124,15 @@ impl Inner {
     fn ino(&self, path: &str) -> u64 {
         if path == "/" { return 1; }
         *self.inos.borrow_mut().entry(path.into()).or_insert_with(|| { let i = self.next_ino.get(); self.next_ino.set(i + 1); i })
+    }
+    fn known(&self, path: &str, st: &BackendStat) { let mut k = self.known.borrow_mut(); if k.len() >= KNOWN_MAX { k.clear(); } k.insert(path.into(), Base::of(st)); }
+    pub fn on_outside(&self, heard: Heard) { self.backend.on_outside(heard); }
+    /// Whether a file is not as URE left it. Says so once for each change.
+    pub async fn foreign(&self, path: &str) -> bool {
+        let Ok(st) = self.backend.stat(path).await else { return false };
+        let ours = st.kind == NodeKind::Dir || self.known.borrow().get(path).is_some_and(|b| b.matches(&st)) || self.set_times.borrow().get(path).is_some_and(|t| t.1 == st.mtime_ms);
+        if !ours { self.known(path, &st); }
+        !ours
     }
     /// Notes when a folder changed, which storage does not say.
     fn changed(&self, folder: &str) { self.set_times.borrow_mut().insert(folder.into(), (self.clock.now_ms(), 0.0)); }
@@ -184,6 +197,7 @@ impl Inner {
                 Err(e) if e.code == Code::ENOENT && flags.create => {
                     let _change = self.change();
                     let st = match self.backend.create_file(path).await { Err(e) if e.code == Code::EISDIR && flags.exclusive => return err(Code::EEXIST, path), r => r? };
+                    if st.size == 0 { self.known(path, &st); }
                     // Somebody else made it since anyone looked. Of an empty file that cannot be told.
                     if st.size > 0 && flags.exclusive { return err(Code::EEXIST, path); }
                     self.changed(path::dirname(path)); if st.size == 0 { (st, None) } else { self.backend.open(path).await.map(|(s, b)| (s, Some(b)))? } 
@@ -483,6 +497,7 @@ impl Inner {
                 if let Some(r) = &replaced { self.detach(r); }
                 let now = self.backend.stat(to).await?;
                 if now.mtime_ms != was.mtime_ms { time = Some((was.mtime_ms, now.mtime_ms)); }
+                self.known(to, &now);
                 if let Some(n) = &node { let base = Base::of(&now); let mut s = n.st.borrow_mut(); s.base = base; s.mtime_ms = now.mtime_ms; s.path = Some(to.into()); }
             } else {
                 // Browsers take long to write some kinds of files. This one counts as changed, and is written with the others.
@@ -501,7 +516,9 @@ impl Inner {
         if let Some(n) = node.as_ref().filter(|n| n.st.borrow().dirty) {
             let _a = n.busy.lock().await;
             let _b = match &replaced { Some(n) => Some(n.busy.lock().await), None => None };
-            let base = Base::of(&self.backend.create_file(to).await?);
+            let made = self.backend.create_file(to).await?;
+            self.known(to, &made);
+            let base = Base::of(&made);
             if let Some(r) = &replaced { self.detach(r); }
             let only_copy = {
                 let mut s = n.st.borrow_mut();
@@ -588,6 +605,7 @@ impl Inner {
         }
         self.log(Rec::Prepare { id, crc: crc32(&[&data]), size: data.len() as u64 });
         let st = self.backend.write(&path, &data).await?;
+        self.known(&path, &st);
         let mut s = node.st.borrow_mut();
         s.base = Base::of(&st);
         // Programs like make compare times, so a file is as old as its contents, not as its place on disk.
