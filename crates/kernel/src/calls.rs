@@ -68,7 +68,7 @@ impl Kernel {
     async fn program(&self, path: String) -> String {
         let Some(n) = path.strip_prefix("/usr/bin/") else { return path };
         let ours = format!("/system/bin/{n}");
-        if self.vfs.stat(&path).await.is_err() && self.vfs.stat(&ours).await.is_ok() { ours } else { path }
+        if self.vfs.look(&path).await.is_err() && self.vfs.look(&ours).await.is_ok() { ours } else { path }
     }
     /// Resolves a path to something that is only looked at.
     async fn existing(&self, p: &Proc, at: &At) -> Result<Place> { let mut w = p.resolve(at)?; if w.path.match_indices('/').any(|(i, _)| device(&w.path[..i]).is_some()) { return Err(Error::new(Code::ENOTDIR, w.path)); } w.path = self.program(w.path).await; Ok(w) }
@@ -521,7 +521,7 @@ impl Kernel {
         let dirs = env.iter().find(|(k, _)| k == "PATH").map_or("", |(_, v)| v.as_str());
         for dir in dirs.split(':').filter(|d| !d.is_empty()) {
             let path = self.program(usr(path::resolve(cwd, &format!("{dir}/{name}"))?)).await;
-            if p.allowed(&path, false) && self.vfs.stat(&path).await.is_ok_and(|s| s.kind == NodeKind::File) { return Ok(path); }
+            if p.allowed(&path, false) && self.vfs.look(&path).await.is_ok_and(|s| s.kind == NodeKind::File) { return Ok(path); }
         }
         Err(Error::new(Code::ENOENT, format!("{name}: command not found")))
     }
@@ -544,7 +544,7 @@ impl Kernel {
                     // The script sees the name it was started by, unless it was found through PATH.
                     let started_by = argv.pop().filter(|n| n.contains('/')).unwrap_or(path.clone());
                     let script = script.take().unwrap_or(started_by);
-                    let found = async |path: &str| self.vfs.stat(path).await.is_ok();
+                    let found = async |path: &str| self.vfs.look(path).await.is_ok();
                     let (name, arg, at) = match (self.find_program(p, &format!("/{interpreter}"), "/", env).await?, arg) {
                         (at, arg) if found(&at).await => (interpreter, arg, at),
                         (at, Some(arg)) if at.ends_with("/bin/env") && !arg.contains(' ') => { let at = self.find_program(p, &arg, "/", env).await?; (arg, None, at) }

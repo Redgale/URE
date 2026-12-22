@@ -16,6 +16,8 @@ use usi::{Code, DirEntry, Error, NodeKind, OpenFlags, Result, Stat};
 
 /// Files up to this size are not copied at once when the browser cannot move them.
 const MOVED_LATER_MAX: u64 = 16 << 20;
+/// Files up to this size that a program has just made are not even moved by the browser: writing them again costs no more.
+const AT_ONCE_MAX: u64 = 1 << 20;
 /// How long after its last change a file counts as one that a program is still making.
 const AT_WORK_MS: f64 = 5000.0;
 /// Nor are they when this much waits to be saved already.
@@ -146,7 +148,12 @@ impl Inner {
             if flags.create && flags.exclusive { return err(Code::EEXIST, path); }
             n
         } else {
-            let (st, blob) = match self.backend.open(path).await.map(|(s, b)| (s, Some(b))) {
+            // Who only reads may get what was there a moment ago. A new file needs no question whether it is there: creating it tells.
+            let found = if flags.write || flags.truncate {
+                let absent = flags.create && !flags.exclusive && self.backend.glance(path).await.is_err_and(|e| e.code == Code::ENOENT);
+                if absent { err(Code::ENOENT, path) } else { self.backend.open(path).await }
+            } else { self.backend.glance_open(path).await };
+            let (st, blob) = match found.map(|(s, b)| (s, Some(b))) {
                 Ok(_) if flags.create && flags.exclusive => return err(Code::EEXIST, path),
                 Err(e) if e.code == Code::EISDIR && flags.create && flags.exclusive => return err(Code::EEXIST, path),
                 Err(e) if e.code == Code::ENOENT && flags.create => { let st = self.backend.create_file(path).await?; self.changed(path::dirname(path)); if st.size == 0 { (st, None) } else { self.backend.open(path).await.map(|(s, b)| (s, Some(b)))? } }
@@ -182,18 +189,27 @@ impl Inner {
         });
     }
     async fn load(&self, node: &Node) -> Result<()> {
-        let (blob, size) = { let s = node.st.borrow(); if s.data.is_some() { return Ok(()); } (s.blob.clone(), s.size) };
-        let bytes = match blob { Some(b) => b.read(0, size).await?, None => vec![] };
+        let (blob, size, path) = { let s = node.st.borrow(); if s.data.is_some() { return Ok(()); } (s.blob.clone(), s.size, s.path.clone()) };
+        let read = match &blob { Some(b) => b.read(0, size).await, None => Ok(vec![]) };
+        let (bytes, st) = match (read, path) {
+            // It was changed outside URE since it was opened, and nobody has read any of it yet: then it is read as it is now.
+            (Err(e), Some(p)) => { let Ok((s, b)) = self.backend.open(&p).await else { return Err(e) }; (b.read(0, s.size).await?, Some(s)) }
+            (r, _) => (r?, None),
+        };
         let mut s = node.st.borrow_mut();
+        if let Some(st) = st && s.data.is_none() { s.base = Base::of(&st); s.mtime_ms = st.mtime_ms; }
         if s.data.is_none() { s.data = Some(bytes); s.blob = None; s.parts.clear(); }
         Ok(())
     }
     pub async fn read(&self, node: &Node, at: u64, len: usize) -> Result<Vec<u8>> {
-        let end = at.saturating_add(len as u64).min(node.size());
+        let ends = || at.saturating_add(len as u64).min(node.size());
+        let end = ends();
         if at >= end { return Ok(vec![]); }
         let blob = { let s = node.st.borrow(); if s.data.is_none() && s.size > WHOLE_FILE_MAX { s.blob.clone() } else { None } };
         if let Some(blob) = blob { return self.read_parts(node, blob, at, end).await; }
         self.load(node).await?;
+        // Loading may have found another size.
+        let end = ends();
         let s = node.st.borrow();
         let d = s.data.as_deref().unwrap_or_default();
         Ok(d[(at as usize).min(d.len())..(end as usize).min(d.len())].to_vec())
@@ -382,10 +398,12 @@ impl Inner {
             let open = node.clone();
             let _a = match &open { Some(n) => Some(n.busy.lock().await), None => None };
             let _b = match &replaced { Some(n) => Some(n.busy.lock().await), None => None };
-            let mut moved = self.backend.move_file(from, to).await?;
             // What the folder already has safely is not taken from it, not even for a moment.
             let at_work = node.as_ref().is_some_and(|n| self.clock.now_ms() - n.st.borrow().changed_ms < AT_WORK_MS);
-            if !moved && (!at_work || was.size > MOVED_LATER_MAX || self.unsaved().bytes > UNSAVED_MAX) {
+            let later = at_work && was.size <= MOVED_LATER_MAX && self.unsaved().bytes <= UNSAVED_MAX;
+            // Chrome takes as long to move a file as to write it. Programs that write a file and then give it its name do not wait for that.
+            let mut moved = if later && was.size <= AT_ONCE_MAX { false } else { self.backend.move_file(from, to).await? };
+            if !moved && !later {
                 let (s, blob) = self.backend.open(from).await?;
                 let data = blob.read(0, s.size).await?;
                 self.backend.write(to, &data).await?;

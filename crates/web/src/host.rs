@@ -227,7 +227,12 @@ impl State { fn can_run(&self) -> bool { js::jspi() || (cfg!(feature = "threads"
 // ---- Opening a root ----
 
 async fn inspect(s: &Shared, handle: JsValue) -> Result<RootState> {
-    let (backend, durable): (Rc<dyn Backend>, bool) = if handle.is_undefined() || handle.is_null() { (Rc::new(MemoryBackend::default()), false) } else { (Rc::new(HandleBackend::new(handle.unchecked_into::<DirHandle>())), true) };
+    let (backend, durable): (Rc<dyn Backend>, bool) = if handle.is_undefined() || handle.is_null() { (Rc::new(MemoryBackend::default()), false) } else {
+        let folder = Rc::new(HandleBackend::new(handle.unchecked_into::<DirHandle>()));
+        let watching = folder.clone();
+        wasm_bindgen_futures::spawn_local(async move { watching.watch().await });
+        (folder, true)
+    };
     let r = root::inspect(&*backend).await?;
     *s.backend.borrow_mut() = Some((backend, durable));
     Ok(match r { Root::Empty => RootState::Empty, Root::Foreign { files } => RootState::Foreign { files }, Root::Ready { version, .. } => RootState::Ready { version }, Root::Incomplete { .. } => RootState::Incomplete, Root::Newer { format } => RootState::Newer { format }, Root::Damaged => RootState::Damaged })

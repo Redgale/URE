@@ -19,6 +19,8 @@ pub trait Backend {
     /// has to ask the others.
     async fn glance(&self, path: &str) -> Result<BackendStat> { self.stat(path).await }
     async fn glance_list(&self, path: &str) -> Result<Vec<(String, NodeKind)>> { self.list(path).await }
+    /// To read a file. When it has changed since, reading from the blob fails, and `open` gives a new one.
+    async fn glance_open(&self, path: &str) -> Result<(BackendStat, Rc<dyn Blob>)> { self.open(path).await }
     /// A file's state and contents as of one moment. Fails with EISDIR for a directory.
     async fn open(&self, path: &str) -> Result<(BackendStat, Rc<dyn Blob>)>;
     /// Creates an empty file, or leaves an existing one alone.

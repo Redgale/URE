@@ -157,6 +157,7 @@ impl Backend for Arriving {
     async fn list(&self, path: &str) -> Result<Vec<(String, NodeKind)>> { let r = self.real.list(path).await; self.with(path, r) }
     async fn glance_list(&self, path: &str) -> Result<Vec<(String, NodeKind)>> { let r = self.real.glance_list(path).await; self.with(path, r) }
     async fn open(&self, path: &str) -> Result<(BackendStat, Rc<dyn Blob>)> { self.whole(path).await; self.real.open(path).await }
+    async fn glance_open(&self, path: &str) -> Result<(BackendStat, Rc<dyn Blob>)> { self.whole(path).await; self.real.glance_open(path).await }
     async fn create_file(&self, path: &str) -> Result<BackendStat> { self.whole(path).await; self.folder(path).await?; self.real.create_file(path).await }
     async fn write(&self, path: &str, data: &[u8]) -> Result<BackendStat> { self.whole(path).await; self.folder(path).await?; self.real.write(path, data).await }
     async fn mkdir(&self, path: &str) -> Result<()> { if !self.below(path).is_empty() { return Err(Error::new(Code::EEXIST, path)); } self.real.mkdir(path).await }

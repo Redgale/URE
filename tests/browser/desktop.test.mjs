@@ -59,6 +59,20 @@ for (const build of ['st', 'mt']) describe(`desktop, ${build}`, { timeout: 18000
     // The folder's parent does not exist as far as programs can tell.
     assert.equal(await sh(b.page, 'ls ../../../../../../ | sort | head -n 2'), 'apps\netc');
   });
+  test('what another program changes in the folder shows at once, however often URE has looked', async () => {
+    const { page } = b;
+    const at = (...n) => disk(path.join('home/user/shared', ...n)), look = 'for f in a b new sub/deep sub2/deep; do [ -e shared/$f ] && echo "$f: $(cat shared/$f 2>/dev/null)" || echo "$f -"; done; ls shared | tr "\\n" " "; echo';
+    fs.mkdirSync(at('sub'), { recursive: true }); fs.writeFileSync(at('a'), 'one'); fs.writeFileSync(at('b'), 'two'); fs.writeFileSync(at('sub/deep'), 'three');
+    fs.writeFileSync(disk('home/user/look.sh'), look); const seen = () => sh(page, 'sh look.sh');
+    for (let i = 0; i < 3; i++) assert.equal(await seen(), 'a: one\nb: two\nnew -\nsub/deep: three\nsub2/deep -\na b sub ');
+    fs.writeFileSync(at('a'), 'uno'); fs.rmSync(at('b')); fs.writeFileSync(at('new'), 'here'); fs.renameSync(at('sub'), at('sub2'));
+    assert.equal(await seen(), 'a: uno\nb -\nnew: here\nsub/deep -\nsub2/deep: three\na new sub2 ');
+    fs.writeFileSync(at('sub2/deep'), 'four'); fs.rmSync(at('a')); fs.mkdirSync(at('a')); fs.mkdirSync(at('sub')); fs.writeFileSync(at('sub/deep'), 'five');
+    assert.equal(await seen(), 'a: \nb -\nnew: here\nsub/deep: five\nsub2/deep: four\na new sub sub2 ');
+    // URE's own changes and others' in turn.
+    assert.equal(await sh(page, 'echo mine > shared/b; rm shared/new; cat shared/b; ls shared | tr "\\n" " "; echo'), 'mine\na b sub sub2 '); await until(() => fs.existsSync(at('b')) && fs.readFileSync(at('b'), 'utf8') === 'mine\n', 'b on disk');
+    fs.writeFileSync(at('b'), 'theirs'); fs.writeFileSync(at('new'), 'again'); assert.match(await seen(), /^a: .*\nb: theirs\nnew: again\n/); fs.rmSync(at(), { recursive: true }); assert.equal(await sh(page, 'ls shared 2>/dev/null; echo $?'), '2');
+  });
   test('files changed outside are seen by programs and by Files', async () => {
     const { page } = b;
     fs.writeFileSync(disk('home/user/outside.txt'), 'from outside');

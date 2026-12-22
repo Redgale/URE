@@ -51,6 +51,13 @@ extern "C" {
     #[wasm_bindgen(method, js_name = close)]
     pub fn close_sync(this: &SyncFile);
 
+    /// Chrome's; others have none.
+    pub type FileSystemObserver;
+    #[wasm_bindgen(constructor, catch)]
+    pub fn new(callback: &js_sys::Function) -> Result<FileSystemObserver, JsValue>;
+    #[wasm_bindgen(method, catch)]
+    pub async fn observe(this: &FileSystemObserver, handle: &DirHandle, options: &JsValue) -> Result<JsValue, JsValue>;
+
     #[wasm_bindgen(catch, js_name = showDirectoryPicker)]
     pub async fn show_directory_picker(options: &JsValue) -> Result<JsValue, JsValue>;
 

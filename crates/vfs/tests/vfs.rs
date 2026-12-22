@@ -9,10 +9,10 @@ impl Clock for TokioClock {
 }
 /// The memory backend plus the failures a real folder can produce.
 #[derive(Default)]
-struct Disk { mem: MemoryBackend, /** Bytes and times that contents were read. */ reads: Rc<Cell<(u64, u32)>>, revoked: Cell<bool>, full: Cell<bool>, slow: Cell<bool>, no_move: Cell<bool>, /** What was seen a moment ago: nothing. */ outdated: Cell<bool>, writes: Cell<u32>, /** Questions asked; each is a slow round trip in a browser. */ asked: Cell<u32> }
-struct Counted(Rc<dyn Blob>, Rc<Cell<(u64, u32)>>);
+struct Disk { mem: MemoryBackend, /** Bytes and times that contents were read. */ reads: Rc<Cell<(u64, u32)>>, revoked: Cell<bool>, full: Cell<bool>, slow: Cell<bool>, no_move: Cell<bool>, moves: Cell<u32>, /** The next reading fails, as when a file changed after it was opened. */ stale: Rc<Cell<bool>>, /** What was seen a moment ago: nothing. */ outdated: Cell<bool>, writes: Cell<u32>, /** Questions asked; each is a slow round trip in a browser. */ asked: Cell<u32> }
+struct Counted(Rc<dyn Blob>, Rc<Cell<(u64, u32)>>, Rc<Cell<bool>>);
 #[async_trait::async_trait(?Send)]
-impl Blob for Counted { async fn read(&self, a: u64, b: u64) -> Result<Vec<u8>> { let r = self.0.read(a, b).await?; let (n, times) = self.1.get(); self.1.set((n + r.len() as u64, times + 1)); Ok(r) } }
+impl Blob for Counted { async fn read(&self, a: u64, b: u64) -> Result<Vec<u8>> { if self.2.take() { return Err(Code::EIO.into()); } let r = self.0.read(a, b).await?; let (n, times) = self.1.get(); self.1.set((n + r.len() as u64, times + 1)); Ok(r) } }
 impl Disk {
     fn check(&self) -> Result<()> { if self.revoked.get() { Err(Error::new(Code::EACCES, "the browser no longer has permission")) } else { Ok(()) } }
     async fn text(&self, p: &str) -> String { String::from_utf8(self.mem.open(p).await.unwrap().1.read(0, 1 << 20).await.unwrap()).unwrap() }
@@ -23,7 +23,7 @@ impl Backend for Disk {
     async fn list(&self, p: &str) -> Result<Vec<(String, NodeKind)>> { self.check()?; self.mem.list(p).await }
     async fn glance(&self, p: &str) -> Result<BackendStat> { if self.outdated.get() { return Err(Error::new(Code::ENOENT, p)); } self.stat(p).await }
     async fn glance_list(&self, p: &str) -> Result<Vec<(String, NodeKind)>> { if self.outdated.get() { return Ok(vec![]); } self.list(p).await }
-    async fn open(&self, p: &str) -> Result<(BackendStat, Rc<dyn Blob>)> { self.check()?; self.asked.set(self.asked.get() + 1); let (s, b) = self.mem.open(p).await?; Ok((s, Rc::new(Counted(b, self.reads.clone())))) }
+    async fn open(&self, p: &str) -> Result<(BackendStat, Rc<dyn Blob>)> { self.check()?; self.asked.set(self.asked.get() + 1); let (s, b) = self.mem.open(p).await?; Ok((s, Rc::new(Counted(b, self.reads.clone(), self.stale.clone())))) }
     async fn create_file(&self, p: &str) -> Result<BackendStat> { self.check()?; self.asked.set(self.asked.get() + 1); self.mem.create_file(p).await }
     async fn write(&self, p: &str, d: &[u8]) -> Result<BackendStat> {
         self.check()?; if self.full.get() { return Err(Code::ENOSPC.into()); }
@@ -32,7 +32,7 @@ impl Backend for Disk {
     }
     async fn mkdir(&self, p: &str) -> Result<()> { self.check()?; self.mem.mkdir(p).await }
     async fn remove(&self, p: &str) -> Result<()> { self.check()?; self.asked.set(self.asked.get() + 1); self.mem.remove(p).await?; if self.slow.get() { tokio::time::sleep(Duration::from_millis(5)).await; } Ok(()) }
-    async fn move_file(&self, a: &str, b: &str) -> Result<bool> { self.check()?; if self.no_move.get() { return Ok(false); } self.mem.move_file(a, b).await }
+    async fn move_file(&self, a: &str, b: &str) -> Result<bool> { self.check()?; self.moves.set(self.moves.get() + 1); if self.no_move.get() { return Ok(false); } self.mem.move_file(a, b).await }
 }
 
 const R: OpenFlags = OpenFlags { read: true, write: false, append: false, nonblock: false, create: false, exclusive: false, truncate: false, directory: false, rights: (0, 0) };
@@ -154,3 +154,10 @@ t!(decisions_need_a_fresh_look, |d, j| { let (v, _) = boot(&d, &j, NEVER).await;
 t!(a_folder_moves_several_files_at_once, |d, j| { let (v, _) = boot(&d, &j, NEVER).await; v.mkdirp("/d/sub").await.unwrap(); for n in 0..40 { d.mem.write(&format!("/d/{}{n}", if n % 2 == 0 { "" } else { "sub/" }), n.to_string().as_bytes()).await.unwrap(); }
     d.no_move.set(true); d.slow.set(true); let t = std::time::Instant::now(); v.rename("/d", "/e").await.unwrap(); let took = t.elapsed().as_millis(); assert!(took < 300, "one after another they take 600 ms, this took {took}");
     for n in 0..40 { assert_eq!(d.text(&format!("/e/{}{n}", if n % 2 == 0 { "" } else { "sub/" })).await, n.to_string()); } err!(v.stat("/d"), ENOENT); });
+t!(what_a_program_just_made_gets_its_name_without_the_browser_moving_it, |d, j| { let (v, _) = boot(&d, &j, NEVER).await;
+    put(&v, "/a", "new").await; v.sync().await.unwrap(); d.moves.set(0); v.rename("/a", "/b").await.unwrap(); assert_eq!((d.moves.get(), get(&v, "/b").await.as_str()), (0, "new")); err!(v.stat("/a"), ENOENT);
+    v.sync().await.unwrap(); assert_eq!(d.text("/b").await, "new");
+    d.mem.write("/c", b"was here").await.unwrap(); v.rename("/c", "/d").await.unwrap(); assert_eq!((d.moves.get(), get(&v, "/d").await.as_str()), (1, "was here")); });
+t!(a_file_that_changed_between_opening_and_reading_is_read_as_it_is_now, |d, j| { let (v, _) = boot(&d, &j, NEVER).await;
+    d.mem.write("/a", b"old").await.unwrap(); let f = v.open("/a", R).await.unwrap(); d.mem.write("/a", b"newer").await.unwrap(); d.stale.set(true);
+    assert_eq!(read(&v, &f).await, b"newer"); v.release(f); });
