@@ -18,9 +18,6 @@ pub async fn borrow(c: &Rc<Core>, kind: u32) -> i32 {
         return b.child as i32;
     }
     let begin = async {
-        // How many processes the user may have.
-        let most = c.limits.borrow().get(&6).map_or(u64::MAX, |l| l.0);
-        if most != u64::MAX && c.sys(Req::Ps).await?.procs()?.iter().filter(|p| p.status.is_none()).count() as u64 >= most { return no(Code::EAGAIN); }
         let child = number(c, Req::Borrow).await? as Pid;
         let memory = if kind == 2 { Some(c.memory.all()?) } else { None };
         c.borrowed.borrow_mut().entry(thread).or_default().push(Borrowed { child, memory, listings: c.listings.borrow().clone(), places: c.places.borrow().clone(), synced: c.synced.borrow().clone(), umask: c.umask.get() });
@@ -78,7 +75,7 @@ impl Out {
 /// What a file is, for `statx`.
 struct Node { mode: u32, size: u64, mtime_ms: f64, ino: u64, device: (u32, u32) }
 /// The numbers that Linux gives to these devices.
-fn numbers(path: &str) -> (u32, u32) { match path { "/dev/null" => (1, 3), "/dev/zero" => (1, 5), "/dev/random" => (1, 8), "/dev/urandom" => (1, 9), "/dev/tty" => (5, 0), _ => (0, 0) } }
+fn numbers(path: &str) -> (u32, u32) { match path { "/dev/null" => (1, 3), "/dev/zero" => (1, 5), "/dev/full" => (1, 7), "/dev/random" => (1, 8), "/dev/urandom" => (1, 9), "/dev/tty" => (5, 0), _ => (0, 0) } }
 impl Node {
     fn of(s: &Stat, path: &str) -> Node {
         let mode = match s.kind { NodeKind::File => 0o100644, NodeKind::Dir => 0o40755, NodeKind::Device => 0o20666, NodeKind::Link => 0o120777 };
@@ -640,21 +637,18 @@ async fn answer(c: &Rc<Core>, n: u32, a: [u32; 6]) -> Result<i32> {
         }
         261 => {
             if a[0] != 0 && a[0] != number(c, Req::Getpid).await? as Pid { return no(Code::EPERM); }
-            let endless = (u64::MAX, u64::MAX);
-            let kept = c.limits.borrow().get(&a[1]).copied();
-            let (soft, hard) = match a[1] { 7 => { let n = number(c, Req::MaxFds { to: None }).await? as u64; (n, kept.map_or(n.max(1024), |k| k.1)) } 0..=15 if let Some(k) = kept => k, 3 => (8 << 20, u64::MAX), 4 => (0, 0), 13 | 14 => (0, 0), 0..=15 => endless, _ => return no(Code::EINVAL) };
+            let to = if a[2] != 0 { Some((m.u64(a[2])?, m.u64(a[2] + 8)?)) } else { None };
+            // The old one is wanted too.
+            let (soft, hard) = c.sys(Req::Limit { what: a[1], to: None }).await?.limits()?;
+            if to.is_some() { c.sys(Req::Limit { what: a[1], to }).await?; }
             if a[3] != 0 { m.put(a[3], &Out::default().u64(soft).u64(hard).0)?; }
-            if a[2] != 0 {
-                let (new, max) = (m.u64(a[2])?, m.u64(a[2] + 8)?);
-                if new > max { return no(Code::EINVAL); }
-                if max > hard { return no(Code::EPERM); }
-                if a[1] == 7 { c.sys(Req::MaxFds { to: Some(new as u32) }).await?; }
-                c.limits.borrow_mut().insert(a[1], (new, max));
-            }
             Ok(0)
         }
         // The user, who has no special rights.
         174..=177 => Ok(UID as i32),
+        // What only root may do: umount2, mount, pivot_root, chroot, acct, init_module, delete_module, clock_settime, reboot, sethostname,
+        // setdomainname, settimeofday, swapon, swapoff, finit_module.
+        39 | 40 | 41 | 51 | 89 | 105 | 106 | 112 | 142 | 161 | 162 | 170 | 224 | 225 | 273 => no(Code::EPERM),
         144 | 146 => if a[0] == UID { Ok(0) } else { no(Code::EPERM) },
         151 | 152 => Ok(UID as i32),
         143 | 145 | 147 | 149 => if a[..if n < 147 { 2 } else { 3 }].iter().all(|i| *i == UID || *i == u32::MAX) { Ok(0) } else { no(Code::EPERM) },

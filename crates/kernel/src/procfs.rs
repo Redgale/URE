@@ -9,8 +9,9 @@ use usi::{Code, DirEntry, Error, NodeKind, Pid, Result};
 const TICKS: f64 = 100.0;
 const PER_PROCESS: [&str; 8] = ["cmdline", "comm", "environ", "fd", "mounts", "stat", "statm", "status"];
 /// The files of the system. The folders follow from them.
-const SYSTEM: [&str; 18] = ["/proc/cpuinfo", "/proc/filesystems", "/proc/loadavg", "/proc/meminfo", "/proc/mounts", "/proc/stat", "/proc/swaps", "/proc/uptime", "/proc/version",
+const SYSTEM: [&str; 20] = ["/proc/cpuinfo", "/proc/filesystems", "/proc/loadavg", "/proc/meminfo", "/proc/mounts", "/proc/stat", "/proc/swaps", "/proc/uptime", "/proc/version",
     "/proc/sys/kernel/hostname", "/proc/sys/kernel/osrelease", "/proc/sys/kernel/ostype", "/proc/sys/kernel/pid_max", "/proc/sys/kernel/version",
+    "/proc/sys/net/core/somaxconn", "/proc/sys/net/ipv4/ip_unprivileged_port_start",
     "/sys/devices/system/cpu/kernel_max", "/sys/devices/system/cpu/online", "/sys/devices/system/cpu/possible", "/sys/devices/system/cpu/present"];
 const CPUS: &str = "/sys/devices/system/cpu";
 /// There is one file system: the folder that the user chose, at `/`.
@@ -29,6 +30,9 @@ impl Kernel {
     /// What a path in `/proc` is. None when it is not in `/proc`.
     pub(super) fn proc_node(&self, me: &Proc, path: &str) -> Option<Result<Node>> {
         let missing = || Error::new(Code::ENOENT, path);
+        if path == "/dev" { return Some(Ok(Node::Folder(path.into()))); }
+        if path == "/dev/fd" { return Some(self.proc(me.pid).map(Node::Fds).ok_or_else(missing)); }
+        if path.starts_with("/dev/") { return Some(Err(missing())); }
         if path == "/sys" || path.starts_with("/sys/") { return Some(self.system_node(path).ok_or_else(missing)); }
         let rest = if path == "/proc" { "" } else { path.strip_prefix("/proc/")? };
         let mut parts = rest.split('/').filter(|s| !s.is_empty());
@@ -49,6 +53,10 @@ impl Kernel {
     }
     /// What lies in a folder of the system.
     fn system_list(&self, folder: &str) -> Vec<DirEntry> {
+        if folder == "/dev" {
+            let of = |names: &[&str], kind| names.iter().map(|n| DirEntry { name: n.to_string(), kind, ino: 0 }).collect::<Vec<_>>();
+            return [of(&["fd"], NodeKind::Link), of(&["full", "null", "random"], NodeKind::Device), of(&["stderr", "stdin", "stdout"], NodeKind::Link), of(&["tty", "urandom", "zero"], NodeKind::Device)].concat();
+        }
         let mut all: Vec<DirEntry> = vec![];
         for rest in SYSTEM.iter().filter_map(|n| n.strip_prefix(folder)?.strip_prefix('/')) {
             let (name, kind) = rest.split_once('/').map_or((rest, NodeKind::File), |(name, _)| (name, NodeKind::Dir));
@@ -138,6 +146,9 @@ impl Kernel {
             "/proc/sys/kernel/osrelease" => format!("{}\n", usi::LINUX_RELEASE),
             "/proc/sys/kernel/ostype" => "Linux\n".into(),
             "/proc/sys/kernel/pid_max" => format!("{}\n", i32::MAX),
+            "/proc/sys/net/core/somaxconn" => "4096\n".into(),
+            // Every port is for everybody.
+            "/proc/sys/net/ipv4/ip_unprivileged_port_start" => "0\n".into(),
             "/proc/sys/kernel/version" => format!("URE {}\n", env!("CARGO_PKG_VERSION")),
             "/sys/devices/system/cpu/kernel_max" => format!("{}\n", cores - 1),
             _ if cores == 1 => "0\n".into(),

@@ -48,6 +48,8 @@ onmessage = async e => {
       return pausing((...args) => { const r = f(...args); return r instanceof Promise && own?.several() ? own.during(r, 10) : r; });
     }
     if (module === 'ure_v0' && name in lone) { const f = (own?.calls ?? lone)[name]; return name === 'thread_start' || name === 'thread_wake' || name === 'thread_interrupt' ? f : pausing(f); }
+    // A new stack, while the one that asks for it waits (sdk/musl/src/ure/stack.c). Not from handlers that the browser cannot suspend.
+    if (module === 'linux' && name === 'deeper') return WebAssembly.promising && WebAssembly.Suspending ? new WebAssembly.Suspending((f, arg) => handling && !suspend ? -1 : WebAssembly.promising(x.__ure_run)(f, arg).then(() => 0)) : () => -1;
     const id = proc.import_id(module, name), patience = PATIENCE[name], waits = module === 'linux' && name === 'syscall' ? n => LINUX_WAITS.has(n) ? 0 : 10 : () => patience;
     if (id < 0) return null;
     if (name === 'fork') return fork;

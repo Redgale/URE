@@ -340,7 +340,7 @@ static void hooks_changed(Iso* i) { JS_SetPromiseHook(i->rt, i->promise_hook || 
 
 v8::Isolate* v8::Isolate::Allocate() { auto* i = new Iso(); for (auto& r : i->roots) r = pack(JS_UNDEFINED); for (auto& d : i->data) d = nullptr; return i->api(); }
 v8::Isolate* v8::Isolate::Allocate(const IsolateGroup&) { return Allocate(); }
-constexpr size_t kStack = 4 << 20;   // of a thread's 8 MB; Node sets its own limit for workers
+constexpr size_t kStack = 7 << 20;   // of the 8 MB that programs have; Node sets its own limit for workers
 void v8::Isolate::Initialize(Isolate* isolate, const CreateParams& p) {
   Iso* i = Iso::of(isolate);
   i->allocator = p.array_buffer_allocator_shared; i->cpp_heap = p.cpp_heap; i->fatal = p.fatal_error_callback; i->oom = p.oom_error_callback;

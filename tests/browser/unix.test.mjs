@@ -169,6 +169,10 @@ for (const build of ['st', 'mt']) describe(`Unix programs (${build})`, () => {
   test('local connections and files in memory', async () => {
     fs.writeFileSync(path.join(folder, 'home/user/local.c'), LOCAL); assert.equal(await sh(page, 'cc -Wall -D_GNU_SOURCE local.c -o local && ./local && cat mapped && echo', 30000), 'Temporary failure in name resolution\nall right\nx1w345678!');
   });
+  test('limits hold for those started later', async () => {
+    fs.writeFileSync(path.join(folder, 'home/user/limits.sh'), 'ulimit -n 64; ulimit -Sf 100\nbash -c "ulimit -Sn; ulimit -Hn; ulimit -f; ulimit -Hf; ulimit -n 65 2>/dev/null; echo \\$?"\n');
+    assert.equal(await sh(page, 'bash limits.sh'), '64\n64\n100\nunlimited\n1');
+  });
   test('signals, children, descriptors and exec', async () => assert.equal(await sh(page, './u; echo $?', 30000), 'handed over -1 1\n7'));
   test('a program that computes hears about Ctrl-C', async () => { await page.keyboard.type('./u spin\n'); await until(async () => /^spinning/m.test(await screen(page)), 'it started'); await page.keyboard.press('Control+c'); await until(async () => /stopped spinning/.test(await screen(page)), 'the handler'); });
   test('single keys', async () => { await page.keyboard.type('./u keys\n'); await until(async () => /^press/m.test(await screen(page)), 'it waits'); await page.keyboard.press('k'); await until(async () => /^got k/m.test(await screen(page)), 'the key'); });

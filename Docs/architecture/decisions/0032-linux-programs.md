@@ -36,6 +36,12 @@ Programs for WASI go on working on the same kernel: Java, Python, Bash and the r
 
 **What the system says of itself.** `/proc`, `/sys/devices/system/cpu`, `/etc/os-release`, `sysinfo`, `statfs`, `getrusage` and the like say only what URE knows. The browser tells the number of processors, its own name, and the memory in rounded steps; where it does not tell the memory, programs hear 4 GiB, which is what one of them can have. The memory in use is that of URE's programs. The size of the file system is how much the browser lets URE store, also when the files are in a folder on the disk, whose size no page can learn. The kernel measures how long a program computes as the time in which none of its calls waits for an answer; the loads and `/proc/stat` follow from that, with equal shares for the processors. A program with several threads is told too little, since a call of one of them hides that another computes. In `/proc/cpuinfo`, whose form is every architecture's own, the name comes before the number.
 
+**Watching files.** `inotify` reports what programs in URE do, and what others change in the folder, where the browser tells it (`FileSystemObserver`).
+
+**Sockets.** Netlink answers for the one interface there is, `lo`. Sockets with a path carry streams and datagrams, and descriptors (`SCM_RIGHTS`). `SO_REUSEPORT` shares a port, and IPv4 and IPv6 can use one side by side (`IPV6_V6ONLY`).
+
+**Rights.** Programs run as an ordinary user. What only root may do is `EPERM`. Limits (`setrlimit`) are kept by the kernel and hold for the programs that are started later.
+
 **Event loops.** `epoll`, `timerfd` and `signalfd` are descriptors in URE's kernel, not a layer in the C library as for WASI, so children inherit them and they can contain each other.
 
 **Limits.** URE runs programs compiled for WebAssembly from their source. It does not run Linux's x86 or ARM binaries: that would need an emulated processor, which this project rules out. Inline assembly, code made at run time and page protection do not exist in WebAssembly. Memory cannot be shared between processes. No permissions, owners or named pipes yet; symbolic links work ([ADR 0037](0037-symbolic-links.md)), hard links do not. `dlopen` is missing.

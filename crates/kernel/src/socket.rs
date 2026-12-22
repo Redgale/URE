@@ -8,7 +8,7 @@ const BUFFER: usize = 64 << 10;
 const ANY_PORT: std::ops::Range<u16> = 32768..61000;
 
 enum State { New, /** On its way, while the program does something else. */ Connecting, Listening { waiting: VecDeque<Rc<Socket>>, limit: usize }, Connected { from: Rc<Pipe>, to: Rc<Pipe> } }
-pub struct Socket { pub share: Cell<Share>, state: RefCell<State>, unnamed: String, /** None: not bound. */ name: RefCell<Option<String>>, peer: RefCell<String>, /** Why a connection to the outside ended, until the program is told. */ pub failed: Rc<Cell<Option<Code>>>, /** Connected without waiting, and the program has not asked again. */ news: Cell<bool>, /** Connections come and go while it listens. */ pub changed: Waiters, names: Weak<Names> }
+pub struct Socket { pub share: Cell<Share>, pub only_six: Cell<bool>, state: RefCell<State>, unnamed: String, /** None: not bound. */ name: RefCell<Option<String>>, peer: RefCell<String>, /** Why a connection to the outside ended, until the program is told. */ pub failed: Rc<Cell<Option<Code>>>, /** Connected without waiting, and the program has not asked again. */ news: Cell<bool>, /** Connections come and go while it listens. */ pub changed: Waiters, names: Weak<Names> }
 /// Who has which name. Several may have one if all of them agree.
 struct Table<T> { all: RefCell<BTreeMap<String, Vec<Weak<T>>>>, turn: Cell<usize> }
 impl<T> Default for Table<T> { fn default() -> Self { Table { all: RefCell::default(), turn: Cell::default() } } }
@@ -17,13 +17,14 @@ impl<T: Shares> Table<T> {
     fn taken(&self, key: &str) -> bool { self.all.borrow().get(key).is_some_and(|v| v.iter().any(|s| s.strong_count() > 0)) }
     /// None: others have it, and do not share it.
     fn add(&self, key: String, s: &Rc<T>) -> Option<()> {
-        if self.at(&key).iter().any(|o| o.share() == Share::Never || o.share() != s.share()) { return None; }
+        if self.at(&key).iter().filter(|o| !apart(&***o, &**s)).any(|o| o.share() == Share::Never || o.share() != s.share()) { return None; }
         self.all.borrow_mut().entry(key).or_default().push(Rc::downgrade(s));
         Some(())
     }
     /// Who gets what comes to it.
-    fn choose(&self, key: &str) -> Option<Rc<T>> {
+    fn choose(&self, key: &str, name: &str) -> Option<Rc<T>> {
         let mut all = self.at(key);
+        if all.iter().any(|s| s.only_six()) { all.retain(|s| s.only_six() == six(name)); }
         if all.iter().any(|s| s.fit()) { all.retain(|s| s.fit()); }
         if all.len() < 2 || all[0].share() != Share::Turns { return all.pop(); }
         self.turn.set(self.turn.get().wrapping_add(1));
@@ -32,9 +33,12 @@ impl<T: Shares> Table<T> {
     /// Forgets those that are gone.
     fn tidy(&self, key: &str) { let mut all = self.all.borrow_mut(); if let Some(v) = all.get_mut(key) { v.retain(|s| s.strong_count() > 0); if v.is_empty() { all.remove(key); } } }
 }
-trait Shares { fn share(&self) -> Share; /** Whether it can take anything. */ fn fit(&self) -> bool; }
-impl Shares for Socket { fn share(&self) -> Share { self.share.get() } fn fit(&self) -> bool { matches!(&*self.state.borrow(), State::Listening { .. }) } }
-impl Shares for Datagram { fn share(&self) -> Share { self.share.get() } fn fit(&self) -> bool { true } }
+/// Whether two at one port do not meet, because one is for IPv6 alone and the other for IPv4.
+fn apart<T: Shares>(a: &T, b: &T) -> bool { a.only_six() && !b.six() || b.only_six() && !a.six() }
+fn six(name: &str) -> bool { name.starts_with('[') && !name.starts_with("[::ffff:") }
+trait Shares { fn only_six(&self) -> bool; fn six(&self) -> bool; fn share(&self) -> Share; /** Whether it can take anything. */ fn fit(&self) -> bool; }
+impl Shares for Socket { fn only_six(&self) -> bool { self.only_six.get() } fn six(&self) -> bool { self.unnamed.starts_with('[') } fn share(&self) -> Share { self.share.get() } fn fit(&self) -> bool { matches!(&*self.state.borrow(), State::Listening { .. }) } }
+impl Shares for Datagram { fn only_six(&self) -> bool { self.only_six.get() } fn six(&self) -> bool { self.unnamed.starts_with('[') } fn share(&self) -> Share { self.share.get() } fn fit(&self) -> bool { true } }
 /// Who listens where, or will. Internet addresses are known by their port.
 #[derive(Default)]
 pub struct Names { bound: Table<Socket>, datagrams: Table<Datagram>, next: Cell<u16> }
@@ -54,11 +58,11 @@ impl Names {
     }
     fn find(&self, name: &str) -> Result<Rc<Socket>> {
         let missing = if name.starts_with('/') { Code::ENOENT } else { Code::ECONNREFUSED };
-        self.bound.choose(&key(name)?).ok_or(Error::new(missing, name))
+        self.bound.choose(&key(name)?, name).ok_or(Error::new(missing, name))
     }
 }
 impl Socket {
-    pub fn new(names: &Rc<Names>, unnamed: String) -> Rc<Socket> { Rc::new(Socket { share: Cell::default(), state: RefCell::new(State::New), unnamed, name: RefCell::default(), peer: RefCell::default(), failed: Rc::default(), news: Cell::default(), changed: Waiters::default(), names: Rc::downgrade(names) }) }
+    pub fn new(names: &Rc<Names>, unnamed: String) -> Rc<Socket> { Rc::new(Socket { share: Cell::default(), only_six: Cell::default(), state: RefCell::new(State::New), unnamed, name: RefCell::default(), peer: RefCell::default(), failed: Rc::default(), news: Cell::default(), changed: Waiters::default(), names: Rc::downgrade(names) }) }
     pub fn pair(names: &Rc<Names>) -> (Rc<Socket>, Rc<Socket>) { let (a, b) = (Socket::new(names, String::new()), Socket::new(names, String::new())); a.join(&b); (a, b) }
     fn join(&self, other: &Socket) {
         let (x, y) = (Pipe::new(BUFFER), Pipe::new(BUFFER));
@@ -185,9 +189,9 @@ type Letter = (String, Vec<u8>, Vec<Rc<crate::Desc>>);
 /// Names of sockets that have none, because they were made as a pair.
 const PAIR: &str = "@\u{2}pair-";
 fn unless_pair(name: String) -> String { if name.starts_with(PAIR) { String::new() } else { name } }
-pub struct Datagram { pub share: Cell<Share>, queue: RefCell<VecDeque<Letter>>, unnamed: String, name: RefCell<Option<String>>, peer: RefCell<Option<String>>, /** What to do when it goes, if it has spoken to the outside. */ end: RefCell<Option<Box<dyn Fn()>>>, pub changed: Waiters, names: Weak<Names> }
+pub struct Datagram { pub share: Cell<Share>, pub only_six: Cell<bool>, queue: RefCell<VecDeque<Letter>>, unnamed: String, name: RefCell<Option<String>>, peer: RefCell<Option<String>>, /** What to do when it goes, if it has spoken to the outside. */ end: RefCell<Option<Box<dyn Fn()>>>, pub changed: Waiters, names: Weak<Names> }
 impl Datagram {
-    pub fn new(names: &Rc<Names>, unnamed: String) -> Rc<Datagram> { Rc::new(Datagram { share: Cell::default(), queue: RefCell::default(), unnamed, name: RefCell::default(), peer: RefCell::default(), end: RefCell::default(), changed: Waiters::default(), names: Rc::downgrade(names) }) }
+    pub fn new(names: &Rc<Names>, unnamed: String) -> Rc<Datagram> { Rc::new(Datagram { share: Cell::default(), only_six: Cell::default(), queue: RefCell::default(), unnamed, name: RefCell::default(), peer: RefCell::default(), end: RefCell::default(), changed: Waiters::default(), names: Rc::downgrade(names) }) }
     pub fn bind(self: &Rc<Self>, name: &str) -> Result<()> {
         let names = self.names.upgrade().ok_or(Code::EINVAL)?;
         if self.name.borrow().is_some() { return Err(Error::new(Code::EINVAL, "the socket has a name already")); }
@@ -235,7 +239,7 @@ impl Datagram {
         let k = key(&to)?;
         // As seen from the other end: this machine, not any of its addresses.
         let from = self.named()?.replacen("0.0.0.0:", "127.0.0.1:", 1).replacen("[::]:", "[::1]:", 1);
-        let there = names.datagrams.choose(&k);
+        let there = names.datagrams.choose(&k, &to);
         if local(&to) {
             let Some(d) = there else { return Err(Error::new(Code::ECONNREFUSED, to)) };
             if d.peer.borrow().as_deref().is_some_and(|p| p != from) { return Err(Code::EPERM.into()); }
@@ -266,8 +270,8 @@ impl Datagram {
     pub fn readable(&self) -> bool { !self.queue.borrow().is_empty() }
     /// Waits until there is room where this one sends. Only names of this computer make anybody wait.
     pub async fn room(&self, to: Option<&str>) {
-        let to = to.map(String::from).or_else(|| self.peer.borrow().clone()).and_then(|t| key(&t).ok());
-        let Some(d) = to.and_then(|k| self.names.upgrade()?.datagrams.choose(&k)) else { return };
+        let to = to.map(String::from).or_else(|| self.peer.borrow().clone()).and_then(|t| Some((key(&t).ok()?, t)));
+        let Some(d) = to.and_then(|(k, name)| self.names.upgrade()?.datagrams.choose(&k, &name)) else { return };
         d.changed.until(|| (d.queue.borrow().len() < QUEUED).then_some(())).await;
     }
 }

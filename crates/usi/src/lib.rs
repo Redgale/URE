@@ -320,6 +320,11 @@ pub enum Req {
     Share { fd: Fd, how: Share },
     /// Two connected sockets for datagrams.
     DatagramPair,
+    /// A socket for IPv6 that leaves its port to others for IPv4.
+    OnlySix { fd: Fd, on: bool },
+    /// A limit by Linux's number (`RLIMIT_…`): the present one and the most it may be, after setting them if asked. Those whom this process
+    /// starts have the same.
+    Limit { what: u32, to: Option<(u64, u64)> },
 }
 /// With `Turns`, what comes is spread over the sockets; with `Latest`, the one bound last gets it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -466,6 +471,8 @@ pub enum Val {
     Looked { found: Result<Stat>, since: Option<Changes> },
     /// `lost`: more descriptors came than were wanted.
     Passed { #[serde(with = "serde_bytes")] data: Vec<u8>, from: String, fds: Vec<Fd>, lost: bool },
+    /// A limit now, and the most it may be.
+    Limits(u64, u64),
 }
 pub type Reply = Result<Val>;
 /// Counts what changes in the file system: names (what is there, and folders' times), and what is in files. Every answer to a program says it.
@@ -490,5 +497,5 @@ pub const SHARED_CHUNK: u32 = (MAX_IO + (64 << 10)) as u32;
 pub fn encode<T: Serialize>(v: &T) -> Vec<u8> { postcard::to_stdvec(v).expect("USI types always encode") }
 pub fn decode<T: DeserializeOwned>(b: &[u8]) -> Result<T> { postcard::from_bytes(b).map_err(|_| Error::new(Code::EINVAL, "malformed message")) }
 
-macro_rules! accessors { ($($name:ident: $variant:ident($v:ident) -> $t:ty;)*) => { impl Val { pub fn span(self) -> Result<(f64, f64)> { match self { Val::Span(a, b) => Ok((a, b)), _ => Err(Error::new(Code::EIO, "unexpected reply")) } } $(pub fn $name(self) -> Result<$t> { match self { Val::$variant($v) => Ok($v), _ => Err(Error::new(Code::EIO, "unexpected reply")) } })* } } }
+macro_rules! accessors { ($($name:ident: $variant:ident($v:ident) -> $t:ty;)*) => { impl Val { pub fn limits(self) -> Result<(u64, u64)> { match self { Val::Limits(a, b) => Ok((a, b)), _ => Err(Error::new(Code::EIO, "unexpected answer")) } } pub fn span(self) -> Result<(f64, f64)> { match self { Val::Span(a, b) => Ok((a, b)), _ => Err(Error::new(Code::EIO, "unexpected reply")) } } $(pub fn $name(self) -> Result<$t> { match self { Val::$variant($v) => Ok($v), _ => Err(Error::new(Code::EIO, "unexpected reply")) } })* } } }
 accessors! { system: System(v) -> Box<System>; events: Events(v) -> Vec<(u32, u64)>; lock: Lock(v) -> Option<LockInfo>; num: Num(v) -> u64; data: Data(v) -> Vec<u8>; text: Text(v) -> String; fd_info: FdInfo(v) -> FdInfo; stat: Stat(v) -> Stat; entries: Entries(v) -> Vec<DirEntry>; ready: Ready(v) -> Vec<u32>; status: Status(v) -> ExitStatus; procs: Procs(v) -> Vec<ProcInfo>; window_event: WindowEvent(v) -> Option<WindowEvent>; child: Child(v) -> Option<(Pid, ExitStatus)>; change: Change(v) -> Option<(Pid, Change)>; tty_mode: TtyMode(v) -> TtyMode; }

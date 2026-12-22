@@ -216,26 +216,13 @@ int getrusage(int who, struct rusage *u) {
   u->ru_maxrss = __builtin_wasm_memory_size(0) * 64;
   return libc_getrusage(who, u);
 }
-/* Nothing writes core files, so their largest size is only remembered. */
-static struct rlimit core = {RLIM_INFINITY, RLIM_INFINITY};
 /* Memory is what a program can grow to, less a page, so that the number fits in a size_t. */
 int getrlimit(int what, struct rlimit *l) {
-  if (what < 0 || what >= RLIM_NLIMITS) { errno = EINVAL; return -1; }
-  if (what == RLIMIT_CORE) { *l = core; return 0; }
-  rlim_t n = what == RLIMIT_NOFILE ? 1024 : what == RLIMIT_STACK ? 8 << 20 : what == RLIMIT_AS || what == RLIMIT_DATA ? (4ull << 30) - 65536 : RLIM_INFINITY;
-  *l = (struct rlimit){what == RLIMIT_NOFILE ? (rlim_t)ure_max_fds(UNCHANGED) : n, n};
+  if (result(ure_limit(what, 0, l)) < 0) return -1;
+  if ((what == RLIMIT_AS || what == RLIMIT_DATA) && l->rlim_max == RLIM_INFINITY) { l->rlim_max = (4ull << 30) - 65536; if (l->rlim_cur > l->rlim_max) l->rlim_cur = l->rlim_max; }
   return 0;
 }
-int setrlimit(int what, const struct rlimit *l) {
-  struct rlimit now;
-  if (getrlimit(what, &now) < 0) return -1;
-  if (l->rlim_cur > l->rlim_max) { errno = EINVAL; return -1; }
-  if (what == RLIMIT_CORE && l->rlim_max <= now.rlim_max) { core = *l; return 0; }
-  if (what == RLIMIT_NOFILE && l->rlim_max <= now.rlim_max) return result(ure_max_fds(l->rlim_cur)) < 0 ? -1 : 0;
-  if (l->rlim_cur == now.rlim_cur && l->rlim_max == now.rlim_max) return 0;
-  errno = EPERM;
-  return -1;
-}
+int setrlimit(int what, const struct rlimit *l) { struct rlimit to = *l; return result(ure_limit(what, 1, &to)) < 0 ? -1 : 0; }
 
 /* ---- Temporary files ---- */
 static int unique(char *name, int (*make)(const char *)) {

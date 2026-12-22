@@ -257,7 +257,7 @@ async fn option(c: &Core, fd: Fd, level: u32, name: u32) -> Or<Vec<u8>> {
         return match name {
             3 => number(if datagram { DATAGRAM } else { STREAM }),
             4 => { let why = c.sys(Req::SocketError { fd }).await?.num()?; number(Code::from_number(why).map_or(0, |e| crate::linux::errno(e) as u32)) }
-            7 | 8 => number(212_992),
+            7 | 8 => Ok(Ok(kept.unwrap_or(212_992u32.to_le_bytes().to_vec()))),
             38 => number(if matches!(family, UNIX | NETLINK_FAMILY) { 0 } else if datagram { 17 } else { 6 }),
             39 => number(family as u32),
             // Who is at the other end: always the user.
@@ -269,7 +269,9 @@ async fn option(c: &Core, fd: Fd, level: u32, name: u32) -> Or<Vec<u8>> {
         };
     }
     if family == UNIX { return Ok(Err(95)); }
-    Ok(Ok(kept.unwrap_or(vec![0; 4])))
+    // IP_TTL, IP_MULTICAST_TTL and IP_MULTICAST_LOOP; IPV6_UNICAST_HOPS, IPV6_MULTICAST_HOPS and IPV6_MULTICAST_LOOP.
+    let usual: u32 = match (level, name) { (0, 2) | (41, 16) => 64, (0, 33 | 34) | (41, 18 | 19) => 1, _ => 0 };
+    Ok(Ok(kept.unwrap_or(usual.to_le_bytes().to_vec())))
 }
 
 /// The calls of sockets, `epoll`, `timerfd` and `signalfd`. None: not one of them.
@@ -361,7 +363,31 @@ async fn calls(c: &Core, n: u32, a: [u32; 6]) -> Result<Option<std::result::Resu
                 let on = m.u32(a[3])? != 0;
                 c.sys(Req::Share { fd, how: if !on { usi::Share::Never } else if a[2] == 15 { usi::Share::Turns } else { usi::Share::Latest } }).await?;
             }
-            c.options.borrow_mut().insert((fd, a[1], a[2]), m.get(a[3], a[4].min(64))?);
+            let mut value = m.get(a[3], a[4].min(64))?;
+            // Numbers may come as one byte.
+            let n = if value.len() >= 4 { i32::from_le_bytes(value[..4].try_into().expect("4 bytes")) } else { value.first().map_or(0, |b| *b as i32) };
+            match (a[1], a[2]) {
+                // As Linux does: twice the size, for its own needs, and not less than it needs.
+                (SOL_SOCKET, 7 | 8) => value = (n.clamp(0, 212_992) as u32 * 2).max(if a[2] == 7 { 4608 } else { 2304 }).to_le_bytes().to_vec(),
+                (0, 2) | (41, 16) | (0, 33) | (41, 18) => {
+                    if !(-1..=255).contains(&n) || (a[1], a[2]) == (0, 2) && n == 0 { return Err(Code::EINVAL.into()); }
+                    value = (if n >= 0 { n } else if matches!(a[2], 33 | 18) { 1 } else { 64 }).to_le_bytes().to_vec();
+                }
+                // Where multicast goes out: `struct in_addr`, `ip_mreq` or `ip_mreqn`; and a number.
+                (0, 32) => {
+                    let at = if value.len() >= 8 { &value[4..8] } else { &value[..] };
+                    if at.len() != 4 { return Err(Code::EINVAL.into()); }
+                    if at != [0; 4] && at[0] != 127 { return Ok(Some(Err(EADDRNOTAVAIL))); }
+                    value = at.to_vec();
+                }
+                (41, 17) if n > 1 => return Ok(Some(Err(19))),
+                (41, 26) => {
+                    if !c.sys(Req::SocketName { fd, peer: false }).await?.text()?.ends_with(":0") { return Err(Code::EINVAL.into()); }
+                    c.sys(Req::OnlySix { fd, on: n != 0 }).await?;
+                }
+                _ => {}
+            }
+            c.options.borrow_mut().insert((fd, a[1], a[2]), value);
             ok(0)
         }
         209 => {

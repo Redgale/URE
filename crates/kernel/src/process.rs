@@ -61,7 +61,7 @@ impl Kernel {
         let num = |n: u64| Ok(Val::Num(n));
         match req {
             Req::Fork { stack } => self.fork(p, stack, attached.ok_or(Code::EINVAL)?).map(|pid| Val::Num(pid as u64)),
-            Req::Borrow => { self.room_for_worker()?; let c = self.copy(p); c.borrowing.set(true); self.host.changed(); num(c.pid as u64) }
+            Req::Borrow => { self.room_for_worker()?; self.room_for_process(p)?; let c = self.copy(p); c.borrowing.set(true); self.host.changed(); num(c.pid as u64) }
             Req::As { child, req } => {
                 let c = self.proc(child).filter(|c| c.ppid == p.pid && c.borrowing.get() && c.alive()).ok_or(Code::ESRCH)?;
                 Box::pin(self.call_with(c.pid, *req, attached)).await
@@ -162,7 +162,16 @@ impl Kernel {
                 num(t.group() as u64)
             }
             Req::TtyMode { fd, to } => { let t = self.tty(p, fd)?; if let Some(m) = to { t.set_mode(m); } Ok(Val::TtyMode(t.mode())) }
-            Req::MaxFds { to } => { let was = p.max_fds.get(); if let Some(n) = to { if n > calls::MAX_FDS { return Err(Code::EPERM.into()); } p.max_fds.set(n); } num(was as u64) }
+            Req::MaxFds { to } => { let (was, most) = p.limit(calls::NOFILE)?; if let Some(n) = to { if n as u64 > most { return Err(Code::EPERM.into()); } p.set_limit(calls::NOFILE, n as u64, most); } num(was) }
+            Req::Limit { what, to } => {
+                let (_, most) = p.limit(what)?;
+                if let Some((now, max)) = to {
+                    if now > max { return Err(Code::EINVAL.into()); }
+                    if max > most { return Err(Code::EPERM.into()); }
+                    p.set_limit(what, now, max);
+                }
+                p.limit(what).map(|(now, most)| Val::Limits(now, most))
+            }
             Req::PathOf { fd } => p.resolve(&self.vfs, &usi::At { dir: Some(fd), path: String::new() }, calls::Last::Follow).map(|w| Val::Text(w.path)),
             _ => Err(Code::ENOSYS.into()),
         }
@@ -187,7 +196,7 @@ impl Kernel {
         if p.threads.get() > 1 { return Err(Error::new(Code::ENOTSUP, "a program with threads cannot fork")); }
         let (module, info) = p.program.borrow().clone().ok_or(Code::ENOTSUP)?;
         if info.shared_memory.is_some() { return Err(Error::new(Code::ENOTSUP, "a program with threads cannot fork")); }
-        self.room_for_worker()?;
+        self.room_for_worker()?; self.room_for_process(p)?;
         let c = self.copy(p);
         self.launch(&c, module, info, Some((stack, image)))?;
         Ok(c.pid)
@@ -205,7 +214,7 @@ impl Kernel {
         *c.terminal.borrow_mut() = p.terminal.borrow().clone();
         c.group.set(p.group.get());
         *c.exe.borrow_mut() = p.exe.borrow().clone();
-        c.max_fds.set(p.max_fds.get());
+        c.max_fds.set(p.max_fds.get()); *c.limits.borrow_mut() = p.limits.borrow().clone();
         c.signals.set((p.signals.handled.get(), p.signals.ignored.get(), p.signals.blocked.get()));
         c
     }

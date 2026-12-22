@@ -25,6 +25,8 @@ IMPORT("pause") int ure_pause(void);
 IMPORT("poll_signals") int ure_check_signals(void);
 IMPORT("tty_group") int ure_tty_group(int fd, pid_t to);
 IMPORT("max_fds") int ure_max_fds(int to);
+struct rlimit;
+IMPORT("limit") int ure_limit(int what, int set, struct rlimit *l);
 IMPORT("sync") int ure_sync(void);
 IMPORT("fd_path") int ure_fd_path(int fd, char *to, size_t size);
 /* Whose: 0 the process's, 1 the open file's, 2 flock. What: 0 shared, 1 alone, 2 none. */

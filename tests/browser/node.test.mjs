@@ -56,6 +56,19 @@ for (const build of Object.keys(BUILDS)) describe(`Node, ${build}`, { timeout: 6
     assert.equal(await script(`printf 'const a = 1;\\nif (a)\\n  await new Promise(() => {});\\n' > waits.mjs; node waits.mjs; echo "[$?]"\n`), 'Warning: Detected unsettled top-level await at file:///home/user/waits.mjs:3\n  await new Promise(() => {});\n  ^\n\n\n\n[13]\n');
     assert.match(said, /RangeError: too far\n +at f [^]*\[1\][^]*Error: no\n[^]*\[1\][^]*bad\.js:1[^]*SyntaxError[^]*\[1\][^]*Cannot find module 'nowhere'[^]*code: 'MODULE_NOT_FOUND'[^]*\[1\][^]*Cannot find module '\/home\/user\/nothere\.js'[^]*\[1\]\n$/);
   });
+  test('recursion goes as deep as on Linux, and endless recursion is an error', async () => {
+    fs.writeFileSync(user('deep.js'), `const deep = (n, f) => { let v = f(null); for (let i = 1; i < n; i++) v = f(v); return v; }, say = (what, f) => { try { console.log(what, f()); } catch (e) { console.log(what, e.name, e.message); } };
+let n = 0; const down = k => k ? 1 + down(k - 1) : 0, endless = () => { n++; endless(); };
+say('calls', () => down(9000)); say('endless', endless); console.log(n > 9000);
+say('through map', () => { const f = k => k ? [0].map(() => f(k - 1) + 1)[0] : 0; return f(1200); });
+say('getters', () => { let k = 0; const o = { get x() { return ++k < 2500 ? this.x : k; } }; return o.x; });
+say('generators', () => { function* g(k) { if (k) yield* g(k - 1); yield k; } let c = 0; for (const _ of g(500)) c++; return c; });
+say('JSON', () => { const t = JSON.stringify(deep(3000, v => [v])); return t.length + ' ' + JSON.stringify(JSON.parse(t)).length; });
+say('source', () => eval('['.repeat(1000) + ']'.repeat(1000)).length); say('clone', () => JSON.stringify(structuredClone(deep(1000, v => ({ v })))).length);
+new Promise(r => { let k = 0; const f = async () => { if (++k < 1000) await f(); }; f().then(() => r(k)); }).then(k => console.log('async', k));
+new (require('worker_threads').Worker)('const f = k => k ? 1 + f(k - 1) : 0; console.log("worker", f(5000)); try { (function g() { g(); })(); } catch (e) { console.log(e.name); }', { eval: true });`);
+    assert.equal(await script('node deep.js; echo "[$?]"'), spawnSync(process.execPath, [user('deep.js')], { encoding: 'utf8' }).stdout + '[0]\n');
+  });
   test('npm installs from a registry, runs scripts and commands, and npx fetches one', async () => {
     const said = await script(`export NODE_EXTRA_CA_CERTS=~/ca.pem\nnpm --version; mkdir p; cd p; npm init -y > /dev/null; npm install greet; ls node_modules node_modules/.bin; node -p 'require("greet")("npm")'\nnpm pkg set scripts.hi='greet script'; npm run -s hi; npm ls\nnpm install nothere 2>&1 | grep code\ncd ..; npx -y greet npx; mkdir q; cd q; echo '{"type":"module","dependencies":{"made":"1"}}' > package.json; npm install; npm install-scripts approve made; npm rebuild; node -e 'import("made").then(m => console.log(m.default))'\nnpm install -g greet > /dev/null; greet all\n`, 240000);
     assert.match(said, /^11\.20\.0\n\nadded 2 packages in [^\n]+\nnode_modules:\ngreet\nleft\n?[^]*\n +hello npm\nhello script\np@1\.0\.0 \/home\/user\/p\n└── greet@2\.0\.1\n\nnpm error code E404\n +hello npx\n[^]*added 1 package[^]*\n42\n +hello all\n$/);

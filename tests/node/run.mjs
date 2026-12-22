@@ -32,10 +32,13 @@ async function worker() {
   };
   const stop = async () => { await o.close().catch(() => {}); fs.rmSync(folder, { recursive: true, force: true }); };
   await start();
-  for (let some; (some = queue.splice(0, 20 * JOBS)).length;) {
-    for (let j = 1; j <= +JOBS; j++) fs.writeFileSync(at(`list${j}`), some.filter((_, i) => i % JOBS === j - 1).map(n => `${id(n)} ${flags(n)} test/${n}\n`).join(''));
+  // Those of `sequential` may not run beside others; they come last.
+  const alone = n => n.startsWith('sequential/');
+  for (let some; queue.length;) {
+    const jobs = alone(queue[0]) ? 1 : +JOBS, next = queue.findIndex(n => alone(n) !== alone(queue[0])); some = queue.splice(0, Math.min(20 * jobs, next < 0 ? Infinity : next));
+    for (let j = 1; j <= jobs; j++) fs.writeFileSync(at(`list${j}`), some.filter((_, i) => i % jobs === j - 1).map(n => `${id(n)} ${flags(n)} test/${n}\n`).join(''));
     let ended = true;
-    try { await sh(o.page, `clear; for j in $(seq ${JOBS}); do bash ~/job.sh $j 2>/dev/null & done; wait; sync`, (20 * LIMIT + 60) * 1000); } catch { ended = false; }
+    try { await sh(o.page, `clear; for j in $(seq ${jobs}); do bash ~/job.sh $j 2>/dev/null & done; wait; sync`, (20 * LIMIT + 60) * 1000); } catch { ended = false; }
     for (const n of some) {
       const f = [at('out', id(n)), at('out', `${id(n)}.part`)].find(fs.existsSync), text = f ? fs.readFileSync(f, 'utf8') : '', code = /exit (\d+)\n$/.exec(text)?.[1];
       result[n] = !code ? 'does not end' : code === '137' ? 'too slow' : code !== '0' ? `exit ${code}` : /^1\.\.0 # Skip/im.test(text) ? 'skipped' : 'ok';
