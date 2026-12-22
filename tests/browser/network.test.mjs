@@ -56,6 +56,7 @@ for (const build of ['st', 'mt']) describe(`network, ${build}`, { timeout: 30000
   test('a Linux program finds names, downloads, and hears what fails', async () => {
     const { page } = b; await terminal(page); await page.keyboard.press('Alt+Shift+ArrowUp');
     fs.mkdirSync(path.join(folder, 'home/user/net')); fs.copyFileSync(path.join(ROOT, 'tests/fixtures/linux/net.c'), path.join(folder, 'home/user/net/net.c'));
+    fs.copyFileSync(path.join(ROOT, 'tests/fixtures/linux/lookup.c'), path.join(folder, 'home/user/net/lookup.c')); assert.equal(await sh(page, 'cd ~/net; cc --target=wasm32-linux-musl -Wall -Werror lookup.c -o lookup; echo "built $?"', 60000), 'built 0');
     assert.equal(await sh(page, 'cd ~/net; cc --target=wasm32-linux-musl -Wall -Werror net.c -o net; echo "built $?"', 60000), 'built 0');
     const small = Buffer.from(head(6) + 'hello\n'), large = Buffer.concat([Buffer.from(head(body.length)), body]);
     assert.equal(await sh(page, './net', 60000), ['test.example is 192.0.2.1', `/small: ${small.length} bytes, ${sum(small)}, end`, 'test.example is 192.0.2.1', `/large: ${large.length} bytes, ${sum(large)}, end`,
@@ -73,6 +74,7 @@ for (const build of ['st', 'mt']) describe(`network, ${build}`, { timeout: 30000
     const { page } = b, seen = server.seen.length; await app(page, 'Settings'); const w = win(page, 'settings'), on = w.getByLabel('Let programs use the network');
     await on.uncheck(); await until(() => fs.readFileSync(path.join(folder, 'etc/wisp.conf'), 'utf8') === `off\n# ${server.url}\n`, 'off is kept'); await w.locator('.close').click();
     await win(page, 'terminal').click(); assert.match(await sh(page, 'cd ~/net; ./net | tail -3', 60000), /^connect: Network unreachable$/m); assert.equal(server.seen.length, seen);
+    const t = Date.now(); assert.match(await sh(page, './lookup test.example', 60000), /^test\.example: Try again$/m); assert.ok(Date.now() - t < 4000, `a lookup says so at once, not after ${Date.now() - t} ms`);
     await app(page, 'Settings'); await until(async () => !(await on.isChecked()), 'the choice to be shown'); await on.check(); await until(() => fs.readFileSync(path.join(folder, 'etc/wisp.conf'), 'utf8') === `${server.url}\n`, 'the server is remembered');
   });
 });

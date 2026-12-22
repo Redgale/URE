@@ -107,3 +107,12 @@ t!(a_connection_is_made_while_the_program_goes_on, |t| { let p = t.one().await; 
     let g = quick().await; err!(t.connect(p, g, "127.0.0.1:10"), EINPROGRESS); err!(t.recv(p, g), ECONNREFUSED); assert_eq!(why(g).await, 0);
     // Paths are found or not at once.
     let h = quick().await; err!(t.connect(p, h, "/tmp/nobody"), ENOENT); let u = t.listening(p, "/tmp/s", 1).await; let i = quick().await; t.connect(p, i, "/tmp/s").await.unwrap(); t.accept(p, u).await.unwrap(); });
+t!(datagrams_go_by_path_too, |t| { let new = async || t.c(Req::Datagram { unnamed: String::new() }).await.unwrap().num().unwrap() as Fd; let (a, b, c) = (new().await, new().await, new().await);
+    t.c(Req::Bind { fd: a, name: "/tmp/a".into() }).await.unwrap(); err!(t.c(Req::Bind { fd: b, name: "/tmp/a".into() }), EADDRINUSE);
+    let to = |fd, to: &str, data: &[u8]| t.c(Req::SendTo { fd, to: Some(to.into()), data: data.to_vec() }); to(b, "/tmp/a", b"one").await.unwrap(); t.c(Req::Bind { fd: c, name: "@c".into() }).await.unwrap(); to(c, "/tmp/a", b"two").await.unwrap();
+    let got = async |fd| match t.c(Req::ReceiveFrom { fd, len: 99, peek: false }).await.unwrap() { Val::Received { data, from } => (data, from), v => panic!("{v:?}") };
+    assert_eq!(got(a).await, (b"one".to_vec(), String::new())); assert_eq!(got(a).await, (b"two".to_vec(), "@c".into())); err!(to(a, "/tmp/none", b"x"), ECONNREFUSED); err!(t.c(Req::Connect { fd: b, name: "/tmp/none".into() }), ECONNREFUSED);
+    // Nothing is lost: who sends waits for room.
+    t.c(Req::Connect { fd: b, name: "/tmp/a".into() }).await.unwrap(); let send = |i: u32| t.c(Req::Write { fd: b, data: i.to_le_bytes().to_vec(), at: None }); let mut n = 0u32; while !blocked(&mut Box::pin(send(n))).await { n += 1; assert!(n < 5000); }
+    let mut next = Box::pin(send(n)); assert!(blocked(&mut next).await); assert_eq!(got(a).await.0, 0u32.to_le_bytes()); next.await.unwrap(); for i in 1..=n { assert_eq!(got(a).await.0, i.to_le_bytes()); }
+    t.c(Req::SetFdFlags { fd: b, append: false, nonblock: true }).await.unwrap(); for i in 0..n { send(i).await.unwrap(); } err!(send(n), EAGAIN); });

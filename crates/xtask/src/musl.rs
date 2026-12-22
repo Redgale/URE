@@ -31,6 +31,13 @@ void __ure_keep_mask(sigjmp_buf, int);
 
 ";
 
+/// A name lookup whose questions nobody could take, because there is no network, fails at once instead of after 5 seconds or more.
+const ASKING: [(&str, &str); 2] = [
+    ("\t\t\t/* Query all configured namservers in parallel */\n", "\t\t\tint sent = 0;\n"),
+    ("\t\t\t\t\t\tsendto(fd, queries[i],\n\t\t\t\t\t\t\tqlens[i], MSG_NOSIGNAL,\n\t\t\t\t\t\t\t(void *)&ns[j], sl);\n\t\t\tt1 = t2;\n",
+     "\t\t\t\t\t\tsent |= sendto(fd, queries[i],\n\t\t\t\t\t\t\tqlens[i], MSG_NOSIGNAL,\n\t\t\t\t\t\t\t(void *)&ns[j], sl) >= 0;\n\t\t\tif (!sent) goto out;\n\t\t\tt1 = t2;\n"),
+];
+
 fn make(dir: &Path) -> Command { let mut c = Command::new("make"); c.current_dir(dir).arg("--silent").arg(format!("-j{}", available_parallelism().map_or(4, |n| n.get()))); c }
 fn copy(from: &Path, to: &Path) -> Res { run(Command::new("cp").arg("-r").arg(from).arg(to)) }
 
@@ -38,7 +45,7 @@ fn copy(from: &Path, to: &Path) -> Res { run(Command::new("cp").arg("-r").arg(fr
 pub fn musl() -> Res<PathBuf> {
     let (source, port) = (only_entry(&fetch(&MUSL)?)?, root().join("sdk/musl"));
     let version = Command::new("clang").arg("--version").output()?.stdout;
-    kept("musl", &[MUSL.sha256.as_bytes(), TARGET.as_bytes(), &version, &contents(&port)?], |out| {
+    kept("musl", &[MUSL.sha256.as_bytes(), TARGET.as_bytes(), &version, &contents(&port)?, ASKING.map(|(a, b)| [a, b].concat()).concat().as_bytes()], |out| {
         let work = out.join("source");
         copy(&source, &work)?;
         copy(&port.join("."), &work)?;
@@ -48,6 +55,10 @@ pub fn musl() -> Res<PathBuf> {
             let end = text.rfind("#ifdef __cplusplus\n}").ok_or_else(|| format!("the end of {name}"))?;
             fs::write(&at, format!("{}{more}{}", &text[..end], &text[end..]))?;
         }
+        let at = work.join("src/network/res_msend.c");
+        let mut text = fs::read_to_string(&at)?;
+        for (from, to) in ASKING { if text.matches(from).count() != 1 { return Err(format!("musl's res_msend.c has changed: {from}").into()); } text = text.replace(from, to); }
+        fs::write(&at, text)?;
         fs::write(work.join("config.mak"), format!("ARCH = wasm32\nsrcdir = .\nprefix = {}\nCC = clang {TARGET} -nostdlibinc\nCFLAGS = -O2 -fno-builtin -Wno-everything -Werror=implicit-function-declaration\nCFLAGS_AUTO = -pipe\nAR = llvm-ar\nRANLIB = llvm-ranlib\n", out.display()))?;
         run(make(&work).args(["lib/libc.a", "lib/crt1.o", "lib/crtn.o", "install-headers"]).stdout(std::process::Stdio::null()))?;
         fs::create_dir_all(out.join("lib"))?;

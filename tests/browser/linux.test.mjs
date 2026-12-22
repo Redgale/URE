@@ -28,7 +28,7 @@ for (const build of ['st', 'mt']) describe(`Linux programs, ${build}`, { timeout
     put({ 'mains.c': read('mains.c'), 'all.sh': `for n in 0 2 3; do\n  ${LINUX} -Wall -Werror -DN=$n "-DFORM=\\"main$n\\"" mains.c -o m$n && GIVEN=yes ./m$n word\n  echo "code $?"\ndone\n` }, 'mains');
     assert.equal(await sh(b.page, 'cd ~/mains; sh all.sh', 60000), 'main0 0 - yes\ncode 0\nmain2 2 word yes\ncode 2\nmain3 2 word yes\ncode 2');
   });
-  for (const name of ['files', 'links', 'processes', 'events', 'threads', 'system']) test(`${name}.c does the same as on Linux`, async () => {
+  for (const name of ['files', 'links', 'processes', 'events', 'threads', 'system', 'interfaces']) test(`${name}.c does the same as on Linux`, async () => {
     const { page } = b, want = native(name); put({ 'p.c': read(`${name}.c`) }, name); fs.mkdirSync(disk('home/user', name, 'work'));
     assert.equal(await sh(page, `cd ~/${name}; ${LINUX} -Wall -Werror p.c -o p; echo "built $?"`, 60000), 'built 0');
     assert.equal(await sh(page, 'cd work; ../p > ../log 2>&1; cd; sync; echo ran', 60000), 'ran');

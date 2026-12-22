@@ -170,13 +170,15 @@ impl Datagram {
     }
     /// The name it is known by, which sending gives it if it has none.
     fn named(self: &Rc<Self>) -> Result<String> {
-        if self.name.borrow().is_none() { let any = if self.unnamed.starts_with('[') { "[::]:0" } else { "0.0.0.0:0" }; self.bind(any)?; }
+        // One for paths may go without a name.
+        if self.name.borrow().is_none() && !self.unnamed.is_empty() { let any = if self.unnamed.starts_with('[') { "[::]:0" } else { "0.0.0.0:0" }; self.bind(any)?; }
         Ok(self.name.borrow().clone().unwrap_or_default())
     }
     /// Where it sends, and from where alone it hears; "" for anywhere again.
     pub fn connect(self: &Rc<Self>, name: &str) -> Result<()> {
         if name.is_empty() { *self.peer.borrow_mut() = None; return Ok(()); }
-        key(name)?;
+        let k = key(name)?;
+        if local(name) && !self.names.upgrade().is_some_and(|n| n.datagram_taken(&k)) { return Err(Error::new(Code::ECONNREFUSED, name)); }
         self.named()?;
         *self.peer.borrow_mut() = Some(name.into());
         Ok(())
@@ -197,6 +199,14 @@ impl Datagram {
         // As seen from the other end: this machine, not any of its addresses.
         let from = self.named()?.replacen("0.0.0.0:", "127.0.0.1:", 1).replacen("[::]:", "[::1]:", 1);
         let there = names.datagrams.borrow().get(&k).and_then(Weak::upgrade);
+        if local(&to) {
+            let Some(d) = there else { return Err(Error::new(Code::ECONNREFUSED, to)) };
+            if d.peer.borrow().as_deref().is_some_and(|p| p != from) { return Err(Code::EPERM.into()); }
+            if d.queue.borrow().len() >= QUEUED { return Err(Code::EAGAIN.into()); }
+            d.queue.borrow_mut().push_back((from, data.to_vec()));
+            d.changed.wake();
+            return Ok(data.len());
+        }
         // Nobody there, a full queue, or one that hears only from elsewhere: lost, as on a network.
         if let Some(d) = there && d.peer.borrow().as_deref().is_none_or(|p| key(p).ok() == key(&from).ok()) && d.queue.borrow().len() < QUEUED {
             d.queue.borrow_mut().push_back((from, data.to_vec()));
@@ -207,6 +217,7 @@ impl Datagram {
     pub async fn receive(&self, len: usize, peek: bool, wait: bool) -> Result<(Vec<u8>, String)> {
         if !wait && !self.readable() { return Err(Code::EAGAIN.into()); }
         let (from, mut data) = self.changed.until(|| if peek { self.queue.borrow().front().cloned() } else { self.queue.borrow_mut().pop_front() }).await;
+        if !peek { self.changed.wake(); }
         data.truncate(len);
         Ok((data, from))
     }
@@ -215,6 +226,12 @@ impl Datagram {
         Ok(self.name.borrow().clone().unwrap_or_else(|| self.unnamed.clone()))
     }
     pub fn readable(&self) -> bool { !self.queue.borrow().is_empty() }
+    /// Waits until there is room where this one sends. Only names of this computer make anybody wait.
+    pub async fn room(&self, to: Option<&str>) {
+        let to = to.map(String::from).or_else(|| self.peer.borrow().clone()).and_then(|t| key(&t).ok());
+        let Some(d) = to.and_then(|k| self.names.upgrade()?.datagrams.borrow().get(&k).and_then(Weak::upgrade)) else { return };
+        d.changed.until(|| (d.queue.borrow().len() < QUEUED).then_some(())).await;
+    }
 }
 impl Drop for Datagram {
     fn drop(&mut self) {

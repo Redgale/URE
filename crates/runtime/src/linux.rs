@@ -345,6 +345,15 @@ async fn ioctl(c: &Core, fd: Fd, request: u32, arg: u32) -> Result<i32> {
         }
         0x5421 => { let i = c.info(fd).await?; let on = m.u32(arg)? != 0; done(c, Req::SetFdFlags { fd, append: i.flags.append, nonblock: on }).await }
         0x5450 | 0x5451 => { c.sys(Req::CloseOnExec { fd, to: Some(request == 0x5451) }).await.map(|_| 0) }
+        0x8910..=0x8942 if matches!(c.info(fd).await?.kind, FdKind::Socket | FdKind::Datagram) => {
+            // SIOCGIFCONF: how much room there is, and where. Without a place it asks how much it takes.
+            if request == 0x8912 {
+                let (room, to, one) = (m.u32(arg)?, m.u32(arg + 4)?, crate::interfaces::list()?);
+                if to != 0 && room >= 32 { m.put(to, &one)?; }
+                return m.put_u32(arg, if to == 0 || room >= 32 { 32 } else { 0 }).map(|_| 0);
+            }
+            match crate::interfaces::ask(request, m.get(arg, 32)?[..].try_into().expect("32 bytes")) { Some(Ok(b)) => m.put(arg, &b).map(|_| 0), Some(Err(e)) => Ok(-e), None => no(Code::ENOTTY) }
+        }
         _ => { c.info(fd).await?; no(Code::ENOTTY) }
     }
 }

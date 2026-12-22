@@ -1,6 +1,6 @@
 //! Linux's sockets and event descriptors for programs built with musl (linux.rs). An address becomes a name for the kernel:
 //! `host:port`, a path, or `@name` for one beside the file system. Only this computer can be reached.
-use crate::{Core, linux::{O_CLOEXEC, O_NONBLOCK, done, keep, number, span_ms}, wasi};
+use crate::{Core, interfaces::{self, NETLINK}, linux::{O_CLOEXEC, O_NONBLOCK, done, keep, number, span_ms}, wasi};
 use std::net::Ipv6Addr;
 use usi::{Code, EpollChange, Error, Fd, FdKind, Interest, Req, Result, TimerSetting, Val, Want};
 
@@ -13,6 +13,8 @@ const ENOPROTOOPT: i32 = 92;
 const UNIX: u16 = 1;
 const INET: u16 = 2;
 const INET6: u16 = 10;
+const NETLINK_FAMILY: u16 = 16;
+const RAW: u32 = 3;
 const STREAM: u32 = 1;
 const DATAGRAM: u32 = 2;
 const PEEK: u32 = 2;
@@ -60,6 +62,8 @@ async fn name_of(c: &Core, ptr: u32, len: u32, to: bool) -> Or<String> {
 }
 fn address(name: &str) -> Vec<u8> {
     let with = |family: u16, rest: &[u8]| [&family.to_le_bytes()[..], rest].concat();
+    // From the kernel, whose number is 0.
+    if name.starts_with(NETLINK) { return with(NETLINK_FAMILY, &[0; 10]); }
     if let Some(n) = name.strip_prefix('@') { return with(UNIX, &[&[0], &usi::bytes_of(n)[..]].concat()); }
     if name.starts_with('/') { return with(UNIX, &[&usi::bytes_of(name)[..], &[0]].concat()); }
     let Some((host, port)) = name.rsplit_once(':') else { return with(UNIX, &[]) };
@@ -82,6 +86,12 @@ async fn made(c: &Core, fd: Fd, flags: u32) -> Result<i32> {
     if flags & O_NONBLOCK != 0 { c.sys(Req::SetFdFlags { fd, append: false, nonblock: true }).await?; }
     keep(c, fd as i32, flags).await
 }
+/// The name that a netlink socket has here, and its number.
+async fn netlink(c: &Core, fd: Fd) -> Result<Option<(String, u32)>> {
+    let own = c.sys(Req::SocketName { fd, peer: false }).await?.text()?;
+    let port = own.strip_prefix(NETLINK).and_then(|n| n.parse().ok());
+    Ok(port.map(|p| (own, p)))
+}
 async fn socket(c: &Core, fd: Fd) -> Result<bool> { match c.info(fd).await?.kind { FdKind::Socket => Ok(false), FdKind::Datagram => Ok(true), _ => Err(Code::ENOTSOCK.into()) } }
 /// Whether a call that must not wait would.
 async fn would_wait(c: &Core, fd: Fd, want: Want) -> Result<bool> { Ok(c.sys(Req::Poll { subs: vec![(fd, want)], timeout_ms: Some(0.0) }).await?.ready()?.is_empty()) }
@@ -93,8 +103,19 @@ async fn send(c: &Core, fd: Fd, parts: &[(u32, u32)], flags: u32, to: (u32, u32)
     let mut data = vec![];
     for (p, n) in parts { data.extend(c.memory.get(*p, *n)?); }
     let n = if datagram {
+        // A netlink socket hears from itself what the kernel would say.
+        if to.0 == 0 || to.1 >= 2 && c.memory.get(to.0, 2)? == NETLINK_FAMILY.to_le_bytes() {
+            if let Some((own, port)) = netlink(c, fd).await? {
+                for data in interfaces::answers(&data, port) { c.sys(Req::SendTo { fd, to: Some(own.clone()), data }).await?; }
+                return Ok(Ok(data.len() as i32));
+            }
+        }
         let to = if to.0 == 0 { None } else { match name_of(c, to.0, to.1, true).await? { Ok(n) => Some(n), Err(e) => return Ok(Err(e)) } };
-        number(c, Req::SendTo { fd, to, data }).await?
+        match number(c, Req::SendTo { fd, to: to.clone(), data }).await {
+            // No socket has this path. Is there a file?
+            Err(e) if e.code == Code::ECONNREFUSED && let Some(path) = to.filter(|t| t.starts_with('/')) => { c.sys(Req::Stat { at: path.as_str().into() }).await?; return Err(e); }
+            r => r?,
+        }
     } else {
         let mut sent = 0;
         // A connection takes any amount, a part at a time.
@@ -163,7 +184,7 @@ pub async fn in_time(c: &Core, fd: Fd, writing: bool) -> Result<()> {
 async fn option(c: &Core, fd: Fd, level: u32, name: u32) -> Or<Vec<u8>> {
     let datagram = socket(c, fd).await?;
     let own = c.sys(Req::SocketName { fd, peer: false }).await?.text()?;
-    let family = if own.is_empty() || own.starts_with(['/', '@']) { UNIX } else if own.starts_with('[') { INET6 } else { INET };
+    let family = if own.starts_with(NETLINK) { NETLINK_FAMILY } else if own.is_empty() || own.starts_with(['/', '@']) { UNIX } else if own.starts_with('[') { INET6 } else { INET };
     let kept = c.options.borrow().get(&(fd, level, name)).cloned();
     let number = |n: u32| Ok(Ok(n.to_le_bytes().to_vec()));
     if level == SOL_SOCKET {
@@ -171,7 +192,7 @@ async fn option(c: &Core, fd: Fd, level: u32, name: u32) -> Or<Vec<u8>> {
             3 => number(if datagram { DATAGRAM } else { STREAM }),
             4 => { let why = c.sys(Req::SocketError { fd }).await?.num()?; number(Code::from_number(why).map_or(0, |e| crate::linux::errno(e) as u32)) }
             7 | 8 => number(212_992),
-            38 => number(if family == UNIX { 0 } else if datagram { 17 } else { 6 }),
+            38 => number(if matches!(family, UNIX | NETLINK_FAMILY) { 0 } else if datagram { 17 } else { 6 }),
             39 => number(family as u32),
             // Who is at the other end: always the user.
             17 => { let pid = c.init.pid; Ok(Ok([pid, 1000, 1000].iter().flat_map(|n| n.to_le_bytes()).collect())) }
@@ -196,9 +217,19 @@ async fn calls(c: &Core, n: u32, a: [u32; 6]) -> Result<Option<std::result::Resu
     match n {
         198 | 199 => {
             let kind = a[1] & 0xf;
+            if n == 198 && a[0] == NETLINK_FAMILY as u32 {
+                if !matches!(kind, RAW | DATAGRAM) { return Ok(Some(Err(94))); }
+                // Only NETLINK_ROUTE.
+                if a[2] != 0 { return Ok(Some(Err(EPROTONOSUPPORT))); }
+                let fd = number(c, Req::Datagram { unnamed: String::new() }).await? as Fd;
+                // The first has the process's number, as on Linux.
+                let mut port = c.init.pid;
+                while let Err(e) = c.sys(Req::Bind { fd, name: format!("{NETLINK}{port}") }).await { if e.code != Code::EADDRINUSE { return Err(e); } port = port.wrapping_add(1 << 20); }
+                return ok(made(c, fd, a[1]).await?);
+            }
             if !matches!(a[0] as u16, UNIX | INET | INET6) || a[0] > 0xffff { return Ok(Some(Err(EAFNOSUPPORT))); }
             let inet = a[0] as u16 != UNIX;
-            let fits = match kind { STREAM => a[2] == 0 || inet && a[2] == 6, DATAGRAM => inet && matches!(a[2], 0 | 17), _ => false };
+            let fits = match kind { STREAM => a[2] == 0 || inet && a[2] == 6, DATAGRAM => n == 198 && (a[2] == 0 || inet && a[2] == 17), _ => false };
             if !fits { return Ok(Some(Err(EPROTONOSUPPORT))); }
             if n == 199 {
                 if inet { return Err(Code::ENOTSUP.into()); }
@@ -211,7 +242,7 @@ async fn calls(c: &Core, n: u32, a: [u32; 6]) -> Result<Option<std::result::Resu
             ok(made(c, fd as Fd, a[1]).await?)
         }
         200 => {
-            socket(c, fd).await?;
+            if socket(c, fd).await? && a[2] >= 2 && m.get(a[1], 2)? == NETLINK_FAMILY.to_le_bytes() { return if netlink(c, fd).await?.is_some() { ok(0) } else { Err(Code::EINVAL.into()) }; }
             let name = match name_of(c, a[1], a[2], false).await? { Ok(n) => n, Err(e) => return Ok(Some(Err(e))) };
             // A socket with a path shows there, as a file.
             let path = name.starts_with('/').then(|| usi::At::from(name.as_str()));
@@ -238,9 +269,16 @@ async fn calls(c: &Core, n: u32, a: [u32; 6]) -> Result<Option<std::result::Resu
             let r = done(c, Req::Connect { fd, name: name.clone() }).await;
             // The file of a socket that nobody has any more.
             if let Err(e) = &r && e.code == Code::ENOENT && c.sys(Req::Stat { at: name.as_str().into() }).await.is_ok() { return Err(Code::ECONNREFUSED.into()); }
+            if let Err(e) = &r && e.code == Code::ECONNREFUSED && name.starts_with('/') { c.sys(Req::Stat { at: name.as_str().into() }).await?; }
             ok(r?)
         }
-        204 | 205 => { socket(c, fd).await?; let name = c.sys(Req::SocketName { fd, peer: n == 205 }).await?.text()?; put_address(c, &name, a[1], a[2])?; ok(0) }
+        204 | 205 => {
+            socket(c, fd).await?;
+            let name = c.sys(Req::SocketName { fd, peer: n == 205 }).await?.text()?;
+            put_address(c, &name, a[1], a[2])?;
+            if let Some(port) = name.strip_prefix(NETLINK).and_then(|p| p.parse().ok()) && m.u32(a[2])? >= 8 { m.put_u32(a[1] + 4, port)?; }
+            ok(0)
+        }
         206 => Ok(Some(send(c, fd, &[(a[1], a[2])], a[3], (a[4], a[5])).await?)),
         207 => {
             let (n, _, from) = receive(c, fd, &[(a[1], a[2])], a[3]).await?;
