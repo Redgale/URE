@@ -125,7 +125,7 @@ impl Kernel {
         let (also, later) = (clock.clone(), clock.clone());
         let k = Rc::new_cyclic(|me| Kernel { regrants: Cell::new(0), me: me.clone(), vfs, machine: host.machine(), net: net::Net::new(host.clone()), host, load: work::Load::new(clock.now_ms()), booted_ms: clock.now_ms(), clock, procs: RefCell::default(), next_pid: Cell::new(1), modules: RefCell::default(), locks: Rc::default(), watchers: inotify::Watchers::new(also), next_pair: Cell::default(), sockets: Rc::default(), windows: RefCell::default(), next_window: Cell::new(1), key: Cell::default(), sounds: RefCell::default(), next_sound: Cell::new(1) });
         let me = Rc::downgrade(&k);
-        k.vfs.on_outside(Box::new(move |path, what| if let Some(k) = me.upgrade().filter(|k| k.watchers.any()) { if k.watchers.report(path, what) { later.after(0.0, async move { while let Some((path, what)) = k.watchers.reported() { k.outside(path, what).await; } }.boxed_local()); } }));
+        k.vfs.on_outside(Box::new(move |path, what| if let Some(k) = me.upgrade().filter(|k| k.watchers.any()) && k.watchers.report(path, what) { later.after(0.0, async move { while let Some((path, what)) = k.watchers.reported() { k.outside(path, what).await; } }.boxed_local()); }));
         k
     }
     fn proc(&self, pid: Pid) -> Option<Rc<Proc>> { self.procs.borrow().get(&pid).cloned() }

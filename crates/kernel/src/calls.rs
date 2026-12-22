@@ -530,7 +530,8 @@ impl Kernel {
         if matches!(d.file, File::Event(_) | File::Timer { .. }) && len < 8 || matches!(d.file, File::Signals(_)) && len < 128 { return Err(Code::EINVAL.into()); }
         let idle = d.flags.get().nonblock && !self.ready(&d, Want::Read);
         match &d.file {
-            File::Node(n) => { let b = self.vfs.read(n, at.unwrap_or(d.pos.get()), len).await?; if at.is_none() { d.pos.set(d.pos.get() + b.len() as u64); } if !b.is_empty() && self.watchers.any() && let Some(p) = n.path() { self.watchers.tell(&p, inotify::ACCESS); } Ok(b) }
+            File::Node(n) => { let b = self.vfs.read(n, at.unwrap_or(d.pos.get()), len).await?; if at.is_none() { d.pos.set(d.pos.get() + b.len() as u64); }
+                if !b.is_empty() && self.watchers.any() && let Some(p) = n.path() { self.watchers.tell(&p, inotify::ACCESS); } Ok(b) }
             File::Dir { .. } => Err(Code::EISDIR.into()),
             File::Made(b) => { let from = (at.unwrap_or(d.pos.get()) as usize).min(b.len()); let part = b[from..(from + len).min(b.len())].to_vec(); if at.is_none() { d.pos.set((from + part.len()) as u64); } Ok(part) }
             File::Socket(s) if idle => { s.stream(false).await?; Err(Code::EAGAIN.into()) }

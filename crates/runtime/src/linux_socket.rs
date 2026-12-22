@@ -105,11 +105,9 @@ async fn send(c: &Core, fd: Fd, parts: &[(u32, u32)], flags: u32, to: (u32, u32)
     for (p, n) in parts { data.extend(c.memory.get(*p, *n)?); }
     let n = if datagram {
         // A netlink socket hears from itself what the kernel would say.
-        if to.0 == 0 || to.1 >= 2 && c.memory.get(to.0, 2)? == NETLINK_FAMILY.to_le_bytes() {
-            if let Some((own, port)) = netlink(c, fd).await? {
-                for data in interfaces::answers(&data, port) { c.sys(Req::SendTo { fd, to: Some(own.clone()), data }).await?; }
-                return Ok(Ok(data.len() as i32));
-            }
+        if (to.0 == 0 || to.1 >= 2 && c.memory.get(to.0, 2)? == NETLINK_FAMILY.to_le_bytes()) && let Some((own, port)) = netlink(c, fd).await? {
+            for data in interfaces::answers(&data, port) { c.sys(Req::SendTo { fd, to: Some(own.clone()), data }).await?; }
+            return Ok(Ok(data.len() as i32));
         }
         let to = if to.0 == 0 { None } else { match name_of(c, to.0, to.1, true).await? { Ok(n) => Some(n), Err(e) => return Ok(Err(e)) } };
         match number(c, Req::SendTo { fd, to: to.clone(), data }).await {
