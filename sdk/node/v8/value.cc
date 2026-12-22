@@ -88,7 +88,13 @@ v8::MaybeLocal<v8::String> v8::Value::ToDetailString(Local<Context> x) const {
     return make<String>(c, str(c, "#<" + text(c, val(Local<Object>::Cast(share<Value>(in.iso, v))->GetConstructorName())) + ">"));
   }
   JSValue s = JS_ToString(c, v);
-  if (JS_IsException(s)) { JS_FreeValue(c, JS_GetException(c)); s = str(c, "[object]"); }
+  if (JS_IsException(s)) {
+    // No room for a call of toString, as when that is what the error is about.
+    JS_FreeValue(c, JS_GetException(c));
+    std::string t[2]; const char* names[2] = {"name", "message"};
+    for (int i = 0; JS_IsError(v) && i < 2; i++) { JSValue p = get(c, v, names[i]); if (JS_IsString(p)) t[i] = text(c, p); JS_FreeValue(c, p); }
+    s = str(c, t[0].empty() ? "[object]" : t[1].empty() ? t[0] : t[0] + ": " + t[1]);
+  }
   return make<String>(c, s);
 }
 v8::Local<v8::String> v8::Value::TypeOf(Isolate* iso) {

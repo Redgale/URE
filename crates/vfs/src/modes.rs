@@ -31,7 +31,7 @@ impl Inner {
         self.save_notes(FILE, &self.modes.notes, || self.modes.all.borrow().len(), || self.modes.all.borrow().iter().map(|(at, m)| format!("{}\t{m:o}\n", escape(at))).collect()).await
     }
     /// The mode that somebody set.
-    pub fn mode(&self, path: &str) -> Option<u16> { self.pipe_mode(path).or_else(|| self.modes.all.borrow().get(path).map(|m| (m & 0o7777) as u16)) }
+    pub fn mode(&self, path: &str) -> Option<u16> { let path = &*self.real(path); self.pipe_mode(path).or_else(|| self.modes.all.borrow().get(path).map(|m| (m & 0o7777) as u16)) }
     fn put_mode(&self, path: &str, mode: u32) {
         self.modes.notes.add(&format!("{}\t{mode:o}\n", escape(path)));
         let was = self.modes.all.borrow_mut().insert(path.into(), mode);
@@ -56,7 +56,7 @@ impl Inner {
     }
     pub async fn set_mode(&self, path: &str, mode: u16) -> Result<()> {
         let _change = self.change();
-        let mode = mode & 0o7777;
+        let (path, mode) = (&*self.real(path), mode & 0o7777);
         if self.set_pipe_mode(path, mode) { return self.save_notes_of_links().await; }
         let dir = match self.stat(path).await?.kind { NodeKind::Dir => true, NodeKind::File => false, _ => return err(Code::ENOTSUP, path) };
         // Files without a mode count as programs when they look like one. So of a program this has to be kept.

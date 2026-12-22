@@ -17,6 +17,9 @@ int stat(const char *__restrict, struct stat *__restrict) __asm__("ure_stat");
 int lstat(const char *__restrict, struct stat *__restrict) __asm__("ure_lstat");
 int fstat(int, struct stat *) __asm__("ure_fstat");
 int fstatat(int, const char *__restrict, struct stat *__restrict, int) __asm__("ure_fstatat");
+/* The C library's own refuse times before 1970. */
+int utimensat(int, const char *, const struct timespec[2], int) __asm__("ure_utimensat");
+int futimens(int, const struct timespec[2]) __asm__("ure_futimens");
 int mkfifo(const char *, mode_t);
 int mknod(const char *, mode_t, dev_t);
 int mkfifoat(int, const char *, mode_t);

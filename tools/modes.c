@@ -32,3 +32,11 @@ int __wrap_fchmodat(int dir, const char *path, unsigned m, int flags) {
   return result(change(dir, relative, strlen(relative), m & 07777));
 }
 int __wrap_chmod(const char *path, unsigned m) { return __wrap_fchmodat(-2, path, m, 0); }
+/* wasi-libc's utimensat refuses times before 1970. For filetime-wasm.rs, in nanoseconds. */
+__attribute__((__import_module__("wasi_snapshot_preview1"), __import_name__("path_filestat_set_times")))
+int set_times(int dir, int follow, const char *path, __typeof__(sizeof 0) n, long long read, long long changed, int which);
+int ure_set_times(const char *path, long long read, long long changed, int follow) {
+  char buffer[4096], *relative = buffer; const char *from;
+  int dir = __wasilibc_find_relpath(path, &from, &relative, sizeof buffer);
+  return result(dir < 0 ? -44 : -set_times(dir, follow, relative, strlen(relative), read, changed, 1 | 4));
+}

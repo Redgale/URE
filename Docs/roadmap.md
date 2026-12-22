@@ -16,7 +16,7 @@ Phases follow the master guide (sections 60 onwards).
 | 10-12 | More ecosystems, `.urepkg`, hardening | Planned |
 
 ## Gaps to close first
-1. **Hard links, access times, `/dev/shm` and System V IPC.** Modes and named pipes are done ([ADR 0041](architecture/decisions/0041-modes-and-named-pipes.md)).
+1. **`/dev/shm` and System V IPC.** Modes, named pipes, hard links and times are done ([ADR 0041](architecture/decisions/0041-what-the-browser-does-not-store.md)).
 2. **A sample project for each language** in the folder, so that a new user has something to run.
 3. **Packages are not signed.** The hash inside a package shows damage, not who made it.
 4. **Permission loss in a real browser** has no automated test, because Chrome offers no way to revoke folder access from a test.

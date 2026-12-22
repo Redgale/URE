@@ -141,7 +141,18 @@
          }),
 --- a/uucore-0.9.0/src/lib/features/fs.rs
 +++ b/uucore-0.9.0/src/lib/features/fs.rs
-@@ -457,7 +457,17 @@
+@@ -163,9 +163,8 @@
+         return self.0.st_nlink.try_into().unwrap();
+         #[cfg(windows)]
+         return self.0.number_of_links();
+-        // WASI: nlink is not available in std::fs::Metadata, return 1
+         #[cfg(target_os = "wasi")]
+-        return 1;
++        return self.0.st_nlink;
+     }
+ 
+     #[cfg(unix)]
+@@ -457,7 +456,17 @@
      Ok(result)
  }
  
@@ -162,7 +173,18 @@
      #[cfg(target_os = "wasi")]
 --- a/uu_ls-0.9.0/src/display.rs
 +++ b/uu_ls-0.9.0/src/display.rs
-@@ -606,12 +606,12 @@
+@@ -258,7 +258,9 @@
+         };
+         #[cfg(unix)]
+         let nlink_len = digits(md.nlink());
+-        #[cfg(not(unix))]
++        #[cfg(target_os = "wasi")]
++        let nlink_len = display_symlink_count(entry).len();
++        #[cfg(not(any(unix, target_os = "wasi")))]
+         let nlink_len = display_symlink_count(md).len();
+         (
+             nlink_len,
+@@ -606,12 +608,12 @@
  
  #[cfg(not(unix))]
  fn display_uname(_metadata: &Metadata, _config: &Config, _uid_cache: &mut ()) -> &'static str {
@@ -177,6 +199,37 @@
  }
  
  fn display_date(
+@@ -908,9 +910,13 @@
+                 .push(alt_access_indicator(item, config, is_acl_set));
+         }
+         state.display_buf.push(b' ');
++        #[cfg(target_os = "wasi")]
++        let count = display_symlink_count(item);
++        #[cfg(not(target_os = "wasi"))]
++        let count = display_symlink_count(md);
+         state
+             .display_buf
+-            .extend_pad_left(&display_symlink_count(md), padding.link_count);
++            .extend_pad_left(&count, padding.link_count);
+ 
+         if config.long.owner {
+             state.display_buf.push(b' ');
+@@ -1326,7 +1332,14 @@
+     padding_collections
+ }
+ 
+-#[cfg(not(unix))]
++#[cfg(target_os = "wasi")]
++fn display_symlink_count(item: &PathData) -> String {
++    let follow = item.metadata().is_some_and(|m| !m.is_symlink());
++    let info = uucore::fs::FileInformation::from_path(item.path(), follow);
++    info.map_or(1, |i| i.number_of_links()).to_string()
++}
++
++#[cfg(not(any(unix, target_os = "wasi")))]
+ fn display_symlink_count(_metadata: &Metadata) -> String {
+     // Currently not sure of how to get this on Windows, so I'm punting.
+     // Git Bash looks like it may do the same thing.
 --- a/uu_mkdir-0.9.0/src/mkdir.rs
 +++ b/uu_mkdir-0.9.0/src/mkdir.rs
 @@ -277,8 +277,20 @@

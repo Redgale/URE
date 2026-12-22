@@ -12,6 +12,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <sys/uio.h>
 #include <sys/un.h>
 #include <sys/utsname.h>
@@ -126,8 +127,7 @@ int bind(int fd, const struct sockaddr *a, socklen_t n) {
   if (length < 0) return -1;
   /* A socket with a path shows there, as a file. */
   int file = -1;
-  if (*name == '/' && (file = open(name, O_CREAT | O_EXCL | O_WRONLY | O_CLOEXEC, 0666)) < 0) return wrong(errno == EEXIST ? EADDRINUSE : errno);
-  if (file >= 0) close(file);
+  if (*name == '/' && (file = mknod(name, S_IFSOCK | 0777, 0)) < 0) return wrong(errno == EEXIST ? EADDRINUSE : errno);
   int r = result(ure_bind(fd, name, length));
   if (r < 0 && file >= 0) { int e = errno; unlink(name); errno = e; }
   return r;

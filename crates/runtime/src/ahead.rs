@@ -128,7 +128,7 @@ mod tests {
     use usi::{FdFlags, FdKind, NodeKind};
 
     const READ: OpenFlags = OpenFlags { read: true, write: false, append: false, nonblock: false, create: false, exclusive: false, truncate: false, directory: false, rights: (0, 0), mode: None };
-    fn info(size: u64) -> FdInfo { FdInfo { kind: FdKind::File, size, mtime_ms: 5.0, ino: 9, flags: FdFlags { read: true, ..FdFlags::default() }, rights: (0, 0), preopen: None, mode: None } }
+    fn info(size: u64) -> FdInfo { FdInfo { kind: FdKind::File, size, mtime_ms: 5.0, atime_ms: 5.0, ino: 9, flags: FdFlags { read: true, ..FdFlags::default() }, rights: (0, 0), preopen: None, mode: None, links: 1 } }
     fn open(a: &mut Ahead, data: Option<&[u8]>) {
         let asked = a.events; a.leaves(); a.came(A, 0.0);
         let size = data.map_or(1 << 20, |d| d.len() as u64);
@@ -174,7 +174,7 @@ mod tests {
         let Some((Req::Look { at, .. }, _)) = a.instead(&Req::Stat { at: path.into() }) else { panic!("it is not asked for") };
         a.leaves(); a.came(A, now); let want = found.clone().map(Val::Stat); assert_eq!(a.looked(at, Ok(Val::Looked { found, since: Some(A) }), now), want);
     }
-    fn stat(kind: NodeKind) -> usi::Stat { usi::Stat { kind, size: 5, mtime_ms: 1.0, ino: 3, mode: None } }
+    fn stat(kind: NodeKind) -> usi::Stat { usi::Stat { kind, size: 5, mtime_ms: 1.0, atime_ms: 1.0, ino: 3, mode: None, links: 1 } }
     fn file() -> usi::Result<usi::Stat> { Ok(stat(NodeKind::File)) }
     fn none(path: &str) -> usi::Result<usi::Stat> { Err(Error::new(Code::ENOENT, path)) }
     #[test] fn what_was_seen_is_not_asked_again() {

@@ -34,6 +34,7 @@ const SIGNAL_SENDER: u32 = 0x10001;
 const UID: u32 = 1000;
 const AT_FDCWD: i32 = -100;
 const AT_SYMLINK_NOFOLLOW: u32 = 0x100;
+const AT_SYMLINK_FOLLOW: u32 = 0x400;
 const AT_REMOVEDIR: u32 = 0x200;
 const AT_EMPTY_PATH: u32 = 0x1000;
 const O_CREAT: u32 = 0o100;
@@ -50,7 +51,7 @@ const O_PATH: u32 = 0o10000000;
 pub fn errno(c: Code) -> i32 {
     use Code::*;
     match c {
-        EPERM => 1, ENOENT => 2, ESRCH => 3, EINTR => 4, EIO => 5, ENXIO => 6, ENOEXEC => 8, EBADF => 9, ECHILD => 10, EAGAIN => 11, ENOMEM => 12, EACCES => 13, EFAULT => 14, EBUSY => 16,
+        EPERM => 1, ENOENT => 2, ESRCH => 3, EINTR => 4, EIO => 5, ENXIO => 6, ENOEXEC => 8, EBADF => 9, EXDEV => 18, ECHILD => 10, EAGAIN => 11, ENOMEM => 12, EACCES => 13, EFAULT => 14, EBUSY => 16,
         EEXIST => 17, ENOTDIR => 20, EISDIR => 21, EINVAL => 22, EMFILE => 24, ENOTTY => 25, EFBIG => 27, ENOSPC => 28, ESPIPE => 29, EPIPE => 32, ERANGE => 34, ENAMETOOLONG => 36, ENOSYS => 38,
         ENOTEMPTY => 39, ELOOP => 40, ENOTSOCK => 88, EDESTADDRREQ => 89, EMSGSIZE => 90, ENOTSUP => 95, EADDRINUSE => 98, EISCONN => 106, ENOTCONN => 107, ENETUNREACH => 101, ECONNRESET => 104, ETIMEDOUT => 110, ECONNREFUSED => 111, EALREADY => 114, EINPROGRESS => 115, EHOSTUNREACH => 113, ECANCELED => 125,
         // Where URE does not let a program go, Linux would say that it lacks permission.
@@ -68,18 +69,18 @@ impl Out {
     fn u32(mut self, v: u32) -> Self { self.0.extend(v.to_le_bytes()); self }
     fn u64(mut self, v: u64) -> Self { self.0.extend(v.to_le_bytes()); self }
     /// `struct statx_timestamp`.
-    fn time(self, ms: f64) -> Self { let ns = (ms * 1e6) as i64; self.u64(ns.div_euclid(1_000_000_000) as u64).u32(ns.rem_euclid(1_000_000_000) as u32).u32(0) }
+    fn time(self, ms: f64) -> Self { let ns = wasi::file_ns(ms); self.u64(ns.div_euclid(1_000_000_000) as u64).u32(ns.rem_euclid(1_000_000_000) as u32).u32(0) }
 }
 
 /// What a file is, for `statx`.
-struct Node { mode: u32, size: u64, mtime_ms: f64, ino: u64, device: (u32, u32) }
+struct Node { mode: u32, size: u64, mtime_ms: f64, atime_ms: f64, ino: u64, links: u32, device: (u32, u32) }
 /// The numbers that Linux gives to these devices.
 fn numbers(path: &str) -> (u32, u32) { match path { "/dev/null" => (1, 3), "/dev/zero" => (1, 5), "/dev/full" => (1, 7), "/dev/random" => (1, 8), "/dev/urandom" => (1, 9), "/dev/tty" => (5, 0), _ => (0, 0) } }
 impl Node {
     fn of(s: &Stat, path: &str) -> Node {
-        let (kind, usual) = match s.kind { NodeKind::File => (0o100000, 0o644), NodeKind::Dir => (0o40000, 0o755), NodeKind::Device => (0o20000, 0o666), NodeKind::Link => (0o120000, 0o777), NodeKind::Pipe => (0o10000, 0o644) };
+        let (kind, usual) = match s.kind { NodeKind::File => (0o100000, 0o644), NodeKind::Dir => (0o40000, 0o755), NodeKind::Device => (0o20000, 0o666), NodeKind::Link => (0o120000, 0o777), NodeKind::Pipe => (0o10000, 0o644), NodeKind::Socket => (0o140000, 0o777) };
         let mode = kind | s.mode.unwrap_or(usual) as u32;
-        Node { mode, size: s.size, mtime_ms: s.mtime_ms, ino: if s.kind == NodeKind::Device { numbers(path).1 as u64 } else { s.ino }, device: numbers(path) }
+        Node { mode, size: s.size, mtime_ms: s.mtime_ms, atime_ms: s.atime_ms, ino: if s.kind == NodeKind::Device { numbers(path).1 as u64 } else { s.ino }, links: s.links, device: numbers(path) }
     }
     fn open(i: &FdInfo) -> Node {
         let mode = match i.kind {
@@ -89,12 +90,13 @@ impl Node {
         };
         let mode = i.mode.map_or(mode, |m| mode & 0o170000 | m as u32);
         let device = match i.kind { FdKind::Null => (1, 3), FdKind::Tty => (5, 0), _ => (0, 0) };
-        Node { mode, size: if i.kind == FdKind::File { i.size } else { 0 }, mtime_ms: i.mtime_ms, ino: i.ino, device }
+        Node { mode, size: if i.kind == FdKind::File { i.size } else { 0 }, mtime_ms: i.mtime_ms, atime_ms: i.atime_ms, ino: i.ino, links: i.links, device }
     }
     /// `struct statx`, 256 bytes.
     fn statx(&self) -> Vec<u8> {
-        let mut o = Out::default().u32(0xfff).u32(PAGE).u64(0).u32(1).u32(UID).u32(UID).u16(self.mode as u16).u16(0).u64(self.ino).u64(self.size).u64(self.size.div_ceil(512)).u64(0);
-        for _ in 0..4 { o = o.time(self.mtime_ms); }
+        let mut o = Out::default().u32(0xfff).u32(PAGE).u64(0).u32(self.links).u32(UID).u32(UID).u16(self.mode as u16).u16(0).u64(self.ino).u64(self.size).u64(self.size.div_ceil(512)).u64(0);
+        // Read, made, its data or anything else about it changed.
+        for ms in [self.atime_ms, self.mtime_ms, self.mtime_ms, self.mtime_ms] { o = o.time(ms); }
         let mut b = o.u32(self.device.0).u32(self.device.1).u32(0).u32(1).0;
         b.resize(256, 0);
         b
@@ -230,7 +232,7 @@ async fn node(c: &Core, dir: u32, path: u32, flags: u32) -> Result<Node> {
     let mut at = at(c, dir, path, flags).await?;
     if let (Some(fd), true) = (at.dir, at.path.is_empty()) { return Ok(Node::open(&c.info(fd).await?)); }
     if at.dir.is_none() && let Some(to) = link(c, &at.path).await? {
-        if flags & AT_SYMLINK_NOFOLLOW != 0 { return Ok(Node { mode: 0o120777, size: 0, mtime_ms: js_sys::Date::now(), ino: 1, device: (0, 0) }); }
+        if flags & AT_SYMLINK_NOFOLLOW != 0 { return Ok(Node { mode: 0o120777, size: 0, mtime_ms: js_sys::Date::now(), atime_ms: js_sys::Date::now(), ino: 1, links: 1, device: (0, 0) }); }
         if !to.starts_with('/') { let fd = at.path.rsplit('/').next().and_then(|n| n.parse().ok()).ok_or(Code::ENOENT)?; return Ok(Node::open(&c.info(fd).await?)); }
         at.path = to;
     }
@@ -278,7 +280,7 @@ async fn entries(c: &Core, fd: Fd, ptr: u32, room: u32) -> Result<i32> {
         place += 1;
         let end = out.len() + size;
         out.extend(Out::default().u64((*ino).max(1)).u64(place).u16(size as u16).0);
-        out.push(match kind { 0 => 1, 3 => 4, 4 => 8, 7 => 10, _ => 2 });
+        out.push(match kind { 0 => 1, 3 => 4, 4 => 8, 6 => 12, 7 => 10, _ => 2 });
         out.extend(name);
         out.resize(end, 0);
     }
@@ -401,13 +403,14 @@ async fn fcntl(c: &Core, fd: Fd, what: u32, arg: u32) -> Result<i32> {
     }
 }
 async fn set_times(c: &Core, at: At, follow: bool, ptr: u32) -> Result<i32> {
-    let mut ms = Some(js_sys::Date::now());
-    if ptr != 0 {
-        // The browser keeps only when a file was changed, which is the second of the two.
-        let (s, ns) = (c.memory.u64(ptr + 16)? as i64, c.memory.u32(ptr + 24)?);
-        match ns { 0x3fff_ffff => {} 0x3fff_fffe => ms = None, 0..=999_999_999 => ms = Some(s as f64 * 1e3 + ns as f64 / 1e6), _ => return no(Code::EINVAL) }
-    }
-    match ms { Some(mtime_ms) => done(c, if follow { Req::SetTime { at, mtime_ms } } else { Req::LinkTime { at, mtime_ms } }).await, None => c.sys(Req::Stat { at }).await.map(|_| 0) }
+    let now = js_sys::Date::now();
+    let one = |ptr: u32| -> Result<Option<f64>> {
+        let (s, ns) = (c.memory.u64(ptr)? as i64, c.memory.u32(ptr + 8)?);
+        match ns { 0x3fff_ffff => Ok(Some(now)), 0x3fff_fffe => Ok(None), 0..=999_999_999 => Ok(Some(s as f64 * 1e3 + ns as f64 / 1e6)), _ => Err(Code::EINVAL.into()) }
+    };
+    let (atime_ms, mtime_ms) = if ptr == 0 { (Some(now), Some(now)) } else { (one(ptr)?, one(ptr + 16)?) };
+    if atime_ms.is_none() && mtime_ms.is_none() { return Ok(0); }
+    done(c, Req::SetTimes { at, mtime_ms, atime_ms, follow }).await
 }
 /// Copies from one file to another. The places are where to begin, if the program keeps track of them itself.
 async fn copy(c: &Core, from: Fd, to: Fd, mut from_at: Option<u64>, mut to_at: Option<u64>, mut left: u32) -> Result<(i32, Option<u64>, Option<u64>)> {
@@ -479,14 +482,13 @@ async fn answer(c: &Rc<Core>, n: u32, a: [u32; 6]) -> Result<i32> {
             match a[2] & 0o170000 {
                 0o10000 => done(c, Req::MakePipe { at: at(c, a[0], a[1], 0).await?, mode }).await,
                 0 | 0o100000 => { let fd = open(c, a[0], a[1], O_CREAT | O_EXCL | 1, mode as u32).await? as Fd; done(c, Req::Close { fd }).await }
+                0o140000 => done(c, Req::MakeSocket { at: at(c, a[0], a[1], 0).await?, mode }).await,
                 0o40000 => no(Code::EINVAL),
                 _ => no(Code::EPERM),
             }
         }
         35 => { let at = at(c, a[0], a[1], 0).await?; done(c, if a[2] & AT_REMOVEDIR != 0 { Req::Rmdir { at } } else { Req::Unlink { at } }).await }
-        // The browser's file access has no links (Docs/roadmap.md).
-        // No hard links.
-        37 => { node(c, a[0], a[1], AT_SYMLINK_NOFOLLOW).await?; no(if node(c, a[2], a[3], AT_SYMLINK_NOFOLLOW).await.is_ok() { Code::EEXIST } else { Code::EPERM }) }
+        37 => { if a[4] & !(AT_SYMLINK_FOLLOW | AT_EMPTY_PATH) != 0 { return no(Code::EINVAL); } let (from, to) = (at(c, a[0], a[1], a[4]).await?, at(c, a[2], a[3], 0).await?); done(c, Req::Name { from, to, follow: a[4] & AT_SYMLINK_FOLLOW != 0 }).await }
         45 => { let at = at(c, AT_FDCWD as u32, a[0], 0).await?; done(c, Req::TruncateAt { at, size: offset(1)? }).await }
         26 => {
             if a[0] & !(O_NONBLOCK | O_CLOEXEC) != 0 { return no(Code::EINVAL); }
@@ -550,6 +552,20 @@ async fn answer(c: &Rc<Core>, n: u32, a: [u32; 6]) -> Result<i32> {
         68 => write(c, fd, &one, Some(offset(3)?)).await,
         69 => read(c, fd, &c.iovs(a[1], a[2])?.0, Some(offset(3)?)).await,
         70 => write(c, fd, &c.iovs(a[1], a[2])?.0, Some(offset(3)?)).await,
+        // preadv2 and pwritev2, with which musl asks for pwrite to leave O_APPEND aside, as it does here anyway. To wait less than usual
+        // (RWF_NOWAIT) or not to be torn is more than URE can promise.
+        286 | 287 => {
+            const SYNC: u32 = 2 | 4; const APPEND: u32 = 0x10; const NO_APPEND: u32 = 0x20;
+            let i = c.info(fd).await?;
+            let known = if n == 286 { 1 } else { 1 | SYNC | APPEND | NO_APPEND };
+            if a[5] & !known != 0 { return no(Code::ENOTSUP); }
+            let parts = c.iovs(a[1], a[2])?.0;
+            let place = if a[5] & APPEND != 0 { Some(i.size) } else if a[3] & a[4] == u32::MAX { None } else { Some(offset(3)?) };
+            if n == 286 { return read(c, fd, &parts, place).await; }
+            let n = write(c, fd, &parts, place).await?;
+            if a[5] & SYNC != 0 { c.sys(Req::Sync { fd: Some(fd) }).await?; }
+            Ok(n)
+        }
         71 => {
             let from = if a[2] == 0 { None } else { Some(m.u64(a[2])?) };
             let (n, end, _) = copy(c, a[1], a[0], from, None, a[3]).await?;
@@ -744,11 +760,12 @@ mod tests {
     }
     #[test]
     fn statx_has_linux_layout() {
-        let b = Node { mode: 0o100644, size: 1025, mtime_ms: 1500.0, ino: 7, device: (1, 3) }.statx();
+        let b = Node { mode: 0o100644, size: 1025, mtime_ms: 1500.0, atime_ms: 2500.0, ino: 7, links: 2, device: (1, 3) }.statx();
         assert_eq!(b.len(), 256);
         assert_eq!((b[28], b[29]), (0xa4, 0x81));
         assert_eq!((b[32], b[40..42].to_vec(), b[48]), (7, vec![1, 4], 3));
         // The change time: seconds at 112, nanoseconds at 120. The device's numbers follow at 128.
         assert_eq!((b[112], u32::from_le_bytes([b[120], b[121], b[122], b[123]]), b[128], b[132]), (1, 500_000_000, 1, 3));
+        assert_eq!(b[64], 2, "when it was read");
     }
 }

@@ -24,24 +24,24 @@ pub type Fd = u32;
 pub type Pid = u32;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum NodeKind { File, Dir, /** Like `/dev/null`: there is nothing to keep. */ Device, /** A symbolic link itself, not what it leads to. */ Link, /** With a name, by `mkfifo`. */ Pipe }
+pub enum NodeKind { File, Dir, /** Like `/dev/null`: there is nothing to keep. */ Device, /** A symbolic link itself, not what it leads to. */ Link, /** With a name, by `mkfifo`. */ Pipe, /** The place of a socket. */ Socket }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum FdKind { File, Dir, Pipe, Tty, Null, Window, Socket, Event, Sound, Datagram, /** `Req::Watcher`; the size says how many bytes wait. */ Watcher }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-pub struct Stat { pub kind: NodeKind, pub size: u64, pub mtime_ms: f64, pub ino: u64, /** Who may do what (Linux's 12 bits), if somebody has set it. */ pub mode: Option<u16> }
+pub struct Stat { pub kind: NodeKind, pub size: u64, pub mtime_ms: f64, /** When it was read, if somebody said so, or else changed. */ pub atime_ms: f64, pub ino: u64, /** Who may do what (Linux's 12 bits), if somebody has set it. */ pub mode: Option<u16>, /** How many names a file has. */ pub links: u32 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DirEntry { pub name: String, pub kind: NodeKind, pub ino: u64 }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct FdInfo {
-    pub kind: FdKind, pub size: u64, pub mtime_ms: f64, pub ino: u64,
+    pub kind: FdKind, pub size: u64, pub mtime_ms: f64, pub atime_ms: f64, pub ino: u64,
     pub flags: FdFlags,
     /// WASI rights. Stored for the adapter; the kernel itself enforces `flags` and grants.
     pub rights: (u64, u64),
     /// Name under which a directory was handed to the program at start.
     pub preopen: Option<String>,
     /// As in `Stat`.
-    pub mode: Option<u16>,
+    pub mode: Option<u16>, pub links: u32,
 }
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FdFlags { pub read: bool, pub write: bool, pub append: bool, pub nonblock: bool }
@@ -159,7 +159,8 @@ pub enum Req {
     Rmdir { at: At },
     Unlink { at: At },
     Rename { from: At, to: At },
-    SetTime { at: At, mtime_ms: f64 },
+    /// When something was changed, and when it was read. What is None stays. Without `follow`, of a symbolic link itself.
+    SetTimes { at: At, mtime_ms: Option<f64>, atime_ms: Option<f64>, follow: bool },
     Chdir { path: String },
     Getcwd,
     Pipe,
@@ -300,7 +301,6 @@ pub enum Req {
     LinkRead { at: At },
     /// Opens what is at a path, but no link (ELOOP).
     LinkOpen { at: At, flags: OpenFlags },
-    LinkTime { at: At, mtime_ms: f64 },
     /// Like `Open` (or `LinkOpen`, when not to `follow`), for a program that will read. The answer says at once what it would ask next
     /// about a file, and its bytes if there are at most `AHEAD_MAX` (`Val::Opened`).
     OpenAhead { at: At, flags: OpenFlags, follow: bool },
@@ -336,6 +336,10 @@ pub enum Req {
     MakePipe { at: At, mode: u16 },
     /// What new files and folders do not allow. Returns the old one. Those whom this process starts have the same.
     Umask { to: Option<u16> },
+    /// Gives the file `from` another name: a hard link.
+    Name { from: At, to: At, /** A symbolic link itself is not meant. */ follow: bool },
+    /// The place of a socket.
+    MakeSocket { at: At, mode: u16 },
 }
 /// With `Turns`, what comes is spread over the sockets; with `Latest`, the one bound last gets it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]

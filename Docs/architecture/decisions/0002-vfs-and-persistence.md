@@ -53,7 +53,7 @@ Chrome checks files that could be programs, like downloads, and waits meanwhile.
 Creating 700 files went from 4.5 s to 1.1 s, unpacking 1,600 from a tar file from about 14 s to 9 s in `ure.html` and 6.5 s in `ure-mt.html`. In a new folder all of this is slower until URE's own files are written.
 
 ## Cannot do
-Hard links, POSIX modes and owners (the browser API has none). Symbolic links are kept by URE itself ([ADR 0037](0037-symbolic-links.md)). Modification times set by programs last only for the session. Directory rename moves file by file: after an interruption each file is in the old or the new place, never lost. A file being modified is held in memory.
+Owners (the browser API has none). Links, modes and set times are kept by URE itself ([ADR 0037](0037-symbolic-links.md), [ADR 0041](0041-what-the-browser-does-not-store.md)). Directory rename moves file by file: after an interruption each file is in the old or the new place, never lost. A file being modified is held in memory.
 
 ## Evolution
 Backends implement one small interface (memory, directory handle). OPFS uses the same directory-handle backend and serves browsers without `showDirectoryPicker`, with zip import/export.

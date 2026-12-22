@@ -5,6 +5,7 @@ mod backend;
 mod journal;
 mod links;
 mod modes;
+mod times;
 pub mod names;
 pub mod path;
 
@@ -13,6 +14,7 @@ pub use journal::{JournalStore, MemoryJournal};
 
 use futures::{FutureExt, future::LocalBoxFuture, lock::Mutex, stream::{self, StreamExt}};
 use journal::{Base, Rec, crc32};
+use times::Time;
 use std::{cell::{Cell, RefCell}, collections::HashMap, rc::{Rc, Weak}};
 use usi::{Changes, Code, DirEntry, Error, NodeKind, OpenFlags, Result, Stat};
 
@@ -67,7 +69,7 @@ struct State {
     data: Option<Vec<u8>>,
     /// Committed contents not loaded yet. `size` applies while `data` is None.
     blob: Option<Rc<dyn Blob>>, size: u64, /** Parts of a large file by their number, with when they were last used. */ parts: HashMap<u64, (u64, Vec<u8>)>,
-    mtime_ms: f64, set_time: Option<f64>, refs: u32, dirty: bool, generation: u64, journal_id: u64, /** When a program last changed it. */ changed_ms: f64,
+    mtime_ms: f64, /** What a program or a move said instead of `mtime_ms`, and whether it is to be kept. */ set_time: Option<(f64, bool)>, /** When it was read, as a program said. */ read_ms: Option<f64>, refs: u32, dirty: bool, generation: u64, journal_id: u64, /** When a program last changed it. */ changed_ms: f64,
     /// Backend state these contents started from; detects outside edits.
     base: Base,
 }
@@ -77,7 +79,7 @@ impl State {
 }
 impl Node {
     pub fn size(&self) -> u64 { self.st.borrow().size() }
-    pub fn mtime_ms(&self) -> f64 { let s = self.st.borrow(); s.set_time.unwrap_or(s.mtime_ms) }
+    pub fn mtime_ms(&self) -> f64 { let s = self.st.borrow(); s.set_time.map_or(s.mtime_ms, |t| t.0) }
     pub fn path(&self) -> Option<String> { self.st.borrow().path.clone() }
 }
 
@@ -89,13 +91,11 @@ pub struct Inner {
     backend: Rc<dyn Backend>, journal: Rc<dyn JournalStore>, clock: Rc<dyn Clock>, options: Options,
     nodes: RefCell<HashMap<String, NodeRef>>,
     inos: RefCell<HashMap<String, u64>>, next_ino: Cell<u64>, next_journal: Cell<u64>, part_uses: Cell<u64>, own: Cell<Changes>, changing: Cell<u32>, /** At least how many bytes of closed, unchanged files are in memory. */ spare: Cell<usize>,
-    /// Times set by programs (the browser cannot store them): path -> (time, backend time it applies to).
-    set_times: RefCell<HashMap<String, (f64, f64)>>,
     /// How URE left files lately, or how it was told that others did.
     known: RefCell<HashMap<String, Base>>,
     /// Serialises changes to the namespace and node table.
     names: Mutex<()>, syncing: Mutex<()>,
-    links: links::Links, modes: modes::Modes,
+    links: links::Links, modes: modes::Modes, times: times::Times,
     timer: Cell<(u64, f64)>, /** When something was changed last, and since when it waits to be saved. */ last_change: Cell<f64>, waiting: Cell<Option<f64>>, blocked: RefCell<Option<String>>,
 }
 impl std::ops::Deref for Vfs { type Target = Inner; fn deref(&self) -> &Inner { &self.0 } }
@@ -106,7 +106,7 @@ fn err<T>(code: Code, path: &str) -> Result<T> { Err(Error::new(code, path)) }
 impl Vfs {
     pub fn new(backend: Rc<dyn Backend>, journal: Rc<dyn JournalStore>, clock: Rc<dyn Clock>, options: Options) -> Vfs {
         Vfs(Rc::new_cyclic(|me| Inner { me: me.clone(), backend, journal, clock, options, nodes: Default::default(), inos: Default::default(), next_ino: Cell::new(2), next_journal: Cell::new(1), part_uses: Cell::new(0), own: Default::default(), changing: Default::default(), spare: Cell::new(0),
-            set_times: Default::default(), known: Default::default(), names: Mutex::new(()), syncing: Mutex::new(()), links: Default::default(), modes: Default::default(), timer: Cell::new((0, f64::INFINITY)), last_change: Cell::new(0.0), waiting: Cell::new(None), blocked: RefCell::new(None) }))
+            known: Default::default(), names: Mutex::new(()), syncing: Mutex::new(()), links: Default::default(), modes: Default::default(), times: Default::default(), timer: Cell::new((0, f64::INFINITY)), last_change: Cell::new(0.0), waiting: Cell::new(None), blocked: RefCell::new(None) }))
     }
 }
 
@@ -131,12 +131,12 @@ impl Inner {
     /// Whether a file is not as URE left it. Says so once for each change.
     pub async fn foreign(&self, path: &str) -> bool {
         let Ok(st) = self.backend.stat(path).await else { return false };
-        let ours = st.kind == NodeKind::Dir || self.known.borrow().get(path).is_some_and(|b| b.matches(&st)) || self.set_times.borrow().get(path).is_some_and(|t| t.1 == st.mtime_ms);
+        let ours = st.kind == NodeKind::Dir || self.known.borrow().get(path).is_some_and(|b| b.matches(&st)) || self.time(path, st.mtime_ms).is_some();
         if !ours { self.known(path, &st); }
         !ours
     }
     /// Notes when a folder changed, which storage does not say.
-    fn changed(&self, folder: &str) { self.set_times.borrow_mut().insert(folder.into(), (self.clock.now_ms(), 0.0)); }
+    fn changed(&self, folder: &str) { self.put_time(folder, Time { ms: self.clock.now_ms(), basis: 0.0, read: None, kept: false }); }
     fn move_ino(&self, from: &str, to: &str) { let i = self.ino(from); let mut m = self.inos.borrow_mut(); m.remove(from); m.insert(to.into(), i); drop(m); self.move_mode(from, to); }
     fn node(&self, path: &str) -> Option<NodeRef> { self.nodes.borrow().get(path).cloned() }
     fn log(&self, rec: Rec) { self.journal.append(rec.encode()); }
@@ -163,7 +163,7 @@ impl Inner {
             } else { let saved = self.keep_copy(&f.path, &data).await?; report.conflicts.push((f.path, saved)); }
         }
         self.journal.reset();
-        self.load_links().await?; self.load_modes().await?;
+        self.load_links().await?; self.load_modes().await?; self.load_times().await?;
         Ok(report)
     }
     async fn keep_copy(&self, path: &str, data: &[u8]) -> Result<String> {
@@ -181,6 +181,7 @@ impl Inner {
 
     pub async fn open(&self, path: &str, flags: OpenFlags) -> Result<NodeRef> {
         let _names = self.names.lock().await;
+        let path = &*self.real(path);
         if self.is_link(path) { return err(if flags.create && flags.exclusive { Code::EEXIST } else { Code::ELOOP }, path); }
         let existing = self.node(path).filter(|n| n.st.borrow().dirty);
         let node = if let Some(n) = existing {
@@ -352,24 +353,27 @@ impl Inner {
     /// Like `stat`, but changes made outside URE may take a moment to show. Much faster for programs that look at the same files repeatedly.
     pub async fn look(&self, path: &str) -> Result<Stat> { self.stat_with(path, false).await }
     async fn stat_with(&self, path: &str, fresh: bool) -> Result<Stat> {
+        let path = &*self.real(path);
         if let Some(s) = self.stat_link(path) { return Ok(s); }
-        if let Some(n) = self.node(path) && n.st.borrow().dirty { return Ok(Stat { kind: NodeKind::File, size: n.size(), mtime_ms: n.mtime_ms(), ino: n.ino, mode: self.mode(path) }); }
+        if let Some(n) = self.node(path) && n.st.borrow().dirty { return Ok(Stat { kind: NodeKind::File, size: n.size(), mtime_ms: n.mtime_ms(), atime_ms: n.st.borrow().read_ms.unwrap_or_else(|| n.mtime_ms()), ino: n.ino, mode: self.mode(path), links: self.count_names(path) }); }
         let s = if fresh { self.backend.stat(path).await? } else { self.backend.glance(path).await? };
-        let set = self.set_times.borrow().get(path).filter(|t| t.1 == s.mtime_ms).map(|t| t.0);
+        let set = self.time(path, s.mtime_ms);
         let unknown = s.kind == NodeKind::Dir && s.mtime_ms == 0.0;
-        Ok(Stat { kind: s.kind, size: s.size, mtime_ms: set.unwrap_or(if unknown { NO_TIME_MS } else { s.mtime_ms }), ino: self.ino(path), mode: self.mode(path) })
+        let mtime_ms = set.map_or(if unknown { NO_TIME_MS } else { s.mtime_ms }, |t| t.ms);
+        Ok(Stat { kind: s.kind, size: s.size, mtime_ms, atime_ms: set.and_then(|t| t.read).unwrap_or(mtime_ms), ino: self.ino(path), mode: self.mode(path), links: self.count_names(path) })
     }
     /// Like `stat`, for an open file: needs no question to storage.
     pub fn stat_open(&self, n: &Node) -> Stat {
-        let set = { let s = n.st.borrow(); if s.dirty { None } else { s.path.as_ref().and_then(|p| self.set_times.borrow().get(p).filter(|t| t.1 == s.mtime_ms).map(|t| t.0)) } };
-        Stat { kind: NodeKind::File, size: n.size(), mtime_ms: set.unwrap_or_else(|| n.mtime_ms()), ino: n.ino, mode: n.path().and_then(|p| self.mode(&p)) }
+        let set = { let s = n.st.borrow(); if s.dirty { None } else { s.path.as_ref().and_then(|p| self.time(p, s.mtime_ms)) } };
+        let (mtime_ms, read) = match set { Some(t) => (t.ms, t.read), None => (n.mtime_ms(), n.st.borrow().read_ms) };
+        Stat { kind: NodeKind::File, size: n.size(), mtime_ms, atime_ms: read.unwrap_or(mtime_ms), ino: n.ino, mode: n.path().and_then(|p| self.mode(&p)), links: n.path().map_or(0, |p| self.count_names(&p)) }
     }
     pub async fn readdir(&self, path: &str) -> Result<Vec<DirEntry>> { let l = self.backend.list(path).await?; self.entries(path, l).await }
     /// What `look` is to `stat`.
     pub async fn look_in(&self, path: &str) -> Result<Vec<DirEntry>> { let l = self.backend.glance_list(path).await?; self.entries(path, l).await }
     async fn entries(&self, path: &str, mut names: Vec<(String, NodeKind)>) -> Result<Vec<DirEntry>> {
         self.list_links(path, &mut names).await;
-        let mut l: Vec<_> = names.into_iter().map(|(name, kind)| { let ino = self.ino(&path::join(path, &name)); DirEntry { name, kind, ino } }).collect();
+        let mut l: Vec<_> = names.into_iter().map(|(name, kind)| { let ino = self.ino(&self.real(&path::join(path, &name))); DirEntry { name, kind, ino } }).collect();
         l.sort_by(|a, b| a.name.cmp(&b.name));
         Ok(l)
     }
@@ -389,24 +393,25 @@ impl Inner {
         if self.has_links(path) || !self.backend.list(path).await?.is_empty() { return err(Code::ENOTEMPTY, path); }
         self.backend.remove(path).await?;
         self.forget_links(path); self.forget_modes(path);
-        self.inos.borrow_mut().remove(path); self.drop_mode(path); self.set_times.borrow_mut().remove(path); self.changed(path::dirname(path));
+        self.inos.borrow_mut().remove(path); self.drop_mode(path); self.drop_time(path); self.changed(path::dirname(path));
         Ok(())
     }
     pub async fn unlink(&self, path: &str) -> Result<()> {
         let _change = self.change();
         if self.is_link(path) { { let _g = self.names.lock().await; if !self.drop_link(path) { return err(Code::ENOENT, path); } } return self.save_links().await; }
-        let _g = self.names.lock().await;
-        self.unlink_held(path).await
+        { let _g = self.names.lock().await; self.unlink_held(path).await?; }
+        self.save_links().await
     }
     /// By whoever holds `names`.
     async fn unlink_held(&self, path: &str) -> Result<()> {
         if self.backend.stat(path).await?.kind == NodeKind::Dir { return err(Code::EISDIR, path); }
+        if self.keep_for_others(path).await? { return Ok(()); }
         let node = self.node(path);
         if let Some(n) = &node { self.load(n).await?; }
         let _busy = match &node { Some(n) => Some(n.busy.lock().await), None => None };
         self.backend.remove(path).await?;
         if let Some(n) = &node { self.detach(n); }
-        self.inos.borrow_mut().remove(path); self.drop_mode(path); self.set_times.borrow_mut().remove(path); self.changed(path::dirname(path));
+        self.inos.borrow_mut().remove(path); self.drop_mode(path); self.drop_time(path); self.changed(path::dirname(path));
         Ok(())
     }
     fn detach(&self, n: &Node) {
@@ -417,12 +422,21 @@ impl Inner {
         drop(s);
         self.notify();
     }
-    pub async fn set_time(&self, path: &str, mtime_ms: f64) -> Result<()> {
+    /// Says when something was changed and when it was read. What is None stays.
+    pub async fn set_times(&self, path: &str, mtime_ms: Option<f64>, read_ms: Option<f64>) -> Result<()> {
         let _change = self.change();
-        if self.set_link_time(path, mtime_ms) { return self.save_links().await; }
-        if let Some(n) = self.node(path) && n.st.borrow().dirty { n.st.borrow_mut().set_time = Some(mtime_ms); return Ok(()); }
+        let path = &*self.real(path);
+        if self.is_link(path) && self.set_link_time(path, mtime_ms) { return self.save_links().await; }
+        if let Some(n) = self.node(path) && n.st.borrow().dirty {
+            let mut s = n.st.borrow_mut();
+            if let Some(m) = mtime_ms { s.set_time = Some((m, true)); } else { let m = s.set_time.map_or(s.mtime_ms, |t| t.0); s.set_time = Some((m, true)); }
+            if read_ms.is_some() { s.read_ms = read_ms; }
+            return Ok(());
+        }
         let basis = self.backend.stat(path).await?.mtime_ms;
-        self.set_times.borrow_mut().insert(path.into(), (mtime_ms, basis));
+        let was = self.stat(path).await?;
+        self.put_time(path, Time { ms: mtime_ms.unwrap_or(was.mtime_ms), basis, read: read_ms.or(Some(was.atime_ms).filter(|a| *a != was.mtime_ms)), kept: true });
+        self.schedule(self.options.flush_delay_ms);
         Ok(())
     }
     pub async fn rename(&self, from: &str, to: &str) -> Result<()> {
@@ -437,6 +451,7 @@ impl Inner {
         if from == to { return Ok(()); }
         if from == "/" || to == "/" { return err(Code::EBUSY, "/"); }
         if path::within(to, from) { return err(Code::EINVAL, "cannot move a directory into itself"); }
+        if src != NodeKind::Dir { if self.real(to) == from { return Ok(()); } self.keep_for_others(to).await?; }
         if unsaved {
             self.move_file(from, to).await?;
             self.drop_link(to);
@@ -469,8 +484,7 @@ impl Inner {
             for (a, b, _) in dirs { self.move_tree(a, b, false).await?; }
             self.backend.remove(&from).await?;
             self.move_ino(&from, &to);
-            let mut t = self.set_times.borrow_mut();
-            if let Some(time) = t.remove(&from) { t.insert(to, time); }
+            if let Some(t) = self.drop_time(&from) { self.put_time(&to, t); }
             Ok(())
         }.boxed_local()
     }
@@ -478,7 +492,7 @@ impl Inner {
     async fn move_file(&self, from: &str, to: &str) -> Result<()> {
         let (mut node, replaced) = (self.node(from), self.node(to));
         for n in [&node, &replaced].into_iter().flatten() { self.load(n).await?; }
-        let mut time = None;
+        let (mut time, kept) = (None, self.times_kept(from));
         if !node.as_ref().is_some_and(|n| n.st.borrow().dirty) {
             let was = self.stat(from).await?;
             let open = node.clone();
@@ -499,7 +513,7 @@ impl Inner {
             if moved {
                 if let Some(r) = &replaced { self.detach(r); }
                 let now = self.backend.stat(to).await?;
-                if now.mtime_ms != was.mtime_ms { time = Some((was.mtime_ms, now.mtime_ms)); }
+                if now.mtime_ms != was.mtime_ms { time = Some(Time { ms: was.mtime_ms, basis: now.mtime_ms, read: Some(was.atime_ms).filter(|a| *a != was.mtime_ms), kept }); }
                 self.known(to, &now);
                 if let Some(n) = &node { let base = Base::of(&now); let mut s = n.st.borrow_mut(); s.base = base; s.mtime_ms = now.mtime_ms; s.path = Some(to.into()); }
             } else {
@@ -512,7 +526,7 @@ impl Inner {
                 } };
                 self.load(&n).await?;
                 self.touch(&n);
-                n.st.borrow_mut().set_time = Some(was.mtime_ms);
+                { let mut s = n.st.borrow_mut(); s.set_time = Some((was.mtime_ms, kept)); s.read_ms = Some(was.atime_ms).filter(|a| *a != was.mtime_ms); }
                 node = Some(n);
             }
         }
@@ -541,9 +555,9 @@ impl Inner {
             self.schedule(self.options.flush_delay_ms);
         }
         if let Some(n) = &node { let mut m = self.nodes.borrow_mut(); m.remove(from); m.insert(to.into(), n.clone()); }
-        self.move_ino(from, to);
-        let mut t = self.set_times.borrow_mut(); t.remove(from); t.remove(to);
-        if let Some(time) = time { t.insert(to.into(), time); }
+        self.move_ino(from, to); self.renamed(from, to);
+        self.drop_time(from);
+        match time { Some(t) => self.put_time(to, t), None => { self.drop_time(to); } }
         Ok(())
     }
 
@@ -592,7 +606,7 @@ impl Inner {
                 if let Err(e) = self.sync_node(&n).await { failed.borrow_mut().get_or_insert(e); }
             } }).await;
         }
-        let failed = failed.into_inner().or(links.err());
+        let failed = failed.into_inner().or(links.err()).or(self.save_times().await.err());
         *self.blocked.borrow_mut() = failed.as_ref().map(|e| e.to_string());
         if self.unsaved().files == 0 { self.journal.reset(); }
         self.evict(); self.notify();
@@ -612,7 +626,7 @@ impl Inner {
         let mut s = node.st.borrow_mut();
         s.base = Base::of(&st);
         // Programs like make compare times, so a file is as old as its contents, not as its place on disk.
-        if s.generation == generation { self.set_times.borrow_mut().insert(path, (s.set_time.unwrap_or(s.mtime_ms), st.mtime_ms)); }
+        if s.generation == generation { let (ms, kept) = s.set_time.unwrap_or((s.mtime_ms, false)); self.put_time(&path, Time { ms, basis: st.mtime_ms, read: s.read_ms, kept: kept || s.read_ms.is_some() }); }
         if s.generation == generation { s.dirty = false; s.mtime_ms = st.mtime_ms; self.log(Rec::End { id }); } else { drop(s); self.schedule(self.options.flush_delay_ms); }
         Ok(())
     }

@@ -49,6 +49,8 @@ extern "C" {
 }
 /// When this worker's `performance.now` was 0.
 pub fn time_origin() -> f64 { TIME_ORIGIN.with(|t| *t) }
+/// A file's time. In one step the last digits would be lost.
+pub fn file_ns(ms: f64) -> i64 { let whole = ms.floor(); (whole as i64).saturating_mul(1_000_000).saturating_add(((ms - whole) * 1e6).round() as i64) }
 fn monotonic_ns() -> u64 { (performance_now() * 1e6) as u64 }
 fn realtime_ns() -> u64 { (js_sys::Date::now() * 1e6) as u64 }
 
@@ -219,14 +221,14 @@ async fn process(c: &Core, id: u32, a: &[i64]) -> Result<i32> {
             let (now, most) = c.sys(Req::Limit { what, to }).await?.limits()?; c.memory.put_u64(p, now)?; c.memory.put_u64(p + 8, most).map(|_| 0)
         }
         115 | 117 => {
-            let (fd, mode) = (u(a, 0), u(a, 3) as u16 & 0o7777);
+            let (fd, mode) = (u(a, 0), u(a, 3) as u16);
             if id == 115 && u(a, 2) == 0 {
                 // An open file. What is no file has no mode to change.
                 if !matches!(c.info(fd).await?.kind, FdKind::File | FdKind::Dir) { return Ok(0); }
-                return c.sys(Req::Chmod { at: At { dir: Some(fd), path: String::new() }, mode }).await.map(|_| 0);
+                return c.sys(Req::Chmod { at: At { dir: Some(fd), path: String::new() }, mode: mode & 0o7777 }).await.map(|_| 0);
             }
             let at = c.at(fd, u(a, 1), u(a, 2))?;
-            c.sys(if id == 115 { Req::Chmod { at, mode } } else { Req::MakePipe { at, mode } }).await.map(|_| 0)
+            c.sys(if id == 115 { Req::Chmod { at, mode: mode & 0o7777 } } else if mode & 0o170000 == 0o140000 { Req::MakeSocket { at, mode: mode & 0o7777 } } else { Req::MakePipe { at, mode: mode & 0o7777 } }).await.map(|_| 0)
         }
         116 => number(c, Req::Umask { to: option(0).map(|m| m as u16) }).await,
         118 => { c.next_mode.set(Some(u(a, 0) as u16 & 0o7777)); Ok(0) }
@@ -297,22 +299,22 @@ impl Core {
         if self.synced.borrow().contains_key(&fd) { self.sys(Req::Sync { fd: Some(fd) }).await?; }
         self.memory.put_u32(out, n as u32)
     }
-    fn put_filestat(&self, ptr: u32, kind: u8, ino: u64, size: u64, mtime_ms: f64, mode: Option<u16>) -> Result<()> {
+    fn put_filestat(&self, ptr: u32, kind: u8, ino: u64, size: u64, (atime_ms, mtime_ms): (f64, f64), (mode, links): (Option<u16>, u32)) -> Result<()> {
         let mut b = [0u8; 64];
-        let t = ((mtime_ms * 1e6) as u64).to_le_bytes();
         // Programs that only know WASI refuse to read from what is neither a file nor a terminal. For others the device number tells.
         // It carries the mode too, if somebody set one: WASI has no place for it.
         let (kind, device) = match kind { DEVICE => (4, 2), k => (k, 1) };
-        b[0] = device; if let Some(m) = mode { b[2..4].copy_from_slice(&(m | 0x8000).to_le_bytes()); } b[8..16].copy_from_slice(&ino.to_le_bytes()); b[16] = kind; b[24] = 1; b[32..40].copy_from_slice(&size.to_le_bytes());
-        for o in [40, 48, 56] { b[o..o + 8].copy_from_slice(&t); }
+        b[0] = device; if let Some(m) = mode { b[2..4].copy_from_slice(&(m | 0x8000).to_le_bytes()); } b[8..16].copy_from_slice(&ino.to_le_bytes()); b[16] = kind; b[24..28].copy_from_slice(&links.to_le_bytes()); b[32..40].copy_from_slice(&size.to_le_bytes());
+        for (o, ms) in [(40, atime_ms), (48, mtime_ms), (56, mtime_ms)] { b[o..o + 8].copy_from_slice(&file_ns(ms).to_le_bytes()); }
         self.memory.put(ptr, &b)
     }
     /// The browser stores only modification times, so access times are accepted and ignored.
-    async fn set_times(&self, at: At, follow: bool, mtim: u64, flags: u32) -> Result<()> {
+    async fn set_times(&self, at: At, follow: bool, (atim, mtim): (u64, u64), flags: u32) -> Result<()> {
         if flags & 3 == 3 || flags & 12 == 12 { return Err(Code::EINVAL.into()); }
-        let ms = if flags & 8 != 0 { js_sys::Date::now() } else { mtim as f64 / 1e6 };
-        if flags & 12 == 0 { return unit(self.sys(Req::Stat { at }).await.map(|_| Val::Unit)); }
-        unit(self.sys(if follow { Req::SetTime { at, mtime_ms: ms } } else { Req::LinkTime { at, mtime_ms: ms } }).await)
+        let one = |t: u64, given: u32| if flags & given != 0 { { let t = t as i64; Some(t.div_euclid(1_000_000) as f64 + t.rem_euclid(1_000_000) as f64 / 1e6) } } else if flags & given << 1 != 0 { Some(js_sys::Date::now()) } else { None };
+        let (atime_ms, mtime_ms) = (one(atim, 1), one(mtim, 4));
+        if flags & 15 == 0 { return unit(self.sys(Req::Stat { at }).await.map(|_| Val::Unit)); }
+        unit(self.sys(Req::SetTimes { at, mtime_ms, atime_ms, follow }).await)
     }
     pub async fn listing(&self, fd: Fd, cookie: u64) -> Result<Rc<Vec<Dirent>>> {
         if cookie != 0 && let Some(l) = self.listings.borrow().get(&fd) { return Ok(l.clone()); }
@@ -360,7 +362,7 @@ impl Core {
     }
 }
 const DEVICE: u8 = 255;
-fn node_type(k: NodeKind) -> u8 { match k { NodeKind::Dir => 3, NodeKind::File => 4, NodeKind::Device => DEVICE, NodeKind::Link => 7, NodeKind::Pipe => 0 } }
+fn node_type(k: NodeKind) -> u8 { match k { NodeKind::Dir => 3, NodeKind::File => 4, NodeKind::Device => DEVICE, NodeKind::Link => 7, NodeKind::Pipe => 0, NodeKind::Socket => 6 } }
 fn fd_type(k: FdKind) -> u8 { match k { FdKind::Dir => 3, FdKind::File => 4, FdKind::Tty | FdKind::Null => 2, FdKind::Pipe | FdKind::Window | FdKind::Event | FdKind::Sound | FdKind::Watcher => 0, FdKind::Socket => 6, FdKind::Datagram => 5 } }
 fn rights(i: &FdInfo) -> (u64, u64) {
     if i.rights.0 & RIGHTS_SET != 0 { return (i.rights.0 & !RIGHTS_SET, i.rights.1); }
@@ -402,9 +404,9 @@ async fn wasi(c: &Rc<Core>, id: u32, a: &[i64]) -> Result<()> {
             if base & !now.0 != 0 || inheriting & !now.1 != 0 { return Err(Code::ENOTCAPABLE.into()); }
             unit(c.sys(Req::SetRights { fd, rights: (base | RIGHTS_SET, inheriting) }).await)
         }
-        13 => { let i = c.info(fd).await?; c.put_filestat(u(a, 1), if i.kind == FdKind::Null { DEVICE } else { fd_type(i.kind) }, i.ino, if i.kind == FdKind::File { i.size } else { 0 }, i.mtime_ms, i.mode) }
+        13 => { let i = c.info(fd).await?; c.put_filestat(u(a, 1), if i.kind == FdKind::Null { DEVICE } else { fd_type(i.kind) }, i.ino, if i.kind == FdKind::File { i.size } else { 0 }, (i.atime_ms, i.mtime_ms), (i.mode, i.links)) }
         14 => unit(c.sys(Req::Truncate { fd, size: offset(long(1))?.unwrap_or_default() }).await),
-        15 => c.set_times(At { dir: Some(fd), path: String::new() }, true, long(2), u(a, 3)).await,
+        15 => c.set_times(At { dir: Some(fd), path: String::new() }, true, (long(1), long(2)), u(a, 3)).await,
         16 => c.read_into(fd, (u(a, 1), u(a, 2)), offset(long(3))?, u(a, 4)).await,
         17 => { let name = c.info(fd).await?.preopen.ok_or(Code::EBADF)?; m.put_u32(u(a, 1), 0)?; m.put_u32(u(a, 1) + 4, name.len() as u32) }
         18 => { let name = c.info(fd).await?.preopen.ok_or(Code::EBADF)?; if (u(a, 2) as usize) < name.len() { return Err(Code::ENAMETOOLONG.into()); } m.put(u(a, 1), name.as_bytes()) }
@@ -425,9 +427,9 @@ async fn wasi(c: &Rc<Core>, id: u32, a: &[i64]) -> Result<()> {
         25 => { let n = c.sys(Req::Seek { fd, offset: 0, whence: Whence::Cur }).await?.num()?; m.put_u64(u(a, 1), n) }
         26 => c.write_from(fd, (u(a, 1), u(a, 2)), None, u(a, 3)).await,
         27 => { let at = c.at(fd, u(a, 1), u(a, 2))?; unit(c.sys(Req::MakeDir { at, mode: c.next_mode.take().unwrap_or(0o777) }).await) }
-        28 => { let at = c.at(fd, u(a, 2), u(a, 3))?; let s = c.sys(if u(a, 1) & 1 != 0 { Req::Stat { at } } else { Req::LinkStat { at } }).await?.stat()?; c.put_filestat(u(a, 4), node_type(s.kind), s.ino, s.size, s.mtime_ms, s.mode) }
-        29 => c.set_times(c.at(fd, u(a, 2), u(a, 3))?, u(a, 1) & 1 != 0, long(5), u(a, 6)).await,
-        30 => Err(Error::new(Code::ENOTSUP, "the browser's file access has no hard links")),
+        28 => { let at = c.at(fd, u(a, 2), u(a, 3))?; let s = c.sys(if u(a, 1) & 1 != 0 { Req::Stat { at } } else { Req::LinkStat { at } }).await?.stat()?; c.put_filestat(u(a, 4), node_type(s.kind), s.ino, s.size, (s.atime_ms, s.mtime_ms), (s.mode, s.links)) }
+        29 => c.set_times(c.at(fd, u(a, 2), u(a, 3))?, u(a, 1) & 1 != 0, (long(4), long(5)), u(a, 6)).await,
+        30 => { let (from, to) = (c.at(fd, u(a, 2), u(a, 3))?, c.at(u(a, 4), u(a, 5), u(a, 6))?); unit(c.sys(Req::Name { from, to, follow: u(a, 1) & 1 != 0 }).await) }
         31 => {
             let (at, oflags, base, fdflags) = (c.at(fd, u(a, 2), u(a, 3))?, u(a, 4), long(5), u(a, 7));
             let directory = oflags & 2 != 0;

@@ -15,7 +15,7 @@ const SYSTEM: [&str; 20] = ["/proc/cpuinfo", "/proc/filesystems", "/proc/loadavg
     "/sys/devices/system/cpu/kernel_max", "/sys/devices/system/cpu/online", "/sys/devices/system/cpu/possible", "/sys/devices/system/cpu/present"];
 const CPUS: &str = "/sys/devices/system/cpu";
 /// There is one file system: the folder that the user chose, at `/`.
-const MOUNTS: &str = "ure / ure rw 0 0\n";
+const MOUNTS: &str = "ure / ure rw,noatime 0 0\n";
 
 pub(super) enum Node { Top, Process(Rc<Proc>), Fds(Rc<Proc>), Of(Rc<Proc>, &'static str), /** Of the system, not of a process. */ Folder(String), System(&'static str) }
 impl Node {

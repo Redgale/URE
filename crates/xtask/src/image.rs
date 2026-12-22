@@ -51,6 +51,10 @@ pub fn build(version: &str) -> Res<Image> {
         crate::unix::unpack(&FILETIME, &dir)?;
         let filetime = dir.join("filetime-0.2.29");
         fs::copy(&times, filetime.join("src/wasm.rs"))?;
+        let lib = filetime.join("src/lib.rs");
+        let (text, theirs) = (fs::read_to_string(&lib)?, "    imp::open(p.as_ref())?.set_times(\n        fs::FileTimes::new()\n            .set_accessed(");
+        if !text.contains(theirs) { return Err("filetime sets times in another way than expected".into()); }
+        fs::write(&lib, text.replace(theirs, &format!("    #[cfg(target_os = \"wasi\")]\n    return imp::set_file_times(p.as_ref(), atime, mtime);\n    #[cfg(not(target_os = \"wasi\"))]\n{theirs}")))?;
         for (_, source) in &PARTS { crate::unix::unpack(source, &dir)?; }
         crate::unix::patch(&dir, "-p1", &changes)?;
         // uucore takes the texts of all commands into itself, from the folders beside its own.

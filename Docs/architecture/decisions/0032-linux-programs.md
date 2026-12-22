@@ -44,7 +44,7 @@ Programs for WASI go on working on the same kernel: Java, Python, Bash and the r
 
 **Event loops.** `epoll`, `timerfd` and `signalfd` are descriptors in URE's kernel, not a layer in the C library as for WASI, so children inherit them and they can contain each other.
 
-**Limits.** URE runs programs compiled for WebAssembly from their source. It does not run Linux's x86 or ARM binaries: that would need an emulated processor, which this project rules out. Inline assembly, code made at run time and page protection do not exist in WebAssembly. Memory cannot be shared between processes. There is one user, who owns everything; modes and named pipes work ([ADR 0041](0041-modes-and-named-pipes.md)), and so do symbolic links ([ADR 0037](0037-symbolic-links.md)); hard links do not. `dlopen` is missing.
+**Limits.** URE runs programs compiled for WebAssembly from their source. It does not run Linux's x86 or ARM binaries: that would need an emulated processor, which this project rules out. Inline assembly, code made at run time and page protection do not exist in WebAssembly. Memory cannot be shared between processes. There is one user, who owns everything; modes, named pipes, hard links and set times work ([ADR 0041](0041-what-the-browser-does-not-store.md)), and so do symbolic links ([ADR 0037](0037-symbolic-links.md)). `dlopen` is missing.
 
 **Alternatives.**
 

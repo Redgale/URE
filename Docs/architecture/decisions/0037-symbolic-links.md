@@ -19,6 +19,6 @@ Status: accepted, 2026-12-22.
 **Limits.**
 
 - Other software does not see URE's links, and URE does not see links that other software made: Chrome leaves them out.
-- No hard links: `link` fails with `EPERM`, as on a FAT disk. Two names for one file could not be kept true when other software replaces one of them.
+- Hard links came later, in the same list ([ADR 0041](0041-what-the-browser-does-not-store.md)).
 
 **Alternatives.** A small file in the place of each link, as Cygwin does, would show in other software and look like a file to it, and every opening of a file would have to ask whether it is one. Copies instead of links become different files at the first change.

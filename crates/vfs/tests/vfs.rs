@@ -69,7 +69,7 @@ t!(posix_errors, |d, j| { let (v, _) = boot(&d, &j, NEVER).await; v.mkdir("/d").
 t!(moving_keeps_the_time, |_d, j| { for no_move in [false, true] { let d = Rc::new(Disk::default()); d.no_move.set(no_move); let (v, _) = boot(&d, &j, NEVER).await;
     d.mem.write("/a", b"x").await.unwrap(); let was = v.stat("/a").await.unwrap().mtime_ms; tokio::time::sleep(Duration::from_millis(20)).await;
     v.rename("/a", "/b").await.unwrap(); assert_eq!(v.stat("/b").await.unwrap().mtime_ms, was);
-    v.set_time("/b", 5000.0).await.unwrap(); v.rename("/b", "/c").await.unwrap(); assert_eq!(v.stat("/c").await.unwrap().mtime_ms, 5000.0);
+    v.set_times("/b", Some(5000.0), None).await.unwrap(); v.rename("/b", "/c").await.unwrap(); assert_eq!(v.stat("/c").await.unwrap().mtime_ms, 5000.0);
 } });
 t!(rename_unsaved_replace_and_trees, |d, j| { for no_move in [false, true] { let d = Rc::new(Disk::default()); d.no_move.set(no_move); let (v, _) = boot(&d, &j, NEVER).await;
     put(&v, "/a", "new").await; put(&v, "/b", "old").await; v.rename("/a", "/b").await.unwrap(); assert_eq!(get(&v, "/b").await, "new"); err!(v.stat("/a"), ENOENT); v.rename("/b", "/b").await.unwrap(); assert_eq!(get(&v, "/b").await, "new");
@@ -98,7 +98,7 @@ t!(flush_racing_with_unlink_or_rename_does_not_resurrect, |d, j| { let _ = &d; f
     let (a, b) = futures::join!(async { if op == "unlink" { v.unlink("/a").await } else { v.rename("/a", "/b").await } }, async { tokio::time::sleep(Duration::from_millis(2)).await; v.sync().await }); a.unwrap(); b.unwrap(); v.sync().await.unwrap();
     let l: Vec<_> = d.list("/").await.unwrap().into_iter().map(|e| e.0).collect(); assert_eq!(l, if op == "unlink" { vec![] } else { vec!["b".to_string()] }, "{op}"); } });
 t!(saving_later_does_not_make_a_file_newer, |d, j| { let (v, _) = boot(&d, &j, NEVER).await; put(&v, "/a.o", "x").await; let was = v.stat("/a.o").await.unwrap().mtime_ms; tokio::time::sleep(Duration::from_millis(20)).await; v.sync().await.unwrap(); assert_eq!(v.stat("/a.o").await.unwrap().mtime_ms, was); });
-t!(set_time_survives_commit, |d, j| { let (v, _) = boot(&d, &j, NEVER).await; put(&v, "/a", "x").await; v.set_time("/a", 5000.0).await.unwrap(); assert_eq!(v.stat("/a").await.unwrap().mtime_ms, 5000.0); v.sync().await.unwrap(); assert_eq!(v.stat("/a").await.unwrap().mtime_ms, 5000.0); put(&v, "/a", "y").await; assert_ne!(v.stat("/a").await.unwrap().mtime_ms, 5000.0); });
+t!(set_time_survives_commit, |d, j| { let (v, _) = boot(&d, &j, NEVER).await; put(&v, "/a", "x").await; v.set_times("/a", Some(5000.0), None).await.unwrap(); assert_eq!(v.stat("/a").await.unwrap().mtime_ms, 5000.0); v.sync().await.unwrap(); assert_eq!(v.stat("/a").await.unwrap().mtime_ms, 5000.0); put(&v, "/a", "y").await; assert_ne!(v.stat("/a").await.unwrap().mtime_ms, 5000.0); });
 t!(parts_of_large_files_are_read_once, |d, j| { let big: Vec<u8> = (0..40usize << 20).map(|i| (i / 777) as u8).collect(); d.mem.write("/big", &big).await.unwrap(); let (v, _) = boot(&d, &j, NEVER).await;
     // As Java reads classes from its library: here and there, a little each time, and again when it is started again.
     let places: Vec<usize> = (0..400).map(|i| (i * 7919 * 1021) % (4 << 20) + (i % 4) * (9 << 20)).collect(); let mut first = 0;
@@ -114,16 +114,16 @@ t!(large_files_are_read_in_windows, |d, j| { let big: Vec<u8> = (0..9usize << 20
 t!(opening_asks_storage_once, |d, j| { d.mem.write("/a", b"hi").await.unwrap(); let (v, _) = boot(&d, &j, NEVER).await; d.asked.set(0);
     let f = v.open("/a", R).await.unwrap(); assert_eq!(v.stat_open(&f).size, 2); assert_eq!(read(&v, &f).await, b"hi"); assert_eq!(d.asked.get(), 1); });
 t!(an_open_file_reports_the_time_a_program_set, |d, j| { let (v, _) = boot(&d, &j, NEVER).await; put(&v, "/a", "x").await; v.sync().await.unwrap(); let f = v.open("/a", R).await.unwrap();
-    v.set_time("/a", 5000.0).await.unwrap(); assert_eq!(v.stat_open(&f).mtime_ms, 5000.0); assert_eq!(v.stat_open(&f), v.stat("/a").await.unwrap()); });
+    v.set_times("/a", Some(5000.0), None).await.unwrap(); assert_eq!(v.stat_open(&f).mtime_ms, 5000.0); assert_eq!(v.stat_open(&f), v.stat("/a").await.unwrap()); });
 // Browsers do not say when a folder changed. ZIP files, for one, cannot hold the year 1970.
 t!(folders_have_times, |d, j| { let (v, _) = boot(&d, &j, NEVER).await; let time = async |p: &str| v.stat(p).await.unwrap().mtime_ms;
     d.mem.mkdir("/old").await.unwrap(); d.mem.write("/old/f", b"x").await.unwrap(); let unknown = time("/old").await; assert!(unknown > 315_532_800_000.0 && unknown < 320_000_000_000.0, "1980, like a disk without times: {unknown}");
     let start = TokioClock.now_ms() - 1.0; v.mkdir("/new").await.unwrap(); let made = time("/new").await; assert!(made >= start); assert!(time("/").await >= start);
-    v.set_time("/new", 5000.0).await.unwrap(); assert_eq!(time("/new").await, 5000.0);
+    v.set_times("/new", Some(5000.0), None).await.unwrap(); assert_eq!(time("/new").await, 5000.0);
     put(&v, "/new/a", "x").await; let t = time("/new").await; assert!(t >= start, "a new file changes its folder"); tokio::time::sleep(Duration::from_millis(3)).await; put(&v, "/new/a", "y").await; assert_eq!(time("/new").await, t, "writing to it does not");
-    v.set_time("/new", 5000.0).await.unwrap(); v.rename("/new/a", "/old/b").await.unwrap(); assert!(time("/new").await >= start && time("/old").await >= start);
-    v.set_time("/old", 5000.0).await.unwrap(); v.unlink("/old/b").await.unwrap(); assert!(time("/old").await >= start);
-    v.mkdir("/new/s").await.unwrap(); v.set_time("/new/s", 6000.0).await.unwrap(); v.set_time("/new", 5000.0).await.unwrap(); v.rename("/new", "/moved").await.unwrap(); assert_eq!((time("/moved").await, time("/moved/s").await), (5000.0, 6000.0));
+    v.set_times("/new", Some(5000.0), None).await.unwrap(); v.rename("/new/a", "/old/b").await.unwrap(); assert!(time("/new").await >= start && time("/old").await >= start);
+    v.set_times("/old", Some(5000.0), None).await.unwrap(); v.unlink("/old/b").await.unwrap(); assert!(time("/old").await >= start);
+    v.mkdir("/new/s").await.unwrap(); v.set_times("/new/s", Some(6000.0), None).await.unwrap(); v.set_times("/new", Some(5000.0), None).await.unwrap(); v.rename("/new", "/moved").await.unwrap(); assert_eq!((time("/moved").await, time("/moved/s").await), (5000.0, 6000.0));
     v.rmdir("/moved/s").await.unwrap(); assert!(time("/moved").await >= start); v.mkdir("/moved/s").await.unwrap(); assert!(time("/moved/s").await >= start, "nothing is left of the old one"); });
 /// Notes the order in which the journal and the folder are asked to keep or drop something.
 struct Noted<T>(T, Rc<RefCell<Vec<&'static str>>>);
@@ -192,7 +192,7 @@ t!(links_are_names_like_others, |d, j| { let (v, _) = boot(&d, &j, NEVER).await;
     v.rename("/l", "/g/l").await.unwrap(); assert_eq!((v.link("/l"), v.link("/g/l").as_deref()), (None, Some("/f"))); err!(v.stat("/l"), ENOENT); err!(v.rename("/g/l", "/g/e"), EISDIR); err!(v.rename("/g/e", "/g/l"), ENOTDIR);
     put(&v, "/n", "new").await; v.rename("/n", "/g/l").await.unwrap(); assert_eq!(v.link("/g/l"), None); assert_eq!(get(&v, "/g/l").await, "new"); assert_eq!(get(&v, "/f").await, "f", "what it led to stays as it is");
     v.symlink("y", "/o").await.unwrap(); v.rename("/o", "/f").await.unwrap(); assert_eq!(v.link("/f").as_deref(), Some("y")); err!(d.mem.stat("/f"), ENOENT);
-    v.set_time("/f", 5000.0).await.unwrap(); assert_eq!(v.stat("/f").await.unwrap().mtime_ms, 5000.0);
+    v.set_times("/f", Some(5000.0), None).await.unwrap(); assert_eq!(v.stat("/f").await.unwrap().mtime_ms, 5000.0);
     v.unlink("/f").await.unwrap(); err!(v.stat("/f"), ENOENT); err!(v.unlink("/f"), ENOENT); v.unlink("/g/e/l").await.unwrap(); v.rmdir("/g/e").await.unwrap(); });
 t!(links_are_kept_with_the_folder, |d, j| { let (v, _) = boot(&d, &j, NEVER).await; v.mkdir("/d").await.unwrap(); v.symlink("a\tb\n\\c", "/d/odd\n").await.unwrap(); v.symlink("1", "/d/gone").await.unwrap(); v.unlink("/d/gone").await.unwrap(); v.symlink("t", "/crash").await.unwrap(); drop(v);
     let (v, r) = boot(&d, &j, NEVER).await; assert!(r.conflicts.is_empty()); assert_eq!(v.link("/crash").as_deref(), Some("t"), "from the journal"); v.sync().await.unwrap(); drop(v);
@@ -213,4 +213,24 @@ t!(modes_and_named_pipes_are_kept, |d, j| {
     v.rename("/d", "/g").await.unwrap(); assert_eq!((mode(&v, "/g/e").await, mode(&v, "/g/e/f").await, v.pipe("/g/p").map(|p| p.1), v.link("/g/p")), (Some(0o700), Some(0o600), Some(0o640), None)); assert_eq!(v.follow("/g/p/x", true, |p| p).unwrap_err().code, Code::ENOTDIR);
     v.sync().await.unwrap(); let (v, _) = boot(&d, &j, NEVER).await; assert_eq!((mode(&v, "/g/e").await, mode(&v, "/g/e/f").await, mode(&v, "/s").await, v.pipe("/g/p").map(|p| p.1)), (Some(0o700), Some(0o600), Some(0o644), Some(0o640)));
     assert!(v.reachable("/g/e/f")); v.set_mode("/g/e", 0o600).await.unwrap(); assert!(!v.reachable("/g/e/f") && v.reachable("/g/e")); v.unlink("/g/e/f").await.unwrap(); put(&v, "/g/e/f", "new").await; assert_eq!(mode(&v, "/g/e/f").await, None); v.unlink("/g/e/f").await.unwrap(); v.rmdir("/g/e").await.unwrap(); v.mkdir("/g/e").await.unwrap(); assert_eq!((mode(&v, "/g/e").await, v.reachable("/g/e/f")), (None, true)); v.unlink("/g/p").await.unwrap(); err!(v.stat("/g/p"), ENOENT);
+});
+t!(files_may_have_several_names, |d, j| {
+    let (v, _) = boot(&d, &j, NEVER).await; v.mkdirp("/d").await.unwrap(); put(&v, "/a", "one").await; v.name("/a", "/b").await.unwrap(); v.name("/b", "/d/c").await.unwrap(); let names = async |v: &Vfs, p: &str| v.stat(p).await.unwrap().links;
+    assert_eq!((names(&v, "/a").await, get(&v, "/d/c").await, v.stat("/a").await.unwrap().ino), (3, "one".into(), v.stat("/d/c").await.unwrap().ino)); err!(v.name("/a", "/b"), EEXIST); err!(v.name("/d", "/x"), EPERM); err!(v.name("/no", "/x"), ENOENT); assert!(v.link("/b").is_none());
+    let l = v.readdir("/").await.unwrap(); let l: Vec<_> = l.iter().filter(|e| !e.name.starts_with('.')).map(|e| (&*e.name, e.kind)).collect(); assert_eq!(l, [("a", NodeKind::File), ("b", NodeKind::File), ("d", NodeKind::Dir)]);
+    v.set_mode("/b", 0o600).await.unwrap(); v.sync().await.unwrap(); let (v, _) = boot(&d, &j, NEVER).await; assert_eq!((names(&v, "/b").await, v.mode("/a")), (3, Some(0o600)), "after a restart");
+    let f = v.open("/a", W).await.unwrap(); v.write(&f, Some(0), b"ONE").await.unwrap(); v.unlink("/a").await.unwrap(); err!(v.stat("/a"), ENOENT); assert_eq!((get(&v, "/b").await, get(&v, "/d/c").await, names(&v, "/b").await, v.stat_open(&f).links), ("ONE".into(), "ONE".into(), 2, 2));
+    v.rename("/d", "/e").await.unwrap(); assert_eq!(get(&v, "/e/c").await, "ONE"); v.rename("/b", "/e/b").await.unwrap(); v.rename("/e", "/g").await.unwrap(); assert_eq!((get(&v, "/g/b").await, get(&v, "/g/c").await), ("ONE".into(), "ONE".into()), "both moved with their folder");
+    v.rename("/g/b", "/g/c").await.unwrap(); assert_eq!(names(&v, "/g/b").await, 2, "two names of one file"); put(&v, "/n", "new").await; v.rename("/n", "/g/b").await.unwrap(); assert_eq!((get(&v, "/g/b").await, get(&v, "/g/c").await), ("new".into(), "ONE".into()));
+    v.sync().await.unwrap(); let (v, _) = boot(&d, &j, NEVER).await; assert_eq!((get(&v, "/g/b").await, get(&v, "/g/c").await, names(&v, "/g/c").await, v.mode("/g/c")), ("new".into(), "ONE".into(), 1, Some(0o600))); v.unlink("/g/c").await.unwrap(); v.unlink("/g/b").await.unwrap(); v.rmdir("/g").await.unwrap();
+});
+t!(sockets_and_long_names, |d, j| {
+    let (v, _) = boot(&d, &j, NEVER).await; v.make_socket("/s", 0o750).await.unwrap(); v.sync().await.unwrap(); let (v, _) = boot(&d, &j, NEVER).await; let s = v.stat("/s").await.unwrap(); assert_eq!((s.kind, s.mode, v.pipe("/s"), v.is_socket("/s")), (NodeKind::Socket, Some(0o750), None, true));
+    let to = |p: &str| v.follow(p, true, |p| p).map(drop).map_err(|e| e.code); assert_eq!(to(&format!("/{}", "n".repeat(255))), Ok(())); assert_eq!(to(&format!("/{}/x", "n".repeat(256))), Err(Code::ENAMETOOLONG));
+});
+t!(times_that_programs_set_are_kept, |d, j| {
+    let (v, _) = boot(&d, &j, NEVER).await; v.mkdir("/d").await.unwrap(); for p in ["/a", "/d/b", "/c", "/w"] { put(&v, p, "x").await; } let times = async |v: &Vfs, p: &str| { let s = v.stat(p).await.unwrap(); (s.mtime_ms, s.atime_ms) };
+    v.set_times("/a", Some(-5000.5), Some(7000.0)).await.unwrap(); v.sync().await.unwrap(); v.set_times("/d/b", Some(1e9), None).await.unwrap(); v.set_times("/d", Some(2e9), None).await.unwrap(); let was = times(&v, "/c").await.0; v.set_times("/c", None, Some(3e9)).await.unwrap(); v.set_times("/w", Some(5.0), None).await.unwrap(); v.sync().await.unwrap(); put(&v, "/w", "y").await; v.sync().await.unwrap(); let w = times(&v, "/w").await; assert!(w.0 > 5.0);
+    let (v, _) = boot(&d, &j, NEVER).await; assert_eq!((times(&v, "/a").await, times(&v, "/d/b").await, times(&v, "/d").await, times(&v, "/c").await), ((-5000.5, 7000.0), (1e9, 1e9), (2e9, 2e9), (was, 3e9))); assert!(times(&v, "/w").await.0 > 5.0, "written since");
+    v.rename("/d", "/e").await.unwrap(); v.sync().await.unwrap(); let (v, _) = boot(&d, &j, NEVER).await; assert_eq!((times(&v, "/e/b").await, times(&v, "/e").await), ((1e9, 1e9), (2e9, 2e9))); v.unlink("/a").await.unwrap(); put(&v, "/a", "z").await; assert!(times(&v, "/a").await.0 > 7000.0);
 });

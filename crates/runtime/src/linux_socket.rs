@@ -313,8 +313,7 @@ async fn calls(c: &Core, n: u32, a: [u32; 6]) -> Result<Option<std::result::Resu
             // A socket with a path shows there, as a file.
             let path = name.starts_with('/').then(|| usi::At::from(name.as_str()));
             if let Some(at) = &path {
-                let new = number(c, Req::Open { at: at.clone(), flags: usi::OpenFlags { write: true, create: true, exclusive: true, ..usi::OpenFlags::default() } }).await.map_err(|e| if e.code == Code::EEXIST { Code::EADDRINUSE.into() } else { e })?;
-                c.sys(Req::Close { fd: new as Fd }).await?;
+                c.sys(Req::MakeSocket { at: at.clone(), mode: 0o777 }).await.map_err(|e| if e.code == Code::EEXIST { Code::EADDRINUSE.into() } else { e })?;
             }
             let r = done(c, Req::Bind { fd, name }).await;
             if r.is_err() && let Some(at) = path { c.sys(Req::Unlink { at }).await.ok(); }

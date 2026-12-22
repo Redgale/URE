@@ -9,6 +9,26 @@
  valid_arm_float_abi = ('soft', 'softfp', 'hard')
  valid_arm_fpu = ('vfp', 'vfpv3', 'vfpv3-d16', 'neon')
  valid_mips_arch = ('loongson', 'r1', 'r2', 'r6', 'rx')
+--- a/deps/uv/include/uv.h
++++ b/deps/uv/include/uv.h
+@@ -361,7 +361,7 @@
+ 
+ /* XXX(bnoordhuis) not 2038-proof, https://github.com/libuv/libuv/issues/3864 */
+ typedef struct {
+-  long tv_sec;
++  int64_t tv_sec;  /* A long is too small on wasm32. */
+   long tv_nsec;
+ } uv_timespec_t;
+ 
+@@ -372,7 +372,7 @@
+ 
+ /* XXX(bnoordhuis) not 2038-proof, https://github.com/libuv/libuv/issues/3864 */
+ typedef struct {
+-  long tv_sec;
++  int64_t tv_sec;  /* A long is too small on wasm32. */
+   long tv_usec;
+ } uv_timeval_t;
+ 
 --- a/deps/uv/src/unix/thread.c
 +++ b/deps/uv/src/unix/thread.c
 @@ -135,6 +135,13 @@

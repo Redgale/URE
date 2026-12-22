@@ -140,3 +140,15 @@ t!(named_pipes_join_two_programs, |t| {
     t.p(q, Req::Write { fd: w, data: b"hi".to_vec(), at: None }).await.unwrap(); assert_eq!(read().await, b"hi"); let i = t.p(p, Req::FdInfo { fd: r }).await.unwrap().fd_info().unwrap(); assert_eq!((i.kind, i.mode), (FdKind::Pipe, Some(0o644)));
     t.p(q, Req::Close { fd: w }).await.unwrap(); assert_eq!(read().await, b""); assert_eq!(t.p(p, Req::Readdir { fd: t.fd(p, "/tmp", OpenFlags { directory: true, ..R }).await.unwrap() }).await.unwrap().entries().unwrap()[0].kind, NodeKind::Pipe);
 });
+t!(files_grow_only_to_the_limit, |t| {
+    t.file("/bin/cat2", WASM).await; let p = t.spawn(&["/bin/cat2"], |_| ()).await.unwrap(); let f = t.fd(p, "/tmp/f", OpenFlags { write: true, create: true, ..R }).await.unwrap(); t.p(p, Req::Limit { what: 1, to: Some((10, 20)) }).await.unwrap(); t.p(p, Req::Signals { set: Some((bit(Signal::Xfsz), 0, 0)) }).await.unwrap();
+    let write = async |n, at| t.p(p, Req::Write { fd: f, data: vec![b'x'; n], at }).await; assert_eq!(write(8, None).await, Ok(Val::Num(8))); assert_eq!(write(8, None).await, Ok(Val::Num(2))); err!(write(1, None), EFBIG); assert_eq!(write(1, Some(3)).await, Ok(Val::Num(1)));
+    err!(t.p(p, Req::Truncate { fd: f, size: 11 }), EFBIG); t.p(p, Req::Truncate { fd: f, size: 10 }).await.unwrap(); assert_eq!(t.p(p, Req::Stat { at: "/tmp/f".into() }).await.unwrap().stat().unwrap().size, 10);
+});
+t!(other_names_of_files, |t| {
+    let p = t.spawn(&["/bin/cat"], |_| ()).await.unwrap(); t.file("/tmp/f", b"abc").await; let name = async |from: &str, to: &str, follow| t.p(p, Req::Name { from: from.into(), to: to.into(), follow }).await;
+    name("/tmp/f", "/tmp/g", false).await.unwrap(); err!(name("/tmp/f", "/tmp/g", false), EEXIST); err!(name("/tmp", "/tmp/h", false), EPERM); err!(name("/dev/null", "/tmp/h", false), EXDEV); err!(name("/tmp/f", "/proc/h", false), ENOENT); err!(name("/tmp/f", "/tmp/h/", false), ENOENT);
+    let f = t.fd(p, "/tmp/g", R).await.unwrap(); let links = async || t.p(p, Req::FdInfo { fd: f }).await.unwrap().fd_info().unwrap().links; assert_eq!(links().await, 2); name(&format!("/dev/fd/{f}"), "/tmp/h", true).await.unwrap(); assert_eq!(links().await, 3);
+    for n in ["f", "g", "h"] { t.p(p, Req::Unlink { at: format!("/tmp/{n}").as_str().into() }).await.unwrap(); } assert_eq!(links().await, 0); assert_eq!(t.p(p, Req::Read { fd: f, len: 9, at: None }).await.unwrap().data().unwrap(), b"abc"); err!(name(&format!("/dev/fd/{f}"), "/tmp/h", true), ENOENT);
+    t.p(p, Req::MakeSocket { at: "/tmp/s".into(), mode: 0o777 }).await.unwrap(); err!(t.fd(p, "/tmp/s", R), ENXIO); assert_eq!(t.p(p, Req::Stat { at: "/tmp/s".into() }).await.unwrap().stat().unwrap().kind, NodeKind::Socket);
+});

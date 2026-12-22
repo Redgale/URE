@@ -12,7 +12,10 @@
 #include <sys/file.h>
 #include <sys/resource.h>
 #include <sys/stat.h>
+#include <sys/time.h>
 #include <unistd.h>
+#include <utime.h>
+#include <wasi/api.h>
 
 int pipe(int fds[2]) { return result(ure_pipe(fds)); }
 static int keep_private(int fd, int flags) { if (fd >= 0 && flags & O_CLOEXEC) ure_close_on_exec(fd, 1); return fd; }
@@ -76,8 +79,15 @@ int libc_stat(const char *restrict, struct stat *restrict) __asm__("stat");
 int libc_lstat(const char *restrict, struct stat *restrict) __asm__("lstat");
 int libc_fstat(int, struct stat *) __asm__("fstat");
 int libc_fstatat(int, const char *restrict, struct stat *restrict, int) __asm__("fstatat");
+/* WASI's times are nanoseconds without a sign. Those before 1970 look like the 26th century. */
+static void signed_time(struct timespec *t) {
+  int64_t ns = (int64_t)((uint64_t)t->tv_sec * 1000000000 + t->tv_nsec);
+  t->tv_sec = ns / 1000000000; t->tv_nsec = ns % 1000000000;
+  if (t->tv_nsec < 0) { t->tv_nsec += 1000000000; t->tv_sec--; }
+}
 static int complete(int r, struct stat *s) {
   if (r < 0) return r;
+  signed_time(&s->st_atim); signed_time(&s->st_mtim); signed_time(&s->st_ctim);
   /* The device number carries a mode that somebody set. */
   unsigned set = s->st_dev >> 16;
   s->st_dev &= 0xffff;
@@ -199,21 +209,58 @@ int faccessat(int dir, const char *path, int m, int flags) {
 int access(const char *path, int m) { return faccessat(AT_FDCWD, path, m, 0); }
 int eaccess(const char *path, int m) { return access(path, m); }
 int euidaccess(const char *path, int m) { return access(path, m); }
-int mkfifoat(int dir, const char *path, mode_t m) {
+static int make(int dir, const char *path, mode_t m) {
   char buffer[4096]; const char *relative;
   int at = place(dir, path, buffer, sizeof buffer, &relative);
-  return at < 0 ? -1 : result(ure_make_pipe(at, relative, strlen(relative), m & 07777)) < 0 ? -1 : 0;
+  return at < 0 ? -1 : result(ure_make_pipe(at, relative, strlen(relative), m)) < 0 ? -1 : 0;
 }
+int mkfifoat(int dir, const char *path, mode_t m) { return make(dir, path, m & 07777); }
 int mkfifo(const char *path, mode_t m) { return mkfifoat(AT_FDCWD, path, m); }
 /* Pipes and empty files. Devices are for root. */
 int mknodat(int dir, const char *path, mode_t m, dev_t d) {
   (void)d;
   if (S_ISFIFO(m)) return mkfifoat(dir, path, m);
+  if (S_ISSOCK(m)) return make(dir, path, m);
   if (!S_ISREG(m) && (m & S_IFMT)) { errno = S_ISDIR(m) ? EINVAL : EPERM; return -1; }
   int fd = openat(dir, path, O_CREAT | O_EXCL | O_WRONLY, m & 07777);
   return fd < 0 ? -1 : close(fd);
 }
 int mknod(const char *path, mode_t m, dev_t d) { return mknodat(AT_FDCWD, path, m, d); }
+
+/* ---- Times. wasi-libc refuses those before 1970 ---- */
+static int which_times(const struct timespec t[2], int64_t ns[2]) {
+  int flags = 0;
+  for (int i = 0; i < 2; i++) {
+    ns[i] = 0;
+    if (!t || t[i].tv_nsec == UTIME_NOW) flags |= 2 << 2 * i;
+    else if (t[i].tv_nsec == UTIME_OMIT) continue;
+    else if (t[i].tv_nsec < 0 || t[i].tv_nsec >= 1000000000 || __builtin_mul_overflow(t[i].tv_sec, 1000000000, &ns[i]) || __builtin_add_overflow(ns[i], t[i].tv_nsec, &ns[i])) return -1;
+    else flags |= 1 << 2 * i;
+  }
+  return flags;
+}
+int utimensat(int dir, const char *path, const struct timespec t[2], int flags) {
+  char buffer[4096]; const char *relative; int64_t ns[2];
+  int which = which_times(t, ns), at;
+  if (which < 0 || flags & ~AT_SYMLINK_NOFOLLOW) { errno = EINVAL; return -1; }
+  if ((at = place(dir, path, buffer, sizeof buffer, &relative)) < 0) return -1;
+  int r = __wasi_path_filestat_set_times(at, flags & AT_SYMLINK_NOFOLLOW ? 0 : __WASI_LOOKUPFLAGS_SYMLINK_FOLLOW, relative, ns[0], ns[1], which);
+  return r ? errno = r, -1 : 0;
+}
+int futimens(int fd, const struct timespec t[2]) {
+  int64_t ns[2];
+  int which = which_times(t, ns), r = which < 0 ? EINVAL : __wasi_fd_filestat_set_times(fd, ns[0], ns[1], which);
+  return r ? errno = r, -1 : 0;
+}
+static const struct timespec *exactly(const struct timeval t[2], struct timespec out[2]) {
+  for (int i = 0; t && i < 2; i++) out[i] = (struct timespec){t[i].tv_sec, t[i].tv_usec < 0 || t[i].tv_usec >= 1000000 ? -1 : t[i].tv_usec * 1000};
+  return t ? out : NULL;
+}
+int utimes(const char *path, const struct timeval t[2]) { struct timespec s[2]; return utimensat(AT_FDCWD, path, exactly(t, s), 0); }
+int lutimes(const char *path, const struct timeval t[2]) { struct timespec s[2]; return utimensat(AT_FDCWD, path, exactly(t, s), AT_SYMLINK_NOFOLLOW); }
+int futimes(int fd, const struct timeval t[2]) { struct timespec s[2]; return futimens(fd, exactly(t, s)); }
+int futimesat(int dir, const char *path, const struct timeval t[2]) { struct timespec s[2]; return utimensat(dir, path, exactly(t, s), 0); }
+int utime(const char *path, const struct utimbuf *t) { return utimensat(AT_FDCWD, path, t ? (struct timespec[2]){{t->actime, 0}, {t->modtime, 0}} : NULL, 0); }
 
 /* ---- Users ---- */
 uid_t getuid(void) { return ME; }

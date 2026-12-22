@@ -5,12 +5,12 @@ Version 0.11.0, 2026-12-22. Levels are those of the master guide, 7.8: 0 unsuppo
 ## Programs
 | What | Level | Tested with | Limits |
 |---|---|---|---|
-| WASI Preview 1 command modules | 4 | WebAssembly/wasi-testsuite `de056c6`: **66 of 72 pass** in each build | See below |
+| WASI Preview 1 command modules | 4 | WebAssembly/wasi-testsuite `de056c6`: **67 of 72 pass** in each build | See below |
 | Threads in C, C++ and Python | 3 | `tests/fixtures/threads.c`, `threads.cc` and `python/threads.py` print the same as on Linux, in both builds; CPython's own thread tests (below) | They take turns, so they make nothing faster. Not in browsers without JSPI (Firefox 161). Waiting in a loop without `sched_yield` or a lock hangs. No `pthread_cancel`. More in [ADR 0018](../architecture/decisions/0018-threads.md) |
 | WASI threads | 1 in `ure-mt.html`, 0 in `ure.html` | One hand-written test program | No conformance suite run |
-| uutils coreutils 0.9.0 (74 commands) | 3 | About twenty commands in the browser tests; `ln`, `cp`, `mv`, `rm`, `readlink` and `realpath` print the same as on Linux in `tests/fixtures/links.sh`; upstream's own test suite was not run | No modes, owners or hard links, so `chmod`, `chown` and `ln` without `-s` are absent or fail; setting modes, as `cp -p` does, succeeds and changes nothing, as in URE's C library. `cp -p` keeps modification times. `date` and `ls` use today's UTC offset for all dates |
+| uutils coreutils 0.9.0 (74 commands) | 3 | About twenty commands in the browser tests; `ln`, `cp`, `mv`, `rm`, `readlink` and `realpath` print the same as on Linux in `tests/fixtures/links.sh`, `modes.sh` and `hardlinks.sh`; upstream's own test suite was not run | One user owns everything ([ADR 0041](../architecture/decisions/0041-what-the-browser-does-not-store.md)). `date` and `ls` use today's UTC offset for all dates |
 | URE's small shell (`/system/bin/sh`) | 3 | Scripts in `tests/shell` print the same as in `bash --posix` | POSIX shell language without `[[ ]]`, arrays, descriptors above 2 and traps other than `EXIT`. More in [ADR 0009](../architecture/decisions/0009-shell-without-fork.md) |
-| GNU Bash 5.3.20 | 3 | Its own test suite: **70 of 86 tests pass** in each build (`node tests/bash/run.mjs`) | No stored permissions, named pipes, other locales or loadable builtins. More in [ADR 0016](../architecture/decisions/0016-bash-fork-and-signals.md) |
+| GNU Bash 5.3.20 | 3 | Its own test suite: **72 of 86 tests pass** (`node tests/bash/run.mjs`) | No other locales or loadable builtins. More in [ADR 0016](../architecture/decisions/0016-bash-fork-and-signals.md) |
 | Toybox 0.8.15 (grep, sed, awk, find, xargs, tar, gzip, diff, patch, vi and others) | 2 | About 15 commands in Bash's tests and URE's; upstream's tests were not run | Fewer options than the GNU tools. `diff` prints the unified format. `awk`, `diff` and `vi` are unfinished according to their authors |
 | WebAssembly components (WASI 0.2+) | 0 | Prototype only | Refused with an explanation |
 | Native programs (ELF, PE, Mach-O) | 0, by design | | Refused with an explanation |
@@ -38,7 +38,6 @@ Version 0.11.0, 2026-12-22. Levels are those of the master guide, 7.8: 0 unsuppo
 ### The six conformance tests that fail
 | Tests | Reason |
 |---|---|
-| `path_link` | No hard links ([ADR 0037](../architecture/decisions/0037-symbolic-links.md)) |
 | `symlink_create` | It wants links to absolute paths refused, which programs for Unix need |
 | `fd_filestat_set` `path_filestat` `symlink_filestat` | Browsers report file times in milliseconds |
 | `truncation_rights` | URE does not track per-directory WASI rights; it enforces path grants |

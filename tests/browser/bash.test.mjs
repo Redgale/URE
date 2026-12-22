@@ -69,6 +69,11 @@ for (const build of ['st', 'mt']) describe(`Bash (${build})`, () => {
     let want; try { want = execFileSync('bash', [script], { cwd: path.join(dir, 'w'), encoding: 'utf8', env: { ...process.env, LC_ALL: 'C' } }); } finally { fs.rmSync(dir, { recursive: true, force: true }); }
     assert.equal(await sh(page, 'cd ~/modes/w; bash ~/modes.sh > ~/modes.log; cd; sync; echo ran', 60000), 'ran'); assert.equal(fs.readFileSync(home('modes.log'), 'utf8'), want);
   });
+  test('hard links and times are as on Linux', async () => {
+    const script = path.join(ROOT, 'tests/fixtures/hardlinks.sh'), dir = tempFolder(); fs.mkdirSync(path.join(dir, 'w')); fs.mkdirSync(home('hardlinks/w'), { recursive: true }); fs.copyFileSync(script, home('hardlinks.sh'));
+    let want; try { want = execFileSync('bash', [script], { cwd: path.join(dir, 'w'), encoding: 'utf8', env: { ...process.env, LC_ALL: 'C' } }); } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+    assert.equal(await sh(page, 'cd ~/hardlinks/w; bash ~/hardlinks.sh > ~/hardlinks.log; cd; sync; echo ran', 60000), 'ran'); assert.equal(fs.readFileSync(home('hardlinks.log'), 'utf8'), want);
+  });
   test('Files shows a link and deletes only the link', async () => {
     await sh(page, 'mkdir far seen; echo kept > far/f'); assert.equal(await sh(page, 'ln -s ../far seen/near; readlink seen/near'), '../far');
     const w = await files(page, '/home/user/seen'); await file(page, 'near').locator('.mark').waitFor(); await file(page, 'near').click(); await page.keyboard.press('Shift+Delete'); await page.locator('.dialog button.primary').last().click();
