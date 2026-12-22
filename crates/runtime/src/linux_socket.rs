@@ -29,7 +29,7 @@ type Or<T> = Result<std::result::Result<T, i32>>;
 
 /// Reads `struct sockaddr`. `to` is whether to go there or to be there.
 async fn name_of(c: &Core, ptr: u32, len: u32, to: bool) -> Or<String> {
-    if len < 2 || len > 128 { return Err(Code::EINVAL.into()); }
+    if !(2..=128).contains(&len) { return Err(Code::EINVAL.into()); }
     let b = c.memory.get(ptr, len)?;
     let (family, port) = (u16::from_le_bytes([b[0], b[1]]), b.get(2..4).map_or(0, |p| u16::from_be_bytes([p[0], p[1]])));
     let elsewhere = if to { ENETUNREACH } else { EADDRNOTAVAIL };

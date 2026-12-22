@@ -27,7 +27,7 @@ impl Kernel {
         if !p.alive() { return false; }
         let g = &p.signals;
         // One that waits already is not followed by a second one.
-        if g.pending.get() & s.bit() == 0 { g.senders.borrow_mut().insert(s.number() as i32, sender); }
+        if g.pending.get() & s.bit() == 0 { g.senders.borrow_mut().insert(s.number(), sender); }
         if s == Signal::Cont {
             g.pending.set(g.pending.get() & !(Signal::Stop.bit() | Signal::Tstp.bit() | Signal::Ttin.bit() | Signal::Ttou.bit()));
             if p.stopped.take().is_some() { p.news.set(Some(None)); p.changed.wake(); self.tell_parent(p); self.host.changed(); }
@@ -109,7 +109,7 @@ impl Kernel {
             }
             Req::TakeSignals => { let due = p.signals.due(); p.signals.pending.set(p.signals.pending.get() & !due); num(due) }
             Req::SignalsPending => num(p.signals.pending.get()),
-            Req::SignalSender { signal } => num(p.signals.senders.borrow().get(&(signal.number() as i32)).copied().unwrap_or(0) as u64),
+            Req::SignalSender { signal } => num(p.signals.senders.borrow().get(&signal.number()).copied().unwrap_or(0) as u64),
             Req::WaitSignal { set, ms } => {
                 let late = Rc::new(Cell::new(ms.is_some_and(|ms| ms <= 0.0)));
                 if let Some(ms) = ms.filter(|ms| *ms > 0.0) { let (p, late) = (Rc::downgrade(p), late.clone()); self.clock.after(ms, Box::pin(async move { late.set(true); if let Some(p) = p.upgrade() { p.changed.wake(); } })); }
