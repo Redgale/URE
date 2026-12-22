@@ -18,6 +18,9 @@ pub async fn borrow(c: &Rc<Core>, kind: u32) -> i32 {
         return b.child as i32;
     }
     let begin = async {
+        // How many processes the user may have.
+        let most = c.limits.borrow().get(&6).map_or(u64::MAX, |l| l.0);
+        if most != u64::MAX && c.sys(Req::Ps).await?.procs()?.iter().filter(|p| p.status.is_none()).count() as u64 >= most { return no(Code::EAGAIN); }
         let child = number(c, Req::Borrow).await? as Pid;
         let memory = if kind == 2 { Some(c.memory.all()?) } else { None };
         c.borrowed.borrow_mut().entry(thread).or_default().push(Borrowed { child, memory, listings: c.listings.borrow().clone(), places: c.places.borrow().clone(), synced: c.synced.borrow().clone(), umask: c.umask.get() });
@@ -423,6 +426,7 @@ pub async fn call(c: &Rc<Core>, n: u32, a: [u32; 6]) -> i32 { c.linux.set(true);
 async fn answer(c: &Rc<Core>, n: u32, a: [u32; 6]) -> Result<i32> {
     let (m, fd) = (&c.memory, a[0]);
     let one = [(a[1], a[2])];
+    if matches!(n, 63..=66 | 202 | 206 | 207 | 211 | 212 | 242) { crate::linux_socket::in_time(c, fd, matches!(n, 64 | 66 | 206 | 211)).await?; }
     let offset = |i: usize| { let v = wide(a[i], a[i + 1]); if v > i64::MAX as u64 { Err(Error::from(Code::EINVAL)) } else { Ok(v) } };
     match n {
         // Files
@@ -616,13 +620,15 @@ async fn answer(c: &Rc<Core>, n: u32, a: [u32; 6]) -> Result<i32> {
         261 => {
             if a[0] != 0 && a[0] != number(c, Req::Getpid).await? as Pid { return no(Code::EPERM); }
             let endless = (u64::MAX, u64::MAX);
-            let (soft, hard) = match a[1] { 7 => { let n = number(c, Req::MaxFds { to: None }).await? as u64; (n, n.max(1024)) } 3 => (8 << 20, u64::MAX), 4 => (0, 0), 13 | 14 => (0, 0), 0..=15 => endless, _ => return no(Code::EINVAL) };
+            let kept = c.limits.borrow().get(&a[1]).copied();
+            let (soft, hard) = match a[1] { 7 => { let n = number(c, Req::MaxFds { to: None }).await? as u64; (n, kept.map_or(n.max(1024), |k| k.1)) } 0..=15 if let Some(k) = kept => k, 3 => (8 << 20, u64::MAX), 4 => (0, 0), 13 | 14 => (0, 0), 0..=15 => endless, _ => return no(Code::EINVAL) };
             if a[3] != 0 { m.put(a[3], &Out::default().u64(soft).u64(hard).0)?; }
             if a[2] != 0 {
                 let (new, max) = (m.u64(a[2])?, m.u64(a[2] + 8)?);
                 if new > max { return no(Code::EINVAL); }
                 if max > hard { return no(Code::EPERM); }
                 if a[1] == 7 { c.sys(Req::MaxFds { to: Some(new as u32) }).await?; }
+                c.limits.borrow_mut().insert(a[1], (new, max));
             }
             Ok(0)
         }

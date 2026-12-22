@@ -50,6 +50,17 @@ await until(() => fs.existsSync(path.join(folder, 'var/state/builtin.json')), 't
 fs.cpSync(out('programs'), at('programs'), { recursive: true }); fs.mkdirSync(at('out')); fs.mkdirSync(at('work'));
 fs.writeFileSync(at('some.sh'), 'cd ~/work\nfor n in "$@"; do timeout -s KILL 15 ../programs/$n > ../out/$n.log 2>&1 < /dev/null; echo $? > ../out/$n.code; done\nsync\n');
 await terminal(o.page);
+// What fails, and why. Anything else is news.
+const DL = 'programs for Linux cannot load libraries yet', IPC = 'no System V IPC', OWN = 'fails with musl 1.2.6 on Linux too', LINKS = 'needs /dev/shm and hard links';
+const KNOWN = {
+  'functional/dlopen': DL, 'functional/tls_align': DL, 'functional/tls_align_dlopen': DL, 'functional/tls_init_dlopen': DL, 'regression/tls_get_new-dtv': DL,
+  'functional/ipc_msg': IPC, 'functional/ipc_sem': IPC, 'functional/ipc_shm': IPC, 'functional/sem_open': LINKS, 'functional/pthread_cancel-points': LINKS,
+  'functional/strptime': OWN, 'functional/wordexp': OWN, 'regression/regex-backref-oob': OWN, 'regression/regexec-backref': OWN, 'api/unistd': 'musl 1.2.6 does not have a newer constant',
+  'functional/strtold': 'musl rounds hexadecimal numbers with more than 113 bits wrongly where long double has 113',
+  'functional/pthread_cancel': 'a thread that computes for ever gives nobody else a turn; it passes when the thread happens to lose its turn before',
+  'functional/utime': 'files have no time of access', 'regression/statvfs': 'no statvfs yet',
+  'regression/daemon-failure': 'a child returns from main', 'regression/raise-race': 'a child returns from the function that called fork',
+};
 const text = f => { try { return fs.readFileSync(f, 'utf8').trim(); } catch { return ''; } }, left = programs.map(n => n.replace('/', '-')).sort();
 // A few at a time, so that a computer that hangs loses little, and what fails is told soon.
 for (let ids; (ids = left.splice(0, 12)).length;) {
@@ -58,10 +69,12 @@ for (let ids; (ids = left.splice(0, 12)).length;) {
   try { await sh(o.page, 'bash next.sh', 200000); } catch { ended = false; console.log(`does not end:\n${await screen(o.page)}`); }
   for (const id of ids) {
     const code = text(at('out', `${id}.code`));
-    if (code !== '0') { const n = id.replace('-', '/'); failed.set(n, `exit ${code || 'none'}: ${text(at('out', `${id}.log`)).replaceAll(`${source}/`, '').split('\n').slice(0, 3).join(' / ')}`); console.log(`FAIL ${n}: ${failed.get(n).slice(0, 260)}`); }
+    if (code !== '0') { const n = id.replace('-', '/'); failed.set(n, `exit ${code || 'none'}: ${text(at('out', `${id}.log`)).replaceAll(`${source}/`, '').split('\n').slice(0, 3).join(' / ')}`); console.log(`${KNOWN[n] ? `known ${n}: ${KNOWN[n]}` : `FAIL ${n}: ${failed.get(n).slice(0, 260)}`}`); }
   }
   if (!ended) { for (const id of left) failed.set(id.replace('-', '/'), 'not run'); break; }
 }
-for (const [n, why] of failed) if (why.startsWith('not')) console.log(`FAIL ${n}: ${why.slice(0, 260)}`);
-console.log(`${build}: ${names.length - failed.size} of ${names.length} passed`);
+for (const [n, why] of failed) if (why.startsWith('not')) console.log(KNOWN[n] && why !== 'not run' ? `known ${n}: ${KNOWN[n]}` : `FAIL ${n}: ${why.slice(0, 260)}`);
+const news = [...failed].filter(([n, why]) => !KNOWN[n] || why === 'not run');
+console.log(`${build}: ${names.length - failed.size} of ${names.length} passed, ${news.length} failed that are not known`);
+process.exitCode = news.length ? 1 : 0;
 await o.close(); fs.rmSync(folder, { recursive: true, force: true }); fs.rmSync(work, { recursive: true, force: true });

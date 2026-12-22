@@ -10,6 +10,8 @@ struct __ure_thread {
 	unsigned ran; int restart;
 	/* It is in a call where pthread_cancel may end it. */
 	int cancellable;
+	/* sigaltstack */
+	char *alt; unsigned alt_size;
 	pthread_t of; struct __ure_thread *next;
 };
 extern hidden _Thread_local struct __ure_thread __ure_mine;
@@ -22,6 +24,7 @@ hidden long __ure_signal_self(int n);
 hidden long __ure_sigpending(unsigned *, unsigned long);
 hidden long __ure_sigtimedwait(const unsigned *, void *, const void *, unsigned long);
 hidden long __ure_masked(const unsigned *mask, long n, long a, long b, long c, long d, long e, long f);
+hidden long __ure_sigaltstack(const void *, void *);
 hidden int __ure_run_handlers(void);
 /* A system call of the process, or of the child that this thread speaks for. */
 hidden long __ure_ask(long n, long a, long b, long c, long d, long e, long f);

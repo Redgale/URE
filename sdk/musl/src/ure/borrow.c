@@ -86,6 +86,8 @@ pid_t __ure_fork(int again)
 		r = begin(libc.threads_minus_1 ? BORROW_SHARED : BORROW_COPIED);
 		if (!r) self->tid = __syscall(SYS_getpid);
 	}
+	int error = errno;
 	if (__fork_handler) __fork_handler(!!r);
+	errno = error;
 	return r;
 }

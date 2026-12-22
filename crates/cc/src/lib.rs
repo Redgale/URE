@@ -120,5 +120,7 @@ pub fn linux_link_line(mut l: Vec<String>) -> Vec<String> {
     l.retain(|a| !a.starts_with(&format!("-L{LIBRARIES}")));
     if let Some(c) = l.iter().position(|a| a == "-lc") { l.insert(c, "-lsetjmp".into()); }
     l.splice(1..1, ["-z", STACK, "--stack-first", "--export=__stack_pointer", "--export-if-defined=__tls_base", &format!("-L{LINUX_LIBRARIES}")].map(String::from));
+    // It marks the end of the thread-local variables, so it must be the last.
+    l.push(format!("{LINUX_LIBRARIES}/crtn.o"));
     l
 }

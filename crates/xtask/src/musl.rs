@@ -49,9 +49,9 @@ pub fn musl() -> Res<PathBuf> {
             fs::write(&at, format!("{}{more}{}", &text[..end], &text[end..]))?;
         }
         fs::write(work.join("config.mak"), format!("ARCH = wasm32\nsrcdir = .\nprefix = {}\nCC = clang {TARGET} -nostdlibinc\nCFLAGS = -O2 -fno-builtin -Wno-everything -Werror=implicit-function-declaration\nCFLAGS_AUTO = -pipe\nAR = llvm-ar\nRANLIB = llvm-ranlib\n", out.display()))?;
-        run(make(&work).args(["lib/libc.a", "lib/crt1.o", "install-headers"]).stdout(std::process::Stdio::null()))?;
+        run(make(&work).args(["lib/libc.a", "lib/crt1.o", "lib/crtn.o", "install-headers"]).stdout(std::process::Stdio::null()))?;
         fs::create_dir_all(out.join("lib"))?;
-        for f in ["libc.a", "crt1.o"] { fs::copy(work.join("lib").join(f), out.join("lib").join(f))?; }
+        for f in ["libc.a", "crt1.o", "crtn.o"] { fs::copy(work.join("lib").join(f), out.join("lib").join(f))?; }
         // Their functions are in libc.a, as everywhere with musl.
         for l in ["m", "rt", "pthread", "crypt", "util", "xnet", "resolv", "dl"] { fs::write(out.join(format!("lib/lib{l}.a")), "!<arch>\n")?; }
         fs::copy(work.join("COPYRIGHT"), out.join("COPYRIGHT"))?;
@@ -83,7 +83,7 @@ pub fn compiler() -> Res<PathBuf> {
 for a; do case $a in -c|-E|-S|-M|-MM) compile=1;; esac; done
 set -- {TARGET} -O2 -nostdlibinc -isystem '{musl}/include' -idirafter '{}' "$@"
 [ "$compile" ] && exec clang "$@"
-exec clang -Wno-unused-command-line-argument -B '{ld}' --ld-path='{ld}/wasm-ld' -nostdlib -Wl,-z,stack-size=8388608 -Wl,--stack-first -Wl,--export=__stack_pointer -Wl,--export-if-defined=__tls_base '{musl}/lib/crt1.o' "$@" -x none -L'{musl}/lib' '{}/libsetjmp.a' -lc '{}'
+exec clang -Wno-unused-command-line-argument -B '{ld}' --ld-path='{ld}/wasm-ld' -nostdlib -Wl,-z,stack-size=8388608 -Wl,--stack-first -Wl,--export=__stack_pointer -Wl,--export-if-defined=__tls_base '{musl}/lib/crt1.o' "$@" -x none -L'{musl}/lib' '{}/libsetjmp.a' -lc '{}' '{musl}/lib/crtn.o'
 "#, linux.join("include").display(), sdk.libraries.display(), sdk.builtins.display(), musl = musl.display(), ld = ld.display()))?;
     fs::set_permissions(&at, fs::Permissions::from_mode(0o755))?;
     Ok(at)

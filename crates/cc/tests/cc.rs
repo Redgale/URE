@@ -61,6 +61,6 @@ Build config: +assertions
 }
 #[test] fn linux_programs_are_linked_with_musl() {
     let l = cc::linux_link_line(steps(HASHES).unwrap().remove(1)).join(" ");
-    assert_eq!(l, "wasm-ld -z stack-size=8388608 --stack-first --export=__stack_pointer --export-if-defined=__tls_base -L/usr/lib/wasm32-linux-musl -m wasm32 /usr/lib/wasm32-linux-musl/crt1.o /tmp/a b-1.o -lsetjmp -lc -o t");
+    assert_eq!(l, "wasm-ld -z stack-size=8388608 --stack-first --export=__stack_pointer --export-if-defined=__tls_base -L/usr/lib/wasm32-linux-musl -m wasm32 /usr/lib/wasm32-linux-musl/crt1.o /tmp/a b-1.o -lsetjmp -lc -o t /usr/lib/wasm32-linux-musl/crtn.o");
     let bare = v("wasm-ld --no-entry a.o -o a.wasm"); assert_eq!(cc::linux_link_line(bare.clone()), bare);
 }

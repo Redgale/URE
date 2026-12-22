@@ -90,6 +90,7 @@ static long answer(long n, long a, long b, long c, long d, long e, long f)
 	case SYS_rt_sigaction: return d == _NSIG / 8 ? __ure_sigaction(a, (void *)b, (void *)c) : -EINVAL;
 	case SYS_rt_sigprocmask: return d == _NSIG / 8 ? __ure_sigprocmask(a, (void *)b, (void *)c) : -EINVAL;
 	case SYS_rt_sigsuspend: return __ure_sigsuspend((void *)a);
+	case SYS_sigaltstack: return __ure_sigaltstack((void *)a, (void *)b);
 	case SYS_getitimer: return __ure_itimer(a, 0, (void *)b);
 	case SYS_setitimer: return __ure_itimer(a, (void *)b, (void *)c);
 	case SYS_rt_sigpending: return __ure_sigpending((void *)a, b);

@@ -211,6 +211,31 @@ static siginfo_t about(int n, int directed)
 	i.si_status = WIFEXITED(s) ? WEXITSTATUS(s) : WIFCONTINUED(s) ? SIGCONT : WIFSTOPPED(s) ? WSTOPSIG(s) : WTERMSIG(s);
 	return i;
 }
+__asm__(".globaltype __stack_pointer, i32\n");
+static char *stack_now(void) { char *p; __asm__("global.get __stack_pointer\n\tlocal.set %0" : "=r"(p)); return p; }
+static void stack_set(char *p) { __asm__("local.get %0\n\tglobal.set __stack_pointer" : : "r"(p)); }
+static int on_alt(void) { char *p = stack_now(); return mine.alt && p > mine.alt && p <= mine.alt + mine.alt_size; }
+hidden long __ure_sigaltstack(const void *set, void *old)
+{
+	const stack_t *s = set;
+	stack_t was = { .ss_sp = mine.alt, .ss_size = mine.alt_size, .ss_flags = !mine.alt ? SS_DISABLE : on_alt() ? SS_ONSTACK : 0 };
+	if (s) {
+		if (on_alt()) return -EPERM;
+		if (s->ss_flags & ~(SS_DISABLE | SS_ONSTACK)) return -EINVAL;
+		if (!(s->ss_flags & SS_DISABLE) && s->ss_size < MINSIGSTKSZ) return -ENOMEM;
+		mine.alt = s->ss_flags & SS_DISABLE ? 0 : s->ss_sp; mine.alt_size = s->ss_size;
+	}
+	if (old) memcpy(old, &was, sizeof was);
+	return 0;
+}
+/* A handler that leaves by a jump takes the old stack with it. */
+static __attribute__((__noinline__)) void call(const struct k_sigaction *a, int n, siginfo_t *info, void *context)
+{
+	char *was = stack_now();
+	if (a->flags & SA_ONSTACK && mine.alt && !on_alt()) stack_set((char *)((uintptr_t)(mine.alt + mine.alt_size) & -16));
+	if (a->flags & SA_SIGINFO) ((void (*)(int, siginfo_t *, void *))a->handler)(n, info, context); else a->handler(n);
+	stack_set(was);
+}
 /* Runs what this thread has to handle. Returns 2 if that was nothing, or 4, and 5 if interrupted calls go on. */
 __attribute__((__export_name__("ure_signals"))) int __ure_run_handlers(void)
 {
@@ -237,8 +262,7 @@ __attribute__((__export_name__("ure_signals"))) int __ure_run_handlers(void)
 		unsigned mask[2] = { a.mask[0], a.mask[1] };
 		if (!(a.flags & SA_NODEFER)) mask[word(n)] |= bit(n);
 		__ure_sigprocmask(SIG_BLOCK, mask, (void *)&context.uc_sigmask);
-		if (a.flags & SA_SIGINFO) ((void (*)(int, siginfo_t *, void *))a.handler)(n, &info, &context);
-		else a.handler(n);
+		call(&a, n, &info, &context);
 		__ure_sigprocmask(SIG_SETMASK, (void *)&context.uc_sigmask, 0);
 		mine.cancellable = cancellable;
 		if (cancellable && context.uc_mcontext.MC_PC == (unsigned long)__cp_cancel) restart = 0;

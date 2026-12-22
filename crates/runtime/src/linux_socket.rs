@@ -149,6 +149,17 @@ async fn message(c: &Core, fd: Fd, at: u32, flags: u32, sending: bool) -> Or<i32
 }
 
 const SOL_SOCKET: u32 = 1;
+/// Waits as long as SO_RCVTIMEO or SO_SNDTIMEO let a call wait. EAGAIN: longer than that.
+pub async fn in_time(c: &Core, fd: Fd, writing: bool) -> Result<()> {
+    let limit = c.options.borrow().get(&(fd, SOL_SOCKET, if writing { 67 } else { 66 })).map(|b| { let n = |i: usize| u64::from_le_bytes(b[i..i + 8].try_into().expect("8 bytes")); n(0) as f64 * 1e3 + n(8) as f64 / 1e3 });
+    let Some(ms) = limit.filter(|ms| *ms > 0.0) else { return Ok(()) };
+    if socket(c, fd).await.is_err() || c.info(fd).await?.flags.nonblock { return Ok(()); }
+    let end = wasi::performance_now() + ms;
+    loop {
+        let left = (end - wasi::performance_now()).max(0.0);
+        match c.sys(Req::Poll { subs: vec![(fd, if writing { Want::Write } else { Want::Read })], timeout_ms: Some(left) }).await { Err(e) if e.code == Code::EINTR && c.spurious() => {} r => return if r?.ready()?.is_empty() { Err(Code::EAGAIN.into()) } else { Ok(()) } }
+    }
+}
 async fn option(c: &Core, fd: Fd, level: u32, name: u32) -> Or<Vec<u8>> {
     let datagram = socket(c, fd).await?;
     let own = c.sys(Req::SocketName { fd, peer: false }).await?.text()?;
@@ -164,7 +175,8 @@ async fn option(c: &Core, fd: Fd, level: u32, name: u32) -> Or<Vec<u8>> {
             39 => number(family as u32),
             // Who is at the other end: always the user.
             17 => { let pid = c.init.pid; Ok(Ok([pid, 1000, 1000].iter().flat_map(|n| n.to_le_bytes()).collect())) }
-            13 | 20 | 21 | 66 | 67 => Ok(Ok(kept.unwrap_or(vec![0; if name == 13 { 8 } else { 16 }]))),
+            // The C library uses the two with 64-bit times.
+            13 | 66 | 67 => Ok(Ok(kept.unwrap_or(vec![0; if name == 13 { 8 } else { 16 }]))),
             2 | 5 | 6 | 9 | 10 | 12 | 15 | 16 | 18 | 29 | 30 | 35 | 37 | 63 => Ok(Ok(kept.unwrap_or(vec![0; 4]))),
             _ => Ok(Err(ENOPROTOOPT)),
         };
@@ -239,8 +251,7 @@ async fn calls(c: &Core, n: u32, a: [u32; 6]) -> Result<Option<std::result::Resu
         208 => {
             let was = match option(c, fd, a[1], a[2]).await? { Ok(v) => v, Err(e) => return Ok(Some(Err(e))) };
             if (a[4] as usize) < was.len().min(4) { return Err(Code::EINVAL.into()); }
-            // Limits on how long to wait would change something, but do not yet.
-            if a[1] == SOL_SOCKET && matches!(a[2], 20 | 21 | 66 | 67) && m.get(a[3], a[4])?.iter().any(|b| *b != 0) { return Ok(Some(Err(ENOPROTOOPT))); }
+            if a[1] == SOL_SOCKET && matches!(a[2], 66 | 67) && (a[4] < 16 || m.u64(a[3] + 8)? >= 1_000_000) { return if a[4] < 16 { Err(Code::EINVAL.into()) } else { Ok(Some(Err(33))) }; }
             c.options.borrow_mut().insert((fd, a[1], a[2]), m.get(a[3], a[4].min(64))?);
             ok(0)
         }

@@ -71,7 +71,7 @@ impl Kernel {
         if self.vfs.stat(&path).await.is_err() && self.vfs.stat(&ours).await.is_ok() { ours } else { path }
     }
     /// Resolves a path to something that is only looked at.
-    async fn existing(&self, p: &Proc, at: &At) -> Result<Place> { let mut w = p.resolve(at)?; w.path = self.program(w.path).await; Ok(w) }
+    async fn existing(&self, p: &Proc, at: &At) -> Result<Place> { let mut w = p.resolve(at)?; if w.path.match_indices('/').any(|(i, _)| device(&w.path[..i]).is_some()) { return Err(Error::new(Code::ENOTDIR, w.path)); } w.path = self.program(w.path).await; Ok(w) }
     pub(super) async fn interruptible<T>(&self, p: &Proc, f: impl Future<Output = T>) -> Result<T> {
         let f = f.fuse();
         let dead = p.changed.until(|| (!p.alive()).then_some(())).fuse();

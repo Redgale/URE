@@ -10,12 +10,11 @@
 
 volatile int __thread_list_lock;
 uintptr_t __ure_tp;
-extern hidden char __ure_tls_end[] __attribute__((__weak__));
-static _Thread_local char last[1];
+extern hidden _Thread_local char __ure_tls_end[1];
 static struct pthread first;
 static char *image;
 static size_t length;
-enum { ALIGN = 64 };
+static size_t align;
 
 int __set_thread_area(void *p) { __ure_tp = (uintptr_t)p; return 0; }
 int __init_tp(void *p)
@@ -36,7 +35,7 @@ int __init_tp(void *p)
 void *__copy_tls(unsigned char *mem)
 {
 	pthread_t td = (pthread_t)((uintptr_t)(mem + libc.tls_size - sizeof(struct pthread)) & -16);
-	char *block = (char *)mem + (((uintptr_t)__builtin_wasm_tls_base() - (uintptr_t)mem) & (ALIGN - 1));
+	char *block = (char *)mem + (((uintptr_t)__builtin_wasm_tls_base() - (uintptr_t)mem) & (align - 1));
 	memcpy(block, image, length);
 	td->dtv = (uintptr_t *)block;
 	return td;
@@ -44,10 +43,13 @@ void *__copy_tls(unsigned char *mem)
 void __init_tls(size_t *aux)
 {
 	first.dtv = __builtin_wasm_tls_base();
-	length = last + 1 - (char *)first.dtv;
+	length = __ure_tls_end + 1 - (char *)first.dtv;
+	/* The linker does not tell what the block needs, but its own place satisfies it. */
+	align = (uintptr_t)first.dtv & -(uintptr_t)first.dtv;
+	align = align < 64 ? 64 : align > 4096 ? 4096 : align;
 	image = (char *)__syscall(SYS_mmap2, 0, length, PROT_READ|PROT_WRITE, MAP_ANONYMOUS|MAP_PRIVATE, -1, 0);
 	memcpy(image, first.dtv, length);
-	libc.tls_align = ALIGN;
-	libc.tls_size = (sizeof(struct pthread) + length + 2 * ALIGN + 15) & -16;
+	libc.tls_align = align;
+	libc.tls_size = (sizeof(struct pthread) + length + 2 * align + 15) & -16;
 	__init_tp(&first);
 }

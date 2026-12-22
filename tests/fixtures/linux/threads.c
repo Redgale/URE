@@ -21,6 +21,14 @@ static void ms(int n) { nanosleep(&(struct timespec){ n / 1000, n % 1000 * 10000
 static int blocks(int n) { sigset_t s; pthread_sigmask(SIG_BLOCK, 0, &s); return sigismember(&s, n); }
 static void block(int how, int n) { sigset_t s; sigemptyset(&s); sigaddset(&s, n); pthread_sigmask(how, &s, 0); }
 
+static _Thread_local int seven = 7; static _Thread_local _Alignas(1024) int wide = 3; static _Thread_local char room[3000];
+static void *own(void *p)
+{
+	int at = (unsigned long)&wide % 1024, sum = 0; for (unsigned i = 0; i < sizeof room; i++) sum += room[i];
+	SAY("own variables: %d %d %d %d\n", seven, wide, at, sum); seven++; wide++; memset(room, 1, sizeof room); return p;
+}
+static char other_stack[65536];
+static void on_other(int n) { char here; stack_t s; sigaltstack(0, &s); SAY("signal %d on the other stack: %d %d\n", n, &here >= other_stack && &here < other_stack + sizeof other_stack, s.ss_flags == SS_ONSTACK); }
 static void *nothing(void *p) { return p; }
 static void *masks(void *p) { int was = blocks(SIGUSR2); block(SIG_BLOCK, SIGTERM); *(int *)p = was * 10 + blocks(SIGTERM); return 0; }
 
@@ -62,6 +70,9 @@ int main(int argc, char **argv)
 	pthread_t t; int n = 0; void *r;
 	if (argc > 1) { pthread_create(&t, 0, nothing, 0); pthread_join(t, 0); pause(); return 1; }
 	sem_init(&started, 0, 0); sem_init(&never, 0, 0); if (pipe(pipes)) return 1;
+	own(0); pthread_create(&t, 0, own, 0); pthread_join(t, 0); pthread_create(&t, 0, own, 0); pthread_join(t, 0);
+	stack_t s1 = { .ss_sp = other_stack, .ss_size = sizeof other_stack }; struct sigaction a1 = { .sa_handler = on_other, .sa_flags = SA_ONSTACK };
+	SAY("another stack: %d\n", sigaltstack(&s1, 0)); sigaction(SIGWINCH, &a1, 0); raise(SIGWINCH);
 	/* What a thread blocks is its own affair. */
 	pthread_create(&t, 0, nothing, 0); pthread_join(t, 0);
 	SAY("after a thread: %d %d\n", blocks(SIGTERM), blocks(SIGUSR1));

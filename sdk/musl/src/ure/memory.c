@@ -14,6 +14,8 @@ enum { PAGE = 4096, WASM_PAGE = 65536, SLAB = 170 };
 struct range { struct range *next; char *at; size_t size; int fd; long long offset; };
 static struct range *unused, *files, *spare;
 
+/* The last 64 KiB of the 4 GiB stay out of reach: behind them the address would be 0 again. */
+static size_t grow(size_t more) { return more > 65535 - __builtin_wasm_memory_size(0) ? -1 : __builtin_wasm_memory_grow(0, more); }
 static struct range *record(void)
 {
 	if (!spare) {
@@ -21,7 +23,7 @@ static struct range *record(void)
 		static int had;
 		struct range *more = few;
 		if (had++) {
-			size_t at = __builtin_wasm_memory_grow(0, 1);
+			size_t at = grow(1);
 			if (at == (size_t)-1) return 0;
 			more = (void *)(at * WASM_PAGE);
 			for (size_t i = SLAB; i < WASM_PAGE / sizeof *more; i++) { more[i].next = spare; spare = more + i; }
@@ -89,7 +91,7 @@ static char *pages(size_t size, char *hint)
 	size_t end = __builtin_wasm_memory_size(0) * WASM_PAGE, tail = 0;
 	for (struct range *r = unused; r; r = r->next) if (r->at + r->size == (char *)end) tail = r->size;
 	size_t more = (size - tail + WASM_PAGE - 1) / WASM_PAGE;
-	if (__builtin_wasm_memory_grow(0, more) == (size_t)-1) return 0;
+	if (grow(more) == (size_t)-1) return 0;
 	if (release((char *)end, more * WASM_PAGE)) return 0;
 	char *at = (char *)end - tail;
 	if (!claim(at, size)) return 0;

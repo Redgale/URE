@@ -20,6 +20,7 @@
 #include <sys/un.h>
 #include <sys/wait.h>
 #include <time.h>
+#include <sys/time.h>
 #include <unistd.h>
 #define SAY(...) (printf(__VA_ARGS__), fflush(stdout))
 #define TRY(e) ({ errno = 0; long r_ = (e); SAY("%s: %ld%s%s\n", #e, r_, errno ? " " : "", errno ? strerrorname(errno) : ""); r_; })
@@ -37,7 +38,16 @@ static void events(const char *what, int ep, int ms) {
 }
 static int add(int ep, int fd, unsigned ev, int tag) { struct epoll_event e = { ev, { .u32 = tag } }; return epoll_ctl(ep, EPOLL_CTL_ADD, fd, &e); }
 
+static void time_limit(void)
+{
+	int p[2]; char c; struct timeval t = { 0, 20000 }, got = {0}; socklen_t n = sizeof got;
+	socketpair(AF_UNIX, SOCK_STREAM, 0, p);
+	printf("time limit: %d", setsockopt(p[0], SOL_SOCKET, SO_RCVTIMEO, &t, sizeof t)); getsockopt(p[0], SOL_SOCKET, SO_RCVTIMEO, &got, &n);
+	errno = 0; int r = recv(p[0], &c, 1, 0), e = errno; int r2 = read(p[0], &c, 1), e2 = errno;
+	printf(" %d ms; %d %d, %d %d\n", (int)(got.tv_usec / 1000), r, e == EAGAIN, r2, e2 == EAGAIN); close(p[0]); close(p[1]);
+}
 int main(void) {
+	time_limit();
   char b[64]; int v[2], on = 1; socklen_t n; signal(SIGPIPE, SIG_IGN);
 
   SAY("-- a pair\n");
