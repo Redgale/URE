@@ -117,6 +117,20 @@ impl Kernel {
             }
             Req::TakeSignals => { let due = p.signals.due(); p.signals.pending.set(p.signals.pending.get() & !due); num(due) }
             Req::SignalsPending => num(p.signals.pending.get()),
+            Req::Priority { which, who, to } => {
+                let mine = |own: Pid| if who == 0 { own } else { who };
+                let all: Vec<Rc<Proc>> = self.procs.borrow().values().filter(|q| q.alive() && match which { 0 => q.pid == mine(p.pid), 1 => q.group.get() == mine(p.group.get()), _ => matches!(who, 0 | 1000) }).cloned().collect();
+                if which > 2 { return Err(Code::EINVAL.into()); }
+                if let Some(to) = to {
+                    let to = to.clamp(-20, 19);
+                    if which == 0 && all.iter().any(|q| q.ppid == 0) { return Err(Code::EPERM.into()); }
+                    // Whoever has made itself wait cannot take that back, as on Linux without privileges.
+                    let (free, fixed): (Vec<_>, Vec<_>) = all.iter().filter(|q| q.ppid != 0).partition(|q| to >= q.nice.get());
+                    free.iter().for_each(|q| q.nice.set(to));
+                    if !fixed.is_empty() { return Err(Code::EACCES.into()); }
+                }
+                all.iter().map(|q| q.nice.get()).min().ok_or(Code::ESRCH.into()).and_then(|n| num((20 - n) as u64))
+            }
             Req::SignalSender { signal } => num(p.signals.senders.borrow().get(&signal.number()).copied().unwrap_or(0) as u64),
             Req::WaitSignal { set, ms } => {
                 let late = Rc::new(Cell::new(ms.is_some_and(|ms| ms <= 0.0)));
@@ -214,7 +228,7 @@ impl Kernel {
         *c.terminal.borrow_mut() = p.terminal.borrow().clone();
         c.group.set(p.group.get());
         *c.exe.borrow_mut() = p.exe.borrow().clone();
-        c.umask.set(p.umask.get()); c.max_fds.set(p.max_fds.get()); *c.limits.borrow_mut() = p.limits.borrow().clone();
+        c.umask.set(p.umask.get()); c.nice.set(p.nice.get()); c.max_fds.set(p.max_fds.get()); *c.limits.borrow_mut() = p.limits.borrow().clone();
         c.signals.set((p.signals.handled.get(), p.signals.ignored.get(), p.signals.blocked.get()));
         c
     }

@@ -30,6 +30,8 @@ struct rlimit;
 IMPORT("chmod") int ure_change_mode(int dir, const char *path, size_t n, mode_t);
 IMPORT("mkfifo") int ure_make_pipe(int dir, const char *path, size_t n, mode_t);
 IMPORT("umask") int ure_umask(int to);
+IMPORT("priority") int ure_priority(int which, int who, int set, int value);
+IMPORT("cuts") int ure_cuts(int fd, int on);
 /* For the next file or directory that is made, because WASI's own calls have no place for it. */
 IMPORT("next_mode") int ure_next_mode(mode_t);
 IMPORT("limit") int ure_limit(int what, int set, struct rlimit *l);

@@ -13,6 +13,12 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 /// Added to an index in `Val::Ready`.
 pub const GONE: u32 = 1 << 31;
+/// The same for sockets: the connection failed, the other end sends nothing more, and nothing goes either way.
+pub const FAILED: u32 = 1 << 30;
+pub const SILENT: u32 = 1 << 29;
+pub const CUT: u32 = 1 << 28;
+/// The number in an answer of `Poll`, without those.
+pub const READY: u32 = CUT - 1;
 
 pub const VERSION: (u16, u16) = (0, 6);
 /// Largest payload of one read or write.
@@ -340,6 +346,11 @@ pub enum Req {
     Name { from: At, to: At, /** A symbolic link itself is not meant. */ follow: bool },
     /// The place of a socket.
     MakeSocket { at: At, mode: u16 },
+    /// Whether closing a socket cuts its connection off (`SO_LINGER` with a time of 0), which the other end sees as ECONNRESET.
+    Cuts { fd: Fd, on: bool },
+    /// The priority of a process, a group or a user (`which` as in Linux), after setting it if asked: from -20, the first, to 19. It is told
+    /// as 20 less that number. Those whom this process starts have the same. It changes nothing: the browser decides who runs when.
+    Priority { which: u32, who: Pid, to: Option<i32> },
 }
 /// With `Turns`, what comes is spread over the sockets; with `Latest`, the one bound last gets it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -463,7 +474,7 @@ pub enum Val {
     FdInfo(FdInfo),
     Stat(Stat),
     Entries(Vec<DirEntry>),
-    /// Which of them are ready. `GONE` is added if the other end of a pipe has gone.
+    /// Which of them are ready. `GONE` is added if the other end of a pipe has gone, and `FAILED`, `SILENT` and `CUT` for sockets.
     Ready(Vec<u32>),
     Status(ExitStatus),
     Procs(Vec<ProcInfo>),

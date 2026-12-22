@@ -47,7 +47,7 @@ async fn name_of(c: &Core, ptr: u32, len: u32, to: bool) -> Or<String> {
         INET6 => {
             let h = Ipv6Addr::from(<[u8; 16]>::try_from(b.get(8..24).ok_or(Code::EINVAL)?).expect("16 bytes"));
             // An IPv4 address in an IPv6 one.
-            if let Some(four) = h.to_ipv4_mapped() { return Ok(if four.is_loopback() || to && four.is_unspecified() { Ok(format!("[::1]:{port}")) } else if four.is_unspecified() { Ok(format!("[::]:{port}")) } else if to { Ok(format!("[::ffff:{four}]:{port}")) } else { Err(elsewhere) }); }
+            if let Some(four) = h.to_ipv4_mapped() { return Ok(if to && four.is_unspecified() { Ok(format!("[::ffff:127.0.0.1]:{port}")) } else if to || four.is_loopback() || four.is_unspecified() { Ok(format!("[::ffff:{four}]:{port}")) } else { Err(elsewhere) }); }
             if !h.is_unspecified() && !h.is_loopback() { return Ok(Err(elsewhere)); }
             Ok(Ok(format!("[{}]:{port}", if h.is_unspecified() && !to { "::" } else { "::1" })))
         }
@@ -364,6 +364,8 @@ async fn calls(c: &Core, n: u32, a: [u32; 6]) -> Result<Option<std::result::Resu
             // Numbers may come as one byte.
             let n = if value.len() >= 4 { i32::from_le_bytes(value[..4].try_into().expect("4 bytes")) } else { value.first().map_or(0, |b| *b as i32) };
             match (a[1], a[2]) {
+                // SO_LINGER. A time does not matter: what was written arrives.
+                (SOL_SOCKET, 13) => { if value.len() < 8 { return Err(Code::EINVAL.into()); } c.sys(Req::Cuts { fd, on: n != 0 && value[4..8] == [0; 4] }).await?; }
                 // As Linux does: twice the size, for its own needs, and not less than it needs.
                 (SOL_SOCKET, 7 | 8) => value = (n.clamp(0, 212_992) as u32 * 2).max(if a[2] == 7 { 4608 } else { 2304 }).to_le_bytes().to_vec(),
                 (0, 2) | (41, 16) | (0, 33) | (41, 18) => {

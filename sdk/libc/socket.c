@@ -84,8 +84,8 @@ static int name_of(const struct sockaddr *a, socklen_t n, char name[NAME], int t
     if (IN6_IS_ADDR_V4MAPPED(&i->sin6_addr)) {
       const uint8_t *b = &i->sin6_addr.s6_addr[12];
       int none = !b[0] && !b[1] && !b[2] && !b[3];
-      if (b[0] == 127 || none) return snprintf(name, NAME, "[%s]:%u", none && !to_connect ? "::" : "::1", ntohs(i->sin6_port));
-      if (!to_connect) return wrong(other);
+      if (none && to_connect) b = (const uint8_t[]){127, 0, 0, 1};
+      if (b[0] != 127 && !none && !to_connect) return wrong(other);
       return snprintf(name, NAME, "[::ffff:%u.%u.%u.%u]:%u", b[0], b[1], b[2], b[3], ntohs(i->sin6_port));
     }
     if (!any && !IN6_IS_ADDR_LOOPBACK(&i->sin6_addr)) return wrong(other);
@@ -240,6 +240,11 @@ int setsockopt(int fd, int level, int option, const void *value, socklen_t n) {
   char name[NAME];
   if (result(ure_socket_name(fd, 0, name, sizeof name)) < 0) return -1;
   if (level == SOL_SOCKET && (option == SO_RCVTIMEO || option == SO_SNDTIMEO)) return wrong(ENOPROTOOPT);
+  if (level == SOL_SOCKET && option == SO_LINGER) {
+    const struct linger *l = value;
+    if (n < sizeof *l) return wrong(EINVAL);
+    if (result(ure_cuts(fd, l->l_onoff && !l->l_linger)) < 0) return -1;
+  }
   if (n < sizeof(int)) return 0;
   int i = 0;
   while (i < kept && (options[i].fd != fd || options[i].level != level || options[i].option != option)) i++;

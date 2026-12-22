@@ -234,7 +234,11 @@ impl Kernel {
                 match v.link(&w.path) { Some(to) => Ok(Val::Text(to)), None => { v.look(&w.path).await?; Err(Error::new(Code::EINVAL, w.path)) } }
             }
             Req::Chdir { path } => { let w = p.resolve(v, &At { dir: None, path }, Last::Follow)?; if let Some(n) = self.proc_node(p, &w.path) { let n = n?; if !n.is_dir() { return Err(Error::new(Code::ENOTDIR, w.path)); } *p.cwd.borrow_mut() = n.path(); return Ok(Val::Unit); } p.check(&w.path, false)?; if v.stat(&w.path).await?.kind != NodeKind::Dir { return Err(Error::new(Code::ENOTDIR, w.path)); } self.may(p, &w.path, 1).await?; *p.cwd.borrow_mut() = w.path; Ok(Val::Unit) }
-            Req::Getcwd => Ok(Val::Text(p.cwd.borrow().clone())),
+            Req::Getcwd => {
+                let cwd = p.cwd.borrow().clone();
+                // It may have been removed.
+                match v.look(&cwd).await { Err(e) if e.code == Code::ENOENT && self.proc_node(p, &cwd).is_none() => Err(e), _ => Ok(Val::Text(cwd)) }
+            }
             Req::Pipe => {
                 let pipe = Pipe::new(PIPE_SIZE);
                 let r = p.add_fd(self.desc(File::PipeRead(pipe.clone()), FdFlags { read: true, ..FdFlags::default() }, (0, 0)))?;
@@ -251,8 +255,8 @@ impl Kernel {
             }
             Req::Socket { unnamed } => p.add_fd(self.socket(Socket::new(&self.sockets, unnamed))).map(|fd| Val::Num(fd as u64)),
             Req::Datagram { unnamed } => p.add_fd(self.desc(File::Datagram(Datagram::new(&self.sockets, unnamed)), FdFlags { read: true, write: true, ..FdFlags::default() }, (0, 0))).map(|fd| Val::Num(fd as u64)),
-            Req::Bind { fd, name } if let Some((d, _)) = p.datagram(fd)? => unit(d.bind(&name)),
-            Req::Connect { fd, name } if let Some((d, _)) = p.datagram(fd)? => { crate::net::outside(&name)?; unit(d.connect(&name)) }
+            Req::Bind { fd, name } if let Some((d, _)) = p.datagram(fd)? => { let name = self.socket_name(p, name, Last::Itself).await?; unit(d.bind(&name)) }
+            Req::Connect { fd, name } if let Some((d, _)) = p.datagram(fd)? => { crate::net::outside(&name)?; let name = self.may_send(p, name).await?; unit(d.connect(&name)) }
             Req::SocketName { fd, peer } if let Some((d, _)) = p.datagram(fd)? => d.name(peer).map(Val::Text),
             Req::Shutdown { fd, .. } if p.datagram(fd)?.is_some() => Ok(Val::Unit),
             Req::Peek { fd, len } if let Some((d, wait)) = p.datagram(fd)? => self.interruptible(p, d.receive(len as usize, true, wait)).await?.map(|(data, _)| Val::Data(data)),
@@ -314,11 +318,12 @@ impl Kernel {
             Req::SignalFd { fd: Some(fd), set } => { let d = p.fd(fd)?; let File::Signals(s) = &d.file else { return Err(Code::EINVAL.into()) }; s.set.set(set); p.changed.wake(); Ok(Val::Num(fd as u64)) }
             Req::SignalFd { fd: None, set } => { let of = self.proc(p.pid).map(|p| Rc::downgrade(&p)).ok_or(Code::ESRCH)?; let d = self.desc(File::Signals(crate::watch::SignalFd { set: Cell::new(set), of }), FdFlags { read: true, ..FdFlags::default() }, (0, 0)); Ok(Val::Num(p.add_fd(d)? as u64)) }
             Req::SendTo { fd, to, data } => match p.datagram(fd)? {
-                Some((d, wait)) => self.interruptible(p, self.send_datagram(p, &d, to.as_deref(), &data, wait)).await?.map(|n| Val::Num(n as u64)),
+                Some((d, wait)) => { let to = match to { Some(t) => Some(self.may_send(p, t).await?), None => None }; self.interruptible(p, self.send_datagram(p, &d, to.as_deref(), &data, wait)).await?.map(|n| Val::Num(n as u64)) }
                 None if to.is_some() => Err(if p.socket(fd)?.0.pipes().is_ok() { Code::EISCONN } else { Code::ENOTCONN }.into()),
                 None => self.write(p, fd, &data, None).await,
             },
             Req::OnlySix { fd, on } => { if let Some((d, _)) = p.datagram(fd)? { d.only_six.set(on); } else { p.socket(fd)?.0.only_six.set(on); } Ok(Val::Unit) }
+            Req::Cuts { fd, on } => { if p.datagram(fd)?.is_none() { let s = p.socket(fd)?.0; s.cuts.set(on && !s.is_local()); } Ok(Val::Unit) }
             Req::Share { fd, how } => { if let Some((d, _)) = p.datagram(fd)? { d.share.set(how); } else { p.socket(fd)?.0.share.set(how); } Ok(Val::Unit) }
             Req::DatagramPair => {
                 let (a, b) = Datagram::pair(&self.sockets, self.next_pair.replace(self.next_pair.get() + 1))?;
@@ -331,6 +336,7 @@ impl Kernel {
                 if let Some((d, wait)) = p.datagram(fd)? {
                     let name = match &to { Some(t) => t.clone(), None => d.peer().ok_or(Code::ENOTCONN)? };
                     if !crate::socket::local(&name) { return Err(Code::EINVAL.into()); }
+                    let name = if to.is_some() { self.may_send(p, name).await? } else { name };
                     loop { match d.pass(Some(&name), &data, &fds) { Err(e) if e.code == Code::EAGAIN && wait => self.interruptible(p, d.room(Some(&name))).await?, r => return r.map(|n| Val::Num(n as u64)) } }
                 }
                 let (s, wait) = p.socket(fd)?;
@@ -364,9 +370,9 @@ impl Kernel {
                 Some((d, wait)) => self.interruptible(p, d.receive(len as usize, peek, wait)).await?.map(|(data, from)| Val::Received { data, from }),
                 None => Box::pin(self.dispatch(p, if peek { Req::Peek { fd, len } } else { Req::Read { fd, len, at: None } }, None)).await.and_then(|v| Ok(Val::Received { data: v.data()?, from: String::new() })),
             },
-            Req::Bind { fd, name } => unit(p.socket(fd)?.0.bind(&name)),
+            Req::Bind { fd, name } => { let name = self.socket_name(p, name, Last::Itself).await?; unit(p.socket(fd)?.0.bind(&name)) }
             Req::Listen { fd, backlog } => unit(p.socket(fd)?.0.listen(backlog)),
-            Req::Connect { fd, name } => { let (s, wait) = p.socket(fd)?; unit(self.interruptible(p, self.connect(p, &s, &name, wait)).await?) }
+            Req::Connect { fd, name } => { let (s, wait) = p.socket(fd)?; let name = self.may_send(p, name).await?; unit(self.interruptible(p, self.connect(p, &s, &name, wait)).await?) }
             Req::SocketError { fd } => Ok(Val::Num(if p.datagram(fd)?.is_some() { 0 } else { p.socket(fd)?.0.failed.take().map_or(0, |c| c as u64) })),
             Req::Accept { fd } => { let (s, wait) = p.socket(fd)?; let c = self.interruptible(p, s.accept(wait)).await??; p.add_fd(self.socket(c)).map(|fd| Val::Num(fd as u64)) }
             Req::SocketName { fd, peer } => p.socket(fd)?.0.name(peer).map(Val::Text),
@@ -503,7 +509,7 @@ impl Kernel {
                     _ => self.read(p, fd, len, None).await.map(Val::Data),
                 }
             }
-            Req::Keyed { .. } | Req::Interrupt { .. } | Req::SignalsPending | Req::SignalSender { .. } | Req::WaitSignal { .. } | Req::Borrow | Req::As { .. } | Req::Fork { .. } | Req::Exec { .. } | Req::CloseOnExec { .. } | Req::DupAbove { .. } | Req::Group { .. } | Req::KillGroup { .. } | Req::Signals { .. } | Req::TakeSignals | Req::Alarm { .. } | Req::WaitFor { .. } | Req::TtyGroup { .. } | Req::TtyMode { .. } | Req::PathOf { .. } | Req::Limit { .. } | Req::MaxFds { .. } => self.process_call(p, req, attached).await,
+            Req::Keyed { .. } | Req::Interrupt { .. } | Req::SignalsPending | Req::SignalSender { .. } | Req::Priority { .. } | Req::WaitSignal { .. } | Req::Borrow | Req::As { .. } | Req::Fork { .. } | Req::Exec { .. } | Req::CloseOnExec { .. } | Req::DupAbove { .. } | Req::Group { .. } | Req::KillGroup { .. } | Req::Signals { .. } | Req::TakeSignals | Req::Alarm { .. } | Req::WaitFor { .. } | Req::TtyGroup { .. } | Req::TtyMode { .. } | Req::PathOf { .. } | Req::Limit { .. } | Req::MaxFds { .. } => self.process_call(p, req, attached).await,
             Req::Lock { fd, kind, start, len, to, block } => self.lock(p, fd, kind, (start, len), to, block).await,
             Req::LockedBy { fd, kind, start, len, exclusive } => self.locked_by(p, fd, kind, (start, len), exclusive),
             Req::ThreadDone => { p.threads.set(p.threads.get().saturating_sub(1)); Ok(Val::Unit) }
@@ -533,7 +539,11 @@ impl Kernel {
             return Ok(Val::Num(p.add_fd(self.desc(file, flags, f.rights))? as u64));
         }
         p.check(&w.path, f.write || f.create || f.truncate)?;
-        self.may(p, &w.path, (f.read as u16) << 2 | ((f.write || f.truncate) as u16) << 1).await?;
+        if let Err(e) = self.may(p, &w.path, (f.read as u16) << 2 | ((f.write || f.truncate) as u16) << 1).await {
+            // As on Linux, what the thing is comes before who may have it.
+            let dir = self.vfs.look(&w.path).await.is_ok_and(|s| s.kind == NodeKind::Dir);
+            return Err(if f.create && f.exclusive { Error::new(Code::EEXIST, w.path) } else if !dir && (f.directory || w.must_be_dir) { Error::new(Code::ENOTDIR, w.path) } else if dir && (f.write || f.create || f.truncate) { Error::new(Code::EISDIR, w.path) } else { e });
+        }
         if f.create && self.fixed(p, &w.path) && self.vfs.look(&w.path).await.is_err() { return Err(Error::new(Code::EACCES, w.path)); }
         let f = OpenFlags { mode: (p.ppid != 0).then(|| f.mode.unwrap_or(0o666) & !p.umask.get()), ..f };
         if let Some((ino, mode)) = self.vfs.pipe(&w.path) {
@@ -579,6 +589,19 @@ impl Kernel {
         // Others may have removed it meanwhile.
         if self.vfs.look(path).await.is_err() { return Ok(()); }
         Err(Error::new(Code::EACCES, path))
+    }
+    /// The name of a socket, in which a path is as short as it can be.
+    async fn socket_name(&self, p: &Proc, name: String, last: Last) -> Result<String> {
+        if !name.starts_with('/') { return Ok(name); }
+        Ok(self.existing(p, &At { dir: None, path: name }, last).await?.path)
+    }
+    /// The same of one that a process wants to speak to, if it may. Only those with a path have a mode.
+    async fn may_send(&self, p: &Proc, name: String) -> Result<String> {
+        let name = self.socket_name(p, name, Last::Follow).await?;
+        if !name.starts_with('/') { return Ok(name); }
+        self.may(p, &name, 2).await?;
+        if !self.vfs.is_socket(&name) && self.vfs.look(&name).await.is_ok() { return Err(Error::new(Code::ECONNREFUSED, name)); }
+        Ok(name)
     }
     /// Where something new may be made.
     async fn new_place(&self, p: &Proc, at: &At) -> Result<Place> {
@@ -678,6 +701,8 @@ impl Kernel {
             }
             File::PipeWrite(_) | File::PipeBoth(_) | File::Socket(_) => {
                 let pipe = match &d.file { File::PipeWrite(pipe) | File::PipeBoth(pipe) => pipe.clone(), File::Socket(s) => self.interruptible(p, s.stream(!d.flags.get().nonblock)).await??.1, _ => unreachable!() };
+                // Why a connection was cut off is told once, in place of a signal.
+                if let File::Socket(s) = &d.file && pipe.reader_gone() && let Some(why) = s.failed.take() { return Err(why.into()); }
                 let done = Cell::new(0);
                 let written = if d.flags.get().nonblock { Ok(pipe.write_now(data).map(|n| done.set(n))) } else { self.interruptible(p, pipe.write_counting(data, &done)).await };
                 match written {
@@ -747,12 +772,19 @@ impl Kernel {
     }
     /// Whether the other end of a pipe has gone. Someone who wants to read from the end for writing waits for just that.
     fn gone(d: &Desc) -> bool { match &d.file { File::PipeRead(p) => p.writer_gone(), File::PipeWrite(p) => p.reader_gone(), _ => false } }
+    /// What `Req::Poll` adds about the other end.
+    fn end_of(d: &Desc) -> u32 {
+        let on = |b: bool, bit: u32| if b { bit } else { 0 };
+        let File::Socket(s) = &d.file else { return on(Self::gone(d), usi::GONE) };
+        let (silent, cut) = s.ends();
+        on(s.failed.get().is_some(), usi::FAILED) | on(silent, usi::SILENT) | on(cut, usi::CUT)
+    }
     async fn poll(&self, p: &Proc, subs: Vec<(Fd, Want)>, timeout_ms: Option<f64>) -> Reply {
         let subs = subs.into_iter().map(|(fd, w)| Ok((p.fd(fd)?, w))).collect::<Result<Vec<_>>>()?;
         let timer = Rc::new((Cell::new(false), Waiters::default()));
         if let Some(ms) = timeout_ms { let t = timer.clone(); self.clock.after(ms.max(0.0), async move { t.0.set(true); t.1.wake(); }.boxed_local()); }
         let wait = poll_fn(|cx| {
-            let ready: Vec<u32> = subs.iter().enumerate().filter(|(_, (d, w))| self.ready(d, *w)).map(|(i, (d, _))| i as u32 | if Self::gone(d) { usi::GONE } else { 0 }).collect();
+            let ready: Vec<u32> = subs.iter().enumerate().filter(|(_, (d, w))| self.ready(d, *w)).map(|(i, (d, _))| i as u32 | Self::end_of(d)).collect();
             if !ready.is_empty() || timer.0.get() { return Poll::Ready(ready); }
             timer.1.add(cx.waker());
             for (d, _) in &subs { d.watch(cx); }
@@ -875,7 +907,7 @@ impl Kernel {
         self.room_for_worker()?;
         self.room_for_process(parent)?;
         let p = self.add(parent.pid, session, argv.clone(), env.clone(), cwd, grants);
-        if parent.ppid != 0 { p.group.set(parent.group.get()); p.umask.set(parent.umask.get()); p.max_fds.set(parent.max_fds.get()); *p.limits.borrow_mut() = parent.limits.borrow().clone(); *p.terminal.borrow_mut() = parent.terminal.borrow().clone(); }
+        if parent.ppid != 0 { p.group.set(parent.group.get()); p.umask.set(parent.umask.get()); p.nice.set(parent.nice.get()); p.max_fds.set(parent.max_fds.get()); *p.limits.borrow_mut() = parent.limits.borrow().clone(); *p.terminal.borrow_mut() = parent.terminal.borrow().clone(); }
         *p.program.borrow_mut() = Some((module.clone(), info.clone()));
         *p.exe.borrow_mut() = path;
         {

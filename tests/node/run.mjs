@@ -17,7 +17,9 @@ const id = n => n.replace('/', '-'), flags = n => [...fs.readFileSync(path.join(
 // One job: takes the next line of the list until there is none. Lines are `id flags… file`.
 const JOB = `cd ~/node; j=$1; export TEST_THREAD_ID=$j TEST_SERIAL_ID=$j NODE_TEST_DIR=/home/user/tmp
 while read -r id line; do
-  timeout -s KILL ${LIMIT} node $line > ../out/$id.part 2>&1 < /dev/null; echo "exit $?" >> ../out/$id.part; mv ../out/$id.part ../out/$id
+  timeout -s KILL ${LIMIT} node $line > ../out/$id.part 2>&1 < /dev/null & t=$!; wait $t; echo "exit $?" >> ../out/$id.part
+  # Some leave processes behind, on Linux too. They are of the group that timeout made.
+  kill -KILL -- -$t 2>/dev/null; rm -rf ~/tmp/.tmp.$j; mv ../out/$id.part ../out/$id
 done < ~/list$j
 `;
 

@@ -52,21 +52,14 @@ int waitid(idtype_t type, id_t id, siginfo_t *info, int options) {
   return 0;
 }
 
-/* Priorities change nothing here, as the browser decides when workers run. A process can make itself kinder but not less kind,
-   as on Linux without privileges, and it knows only its own. */
-static int kindness;
-static int priority_of(int which, id_t who) {
-  if (which != PRIO_PROCESS && which != PRIO_PGRP && which != PRIO_USER) { errno = EINVAL; return 0; }
-  if (who && who != (id_t)(which == PRIO_PROCESS ? getpid() : which == PRIO_PGRP ? getpgrp() : getuid())) { errno = ESRCH; return 0; }
-  return 1;
-}
-int getpriority(int which, id_t who) { return priority_of(which, who) ? kindness : -1; }
-int setpriority(int which, id_t who, int value) {
-  if (!priority_of(which, who)) return -1;
-  value = value < -20 ? -20 : value > 19 ? 19 : value;
-  if (value < kindness) { errno = EACCES; return -1; }
-  kindness = value;
-  return 0;
+/* Priorities change nothing here, as the browser decides when workers run. */
+int getpriority(int which, id_t who) { int n = result(ure_priority(which, who, 0, 0)); return n < 0 ? -1 : 20 - n; }
+int setpriority(int which, id_t who, int value) { return result(ure_priority(which, who, 1, value)) < 0 ? -1 : 0; }
+int nice(int more) {
+  /* Any number may be asked for; what is too much is as much as there is. */
+  int to = getpriority(PRIO_PROCESS, 0) + (more < -40 ? -40 : more > 40 ? 40 : more);
+  if (setpriority(PRIO_PROCESS, 0, to)) { if (errno == EACCES) errno = EPERM; return -1; }
+  return getpriority(PRIO_PROCESS, 0);
 }
 
 /* ---- Starting ---- */

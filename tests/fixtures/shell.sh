@@ -13,3 +13,7 @@ printf 0123456789 > i; printf xy | dd of=i bs=1 seek=4 conv=notrunc status=none;
 getconf ARG_MAX; /bin/echo "$(head -c 131071 /dev/zero | tr '\0' a)" | wc -c; (/bin/echo "$(head -c 131072 /dev/zero | tr '\0' a)") 2>&1 | sed 's/.*: //'
 x=$(head -c 100000 /dev/zero | tr '\0' a); /bin/echo $x $x $x $x $x $x $x $x $x $x $x $x $x $x $x $x $x $x $x $x | wc -c; (/bin/echo $x $x $x $x $x $x $x $x $x $x $x $x $x $x $x $x $x $x $x $x $x) 2>&1 | sed 's/.*: //'
 mkdir t; head -c 5000 /dev/zero > t/5k; head -c 100 /dev/zero > t/100; ls -l t | head -1; ls -s t; ls -lh t | head -1
+nice; nice -n 5 nice; nice nice -n 3 nice; nice -n 5 sh -c 'nice; nice -n -2 nice 2>/dev/null; cut -d" " -f18,19 /proc/self/stat'; renice -n 4 $$ > /dev/null; nice
+timeout 9 sh -c 'exit 4'; echo $?; timeout .2 sleep 9; echo $?; (timeout -s KILL .2 sleep 9; echo $?; timeout -k .2 .2 sh -c 'trap "" TERM; sleep 9 & wait; wait'; echo $?) 2>/dev/null
+timeout 9 sh -c 'sleep 7.25 & exit 3' & t=$!; wait $t; echo $?; kill -KILL -- -$t; echo $?; sleep .2; ps -ef | grep -c ' sleep 7\.25$'
+timeout .3 sh -c 'sleep 7.5 & wait'; echo $?; sleep .2; ps -ef | grep -c ' sleep 7\.5$'; timeout 9 sleep 8 & sleep .3; kill $!; wait $!; echo $?; timeout --foreground .2 sleep 9; echo $?

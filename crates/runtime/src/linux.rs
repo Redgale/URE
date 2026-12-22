@@ -295,6 +295,7 @@ const WRITES: u16 = 0x104;
 const POLLERR: u16 = 8;
 const POLLHUP: u16 = 16;
 const POLLNVAL: u16 = 32;
+const POLLRDHUP: u16 = 0x2000;
 async fn poll(c: &Core, ptr: u32, n: u32, timeout_ms: Option<f64>) -> Result<i32> {
     if n > 4096 { return no(Code::EINVAL); }
     let end = timeout_ms.map(|t| wasi::performance_now() + t);
@@ -324,8 +325,9 @@ async fn poll(c: &Core, ptr: u32, n: u32, timeout_ms: Option<f64>) -> Result<i32
         }
     };
     for r in ready {
-        let (gone, (i, fd, want)) = (r & usi::GONE != 0, &subs[(r & !usi::GONE) as usize]);
+        let (gone, (i, fd, want)) = (r & usi::GONE != 0, &subs[(r & usi::READY) as usize]);
         let events = asked[*i].1;
+        for (bit, says) in [(usi::FAILED, POLLERR), (usi::SILENT, events & POLLRDHUP), (usi::CUT, POLLHUP)] { if r & bit != 0 { got[*i] |= says; } }
         got[*i] |= match want {
             Want::Write => events & WRITES | if gone { POLLERR } else { 0 },
             Want::Read if !gone => events & READS,
@@ -591,6 +593,8 @@ async fn answer(c: &Rc<Core>, n: u32, a: [u32; 6]) -> Result<i32> {
         }
         81 => done(c, Req::Sync { fd: None }).await,
         82..=84 | 267 => done(c, Req::Sync { fd: Some(fd) }).await,
+        140 => c.sys(Req::Priority { which: a[0], who: a[1], to: Some(a[2] as i32) }).await.map(|_| 0),
+        141 => number(c, Req::Priority { which: a[0], who: a[1], to: None }).await,
         166 => number(c, Req::Umask { to: Some(a[0] as u16 & 0o777) }).await,
         223 => match c.info(fd).await?.kind { FdKind::File => Ok(0), FdKind::Pipe | FdKind::Socket => no(Code::ESPIPE), _ => no(Code::EINVAL) },
         276 => {
@@ -677,7 +681,9 @@ async fn answer(c: &Rc<Core>, n: u32, a: [u32; 6]) -> Result<i32> {
             let path = at(c, AT_FDCWD as u32, a[0], 0).await?.path;
             let path = link(c, &path).await?.unwrap_or(path);
             let env = list(c, a[2])?.into_iter().filter_map(|e| e.split_once('=').map(|(k, v)| (k.to_string(), v.to_string()))).collect();
-            let cwd = c.sys(Req::Getcwd).await?.text()?;
+            // Also if that has been removed.
+            let pid = number(c, Req::Getpid).await? as Pid;
+            let cwd = c.sys(Req::ProcLink { pid, name: "cwd".into() }).await?.text()?;
             c.sys(Req::Exec { path, argv: list(c, a[1])?, env, cwd }).await?;
             // Only a child in this memory gets here.
             Ok(0)

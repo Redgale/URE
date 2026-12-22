@@ -92,7 +92,8 @@ impl Kernel {
                 let start = ((p.started_ms - self.booted_ms) / 1000.0 * TICKS).max(0.0) as u64;
                 // Fields 1 to 52 of proc_pid_stat(5); unknown ones are 0.
                 let mut f: Vec<String> = vec![p.pid.to_string(), format!("({})", comm(p)), state.into(), p.ppid.to_string(), p.group.get().to_string(), p.session.to_string()];
-                f.extend(["0", "-1", "4194304", "0", "0", "0", "0", "0", "0", "0", "0", "20", "0"].map(String::from));
+                f.extend(["0", "-1", "4194304", "0", "0", "0", "0", "0", "0", "0", "0"].map(String::from));
+                f.extend([(20 + p.nice.get()).to_string(), p.nice.get().to_string()]);
                 f.extend([p.threads.get().max(1).to_string(), "0".into(), start.to_string(), p.memory_bytes.get().to_string(), pages.to_string(), u64::MAX.to_string()]);
                 f[13] = ticks(p.work.ms(now)).to_string(); f[15] = ticks(p.work.children.get()).to_string();
                 f.resize(52, "0".into());

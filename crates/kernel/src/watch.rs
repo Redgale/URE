@@ -110,7 +110,10 @@ impl Kernel {
         match &d.file {
             File::PipeRead(p) => on(!p.is_empty(), IN) | on(p.writer_gone(), HUP),
             File::PipeWrite(p) => on(p.writable(), OUT) | on(p.reader_gone(), ERR),
-            File::Socket(s) => on(self.ready(d, Want::Read), IN) | on(self.ready(d, Want::Write), OUT) | on(s.failed.get().is_some(), ERR) | s.pipes().map_or(0, |(from, to)| on(from.writer_gone(), RDHUP) | on(from.writer_gone() && to.reader_gone(), HUP)),
+            File::Socket(s) => {
+                let (silent, cut) = s.ends();
+                on(self.ready(d, Want::Read), IN) | on(self.ready(d, Want::Write), OUT) | on(s.failed.get().is_some(), ERR) | on(silent, RDHUP) | on(cut, HUP)
+            }
             _ => on(d.flags.get().read && self.ready(d, Want::Read), IN) | on(d.flags.get().write && self.ready(d, Want::Write), OUT),
         }
     }
