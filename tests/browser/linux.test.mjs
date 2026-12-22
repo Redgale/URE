@@ -1,0 +1,41 @@
+// Programs for Linux, compiled inside URE from their unmodified source with musl and Linux's headers (ADR 0032). Needs `cargo xtask build`.
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import fs from 'node:fs';
+import path from 'node:path';
+import { after, afterEach, before, describe, test } from 'node:test';
+import { ROOT, boot, sh, tempFolder, terminal } from './helpers.mjs';
+
+const FIXTURES = path.join(ROOT, 'tests/fixtures/linux'), read = n => fs.readFileSync(path.join(FIXTURES, n), 'utf8');
+const LINUX = 'cc --target=wasm32-linux-musl';
+/** What a fixture prints on this computer, in an empty directory. */
+const native = name => {
+  const dir = tempFolder(), work = path.join(dir, 'work'); fs.mkdirSync(work);
+  try { execFileSync('cc', ['-w', '-pthread', '-o', path.join(dir, 'p'), path.join(FIXTURES, `${name}.c`)]); return execFileSync('../p', { cwd: work, encoding: 'utf8' }); } finally { fs.rmSync(dir, { recursive: true }); }
+};
+
+for (const build of ['st', 'mt']) describe(`Linux programs, ${build}`, { timeout: 400000 }, () => {
+  let b, folder;
+  const disk = (...p) => path.join(folder, ...p), put = (files, dir) => { fs.mkdirSync(disk('home/user', dir), { recursive: true }); for (const [n, s] of Object.entries(files)) fs.writeFileSync(disk('home/user', dir, n), s); };
+  before(async () => { folder = tempFolder(); b = await boot({ build, folder, packages: true, viewport: { width: 1500, height: 900 } }); await terminal(b.page); await b.page.keyboard.press('Alt+Shift+ArrowUp'); });
+  after(async () => { await b?.close(); fs.rmSync(folder, { recursive: true, force: true }); });
+  afterEach(() => assert.deepEqual(b.errors.splice(0), [], 'the page reported no errors'));
+
+  test('the compiler knows Linux', async () => {
+    assert.equal(await sh(b.page, `echo '__linux__ __unix__ __wasm32__ __wasi__' | ${LINUX} -E -P -x c -`, 60000), '1 1 1 __wasi__');
+  });
+  test('every form of main gets its arguments and environment', async () => {
+    put({ 'mains.c': read('mains.c'), 'all.sh': `for n in 0 2 3; do\n  ${LINUX} -Wall -Werror -DN=$n "-DFORM=\\"main$n\\"" mains.c -o m$n && GIVEN=yes ./m$n word\n  echo "code $?"\ndone\n` }, 'mains');
+    assert.equal(await sh(b.page, 'cd ~/mains; sh all.sh', 60000), 'main0 0 - yes\ncode 0\nmain2 2 word yes\ncode 2\nmain3 2 word yes\ncode 2');
+  });
+  for (const name of ['files']) test(`${name}.c does the same as on Linux`, async () => {
+    const { page } = b, want = native(name); put({ 'p.c': read(`${name}.c`) }, name); fs.mkdirSync(disk('home/user', name, 'work'));
+    assert.equal(await sh(page, `cd ~/${name}; ${LINUX} -Wall -Werror p.c -o p; echo "built $?"`, 60000), 'built 0');
+    assert.equal(await sh(page, 'cd work; ../p > ../log 2>&1; cd; sync; echo ran', 60000), 'ran');
+    assert.equal(fs.readFileSync(disk('home/user', name, 'log'), 'utf8'), want);
+  });
+  test('says which system this is', async () => {
+    put({ 'u.c': '#include <stdio.h>\n#include <sys/utsname.h>\n#include <unistd.h>\nint main(void) { struct utsname u; if (uname(&u)) return 1; printf("%s %s %s %s|%d %d\\n", u.sysname, u.release, u.machine, u.nodename, getuid(), getpid() > 0); }\n' }, 'uname');
+    assert.equal(await sh(b.page, `cd ~/uname; ${LINUX} u.c -o u && ./u`, 60000), 'Linux 6.18.0-ure wasm32 ure|1000 1');
+  });
+});

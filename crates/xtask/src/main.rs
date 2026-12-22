@@ -11,6 +11,7 @@ mod javafx;
 mod bluej;
 mod jedit;
 mod maven;
+mod musl;
 mod packages;
 mod python;
 mod stack;

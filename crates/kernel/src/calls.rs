@@ -225,7 +225,7 @@ impl Kernel {
                 self.room_for_worker()?;
                 let tid = p.next_thread.replace(p.next_thread.get() + 1);
                 let w = p.worker.borrow();
-                w.as_ref().ok_or(Code::ENOTSUP)?.start_thread(ProcessInit { pid: p.pid, argv: p.argv.borrow().clone(), env: p.env.borrow().clone(), thread: Some((tid, arg)), shared_memory: None, fork: None })?;
+                w.as_ref().ok_or(Code::ENOTSUP)?.start_thread(ProcessInit { booted_ms: self.booted_ms, pid: p.pid, argv: p.argv.borrow().clone(), env: p.env.borrow().clone(), thread: Some((tid, arg)), shared_memory: None, fork: None })?;
                 p.threads.set(p.threads.get() + 1);
                 Ok(Val::Num(tid as u64))
             }
@@ -520,6 +520,8 @@ impl Kernel {
     pub(super) async fn preopens(&self, given: Option<Vec<(String, String)>>, cwd: &str, info: &ModuleInfo) -> Result<Vec<(Fd, Rc<Desc>)>> {
         let list = match given {
             Some(p) => p,
+            // Linux's paths start at the root by themselves.
+            None if info.linux => vec![],
             None if info.enters_cwd => vec![("/".into(), "/".into())],
             // wasi-libc drops the leading "/" from paths, so for unaware programs each top-level directory is passed
             // separately. A relative path starting with such a name is still taken as absolute (ADR 0001).
@@ -556,7 +558,7 @@ impl Kernel {
             fds.extend(given);
             fds.extend(preopens);
         }
-        match self.host.start(ProcessInit { pid: p.pid, argv, env, thread: None, shared_memory: info.shared_memory, fork: None }, &module, None) {
+        match self.host.start(ProcessInit { booted_ms: self.booted_ms, pid: p.pid, argv, env, thread: None, shared_memory: info.shared_memory, fork: None }, &module, None) {
             Ok(w) => *p.worker.borrow_mut() = Some(w),
             Err(e) => { self.finish(&p, ExitStatus { code: 126, signal: None, error: Some(e.to_string()) }); return Err(e); }
         }

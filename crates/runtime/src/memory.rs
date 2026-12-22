@@ -20,6 +20,14 @@ impl Memory {
     pub fn copy(&self, ptr: u32, len: u32) -> Result<Uint8Array> { Ok(self.range(ptr, len)?.slice(0, len)) }
     pub fn put(&self, ptr: u32, data: &[u8]) -> Result<()> { let r = self.range(ptr, data.len() as u32)?; r.unchecked_ref::<Uint8Array>().copy_from(data); Ok(()) }
     pub fn u32(&self, ptr: u32) -> Result<u32> { let mut b = [0; 4]; self.range(ptr, 4)?.copy_to(&mut b); Ok(u32::from_le_bytes(b)) }
+    pub fn u64(&self, ptr: u32) -> Result<u64> { Ok(self.u32(ptr)? as u64 | (self.u32(ptr.checked_add(4).ok_or(Code::EFAULT)?)? as u64) << 32) }
+    /// Text that ends with a zero byte, as long as a path may be, or an argument.
+    pub fn c_text(&self, ptr: u32) -> Result<String> {
+        let v = self.view().ok_or(Code::EFAULT)?;
+        if ptr == 0 || ptr >= v.length() { return Err(Code::EFAULT.into()); }
+        let end = v.index_of(0, ptr as i32);
+        self.text(ptr, u32::try_from(end).map_err(|_| Code::EFAULT)? - ptr)
+    }
     pub fn put_u32(&self, ptr: u32, v: u32) -> Result<()> { self.put(ptr, &v.to_le_bytes()) }
     pub fn put_u64(&self, ptr: u32, v: u64) -> Result<()> { self.put(ptr, &v.to_le_bytes()) }
     pub fn text(&self, ptr: u32, len: u32) -> Result<String> { Ok(usi::text_of(&self.get(ptr, len)?)) }

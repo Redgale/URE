@@ -17,6 +17,8 @@ The HTML files also carry six packages, which URE unpacks into the folder. `clan
 |---|---|---|
 | [LLVM: Clang, LLD, tools, libc++, libc++abi, libunwind, compiler-rt](https://llvm.org), built by [YoWASP](https://github.com/YoWASP/clang) and [wasi-sdk](https://github.com/WebAssembly/wasi-sdk) | 22.1.6 (tools), 22.1.0 (libraries) | Apache-2.0 WITH LLVM-exception |
 | [wasi-libc](https://github.com/WebAssembly/wasi-libc), with parts of musl, cloudlibc, dlmalloc and musl-fts | from wasi-sdk 33 | Apache-2.0 WITH LLVM-exception, Apache-2.0, MIT, BSD-2-Clause, BSD-3-Clause, CC0-1.0 |
+| [musl](https://musl.libc.org), with URE as its processor (`sdk/musl`), for programs built with `--target=wasm32-linux-musl` | 1.2.6 | MIT |
+| [Linux](https://kernel.org)'s headers for programs, made by its own `make headers`, unchanged (without `scsi/`) | 6.18.70 | GPL-2.0-only WITH Linux-syscall-note, some files under other licences named in them; the note allows any program to use them |
 | Khronos headers ([OpenGL ES](https://github.com/KhronosGroup/OpenGL-Registry) `GLES2`, `GLES3`, `KHR`; [EGL](https://github.com/KhronosGroup/EGL-Registry) `EGL`), in `sdk/c/khronos` with URE's platform headers | OpenGL-Registry 6af574a, EGL-Registry aa39a34 | MIT (OpenGL ES, KHR), Apache-2.0 (EGL) |
 
 One file of LLVM's libunwind 22.1.0 (`Unwind-wasm.c`, unchanged) is compiled again with other options, so that each thread has its own exceptions.

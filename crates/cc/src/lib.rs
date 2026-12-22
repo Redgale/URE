@@ -5,6 +5,9 @@ const RESOURCES: &str = "/usr/lib/clang/22";
 /// Headers that add what libure.a has (sdk/libc). They include the C library's own.
 const HEADERS: &str = "/usr/include/ure";
 const LIBRARIES: &str = "/usr/lib/wasm32-wasip1";
+/// musl and the kernel's headers, and musl's libraries (sdk/musl).
+const LINUX_HEADERS: &str = "/usr/include/wasm32-linux-musl";
+const LINUX_LIBRARIES: &str = "/usr/lib/wasm32-linux-musl";
 /// As on Linux. LLVM's default for WASM is 64 KB, and overflowing it silently corrupts memory.
 const STACK: &str = "stack-size=8388608";
 
@@ -36,8 +39,28 @@ fn unquote(line: &str) -> Option<Vec<String>> {
     }
 }
 
+/// Takes out the option that asks for a program that makes Linux's system calls (ADR 0032). Clang's driver knows how to compile for
+/// this target but not how to link for it, so it is told WASI, and the compiler proper Linux.
+pub fn take_linux(args: &mut Vec<String>) -> bool {
+    let linux = |t: &str| matches!(t, "wasm32-linux-musl" | "wasm32-unknown-linux-musl" | "wasm32-linux" | "wasm32-unknown-linux");
+    let at = args.iter().position(|a| a.strip_prefix("--target=").is_some_and(linux));
+    if let Some(i) = at { args.remove(i); return true; }
+    let at = args.windows(2).position(|w| w[0] == "-target" && linux(&w[1]));
+    if let Some(i) = at { args.drain(i..i + 2); }
+    at.is_some()
+}
 /// Options that go before the user's, so that the user's win. `columns` is the width of the terminal, if output goes to one.
 pub fn defaults(args: &[String], columns: Option<u16>) -> Vec<String> {
+    let mut own: Vec<String> = EMULATED.map(|(define, _)| define.into()).into();
+    if !args.iter().any(|a| a == "-nostdinc") { own.extend(["-isystem".into(), HEADERS.into()]); }
+    options(args, columns, own)
+}
+pub fn linux_defaults(args: &[String], columns: Option<u16>) -> Vec<String> {
+    let mut own: Vec<String> = ["-Xclang", "-triple", "-Xclang", "wasm32-unknown-linux-musl"].map(String::from).into();
+    if !args.iter().any(|a| a == "-nostdinc") { own.extend(["-nostdlibinc", "-isystem", LINUX_HEADERS, "-idirafter", "/usr/local/include", "-idirafter", "/usr/include"].map(String::from)); }
+    options(args, columns, own)
+}
+fn options(args: &[String], columns: Option<u16>, own: Vec<String>) -> Vec<String> {
     let has = |f: &str| args.iter().any(|a| a == f);
     let mut d = vec!["--start-no-unused-arguments".to_string(), "-resource-dir".into(), RESOURCES.into()];
     let mut llvm = |f: &str| if !args.iter().any(|a| a.starts_with(f.split('=').next().unwrap_or(f))) { d.extend(["-mllvm".into(), f.into()]); };
@@ -45,12 +68,11 @@ pub fn defaults(args: &[String], columns: Option<u16>) -> Vec<String> {
     llvm("-wasm-enable-sjlj");
     // setjmp is built on exceptions too, so plain C gets them as well.
     d.push(if has("-fno-exceptions") { "-mexception-handling" } else { "-fwasm-exceptions" }.into());
-    d.extend(EMULATED.map(|(define, _)| define.into()));
+    d.extend(own);
     // Every thread has its own thread-local variables (sdk/libc/threads.c).
     d.push("-matomics".into());
     // As on Linux. Clang would hide everything from programs that load a library, and from libraries.
     if !args.iter().any(|a| a.starts_with("-fvisibility=")) { d.push("-fvisibility=default".into()); }
-    if !has("-nostdinc") { d.extend(["-isystem".into(), HEADERS.into()]); }
     if let Some(c) = columns { d.extend(["-fcolor-diagnostics".into(), format!("-fmessage-length={c}")]); }
     d.push("--end-no-unused-arguments".into());
     d
@@ -88,5 +110,15 @@ pub fn link_line(mut l: Vec<String>) -> Vec<String> {
         if ffi { l.splice(1..1, ["--export-table", "--growable-table"].map(String::from)); }
     }
     if let Some(c) = l.iter().position(|a| a.ends_with("crt1-command.o")) { l.insert(c + 1, format!("{LIBRARIES}/ure-start.o")); l.splice(1..1, ["-z", STACK, "--stack-first"].map(String::from)); }
+    l
+}
+/// The same for a Linux program: what Clang gives a program for WASI is exchanged for musl's.
+pub fn linux_link_line(mut l: Vec<String>) -> Vec<String> {
+    if l[0] != "wasm-ld" { return l; }
+    let Some(start) = l.iter().position(|a| a.ends_with("crt1-command.o")) else { return l };
+    l[start] = format!("{LINUX_LIBRARIES}/crt1.o");
+    l.retain(|a| !a.starts_with(&format!("-L{LIBRARIES}")));
+    if let Some(c) = l.iter().position(|a| a == "-lc") { l.insert(c, "-lsetjmp".into()); }
+    l.splice(1..1, ["-z", STACK, "--stack-first", "--export=__stack_pointer", "--export-if-defined=__tls_base", &format!("-L{LINUX_LIBRARIES}")].map(String::from));
     l
 }

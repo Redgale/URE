@@ -117,12 +117,15 @@ pub fn builtin() -> Res<(String, Vec<u8>)> {
     let sdk = sdk()?;
     let stream = kernel::builtin::pack(vec![clang(&sdk)?, make(&sdk)?, js(&sdk)?, crate::unix::bash()?, crate::unix::toybox()?, crate::python::python()?])?;
     let id = kernel::builtin::id(&stream);
-    // Compressing takes most of a minute, so the result is kept.
+    // Compressing takes half a minute, so the result is kept.
     let dir = root().join("target/builtin");
     let at = dir.join(format!("{id}.xz"));
     if let Ok(b) = fs::read(&at) { return Ok((id, b)); }
     println!("compressing the built-in packages ({:.0} MB)", stream.len() as f64 / 1e6);
-    let mut z = lzma_rust2::XzWriter::new(vec![], lzma_rust2::XzOptions::with_preset(9))?;
+    // In blocks of the dictionary's size, which several threads compress: 1.4 % larger and three times as fast as one block.
+    let mut o = lzma_rust2::XzOptions::with_preset(9);
+    o.set_block_size(std::num::NonZeroU64::new(64 << 20));
+    let mut z = lzma_rust2::XzWriterMt::new(vec![], o, 8)?;
     z.write_all(&stream)?;
     let b = z.finish()?;
     fs::remove_dir_all(&dir).ok(); fs::create_dir_all(&dir)?;
@@ -239,6 +242,8 @@ fn clang(sdk: &Sdk) -> Res<(Manifest, Files)> {
     f.push(("/usr/share/ure/examples/triangle.c".into(), fs::read(root().join("sdk/c/triangle.c"))?));
     for (name, from) in [("libure.a", "libure-only.a"), ("liburemain.a", "liburemain.a"), ("libc-all.a", "libc-all.a"), ("libunwind.a", "libunwind.a"), ("libffi.a", "libffi.a")] { f.push((format!("/usr/lib/wasm32-wasip1/{name}"), fs::read(sdk.ours.with_file_name(from))?)); }
     add(&mut f, &sdk.headers[0], "/usr/include/ure", &|_| true)?;
+    // Programs for Linux (ADR 0032).
+    f.extend(crate::musl::files(&lib.join("libsetjmp.a"))?);
     for n in ["LLVM.txt", "wasi-libc.txt"] { f.push((format!("/usr/share/licenses/clang/{n}"), fs::read(root().join("crates/xtask/licenses").join(n))?)); }
 
     Ok((Manifest {

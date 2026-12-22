@@ -371,7 +371,7 @@ pub type Reply = Result<Val>;
 
 /// Values the kernel hands to a new process worker.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct ProcessInit { pub pid: Pid, pub argv: Vec<String>, pub env: Vec<(String, String)>, pub thread: Option<(u32, i32)>, pub shared_memory: Option<(u32, u32)>, /** The process continues from a fork, with this stack pointer. */ pub fork: Option<u32> }
+pub struct ProcessInit { /** When the system started, by `Date.now`. */ pub booted_ms: f64, pub pid: Pid, pub argv: Vec<String>, pub env: Vec<(String, String)>, pub thread: Option<(u32, i32)>, pub shared_memory: Option<(u32, u32)>, /** The process continues from a fork, with this stack pointer. */ pub fork: Option<u32> }
 
 /// WASI right bits that the kernel acts on when a program gives them up.
 pub const RIGHT_READ: u64 = 1 << 1;

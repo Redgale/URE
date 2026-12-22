@@ -52,3 +52,15 @@ Build config: +assertions
     let l = link_line(v("wasm-ld crt1-command.o a.o -lffi -lc -o a")).join(" "); assert!(l.contains("--export-table --growable-table"), "{l}");
     assert!(!link_line(v("wasm-ld crt1-command.o a.o -lc -o a")).join(" ").contains("--export-table"));
 }
+#[test] fn linux_is_a_target_of_its_own() {
+    for t in ["--target=wasm32-linux-musl a.c", "-target wasm32-unknown-linux-musl a.c", "a.c --target=wasm32-unknown-linux"] { let mut a = v(t); assert!(cc::take_linux(&mut a), "{t}"); assert_eq!(a, ["a.c"]); }
+    for t in ["a.c", "--target=wasm32-wasip1 a.c", "-target wasm32-wasip1 a.c"] { let mut a = v(t); assert!(!cc::take_linux(&mut a)); assert_eq!(a, v(t)); }
+    let d = cc::linux_defaults(&v("a.c -o a"), None).join(" ");
+    for f in ["-Xclang -triple -Xclang wasm32-unknown-linux-musl", "-nostdlibinc -isystem /usr/include/wasm32-linux-musl", "-matomics", "-mllvm -wasm-enable-sjlj", "-fvisibility=default"] { assert!(d.contains(f), "{f}: {d}"); }
+    assert!(!d.contains("WASI") && !d.contains("/usr/include/ure"), "{d}");
+}
+#[test] fn linux_programs_are_linked_with_musl() {
+    let l = cc::linux_link_line(steps(HASHES).unwrap().remove(1)).join(" ");
+    assert_eq!(l, "wasm-ld -z stack-size=8388608 --stack-first --export=__stack_pointer --export-if-defined=__tls_base -L/usr/lib/wasm32-linux-musl -m wasm32 /usr/lib/wasm32-linux-musl/crt1.o /tmp/a b-1.o -lsetjmp -lc -o t");
+    let bare = v("wasm-ld --no-entry a.o -o a.wasm"); assert_eq!(cc::linux_link_line(bare.clone()), bare);
+}

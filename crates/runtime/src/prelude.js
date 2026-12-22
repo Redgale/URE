@@ -6,8 +6,9 @@ onmessage = async e => {
   onmessage = null;
   wasm_bindgen.initSync({ module: runtime });
   const proc = new wasm_bindgen.Process(init, port, shared), imports = {}, missing = [], needs = WebAssembly.Module.imports(program);
-  // Threads need suspending even where other programs simply block.
-  const threaded = needs.some(i => i.module === 'ure_v0' && i.name.startsWith('thread_')), suspend = !shared || (threaded && !!WebAssembly.Suspending);
+  // Threads need suspending even where other programs simply block. Every Linux program can wait for one; only some make them.
+  const linux = needs.some(i => i.module === 'linux');
+  const threaded = needs.some(i => i.module === 'ure_v0' && (shared && linux ? i.name === 'thread_start' : i.name.startsWith('thread_'))), suspend = !shared || (threaded && !!WebAssembly.Suspending);
   // Libraries whose thread-local variables each thread has its own copy of (dl.js, threads.js).
   const tls = [], own = threaded && suspend ? threads(() => x, proc, tls) : null, lone = alone(proc);
   let x, dl, ffi, gpu, forking = 0, forked = 0, handling = 0;
@@ -47,12 +48,12 @@ onmessage = async e => {
       return pausing((...args) => { const r = f(...args); return r instanceof Promise && own?.several() ? own.during(r, 10) : r; });
     }
     if (module === 'ure_v0' && name in lone) { const f = (own?.calls ?? lone)[name]; return name === 'thread_start' || name === 'thread_wake' ? f : pausing(f); }
-    const id = proc.import_id(module, name), patience = PATIENCE[name];
+    const id = proc.import_id(module, name), patience = PATIENCE[name], waits = module === 'linux' && name === 'syscall' ? n => LINUX_WAITS.has(n) ? 0 : 10 : () => patience;
     if (id < 0) return null;
     if (name === 'fork') return fork;
     if (!own) return pausing((...args) => proc.call(id, 0, args));
     if (name === 'poll_signals') return pausing((...args) => own.overdue() ? own.calls.thread_yield().then(() => 0) : proc.call(id, own.current(), args));
-    return pausing((...args) => { if (own.overdue()) x.ure_thread_hurry(); const r = proc.call(id, own.current(), args); return patience !== undefined && r instanceof Promise && own.several() ? own.during(r, patience) : r; });
+    return pausing((...args) => { if (own.overdue()) x.ure_thread_hurry(); const r = proc.call(id, own.current(), args), ms = waits(args[0]); return ms !== undefined && r instanceof Promise && own.several() ? own.during(r, ms) : r; });
   };
   for (const { module, name, kind } of needs) {
     const f = kind === 'function' ? host(module, name) : kind === 'memory' ? memory : null;

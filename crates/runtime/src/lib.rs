@@ -3,6 +3,7 @@
 //! (the worker blocks), over messages the program is suspended with JSPI.
 
 mod ffi;
+mod linux;
 mod memory;
 mod wasi;
 
@@ -24,6 +25,9 @@ pub(crate) struct Core {
     pub listings: RefCell<HashMap<Fd, Rc<Vec<wasi::Dirent>>>>,
     /// Descriptors opened for synchronous writing, with their WASI flags.
     pub synced: RefCell<HashMap<Fd, u8>>,
+    /// How far a Linux program has read a directory.
+    pub places: RefCell<HashMap<Fd, u64>>,
+    pub umask: Cell<u32>,
     /// This process is over; nothing more may be reported about it.
     ended: Cell<bool>,
     /// Runs the program's signal handlers (sdk/libc/signal.c). Returns 1 if interrupted calls may go on.
@@ -135,7 +139,7 @@ impl Process {
     pub fn new(init: &[u8], port: MessagePort, shared: JsValue) -> Result<Process, JsError> {
         #[cfg(not(feature = "threads"))]
         let _ = shared;
-        let core = Rc::new(Core { init: usi::decode(init).map_err(|e| JsError::new(&e.to_string()))?, memory: Memory::default(), reply: RefCell::default(), listings: RefCell::default(), synced: RefCell::default(), ended: Cell::default(), handlers: RefCell::default(), thrown: RefCell::default(), thread: Cell::default(), last_call: Cell::default(), sizes: RefCell::default(), port,
+        let core = Rc::new(Core { init: usi::decode(init).map_err(|e| JsError::new(&e.to_string()))?, memory: Memory::default(), reply: RefCell::default(), listings: RefCell::default(), synced: RefCell::default(), places: RefCell::default(), umask: Cell::new(0o22), ended: Cell::default(), handlers: RefCell::default(), thrown: RefCell::default(), thread: Cell::default(), last_call: Cell::default(), sizes: RefCell::default(), port,
             #[cfg(feature = "threads")] shared: RefCell::new(shared.dyn_into().ok()), next_id: Cell::new(1), waiting: RefCell::default() });
         let c = core.clone();
         let on_message = Closure::<dyn Fn(MessageEvent)>::new(move |e: MessageEvent| {
