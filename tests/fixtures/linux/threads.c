@@ -1,11 +1,14 @@
 /* What threads do with signals, cancellation and locks. Prints the same as on Linux. */
 #define _GNU_SOURCE
 #include <errno.h>
+#include <fcntl.h>
 #include <pthread.h>
 #include <semaphore.h>
 #include <signal.h>
 #include <stdio.h>
 #include <string.h>
+#include <sys/stat.h>
+#include <sys/time.h>
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
@@ -63,6 +66,43 @@ static void *cancelled(void *p)
 }
 static void *waits_for(void *p) { sigset_t s; int n = 0; sigemptyset(&s); sigaddset(&s, SIGHUP); sem_post(&started); sigwait(&s, &n); *(int *)p = n; return 0; }
 static void *takes(void *p) { block(SIG_UNBLOCK, SIGUSR2); sem_post(&started); sem_wait(&never); return p; }
+static void *quiet(void *p) { sigset_t s; sigfillset(&s); pthread_sigmask(SIG_BLOCK, &s, 0); sem_wait(p); return 0; }
+static void *changes(void *p) { sigset_t s; for (int i = 0; i < 30; i++) { sigemptyset(&s); pthread_sigmask(SIG_SETMASK, &s, 0); ms(1); sigfillset(&s); pthread_sigmask(SIG_SETMASK, &s, 0); ms(1); } sigemptyset(&s); pthread_sigmask(SIG_SETMASK, &s, 0); while (sem_wait(p)) {} return 0; }
+/* Children are made, with all signals blocked meanwhile, while other threads change what they block. */
+static void children(void)
+{
+	sem_t end; pthread_t t[4]; int all = 0; sem_init(&end, 0, 0); on(SIGCHLD, SA_RESTART); count = 0;
+	for (int i = 0; i < 4; i++) {
+		pthread_create(&t[i], 0, changes, &end);
+		sigset_t full, was; sigfillset(&full); pthread_sigmask(SIG_BLOCK, &full, &was);
+		pid_t c = fork();
+		if (!c) { signal(SIGCHLD, SIG_DFL); ms(90); _exit(i); }
+		pthread_sigmask(SIG_SETMASK, &was, 0);
+		int st; for (int k = 0; k < 100 && count <= i; k++) ms(10);
+		all += waitpid(c, &st, 0) == c && WEXITSTATUS(st) == i;
+	}
+	for (int i = 0; i < 4; i++) sem_post(&end);
+	for (int i = 0; i < 4; i++) pthread_join(t[i], 0);
+	SAY("children: %d, signals: %d\n", all, count);
+}
+/* A handler that waits, again and again, while the first thread is in the middle of calls that are short. */
+static volatile int handling, crossed;
+static volatile int stop;
+/* The next one comes some time after this one has ended, so that the first thread gets on however slow the computer is. */
+static void next_alarm(void) { setitimer(ITIMER_REAL, &(struct itimerval){ { 0, 0 }, { 0, 4000 } }, 0); }
+static void on_alarm(int n) { (void)n; handling++; ms(2); if (write(pipes[1], "a", 1) != 1) crossed++; handling--; if (!stop) next_alarm(); }
+static void alarms(void)
+{
+	sem_t end; pthread_t t; char c; int bad = 0, i = 0; sem_init(&end, 0, 0); pthread_create(&t, 0, quiet, &end);
+	struct sigaction a = { .sa_handler = on_alarm, .sa_flags = SA_RESTART }; sigaction(SIGALRM, &a, 0);
+	next_alarm();
+	struct timespec until; clock_gettime(CLOCK_REALTIME, &until); until.tv_nsec += 50000000; if (until.tv_nsec >= 1000000000) until.tv_sec++, until.tv_nsec -= 1000000000;
+	sem_timedwait(&never, &until);
+	for (; i < 1500; i++) { int fd = open("/dev/null", O_RDONLY); struct stat s; bad += fd < 0 || fstat(fd, &s) || close(fd) || handling; if (i % 100 == 0) ms(3); }
+	stop = 1; ms(30);
+	fcntl(pipes[0], F_SETFL, O_NONBLOCK); int got = 0; while (read(pipes[0], &c, 1) == 1) got++; fcntl(pipes[0], F_SETFL, 0);
+	sem_post(&end); pthread_join(t, 0); SAY("calls: %d, bad: %d %d, alarms: %d\n", i, bad, crossed, got > 3);
+}
 static void *dies(void *p) { pthread_mutex_lock(p); return 0; }
 
 int main(int argc, char **argv)
@@ -100,6 +140,7 @@ int main(int argc, char **argv)
 		int e = pthread_mutex_lock(&m); SAY("owner died: %d", e == EOWNERDEAD); if (e != EOWNERDEAD) return 1;
 		int k = pthread_mutex_consistent(&m), u = pthread_mutex_unlock(&m), l = pthread_mutex_lock(&m); SAY(", mended %d %d %d", k, u, l); SAY(", unlock %d\n", pthread_mutex_unlock(&m)); pthread_mutex_destroy(&m);
 	}
+	children(); alarms();
 	/* A program whose thread has come and gone can be ended from outside. */
 	fflush(stdout);
 	pid_t c = fork();

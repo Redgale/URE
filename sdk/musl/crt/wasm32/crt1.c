@@ -9,6 +9,11 @@ int __libc_start_main(int (*)(int, char **, char **), int, char **, void (*)(), 
 extern int __ure_argc;
 extern char **__ure_argv;
 
+/* The linker makes one function that runs all constructors. It has to be called from here: musl's own version of this is a weak one
+   beside its caller, which wins over any in the library, and without a call the linker runs all constructors at every export. */
+void __wasm_call_ctors(void);
+__attribute__((__visibility__("hidden"))) void __libc_start_init(void) { __wasm_call_ctors(); }
+
 /* Clang names a main after its parameters: __main_void without any, __main_argc_argv with two, main with three. The linker takes
    from the C library whatever leads from the first of these to the one that the program has (src/ure/main*.c). */
 static int start(int argc, char **argv, char **envp) { __ure_argc = argc; __ure_argv = argv; return __main_void(); }

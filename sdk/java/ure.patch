@@ -692,6 +692,14 @@
    if (method_data()) {
      method_data()->release_C_heap_structures();
  
+@@ -1201,6 +1207,7 @@
+   _i2i_entry = nullptr;
+   _from_compiled_entry = nullptr;
+   _from_interpreted_entry = nullptr;
++  ZERO_ONLY(_jit_code = nullptr; _jit_place = 0; _jit_count = 0;)
+ 
+   if (is_native()) {
+     *native_function_addr() = nullptr;
 --- a/src/hotspot/share/oops/method.hpp
 +++ b/src/hotspot/share/oops/method.hpp
 @@ -64,6 +64,7 @@

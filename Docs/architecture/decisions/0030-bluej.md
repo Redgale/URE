@@ -11,7 +11,7 @@ Status: accepted, 2026-12-21.
 - What BlueJ needed was fixed in URE, not in BlueJ: JDWP and JDI (ADR 0028), WebKit (ADR 0029), and in that, JNI calls whose arguments were misplaced on wasm32, and the `jdk.jsobject` module that URE's Java had left out.
 - BlueJ's settings and log go to `~/.bluej` in the user's folder, as on Linux.
 
-**Limits.** No network: BlueJ's research participation, its check for updates, its submitter and Git with remotes cannot reach anything; the research question at first start works and is answered locally. BlueJ starts slowly under the interpreter, and compiles slowly (see the matrix for the times).
+**Limits.** URE had no network when this was decided and has one since ADR 0033: BlueJ's research participation (which it asks about at first start), its check for updates, its submitter and Git with remotes have not been tried over it. BlueJ starts slowly under the interpreter, and compiles slowly (see the matrix for the times).
 
 **Open problem.** In automated runs, screenshots that the test takes over Chrome's DevTools protocol while BlueJ opens its editor make BlueJ's next compile keep no classes, without any message. This happened every time it was tried (five runs), from the editor's Compile and from the main window's. The page receives the click, and BlueJ's compile action runs; then BlueJ's compiler thread is idle and no class file is written. Blocking the page's main thread as long instead does not do it, nor do screenshots with a small JavaFX program that has a button. Its cause is not known. People using URE take no such screenshots, but the cause may have other triggers, so it stays open. The test waits rather than looks until the class is compiled.
 

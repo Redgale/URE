@@ -19,7 +19,11 @@ typedef struct ure_event {
   int32_t x, y;            /* pointer and wheel events: position in the window. URE_MOVE: where the inside now is on the desktop */
   int32_t width, height;   /* URE_RESIZE: the new size. URE_MOVE: the desktop's size */
   int32_t dx, dy;          /* URE_WHEEL: distance. URE_MOVE: the frame's width at the left (also right and bottom) and at the top */
-  uint32_t scale;          /* URE_RESIZE: screen pixels per unit, in percent. Draw larger by this much for a sharp picture. */
+  union {
+    uint32_t scale;        /* URE_RESIZE: screen pixels per unit, in percent. Draw larger by this much for a sharp picture. */
+    uint32_t time;         /* URE_POINTER_*: when it happened, in milliseconds since some moment. Two presses make a double click by this,
+                              not by when the program gets them: it may have been busy. */
+  };
   uint32_t button, buttons;/* 0 left, 1 middle, 2 right; `buttons` has bit n set while button n is down */
   uint32_t key, symbol;    /* URE_KEY_*: the key, and the character it has in the user's layout (or 0) */
   uint32_t repeat;

@@ -90,7 +90,7 @@ impl Core {
             let failed = done.is_err();
             let done = done.map_or_else(|e| { *self.thrown.borrow_mut() = Some(e); 0 }, |v| v.as_f64().unwrap_or_default() as u32);
             // Whether what was interrupted may go on, and whether this thread had nothing to do with the signal.
-            let (go_on, other) = if self.linux.get() { (done != 4 && !failed, done == 2) } else { (done == 1, thread != 0) };
+            let (go_on, other) = if self.linux.get() { (done != 4 && !failed, done == 2) } else { (done == 1, thread != 0 && thread != ASIDE) };
             let interrupted = || matches!(usi::decode::<Reply>(&reply), Ok(Err(e)) if e.code == usi::Code::EINTR);
             if !interrupted() { return reply; }
             // What other threads wait for goes on. Those who wait for a time know how much is left (`wasi::poll`).
@@ -173,6 +173,8 @@ pub fn ffi_module(stub: bool, signature: &str) -> Option<Vec<u8>> { if stub { ff
 #[wasm_bindgen]
 pub struct Process { core: Rc<Core>, _on_message: Closure<dyn Fn(MessageEvent)> }
 
+/// The first thread too, for the signal handlers that run beside its own calls (threads.js).
+pub(crate) const ASIDE: u32 = u32::MAX;
 /// Runs a future as far as it goes. Finished: its number. Otherwise: a promise, which JSPI waits for.
 fn drive(core: &Rc<Core>, thread: u32, mut call: Pin<Box<dyn Future<Output = i32>>>) -> JsValue {
     let c = core.clone();

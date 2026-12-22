@@ -16,7 +16,7 @@ if (!fs.existsSync(source)) {
   execFileSync('git', ['clone', '-q', 'https://repo.or.cz/libc-test.git', part]); execFileSync('git', ['-C', part, 'checkout', '-q', COMMIT]);
   fs.renameSync(part, source);
 }
-const work = fs.mkdtempSync(path.join(os.tmpdir(), 'ure-musl-')), out = (...p) => path.join(work, ...p), CC = execFileSync('cargo', ['xtask', 'linux-cc'], { cwd: ROOT, encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'] }).trim();
+const work = fs.mkdtempSync(path.join(os.tmpdir(), 'ure-musl-')), out = (...p) => path.join(work, ...p), CC = execFileSync('cargo', ['xtask', 'linux-cc'], { cwd: ROOT, encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'] }).trim().split('\n')[0];
 const OPTIONS = ['-std=c99', '-D_POSIX_C_SOURCE=200809L', '-fno-builtin', '-frounding-math', '-Wno-everything', '-Werror=implicit-function-declaration', `-I${out()}`, `-I${src('common')}`];
 // As its Makefile does.
 const options = execFileSync(CC, [...OPTIONS, '-E', '-'], { input: fs.readFileSync(src('common/options.h.in')), encoding: 'utf8' });

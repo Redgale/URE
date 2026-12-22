@@ -32,6 +32,8 @@ public class Hello extends Application {
     field.setOnAction(e -> System.out.println("typed: " + field.getText()));
     VBox box = new VBox(8, button, field, label);
     box.setStyle("-fx-background-color: #3366cc; -fx-padding: 10;");
+    // As a program that loads something at the first press: what counts is when the user clicked, not when the program looks.
+    box.setOnMousePressed(e -> { if (e.getClickCount() == 1) Platform.runLater(() -> { for (long until = System.nanoTime() + 900_000_000L; System.nanoTime() < until; ) { } }); });
     box.setOnMouseClicked(e -> { if (e.getClickCount() == 2) System.out.println("clicks 2 at " + (int) e.getX() + "," + (int) e.getY()); });
     box.setOnScroll(e -> System.out.println(e.getDeltaY() < 0 ? "wheel down" : "wheel up"));
     Scene scene = new Scene(box, 320, 200);
@@ -105,7 +107,7 @@ for (const build of Object.keys(BUILDS)) describe(`JavaFX, ${build}`, { timeout:
     await step(() => page.mouse.click(at.x + 30, at.y + 22), /pressed/);
     await step(async () => { await page.mouse.click(at.x + 100, at.y + 55); await page.waitForTimeout(1500); await page.keyboard.type('héllo'); await page.keyboard.press('Enter'); }, /typed: héllo/);
     await step(async () => { await page.keyboard.press('Control+a'); await page.keyboard.type('x'); await page.keyboard.press('Enter'); }, /typed: x\n/);
-    await step(() => page.mouse.dblclick(at.x + 200, at.y + 150), /clicks 2 at 200,150/);
+    await step(async () => { for (const pause of [200, 0]) { await page.mouse.click(at.x + 200, at.y + 150); await page.waitForTimeout(pause); } }, /clicks 2 at 200,150/);
     await step(async () => { await page.mouse.move(at.x + 200, at.y + 150); await page.mouse.wheel(0, 120); }, /wheel down/);
     const box = await w.boundingBox(), m = page.mouse;
     await m.move(box.x + box.width - 6, box.y + box.height - 6); await m.down(); await m.move(box.x + box.width + 14, box.y + box.height + 4); await m.move(box.x + box.width + 24, box.y + box.height + 24); await m.up();

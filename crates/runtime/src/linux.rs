@@ -48,6 +48,7 @@ pub const O_NONBLOCK: u32 = 0o4000;
 const O_DSYNC: u32 = 0o10000;
 const O_DIRECTORY: u32 = 0o200000;
 pub const O_CLOEXEC: u32 = 0o2000000;
+const O_NOFOLLOW: u32 = 0o400000;
 const O_PATH: u32 = 0o10000000;
 
 pub fn errno(c: Code) -> i32 {
@@ -55,7 +56,7 @@ pub fn errno(c: Code) -> i32 {
     match c {
         EPERM => 1, ENOENT => 2, ESRCH => 3, EINTR => 4, EIO => 5, ENXIO => 6, ENOEXEC => 8, EBADF => 9, ECHILD => 10, EAGAIN => 11, ENOMEM => 12, EACCES => 13, EFAULT => 14, EBUSY => 16,
         EEXIST => 17, ENOTDIR => 20, EISDIR => 21, EINVAL => 22, EMFILE => 24, ENOTTY => 25, EFBIG => 27, ENOSPC => 28, ESPIPE => 29, EPIPE => 32, ERANGE => 34, ENAMETOOLONG => 36, ENOSYS => 38,
-        ENOTEMPTY => 39, ELOOP => 40, ENOTSOCK => 88, EDESTADDRREQ => 89, EMSGSIZE => 90, ENOTSUP => 95, EADDRINUSE => 98, EISCONN => 106, ENOTCONN => 107, ENETUNREACH => 101, ECONNRESET => 104, ETIMEDOUT => 110, ECONNREFUSED => 111, EHOSTUNREACH => 113, ECANCELED => 125,
+        ENOTEMPTY => 39, ELOOP => 40, ENOTSOCK => 88, EDESTADDRREQ => 89, EMSGSIZE => 90, ENOTSUP => 95, EADDRINUSE => 98, EISCONN => 106, ENOTCONN => 107, ENETUNREACH => 101, ECONNRESET => 104, ETIMEDOUT => 110, ECONNREFUSED => 111, EALREADY => 114, EINPROGRESS => 115, EHOSTUNREACH => 113, ECANCELED => 125,
         // Where URE does not let a program go, Linux would say that it lacks permission.
         ENOTCAPABLE => 13,
     }
@@ -80,7 +81,7 @@ struct Node { mode: u32, size: u64, mtime_ms: f64, ino: u64, device: (u32, u32) 
 fn numbers(path: &str) -> (u32, u32) { match path { "/dev/null" => (1, 3), "/dev/zero" => (1, 5), "/dev/random" => (1, 8), "/dev/urandom" => (1, 9), "/dev/tty" => (5, 0), _ => (0, 0) } }
 impl Node {
     fn of(s: &Stat, path: &str) -> Node {
-        let mode = match s.kind { NodeKind::File => 0o100644, NodeKind::Dir => 0o40755, NodeKind::Device => 0o20666 };
+        let mode = match s.kind { NodeKind::File => 0o100644, NodeKind::Dir => 0o40755, NodeKind::Device => 0o20666, NodeKind::Link => 0o120777 };
         Node { mode, size: s.size, mtime_ms: s.mtime_ms, ino: if s.kind == NodeKind::Device { numbers(path).1 as u64 } else { s.ino }, device: numbers(path) }
     }
     fn open(i: &FdInfo) -> Node {
@@ -204,7 +205,7 @@ pub async fn keep(c: &Core, fd: i32, flags: u32) -> Result<i32> { if flags & O_C
 
 async fn open(c: &Core, dir: u32, path: u32, flags: u32) -> Result<i32> {
     let only_place = flags & O_PATH != 0;
-    let flags = if only_place { flags & (O_PATH | O_DIRECTORY | O_CLOEXEC) } else { flags };
+    let flags = if only_place { flags & (O_PATH | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW) } else { flags };
     let f = OpenFlags {
         read: !only_place && matches!(flags & 3, 0 | 2), write: matches!(flags & 3, 1 | 2), append: flags & O_APPEND != 0, nonblock: flags & O_NONBLOCK != 0,
         create: flags & O_CREAT != 0, exclusive: flags & O_CREAT != 0 && flags & O_EXCL != 0, truncate: flags & O_TRUNC != 0, directory: flags & O_DIRECTORY != 0, rights: (0, 0),
@@ -212,7 +213,7 @@ async fn open(c: &Core, dir: u32, path: u32, flags: u32) -> Result<i32> {
     if f.directory && f.create { return no(Code::EINVAL); }
     let mut at = at(c, dir, path, 0).await?;
     if at.dir.is_none() && let Some(l) = link(c, &at.path).await? && l.starts_with('/') { at.path = l; }
-    let fd = number(c, Req::Open { at, flags: f }).await?;
+    let fd = number(c, if flags & O_NOFOLLOW != 0 { Req::LinkOpen { at, flags: f } } else { Req::Open { at, flags: f } }).await?;
     c.forget(fd as Fd);
     if flags & O_DSYNC != 0 { c.synced.borrow_mut().insert(fd as Fd, 0); }
     keep(c, fd, flags).await
@@ -226,7 +227,7 @@ async fn node(c: &Core, dir: u32, path: u32, flags: u32) -> Result<Node> {
         at.path = to;
     }
     let path = at.path.clone();
-    Ok(Node::of(&c.sys(Req::Stat { at }).await?.stat()?, &path))
+    Ok(Node::of(&c.sys(if flags & AT_SYMLINK_NOFOLLOW != 0 { Req::LinkStat { at } } else { Req::Stat { at } }).await?.stat()?, &path))
 }
 
 async fn read(c: &Core, fd: Fd, parts: &[(u32, u32)], place: Option<u64>) -> Result<i32> {
@@ -269,7 +270,7 @@ async fn entries(c: &Core, fd: Fd, ptr: u32, room: u32) -> Result<i32> {
         place += 1;
         let end = out.len() + size;
         out.extend(Out::default().u64((*ino).max(1)).u64(place).u16(size as u16).0);
-        out.push(match kind { 3 => 4, 4 => 8, _ => 2 });
+        out.push(match kind { 3 => 4, 4 => 8, 7 => 10, _ => 2 });
         out.extend(name);
         out.resize(end, 0);
     }
@@ -382,14 +383,14 @@ async fn fcntl(c: &Core, fd: Fd, what: u32, arg: u32) -> Result<i32> {
         _ => { c.info(fd).await?; no(Code::EINVAL) }
     }
 }
-async fn set_times(c: &Core, at: At, ptr: u32) -> Result<i32> {
+async fn set_times(c: &Core, at: At, follow: bool, ptr: u32) -> Result<i32> {
     let mut ms = Some(js_sys::Date::now());
     if ptr != 0 {
         // The browser keeps only when a file was changed, which is the second of the two.
         let (s, ns) = (c.memory.u64(ptr + 16)? as i64, c.memory.u32(ptr + 24)?);
         match ns { 0x3fff_ffff => {} 0x3fff_fffe => ms = None, 0..=999_999_999 => ms = Some(s as f64 * 1e3 + ns as f64 / 1e6), _ => return no(Code::EINVAL) }
     }
-    match ms { Some(mtime_ms) => done(c, Req::SetTime { at, mtime_ms }).await, None => c.sys(Req::Stat { at }).await.map(|_| 0) }
+    match ms { Some(mtime_ms) => done(c, if follow { Req::SetTime { at, mtime_ms } } else { Req::LinkTime { at, mtime_ms } }).await, None => c.sys(Req::Stat { at }).await.map(|_| 0) }
 }
 /// Copies from one file to another. The places are where to begin, if the program keeps track of them itself.
 async fn copy(c: &Core, from: Fd, to: Fd, mut from_at: Option<u64>, mut to_at: Option<u64>, mut left: u32) -> Result<(i32, Option<u64>, Option<u64>)> {
@@ -453,10 +454,12 @@ async fn answer(c: &Rc<Core>, n: u32, a: [u32; 6]) -> Result<i32> {
             let to = match a[1] & 7 { 1 => Some(false), 2 => Some(true), 8 => None, _ => return no(Code::EINVAL) };
             c.sys(Req::Lock { fd, kind: LockKind::Flock, start: 0, len: 0, to, block: a[1] & 4 == 0 }).await.map(|_| 0)
         }
+        36 => done(c, Req::LinkMake { target: m.c_text(a[0])?, at: at(c, a[1], a[2], 0).await? }).await,
         34 => done(c, Req::Mkdir { at: at(c, a[0], a[1], 0).await? }).await,
         35 => { let at = at(c, a[0], a[1], 0).await?; done(c, if a[2] & AT_REMOVEDIR != 0 { Req::Rmdir { at } } else { Req::Unlink { at } }).await }
         // The browser's file access has no links (Docs/roadmap.md).
-        36 | 37 => no(Code::EPERM),
+        // No hard links.
+        37 => no(Code::EPERM),
         45 => {
             let fd = number(c, Req::Open { at: at(c, AT_FDCWD as u32, a[0], 0).await?, flags: OpenFlags { write: true, ..OpenFlags::default() } }).await? as Fd;
             let r = match offset(1) { Ok(size) => done(c, Req::Truncate { fd, size }).await, Err(e) => Err(e) };
@@ -524,7 +527,7 @@ async fn answer(c: &Rc<Core>, n: u32, a: [u32; 6]) -> Result<i32> {
         }
         78 => {
             let at = at(c, a[0], a[1], AT_EMPTY_PATH).await?;
-            let Some(to) = (if at.dir.is_none() { link(c, &at.path).await? } else { None }) else { c.sys(Req::Stat { at }).await?; return no(Code::EINVAL) };
+            let to = match if at.dir.is_none() { link(c, &at.path).await? } else { None } { Some(to) => to, None => c.sys(Req::LinkRead { at }).await?.text()? };
             let b = usi::bytes_of(&to);
             let n = b.len().min(a[3] as usize);
             m.put(a[2], &b[..n]).map(|_| n as i32)
@@ -535,11 +538,11 @@ async fn answer(c: &Rc<Core>, n: u32, a: [u32; 6]) -> Result<i32> {
         223 => match c.info(fd).await?.kind { FdKind::File => Ok(0), FdKind::Pipe | FdKind::Socket => no(Code::ESPIPE), _ => no(Code::EINVAL) },
         276 => {
             let (from, to) = (at(c, a[0], a[1], 0).await?, at(c, a[2], a[3], 0).await?);
-            match a[4] { 0 => {} 1 => if c.sys(Req::Stat { at: to.clone() }).await.is_ok() { return no(Code::EEXIST); } _ => return no(Code::EINVAL) }
+            match a[4] { 0 => {} 1 => if c.sys(Req::LinkStat { at: to.clone() }).await.is_ok() { return no(Code::EEXIST); } _ => return no(Code::EINVAL) }
             done(c, Req::Rename { from, to }).await
         }
         291 => { let node = node(c, a[0], a[1], a[2]).await?; m.put(a[4], &node.statx()).map(|_| 0) }
-        412 => { let at = if a[1] == 0 { At { dir: Some(fd), path: String::new() } } else { at(c, a[0], a[1], a[3]).await? }; set_times(c, at, a[2]).await }
+        412 => { let at = if a[1] == 0 { At { dir: Some(fd), path: String::new() } } else { at(c, a[0], a[1], a[3]).await? }; set_times(c, at, a[1] == 0 || a[3] & AT_SYMLINK_NOFOLLOW == 0, a[2]).await }
         436 => { for fd in a[0]..=a[1].min(1023) { c.forget(fd); c.sys(if a[2] & 4 != 0 { Req::CloseOnExec { fd, to: Some(true) } } else { Req::Close { fd } }).await.ok(); } Ok(0) }
 
         // Waiting and time

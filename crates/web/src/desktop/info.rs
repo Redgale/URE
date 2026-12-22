@@ -8,10 +8,10 @@ use usi::{NodeKind, OpenFlags, Req, Result, Val};
 /// Pictures larger than this are not shown as their own icon.
 const SMALL: u64 = 8 << 20;
 #[derive(Clone, Debug, PartialEq)]
-pub struct Known { pub label: String, pub ty: FileType, icon: String, /** URL of a picture to show instead of the icon. */ image: Option<String>, pub shortcut: bool, /** Files can be dropped on it. */ pub runs: bool, /** Nothing more can be found out. */ done: bool }
+pub struct Known { pub label: String, pub ty: FileType, icon: String, /** URL of a picture to show instead of the icon. */ image: Option<String>, pub shortcut: bool, /** A symbolic link. */ link: bool, /** Files can be dropped on it. */ pub runs: bool, /** Nothing more can be found out. */ done: bool }
 impl Known {
     pub fn picture(&self) -> String {
-        let mark = if self.shortcut { format!("<span class=\"mark\">{}</span>", icon_html("link")) } else { String::new() };
+        let mark = if self.shortcut || self.link { format!("<span class=\"mark\">{}</span>", icon_html("link")) } else { String::new() };
         match &self.image { Some(u) => format!("<img src=\"{u}\" alt=\"\" draggable=\"false\">{mark}"), None => icon_html(&self.icon) + &mark }
     }
 }
@@ -30,7 +30,7 @@ fn guess(i: &Item) -> Known {
     let (shortcut, picture) = (ty.icon == "shortcut", ty.icon == "image" && i.size <= SMALL && i.size > 0);
     // Without an ending, only the contents can tell. Files named as programs or scripts are trusted.
     let done = i.dir || !(shortcut || picture || types::extension(&i.name).is_empty());
-    Known { label: i.name.clone(), ty, icon: ty.icon.into(), image: None, shortcut, runs: shortcut || ty.runs(), done }
+    Known { label: i.name.clone(), ty, icon: ty.icon.into(), image: None, shortcut, link: i.link, runs: shortcut || ty.runs(), done }
 }
 pub async fn head(d: &Desktop, path: &str) -> Result<Vec<u8>> {
     let fd = d.client.open(path, OpenFlags { read: true, ..Default::default() }).await?;
@@ -65,7 +65,7 @@ pub async fn read(d: &Rc<Desktop>, dir: &str) -> Result<Vec<Shown>> {
         let path = join(dir, &e.name);
         // Folders are asked as well: it costs little, and they can be sorted by time.
         let s = d.client.call(Req::Stat { at: path.as_str().into() }).await.and_then(Val::stat).ok();
-        let item = Item { name: e.name, dir: e.kind == NodeKind::Dir, size: s.map_or(0, |s| if s.kind == NodeKind::Dir { 0 } else { s.size }), mtime_ms: s.map_or(0.0, |s| s.mtime_ms) };
+        let item = Item { name: e.name, dir: s.map_or(e.kind, |s| s.kind) == NodeKind::Dir, link: e.kind == NodeKind::Link, size: s.map_or(0, |s| if s.kind == NodeKind::Dir { 0 } else { s.size }), mtime_ms: s.map_or(0.0, |s| s.mtime_ms) };
         (path, item)
     })).await;
     let cache = d.known.0.borrow();

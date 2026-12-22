@@ -64,6 +64,13 @@ for (const build of ['st', 'mt']) describe(`desktop, ${build}`, { timeout: 18000
     const at = (...n) => disk(path.join('home/user/shared', ...n)), look = 'for f in a b new sub/deep sub2/deep; do [ -e shared/$f ] && echo "$f: $(cat shared/$f 2>/dev/null)" || echo "$f -"; done; ls shared | tr "\\n" " "; echo';
     fs.mkdirSync(at('sub'), { recursive: true }); fs.writeFileSync(at('a'), 'one'); fs.writeFileSync(at('b'), 'two'); fs.writeFileSync(at('sub/deep'), 'three');
     fs.writeFileSync(disk('home/user/look.sh'), look); const seen = () => sh(page, 'sh look.sh');
+    // Chrome begins to tell of changes once URE has been quiet for about two seconds after it starts (ADR 0002). Until then URE
+    // asks again after a second, so that one right answer says little, but not five in a row, which take longer.
+    await page.waitForTimeout(4000);
+    let right = 0; await until(async () => {
+      const name = `probe${Date.now()}`; await sh(page, `ls shared; cat shared/${name} 2>/dev/null; echo`); fs.writeFileSync(at(name), 'told');
+      const told = await sh(page, `cat shared/${name} 2>/dev/null; echo`) === 'told'; fs.rmSync(at(name)); right = told ? right + 1 : 0; return right === 5;
+    }, 'Chrome to tell of changes', 30000);
     for (let i = 0; i < 3; i++) assert.equal(await seen(), 'a: one\nb: two\nnew -\nsub/deep: three\nsub2/deep -\na b sub ');
     fs.writeFileSync(at('a'), 'uno'); fs.rmSync(at('b')); fs.writeFileSync(at('new'), 'here'); fs.renameSync(at('sub'), at('sub2'));
     assert.equal(await seen(), 'a: uno\nb -\nnew: here\nsub/deep -\nsub2/deep: three\na new sub2 ');

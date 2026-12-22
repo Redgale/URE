@@ -38,7 +38,7 @@ pub fn natural(a: &str, b: &str) -> Ordering {
     }
 }
 #[derive(Clone, Debug, PartialEq)]
-pub struct Item { pub name: String, pub dir: bool, pub size: u64, pub mtime_ms: f64 }
+pub struct Item { pub name: String, /** Also a link to one. */ pub dir: bool, /** A symbolic link. */ pub link: bool, pub size: u64, pub mtime_ms: f64 }
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub enum SortKey { #[default] Name, Size, Modified, Type }
 /// Folders always come first.

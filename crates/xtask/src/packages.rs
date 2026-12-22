@@ -153,7 +153,7 @@ fn js(sdk: &Sdk) -> Res<(Manifest, Files)> {
     ];
     Ok((Manifest {
         name: "js".into(), version: env!("CARGO_PKG_VERSION").into(), title: "JavaScript and TypeScript".into(),
-        description: "Runs JavaScript and TypeScript programs with QuickJS and a part of Node's API: files, paths, processes, events, timers, modules and packages. No network and no native addons. TypeScript types are removed, not checked.".into(),
+        description: "Runs JavaScript and TypeScript programs with QuickJS and a part of Node's API: files, paths, processes, events, timers, modules and packages. No network functions and no native addons yet. TypeScript types are removed, not checked.".into(),
         license: "(MIT OR Apache-2.0) AND MIT".into(), homepage: "https://github.com/quickjs-ng/quickjs".into(), ..Manifest::default()
     }, f))
 }

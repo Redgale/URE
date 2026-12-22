@@ -1,12 +1,21 @@
 // Threads that take turns (sdk/libc/threads.c). Each runs on a stack that JSPI can suspend. At most one runs: the one whose `turn` it is.
 // It gives its turn away when it has to wait. What differs between threads in C is the stack
 // pointer and the place of thread-local variables, set here, and what `ure_thread_enter` swaps.
+// What `aside` below calls itself to URE (ASIDE in lib.rs).
+const ASIDE = 0xffffffff;
 const threads = (x, proc, tls = []) => {
-  const main = { id: 0, stack: 0 }, all = new Map([[0, main]]), ready = [], waiting = new Map();
+  // `aside` runs the signal handlers that no call of the first thread's own brings: they come while it waits or is about to go on, and
+  // run above what is on its stack. So the first thread has no turn from their beginning to their end.
+  const main = { id: 0, stack: 0 }, aside = { id: ASIDE, stack: 0, begun: false, depth: 0 }, all = new Map([[0, main]]), ready = [], waiting = new Map();
   let turn = main, since = performance.now(), listening = false;
-  const enter = t => { turn = t; since = performance.now(); x().__stack_pointer.value = t.stack; const b = x().ure_thread_enter(t.id); if (x().__tls_base) x().__tls_base.value = b; for (const [g, n] of tls) g.value = x().ure_thread_library(n); };
-  const leave = () => { turn.stack = x().__stack_pointer.value; turn = null; const next = ready.shift(); if (next) { enter(next.thread); next.go(); } };
-  const take = t => { if (!turn) { enter(t); return; } return new Promise(go => ready.push({ thread: t, go })); };
+  const enter = t => {
+    turn = t; since = performance.now();
+    if (t === aside && !t.begun) { t.begun = true; t.stack = main.stack; }
+    x().__stack_pointer.value = t.stack; const b = x().ure_thread_enter(t === aside ? 0 : t.id); if (x().__tls_base) x().__tls_base.value = b; for (const [g, n] of tls) g.value = x().ure_thread_library(n);
+  };
+  const may = t => t !== main || !aside.begun;
+  const leave = () => { turn.stack = x().__stack_pointer.value; turn = null; const next = ready.splice(ready.findIndex(r => may(r.thread)) >>> 0, 1)[0]; if (next) { enter(next.thread); next.go(); } };
+  const take = t => { if (!turn && may(t)) { enter(t); return; } return new Promise(go => ready.push({ thread: t, go })); };
   // A call that may take long. Others have their turn after `patience` ms.
   const during = async (call, patience) => {
     const me = turn; let gone = !patience, r, failed;
@@ -23,7 +32,7 @@ const threads = (x, proc, tls = []) => {
   const listen = async () => {
     if (listening) return;
     listening = true;
-    try { await proc.call(proc.import_id('ure_v0', 'pause'), 0, []); } catch (e) { main.thrown = [e]; }
+    try { await proc.call(proc.import_id('ure_v0', 'pause'), ASIDE, []); } catch (e) { main.thrown = [e]; }
     listening = false;
     // Other waits go on with the same deadline, as on Linux, unless a handler has been left by a jump.
     for (const w of [...waiting.values()].flat()) if (w.thread === main || !all.has(0)) { if (w.signals || main.thrown) woken(w, 2); else listen(); }
@@ -34,9 +43,10 @@ const threads = (x, proc, tls = []) => {
     during,
     // Runs a signal handler on the stack of the thread whose call has just returned.
     handle: async (id, f) => {
-      const t = all.get(id) ?? main, has = turn === t;
+      const t = id === ASIDE ? aside : all.get(id) ?? main, has = turn === t;
       if (has) clearTimeout(t.timer); else await take(t);
-      try { return await f(); } finally { if (!has) leave(); }
+      if (t === aside) t.depth++;
+      try { return await f(); } finally { if (t === aside && !--t.depth) t.begun = false; if (!has) leave(); }
     },
     calls: {
       thread_start: (stack, id) => {
@@ -57,7 +67,7 @@ const threads = (x, proc, tls = []) => {
           const w = { at, thread, done, signals }, list = waiting.get(at);
           if (ms >= 0) w.timer = setTimeout(() => woken(w, 1), Math.ceil(ms));
           if (list) list.push(w); else waiting.set(at, [w]);
-          if (thread === main || !all.has(0)) listen();
+          if (thread === main || thread === aside || !all.has(0)) listen();
         }), 0);
         if (thread.thrown) { const [e] = thread.thrown; thread.thrown = null; throw e; }
         return r;

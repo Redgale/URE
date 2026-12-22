@@ -10,6 +10,7 @@
 #include <unistd.h>
 #include <wasi/api.h>
 
+enum { READS = POLLIN | POLLRDNORM, WRITES = POLLOUT | POLLWRNORM };
 static int wait(struct pollfd *p, size_t count, const struct timespec *t) {
   __wasi_subscription_t few[9], *s = few;
   size_t n = 0, done = 0;
@@ -18,8 +19,8 @@ static int wait(struct pollfd *p, size_t count, const struct timespec *t) {
     p[i].revents = 0;
     if (p[i].fd < 0) continue;
     /* Whoever asks for nothing hears about errors. */
-    if (p[i].events & POLLIN || !(p[i].events & POLLOUT)) s[n++] = (__wasi_subscription_t){.userdata = i, .u = {.tag = __WASI_EVENTTYPE_FD_READ, .u.fd_read.file_descriptor = p[i].fd}};
-    if (p[i].events & POLLOUT) s[n++] = (__wasi_subscription_t){.userdata = i, .u = {.tag = __WASI_EVENTTYPE_FD_WRITE, .u.fd_write.file_descriptor = p[i].fd}};
+    if (p[i].events & READS || !(p[i].events & WRITES)) s[n++] = (__wasi_subscription_t){.userdata = i, .u = {.tag = __WASI_EVENTTYPE_FD_READ, .u.fd_read.file_descriptor = p[i].fd}};
+    if (p[i].events & WRITES) s[n++] = (__wasi_subscription_t){.userdata = i, .u = {.tag = __WASI_EVENTTYPE_FD_WRITE, .u.fd_write.file_descriptor = p[i].fd}};
   }
   if (t) s[n++] = (__wasi_subscription_t){.userdata = count, .u = {.tag = __WASI_EVENTTYPE_CLOCK, .u.clock = {.id = __WASI_CLOCKID_MONOTONIC, .timeout = t->tv_sec * 1000000000ull + t->tv_nsec}}};
   if (!n) return pause();
@@ -30,10 +31,10 @@ static int wait(struct pollfd *p, size_t count, const struct timespec *t) {
     struct pollfd *f = p + e[i].userdata;
     int gone = e[i].fd_readwrite.flags & __WASI_EVENTRWFLAGS_FD_READWRITE_HANGUP, reads = e[i].type == __WASI_EVENTTYPE_FD_READ;
     if (e[i].error) f->revents |= e[i].error == __WASI_ERRNO_BADF ? POLLNVAL : POLLERR;
-    else if (!reads) f->revents |= POLLOUT | (gone ? POLLERR : 0);
-    else if (!gone) f->revents |= POLLIN & f->events;
+    else if (!reads) f->revents |= (WRITES & f->events) | (gone ? POLLERR : 0);
+    else if (!gone) f->revents |= READS & f->events;
     else if ((fcntl(f->fd, F_GETFL) & O_ACCMODE) == O_WRONLY) f->revents |= POLLERR;
-    else f->revents |= POLLHUP | (e[i].fd_readwrite.nbytes ? POLLIN & f->events : 0);
+    else f->revents |= POLLHUP | (e[i].fd_readwrite.nbytes ? READS & f->events : 0);
   }
   for (size_t i = 0; i < count; i++) ready += p[i].revents != 0;
   if (s != few) { free(s); free(e); }

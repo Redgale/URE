@@ -29,7 +29,8 @@ for (const build of ['st', 'mt']) describe(`program windows, ${build}`, { timeou
     await page.mouse.move(at.x + 50, at.y + 60); await page.mouse.down(); await page.mouse.move(at.x + 70, at.y + 80); await page.mouse.up(); await page.mouse.click(at.x + 5, at.y + 6, { button: 'right' }); await page.mouse.wheel(0, 120);
     await key.press('a'); await key.press('ArrowLeft'); await key.press('Tab'); await key.press('Control+s'); await key.insertText('日本語 and a longer text from an input method');
     // The log is a file that stays open, which URE saves every two seconds.
-    await until(() => log().includes('method")'), log); let rest = log();
+    await until(() => log().includes('method")'), log);
+    const times = [...log().matchAll(/^Pointer .*, time: (\d+) \}$/gm)].map(m => Number(m[1])); assert.ok(times.length >= 6 && times.every((t, i) => !i || t >= times[i - 1]), 'when each happened'); let rest = log().replace(/, time: \d+/g, '');
     for (const t of ['Focus(true)', 'Pointer { action: Down, x: 50, y: 60, button: 0, buttons: 1, modifiers: 0 }', 'Pointer { action: Move, x: 70, y: 80, button: 0, buttons: 1', 'Pointer { action: Up, x: 70, y: 80, button: 0, buttons: 0', 'Pointer { action: Down, x: 5, y: 6, button: 2, buttons: 4', 'Wheel { x: 5, y: 6, dx: 0, dy: 120',
       'Key { down: true, repeat: false, key: 4, symbol: 97, modifiers: 0 }', 'Text("a")', 'Key { down: false, repeat: false, key: 4', 'key: 80, symbol: 0', 'key: 43', 'key: 22, symbol: 115, modifiers: 2 }']) { const i = rest.indexOf(t); assert.notEqual(i, -1, `${t} in\n${log()}`); if (t !== 'Focus(true)') rest = rest.slice(i); }
     assert.equal([...log().matchAll(/^Text\("(.*)"\)$/gm)].map(m => m[1]).join(''), 'a日本語 and a longer text from an input method', 'typed text is complete and shortcuts are not text');

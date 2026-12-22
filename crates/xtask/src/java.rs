@@ -89,7 +89,7 @@ pub(crate) fn java_files() -> Res<std::path::PathBuf> {
             "--with-debug-level=release", "--with-native-debug-symbols=none", "--disable-precompiled-headers", "--with-version-pre=", "--with-version-build=2", "--with-version-opt=ure",
             "--with-freetype=bundled", "--with-zlib=bundled", "--with-libjpeg=bundled", "--with-giflib=bundled", "--with-libpng=bundled", "--with-lcms=bundled", "--with-harfbuzz=bundled",
             // Zero interprets, and URE's own compiler makes the rest faster; HotSpot's make code for processors. JVMTI, which needs services, is for debuggers (ADR 0028).
-            "--with-jvm-features=-cds,-jfr,-epsilongc,-g1gc,-parallelgc,-shenandoahgc,-zgc,-compiler1,-compiler2,-jvmci"])
+            "--with-jvm-features=cds,-jfr,-epsilongc,-g1gc,-parallelgc,-shenandoahgc,-zgc,-compiler1,-compiler2,-jvmci"])
             .arg(format!("--with-boot-jdk={b}")).arg(format!("--with-build-jdk={b}")).arg(format!("--with-libffi={t}/ffi")).arg(format!("--with-cups={s}")).arg(format!("--with-fontconfig={s}"))
             .arg(format!("CC={t}/cc")).arg(format!("CXX={t}/cxx")).args(["BUILD_CC=clang", "BUILD_CXX=clang++", "AR=llvm-ar", "NM=llvm-nm", "STRIP=llvm-strip", "OBJCOPY=llvm-objcopy", "OBJDUMP=llvm-objdump"]);
         quiet(&mut c, &build)?;
@@ -169,9 +169,21 @@ pub fn java() -> Res<(Manifest, Files)> {
     add(&mut f, &dir.join("files"), "", &|_| true)?;
     // The launcher finds the JDK from its own path, which a script keeps.
     for name in std::iter::once("java").chain(TOOLS.map(|t| t.0)) { f.push((format!("/usr/bin/{name}"), format!("#!/bin/sh\nexec {HOME}/bin/{name} \"$@\"\n").into_bytes())); }
-    Ok((Manifest {
+    let manifest = Manifest {
         name: "java".into(), version: "25.0.5.1".into(), title: "Java (OpenJDK 25)".into(),
         description: "java, javac, jar and the JDK's other tools, with the class library, and AWT and Swing in URE windows. HotSpot's interpreter (Zero), and URE's compiler to WebAssembly for the methods that run often.".into(),
         license: "GPL-2.0-only WITH Classpath-exception-2.0 AND Bitstream-Vera".into(), homepage: "https://openjdk.org/".into(), ..Manifest::default()
-    }, f))
+    };
+    // Java starts from an archive of classes that are loaded already, which only this JVM can write: it does so in URE (ADR 0036).
+    let ours = root().join("sdk/java-archive");
+    if !root().join("dist/ure.html").exists() { return Err("the java package needs dist/ure.html, where Java writes its archive: run `cargo xtask build` first".into()); }
+    let archive = kept("java-archive", &[dir.as_os_str().as_encoded_bytes(), &contents(&ours)?], |out| {
+        let without = out.join("java.urepkg");
+        fs::write(&without, pkg::pack(manifest.clone(), f.clone())?)?;
+        run(Command::new("node").arg(ours.join("archive.mjs")).arg(&without).arg(out.join("classes.jsa")))?;
+        Ok(fs::remove_file(&without)?)
+    })?;
+    // Where HotSpot looks for it: beside the JVM, which is in the launcher here.
+    f.push((format!("{HOME}/bin/classes.jsa"), fs::read(archive.join("classes.jsa"))?));
+    Ok((manifest, f))
 }

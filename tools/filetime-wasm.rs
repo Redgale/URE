@@ -5,8 +5,17 @@ use std::fs;
 use std::io;
 use std::path::Path;
 
-pub fn set_symlink_file_times(_p: &Path, _atime: FileTime, _mtime: FileTime) -> io::Result<()> {
-    Err(io::Error::from(io::ErrorKind::Unsupported))
+/// wasi-libc's.
+#[repr(C)]
+struct Timespec { seconds: i64, nanoseconds: i32 }
+unsafe extern "C" { fn utimensat(dir: i32, path: *const std::ffi::c_char, times: *const Timespec, flags: i32) -> i32; }
+const AT_FDCWD: i32 = -2;
+const AT_SYMLINK_NOFOLLOW: i32 = 1;
+
+pub fn set_symlink_file_times(p: &Path, atime: FileTime, mtime: FileTime) -> io::Result<()> {
+    let path = std::ffi::CString::new(p.as_os_str().as_encoded_bytes())?;
+    let times = [atime, mtime].map(|t| Timespec { seconds: t.unix_seconds(), nanoseconds: t.nanoseconds() as i32 });
+    if unsafe { utimensat(AT_FDCWD, path.as_ptr(), times.as_ptr(), AT_SYMLINK_NOFOLLOW) } == 0 { Ok(()) } else { Err(io::Error::last_os_error()) }
 }
 
 pub fn from_last_modification_time(meta: &fs::Metadata) -> FileTime {

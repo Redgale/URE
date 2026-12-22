@@ -169,7 +169,7 @@ async fn option(c: &Core, fd: Fd, level: u32, name: u32) -> Or<Vec<u8>> {
     if level == SOL_SOCKET {
         return match name {
             3 => number(if datagram { DATAGRAM } else { STREAM }),
-            4 => number(0),
+            4 => { let why = c.sys(Req::SocketError { fd }).await?.num()?; number(Code::from_number(why).map_or(0, |e| crate::linux::errno(e) as u32)) }
             7 | 8 => number(212_992),
             38 => number(if family == UNIX { 0 } else if datagram { 17 } else { 6 }),
             39 => number(family as u32),

@@ -24,7 +24,7 @@ pub type Fd = u32;
 pub type Pid = u32;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum NodeKind { File, Dir, /** Like `/dev/null`: there is nothing to keep. */ Device }
+pub enum NodeKind { File, Dir, /** Like `/dev/null`: there is nothing to keep. */ Device, /** A symbolic link itself, not what it leads to. */ Link }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum FdKind { File, Dir, Pipe, Tty, Null, Window, Socket, Event, Sound, Datagram }
 
@@ -285,6 +285,18 @@ pub enum Req {
     Times,
     /// Where `exe`, `cwd` or `root` of a process in `/proc` leads.
     ProcLink { pid: Pid, name: String },
+    /// Why a connection failed or ended, as a WASI number, and 0 for no reason. It is told once.
+    SocketError { fd: Fd },
+    // Symbolic links. The other requests follow them, except those that make, remove or rename a name.
+    /// What is at a path itself.
+    LinkStat { at: At },
+    /// Makes a link that leads to `target`, which need not be there.
+    LinkMake { target: String, at: At },
+    /// Where a link leads: `Val::Text`. EINVAL for anything else.
+    LinkRead { at: At },
+    /// Opens what is at a path, but no link (ELOOP).
+    LinkOpen { at: At, flags: OpenFlags },
+    LinkTime { at: At, mtime_ms: f64 },
 }
 /// The release of Linux whose answers URE gives.
 pub const LINUX_RELEASE: &str = "6.18.0-ure";
@@ -380,8 +392,9 @@ pub enum WindowEvent {
     Key { down: bool, repeat: bool, key: u32, symbol: u32, modifiers: u32 },
     /// Typed text, after dead keys and input methods.
     Text(String),
-    /// Buttons: 0 left, 1 middle, 2 right. `buttons` has bit n set while button n is down.
-    Pointer { action: PointerAction, x: i32, y: i32, button: u32, buttons: u32, modifiers: u32 },
+    /// Buttons: 0 left, 1 middle, 2 right. `buttons` has bit n set while button n is down. `time` is when it happened, in milliseconds
+    /// since some moment: a busy program sees events late, and double clicks depend on when the user clicked.
+    Pointer { action: PointerAction, x: i32, y: i32, button: u32, buttons: u32, modifiers: u32, time: u32 },
     Wheel { x: i32, y: i32, dx: i32, dy: i32, modifiers: u32 },
     /// Where the inside is now, the desktop's size, and how wide the frame is at the left (and right and bottom) and at the top.
     Move { x: i32, y: i32, desktop_width: u32, desktop_height: u32, left: u32, top: u32 },

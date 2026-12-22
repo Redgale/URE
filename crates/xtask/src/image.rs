@@ -6,6 +6,10 @@ use std::{collections::BTreeMap, fs, path::{Path, PathBuf}, process::Command};
 const COREUTILS: &str = "0.9.0";
 /// The version in coreutils' lock file, which tools/filetime-wasm.rs completes for WASI.
 const FILETIME: crate::packages::Source = crate::packages::Source { url: "https://static.crates.io/crates/filetime/filetime-0.2.29.crate", sha256: "5c287a33c7f0a620c38e641e7f60827713987b3c0f26e8ddc9462cc69cf75759" };
+/// Its parts that `tools/coreutils.patch` changes: on WASI they guess where URE knows, as whether two names mean the same file, and refuse symbolic links.
+const SOURCE: crate::packages::Source = crate::packages::Source { url: "https://static.crates.io/crates/coreutils/coreutils-0.9.0.crate", sha256: "b92df9b821533650f3797aadae46e547f72db281c1f8a27f381f36d54284d34b" };
+const PARTS: [(&str, crate::packages::Source); 2] = [("uu_cp", crate::packages::Source { url: "https://static.crates.io/crates/uu_cp/uu_cp-0.9.0.crate", sha256: "c0a69a45bfd715ab216312745890e1cca464bdd8d218d86c1e901058b44c1439" }),
+    ("uucore", crate::packages::Source { url: "https://static.crates.io/crates/uucore/uucore-0.9.0.crate", sha256: "069b34217c27f611e1589f540f58118dbf226a9e407d38ab472052ff075a1dc2" })];
 const APPLETS: &str = include_str!("../../../tools/coreutils-applets.txt");
 
 /// Linked into every program URE builds, see tools/ure-start.c.
@@ -32,20 +36,41 @@ pub fn guest_with_c(krate: &str, flags: &str) -> Res<Vec<u8>> {
 }
 
 pub fn build(version: &str) -> Res<Image> {
-    let (modes, times) = (root().join("tools/no-modes.c"), root().join("tools/filetime-wasm.rs"));
-    let dir = root().join("target/system").join(format!("coreutils-{}", &pkg::hash(&[fs::read(&modes)?, fs::read(&times)?].concat())[..12]));
+    let (modes, times, changes) = (root().join("tools/no-modes.c"), root().join("tools/filetime-wasm.rs"), root().join("tools/coreutils.patch"));
+    let dir = root().join("target/system").join(format!("coreutils-{}", &pkg::hash(&[fs::read(&modes)?, fs::read(&times)?, fs::read(&changes)?, b"with texts".to_vec()].concat())[..12]));
     let coreutils = dir.join("bin/coreutils.wasm");
     if !coreutils.exists() {
         println!("building coreutils {COREUTILS}");
         fs::create_dir_all(&dir)?;
         let object = dir.join("no-modes.o");
         run(Command::new("clang").args(["--target=wasm32-wasip1", "-O2", "-c"]).arg(&modes).arg("-o").arg(&object))?;
-        let wrap = format!("-C link-arg={} -C link-arg=--wrap=chmod -C link-arg=--wrap=fchmod -C link-arg=--wrap=fchmodat", object.display());
+        let wrap = format!("-C link-arg={} {}", object.display(), ["chmod", "fchmod", "fchmodat", "stat", "lstat", "fstat", "fstatat"].map(|f| format!("-C link-arg=--wrap={f}")).join(" "));
         crate::unix::unpack(&FILETIME, &dir)?;
         let filetime = dir.join("filetime-0.2.29");
         fs::copy(&times, filetime.join("src/wasm.rs"))?;
+        for (_, source) in &PARTS { crate::unix::unpack(source, &dir)?; }
+        crate::unix::patch(&dir, "-p1", &changes)?;
+        // uucore takes the texts of all commands into itself, from the folders beside its own.
+        crate::unix::unpack(&SOURCE, &dir)?;
+        let manifest = dir.join(format!("coreutils-{COREUTILS}/Cargo.toml"));
+        let own = fs::read_to_string(&manifest)?;
+        if !own.contains("[workspace]") { fs::write(&manifest, own + "\n[workspace]\n")?; }
+        run(cargo().args(["fetch", "--quiet", "--locked", "--target", "wasm32-wasip1", "--manifest-path"]).arg(&manifest))?;
+        let mut texts = 0;
+        for registry in fs::read_dir(cargo_home().join("registry/src"))? {
+            for e in fs::read_dir(registry?.path())? {
+                let e = e?;
+                let (name, english) = (e.file_name().to_string_lossy().into_owned(), e.path().join("locales/en-US.ftl"));
+                if !name.starts_with("uu_") || !name.ends_with(&format!("-{COREUTILS}")) || !english.exists() { continue; }
+                fs::create_dir_all(dir.join(&name).join("locales"))?;
+                fs::copy(&english, dir.join(&name).join("locales/en-US.ftl"))?;
+                texts += 1;
+            }
+        }
+        if texts < 50 { return Err(format!("only {texts} commands of coreutils have texts").into()); }
+        let ours: Vec<String> = PARTS.iter().flat_map(|(name, _)| ["--config".into(), format!("patch.crates-io.{name}.path={:?}", dir.join(format!("{name}-0.9.0")).display().to_string())]).collect();
         let patch = format!("patch.crates-io.filetime.path={:?}", filetime.display().to_string());
-        wasi(cargo().args(["install", "--force", "coreutils", "--version", COREUTILS, "--locked", "--no-default-features", "--features", "feat_wasm", "--config", &patch, "--root"]).arg(&dir), "target/coreutils-build", "s", &wrap)?;
+        wasi(cargo().args(["install", "--force", "coreutils", "--version", COREUTILS, "--locked", "--no-default-features", "--features", "feat_wasm", "--config", &patch]).args(&ours).args(["--root"]).arg(&dir), "target/coreutils-build", "s", &wrap)?;
     }
     let mut files = vec![
         ("/system/bin/sh".into(), guest("sh")?),

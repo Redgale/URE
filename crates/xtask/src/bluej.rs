@@ -38,7 +38,7 @@ pub fn bluej() -> Res<(Manifest, Files)> {
     fs::remove_dir_all(&dir)?;
     Ok((Manifest {
         name: "bluej".into(), version: "6.0.1".into(), title: "BlueJ 6.0.1".into(),
-        description: "BlueJ, the Java environment for learning to program, as its project releases it: classes drawn and compiled, objects made and called on the bench, its editor with the classes' documentation, a debugger and a terminal. Needs the java and javafx packages. Its research data and its updates are not sent: programs in URE have no network.".into(),
+        description: "BlueJ, the Java environment for learning to program, as its project releases it: classes drawn and compiled, objects made and called on the bench, its editor with the classes' documentation, a debugger and a terminal. Needs the java and javafx packages. At its first start it asks whether to take part in research.".into(),
         // BlueJ, with the Classpath exception; the libraries it bundles are listed in THIRDPARTYLICENSE.txt.
         license: "GPL-2.0-only WITH Classpath-exception-2.0".into(),
         homepage: "https://www.bluej.org/".into(), ..Manifest::default()

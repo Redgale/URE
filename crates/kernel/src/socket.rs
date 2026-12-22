@@ -7,8 +7,8 @@ const BUFFER: usize = 64 << 10;
 /// The ports for those who do not choose one, as on Linux.
 const ANY_PORT: std::ops::Range<u16> = 32768..61000;
 
-enum State { New, Listening { waiting: VecDeque<Rc<Socket>>, limit: usize }, Connected { from: Rc<Pipe>, to: Rc<Pipe> } }
-pub struct Socket { state: RefCell<State>, unnamed: String, /** None: not bound. */ name: RefCell<Option<String>>, peer: RefCell<String>, /** Why a connection to the outside ended, until the program is told. */ pub failed: Rc<Cell<Option<Code>>>, /** Connections come and go while it listens. */ pub changed: Waiters, names: Weak<Names> }
+enum State { New, /** On its way, while the program does something else. */ Connecting, Listening { waiting: VecDeque<Rc<Socket>>, limit: usize }, Connected { from: Rc<Pipe>, to: Rc<Pipe> } }
+pub struct Socket { state: RefCell<State>, unnamed: String, /** None: not bound. */ name: RefCell<Option<String>>, peer: RefCell<String>, /** Why a connection to the outside ended, until the program is told. */ pub failed: Rc<Cell<Option<Code>>>, /** Connected without waiting, and the program has not asked again. */ news: Cell<bool>, /** Connections come and go while it listens. */ pub changed: Waiters, names: Weak<Names> }
 /// Who listens where, or will. Internet addresses are known by their port.
 #[derive(Default)]
 pub struct Names { bound: RefCell<BTreeMap<String, Weak<Socket>>>, datagrams: RefCell<BTreeMap<String, Weak<Datagram>>>, next: Cell<u16> }
@@ -34,7 +34,7 @@ impl Names {
     }
 }
 impl Socket {
-    pub fn new(names: &Rc<Names>, unnamed: String) -> Rc<Socket> { Rc::new(Socket { state: RefCell::new(State::New), unnamed, name: RefCell::default(), peer: RefCell::default(), failed: Rc::default(), changed: Waiters::default(), names: Rc::downgrade(names) }) }
+    pub fn new(names: &Rc<Names>, unnamed: String) -> Rc<Socket> { Rc::new(Socket { state: RefCell::new(State::New), unnamed, name: RefCell::default(), peer: RefCell::default(), failed: Rc::default(), news: Cell::default(), changed: Waiters::default(), names: Rc::downgrade(names) }) }
     pub fn pair(names: &Rc<Names>) -> (Rc<Socket>, Rc<Socket>) { let (a, b) = (Socket::new(names, String::new()), Socket::new(names, String::new())); a.join(&b); (a, b) }
     fn join(&self, other: &Socket) {
         let (x, y) = (Pipe::new(BUFFER), Pipe::new(BUFFER));
@@ -54,7 +54,7 @@ impl Socket {
     pub fn listen(self: &Rc<Self>, backlog: u32) -> Result<()> {
         if self.name.borrow().is_none() { self.bind("0.0.0.0:0")?; }
         let limit = backlog.clamp(1, 4096) as usize;
-        match &mut *self.state.borrow_mut() { State::Connected { .. } => return Err(Code::EINVAL.into()), State::Listening { limit: l, .. } => *l = limit, s => *s = State::Listening { waiting: VecDeque::new(), limit } }
+        match &mut *self.state.borrow_mut() { State::Connected { .. } | State::Connecting => return Err(Code::EINVAL.into()), State::Listening { limit: l, .. } => *l = limit, s => *s = State::Listening { waiting: VecDeque::new(), limit } }
         self.changed.wake();
         Ok(())
     }
@@ -71,8 +71,29 @@ impl Socket {
         waiting.push_back(other);
         Some(Ok(()))
     }
+    fn connecting(&self) -> bool { matches!(&*self.state.borrow(), State::Connecting) }
+    /// What a program hears that asks for a connection of a socket which was asked before. None: it can be connected now.
+    pub async fn asked(&self, wait: bool) -> Option<Result<()>> {
+        if self.connecting() && !wait { return Some(Err(Code::EALREADY.into())); }
+        self.changed.until(|| (!self.connecting()).then_some(())).await;
+        if self.news.take() { return Some(Ok(())); }
+        if !matches!(&*self.state.borrow(), State::New) { return None; }
+        self.failed.take().map(|why| Err(why.into()))
+    }
+    /// Goes on while the program does something else, until `done`.
+    pub fn begin(&self) { *self.state.borrow_mut() = State::Connecting; }
+    pub fn done(&self, r: Result<()>) {
+        match r { Ok(()) => self.news.set(true), Err(e) => { *self.state.borrow_mut() = State::New; self.failed.set(Some(e.code)); } }
+        self.changed.wake();
+    }
+    /// For reading and writing: once it is connected, or failed to.
+    pub async fn stream(&self, wait: bool) -> Result<(Rc<Pipe>, Rc<Pipe>)> {
+        if self.connecting() && !wait { return Err(Code::EAGAIN.into()); }
+        self.changed.until(|| (!self.connecting()).then_some(())).await;
+        self.pipes().map_err(|e| self.failed.take().map_or(e, Error::from))
+    }
     /// Whether it can be connected.
-    pub fn fresh(&self) -> Result<()> { match &*self.state.borrow() { State::New => Ok(()), State::Connected { .. } => Err(Code::EISCONN.into()), State::Listening { .. } => Err(Code::EINVAL.into()) } }
+    pub fn fresh(&self) -> Result<()> { match &*self.state.borrow() { State::New | State::Connecting => Ok(()), State::Connected { .. } => Err(Code::EISCONN.into()), State::Listening { .. } => Err(Code::EINVAL.into()) } }
     /// Connects it to the outside: what arrives, what leaves, and where to say why it failed.
     pub fn outside(self: &Rc<Self>, to: &str, own: &str) -> Result<(Rc<Pipe>, Rc<Pipe>, Rc<Cell<Option<Code>>>)> {
         self.fresh()?;
@@ -118,8 +139,8 @@ impl Socket {
         if write { to.unaware.set(false); to.close_writer(); to.close_reader(); }
         Ok(())
     }
-    pub fn readable(&self) -> bool { match &*self.state.borrow() { State::Listening { waiting, .. } => !waiting.is_empty(), State::Connected { from, .. } => from.readable(), State::New => true } }
-    pub fn writable(&self) -> bool { match &*self.state.borrow() { State::Connected { to, .. } => to.writable(), _ => true } }
+    pub fn readable(&self) -> bool { match &*self.state.borrow() { State::Listening { waiting, .. } => !waiting.is_empty(), State::Connected { from, .. } => from.readable(), State::New => true, State::Connecting => false } }
+    pub fn writable(&self) -> bool { match &*self.state.borrow() { State::Connected { to, .. } => to.writable(), State::Connecting => false, _ => true } }
 }
 impl Drop for Socket {
     fn drop(&mut self) {

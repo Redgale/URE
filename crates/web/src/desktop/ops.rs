@@ -15,6 +15,8 @@ pub fn is_fixed(p: &str) -> bool { FIXED.contains(&p) || within(p, "/system") ||
 fn refuse(p: &str) -> Result<()> { if is_fixed(p) { Err(Error::new(Code::EPERM, format!("“{p}” belongs to URE and stays where it is"))) } else { Ok(()) } }
 
 pub async fn stat(d: &Desktop, p: &str) -> Option<Stat> { d.client.call(Req::Stat { at: p.into() }).await.and_then(Val::stat).ok() }
+/// Of a symbolic link: of itself.
+pub async fn stat_itself(d: &Desktop, p: &str) -> Option<Stat> { d.client.call(Req::LinkStat { at: p.into() }).await.and_then(Val::stat).ok() }
 pub async fn exists(d: &Desktop, p: &str) -> bool { stat(d, p).await.is_some() }
 pub async fn mkdirs(d: &Desktop, dir: &str) -> Result<()> {
     let mut at = String::new();
@@ -49,7 +51,7 @@ impl Conflicts {
     /// The path to write to, or None to leave this one out.
     pub async fn settle(&self, d: &Desktop, dir: &str, name: &str, is_dir: bool) -> Option<String> {
         let to = join(dir, name);
-        let Some(there) = stat(d, &to).await else { return Some(to) };
+        let Some(there) = stat_itself(d, &to).await else { return Some(to) };
         let both = is_dir && there.kind == NodeKind::Dir;
         let same_kind = is_dir == (there.kind == NodeKind::Dir);
         let answer = match self.all.get() { Some(a) if a != 1 || same_kind => a, _ => {
@@ -83,7 +85,10 @@ async fn copy_file(d: &Desktop, from: &str, to: &str, p: &Progress) -> Result<()
 fn copy_tree<'a>(d: &'a Desktop, from: String, to: String, p: &'a Progress) -> LocalBoxFuture<'a, Result<()>> {
     Box::pin(async move {
         p.say(&format!("Copying {}…", basename(&from)))?;
-        let s = d.client.call(Req::Stat { at: from.as_str().into() }).await?.stat()?;
+        let s = d.client.call(Req::LinkStat { at: from.as_str().into() }).await?.stat()?;
+        // What a link in the way leads to is not what is replaced.
+        if s.kind != NodeKind::Dir && stat_itself(d, &to).await.is_some_and(|t| t.kind == NodeKind::Link || s.kind == NodeKind::Link && t.kind == NodeKind::File) { d.client.call(Req::Unlink { at: to.as_str().into() }).await?; }
+        if s.kind == NodeKind::Link { let target = d.client.call(Req::LinkRead { at: from.as_str().into() }).await?.text()?; return d.client.call(Req::LinkMake { target, at: to.as_str().into() }).await.map(|_| ()); }
         if s.kind == NodeKind::File { return copy_file(d, &from, &to, p).await; }
         match d.client.call(Req::Mkdir { at: to.as_str().into() }).await { Err(e) if e.code != Code::EEXIST => return Err(e), _ => {} }
         for e in d.client.list(&from).await? { copy_tree(d, join(&from, &e.name), join(&to, &e.name), p).await?; }
@@ -93,8 +98,8 @@ fn copy_tree<'a>(d: &'a Desktop, from: String, to: String, p: &'a Progress) -> L
 pub fn delete_tree<'a>(d: &'a Desktop, path: String) -> LocalBoxFuture<'a, Result<()>> {
     Box::pin(async move {
         refuse(&path)?;
-        let s = d.client.call(Req::Stat { at: path.as_str().into() }).await?.stat()?;
-        if s.kind == NodeKind::File { return d.client.call(Req::Unlink { at: path.as_str().into() }).await.map(|_| ()); }
+        let s = d.client.call(Req::LinkStat { at: path.as_str().into() }).await?.stat()?;
+        if s.kind != NodeKind::Dir { return d.client.call(Req::Unlink { at: path.as_str().into() }).await.map(|_| ()); }
         for e in d.client.list(&path).await? { delete_tree(d, join(&path, &e.name)).await?; }
         d.client.call(Req::Rmdir { at: path.as_str().into() }).await.map(|_| ())
     })
@@ -111,11 +116,11 @@ pub async fn transfer(d: &Desktop, from: Vec<String>, dir: &str, copy: bool) -> 
         let r = async {
             if within(dir, &f) { return Err(Error::new(Code::EINVAL, format!("“{name}” cannot be put into itself"))); }
             if !copy { refuse(&f)?; }
-            let kind = d.client.call(Req::Stat { at: f.as_str().into() }).await?.stat()?.kind;
+            let kind = d.client.call(Req::LinkStat { at: f.as_str().into() }).await?.stat()?.kind;
             let to = if dirname(&f) == dir { Some(join(dir, &free_copy(d, dir, &name).await)) } else { asks.settle(d, dir, &name, kind == NodeKind::Dir).await };
             let Some(to) = to else { return Ok(None) };
             p.say(&format!("{} {name}…", if copy { "Copying" } else { "Moving" }))?;
-            let merge = kind == NodeKind::Dir && exists(d, &to).await;
+            let merge = kind == NodeKind::Dir && stat_itself(d, &to).await.is_some();
             if copy || merge { copy_tree(d, f.clone(), to.clone(), &p).await?; if !copy { delete_tree(d, f.clone()).await?; } } else { rename(d, &f, &to).await?; }
             Ok(Some(basename(&to).to_string()))
         }.await;
@@ -191,7 +196,7 @@ pub async fn rename_to(d: &Desktop, path: &str, name: &str) -> bool {
     if to == path { return true; }
     let r = async {
         refuse(path)?;
-        if exists(d, &to).await { return Err(Error::new(Code::EEXIST, format!("“{name}” is already here"))); }
+        if stat_itself(d, &to).await.is_some() { return Err(Error::new(Code::EEXIST, format!("“{name}” is already here"))); }
         rename(d, path, &to).await
     }.await;
     if let Err(e) = &r { report(d, "Renaming", e); }

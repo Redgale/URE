@@ -22,6 +22,24 @@ public class Old {
   }
 }
 `;
+const SELECTING = `import java.net.*;
+import java.nio.channels.*;
+public class Ref {
+  static void go(InetSocketAddress to) throws Exception {
+    try (SocketChannel c = SocketChannel.open(); Selector s = Selector.open()) {
+      c.configureBlocking(false); System.out.println(c.connect(to) ? "at once" : "pending"); SelectionKey k = c.register(s, SelectionKey.OP_CONNECT);
+      System.out.println("selected " + s.select(5000) + (k.isConnectable() ? " connect" : "")); c.finishConnect(); System.out.println("connected"); s.selectedKeys().clear();
+      k.interestOps(SelectionKey.OP_WRITE); System.out.println("selected " + s.select(5000) + (k.isWritable() ? " write" : ""));
+    } catch (ConnectException e) { System.out.println(e.getMessage()); }
+  }
+  public static void main(String[] args) throws Exception {
+    InetSocketAddress to; try (ServerSocket l = new ServerSocket(0, 5, InetAddress.getLoopbackAddress())) { to = (InetSocketAddress) l.getLocalSocketAddress(); go(to); }
+    go(to);
+    try (var h = java.net.http.HttpClient.newHttpClient()) { h.send(java.net.http.HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + to.getPort())).build(), java.net.http.HttpResponse.BodyHandlers.ofString()); }
+    catch (java.io.IOException e) { System.out.println("HttpClient: " + e.getClass().getSimpleName()); }
+  }
+}
+`;
 const UDP = `import java.net.*;
 import java.nio.ByteBuffer;
 import java.nio.channels.DatagramChannel;
@@ -313,6 +331,8 @@ public class Input {
       area.setBackground(Color.ORANGE);
       area.setBounds(10, 90, 300, 100);
       area.addMouseListener(new MouseAdapter() {
+        // As a program that loads something at the first press: what counts is when the user clicked, not when the program looks.
+        @Override public void mousePressed(MouseEvent e) { if (e.getClickCount() == 1) for (long until = System.nanoTime() + 900_000_000L; System.nanoTime() < until; ) { } }
         @Override public void mouseClicked(MouseEvent e) { if (e.getClickCount() == 2) System.out.println("clicks 2 at " + e.getX() + "," + e.getY()); }
       });
       area.addMouseWheelListener(e -> System.out.println("wheel " + (e.getWheelRotation() > 0 ? "down" : "up")));
@@ -619,7 +639,7 @@ for (const build of Object.keys(BUILDS)) describe(`Java, ${build}`, { timeout: 9
   test('java -version', async () => {
     const r = await run('java -version');
     assert.equal(r.code, 0); assert.equal(r.out, '');
-    assert.match(r.err, /^openjdk version "25\.0\.5\.1" \d{4}-\d\d-\d\d\nOpenJDK Runtime Environment \(build 25\.0\.5\.1\+2-ure\)\nOpenJDK Zero VM \(build 25\.0\.5\.1\+2-ure, interpreted mode, static\)\n$/);
+    assert.match(r.err, /^openjdk version "25\.0\.5\.1" \d{4}-\d\d-\d\d\nOpenJDK Runtime Environment \(build 25\.0\.5\.1\+2-ure\)\nOpenJDK Zero VM \(build 25\.0\.5\.1\+2-ure, interpreted mode, static, sharing\)\n$/);
   });
   test('compiled methods do what interpreted ones do, whenever they are compiled', async () => {
     const want = fs.readFileSync(path.join(ROOT, 'tests/fixtures/java/Hot.txt'), 'utf8');
@@ -636,6 +656,16 @@ for (const build of Object.keys(BUILDS)) describe(`Java, ${build}`, { timeout: 9
   test('what programs made before Java 9 expect: -Xnoagent, and the platform\'s classes as Java 6 class files in lib/rt.jar', async () => {
     assert.deepEqual(await run('java -Xnoagent Old.java'), { code: 0, out: 'java/lang/Object 50\njava/util/List 50\njavax/swing/JFrame 50\njava/lang/AbstractStringBuilder 50\njdk/internal/misc/Unsafe none\njava/util/ArrayList$Itr 50\n',
       err: 'OpenJDK Zero VM warning: Option -Xnoagent was deprecated in JDK 22 and will likely be removed in a future release.\n' });
+  });
+  test('selectors tell when a connection is made or refused, and when it can be written', async () => {
+    fs.writeFileSync(user('Ref.java'), SELECTING);
+    assert.equal(await sh(b.page, 'java Ref.java', 60000), 'pending\nselected 1 connect\nconnected\nselected 1 write\npending\nselected 1 connect\nConnection refused (connect failed)\nHttpClient: ConnectException');
+  });
+  test('Java starts from its archive of loaded classes, also for the compiler and windows', async () => {
+    fs.writeFileSync(user('Little.java'), 'public class Little { public static void main(String[] a) throws Exception { System.out.println("little"); for (String s : a) Class.forName(s); } }');
+    fs.writeFileSync(user('little.sh'), 'java -Xshare:on -version 2>&1 | head -1; javac -J-Xshare:on Little.java && java -Xshare:on -Xlog:class+load:file=loaded Little javax.swing.JTable com.sun.tools.javac.comp.Attr; echo "$? $(grep -c "shared objects file" loaded) $(grep -c "source:" loaded)"');
+    const said = await sh(b.page, 'sh little.sh', 120000), [, shared, all] = said.match(/^openjdk version "25\.0\.5\.1" 2026-11-17\nlittle\n0 (\d+) (\d+)$/) ?? assert.fail(said);
+    assert.ok(all > 400 && shared / all > 0.95, `${shared} of ${all} classes came from the archive`);
   });
   test('datagrams between programs: DatagramSocket with and without a time limit, a port that is taken, and DatagramChannel', async () => {
     assert.deepEqual(await run('java Udp.java'), { code: 0, out: 'nothing yet\nping from 127.0.0.1 and its port\npong\ntaken\nby channel\n', err: '' });
@@ -721,7 +751,7 @@ for (const build of Object.keys(BUILDS)) describe(`Java, ${build}`, { timeout: 9
     // A click gives the field the keyboard, once the program has handled it.
     await step(async () => { await page.mouse.click(at.x + 100, at.y + 24); await page.waitForTimeout(1500); await page.keyboard.type('héllo'); await page.keyboard.press('Enter'); }, /typed: héllo/);
     await step(() => page.mouse.click(at.x + 70, at.y + 65), /clicked/);
-    await step(() => page.mouse.dblclick(at.x + 60, at.y + 140), /clicks 2 at 50,50/);
+    await step(async () => { for (const pause of [200, 0]) { await page.mouse.click(at.x + 60, at.y + 140); await page.waitForTimeout(pause); } }, /clicks 2 at 50,50/);
     await step(async () => { await page.mouse.move(at.x + 100, at.y + 140); await page.mouse.wheel(0, 120); }, /wheel down/);
     await step(async () => { await page.mouse.click(at.x + 100, at.y + 24); await page.waitForTimeout(1500); await page.keyboard.press('Control+a'); await page.keyboard.type('x'); await page.keyboard.press('Enter'); }, /typed: x\n/);
     await step(() => w.locator('.close').click(), /closing/);

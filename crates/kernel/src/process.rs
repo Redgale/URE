@@ -163,7 +163,7 @@ impl Kernel {
             }
             Req::TtyMode { fd, to } => { let t = self.tty(p, fd)?; if let Some(m) = to { t.set_mode(m); } Ok(Val::TtyMode(t.mode())) }
             Req::MaxFds { to } => { let was = p.max_fds.get(); if let Some(n) = to { if n > calls::MAX_FDS { return Err(Code::EPERM.into()); } p.max_fds.set(n); } num(was as u64) }
-            Req::PathOf { fd } => p.resolve(&usi::At { dir: Some(fd), path: String::new() }).map(|w| Val::Text(w.path)),
+            Req::PathOf { fd } => p.resolve(&self.vfs, &usi::At { dir: Some(fd), path: String::new() }, calls::Last::Follow).map(|w| Val::Text(w.path)),
             _ => Err(Code::ENOSYS.into()),
         }
     }
@@ -211,7 +211,7 @@ impl Kernel {
     }
     async fn exec(&self, p: &Rc<Proc>, path: String, argv: Vec<String>, mut env: Vec<(String, String)>, cwd: String) -> Result<()> {
         if p.threads.get() > 1 { return Err(Error::new(Code::ENOTSUP, "a program with threads cannot start another in its place")); }
-        let cwd = path::resolve(&p.cwd.borrow(), &cwd)?;
+        let cwd = self.vfs.follow(&calls::absolute(&p.cwd.borrow(), &cwd), true, calls::usr)?;
         let at = self.find_program(p, &if path.contains('/') { path.clone() } else { format!("./{path}") }, &cwd, &env).await?;
         let argv = if argv.is_empty() { vec![path.clone()] } else { argv };
         let (at, argv) = self.resolve_program(p, at, argv, &env, Some(path)).await?;

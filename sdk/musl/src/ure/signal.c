@@ -22,16 +22,30 @@ FROM_URE("pause") int wait_for_signal(void);
 /* Those above are the C library's own, between threads. */
 enum { URE_SIGNAL_SENDER = 0x10001 /* crates/runtime/src/linux.rs */, LAST = 31, NOTHING = -1 };
 extern hidden const char __cp_begin[1], __cp_cancel[1];
-static struct k_sigaction actions[_NSIG];
-static unsigned handled, ignored;
+/* What a process has. A child that runs in this memory has its own (in its `struct __ure_borrow`), which the thread that made it uses
+   meanwhile, while other threads go on with the parent's. */
+struct table {
+	struct k_sigaction actions[_NSIG];
+	unsigned handled, ignored;
+	/* The mask that the kernel has: what no thread wants now. */
+	unsigned told;
+	long interval[2];
+	int known;
+};
+static struct table process;
+struct saved { struct table table; struct __ure_thread thread; };
+_Static_assert(sizeof(struct saved) <= sizeof(struct __ure_signals), "room for the table");
+static struct table *here(void) { struct __ure_borrow *b = (void *)__pthread_self()->sysinfo; return b ? &((struct saved *)&b->signals)->table : &process; }
+static void copy_table(struct table *to) { *to = *here(); to->interval[0] = to->interval[1] = 0; }
+#define actions (here()->actions)
+#define handled (here()->handled)
+#define ignored (here()->ignored)
+#define told (here()->told)
+#define interval (here()->interval)
+#define known (here()->known)
 hidden _Thread_local struct __ure_thread __ure_mine;
 #define mine __ure_mine
 static struct __ure_thread *all;
-/* The mask that the kernel has: what no thread wants now. */
-static unsigned told;
-static long interval[2];
-static int known;
-
 static unsigned bit(int n) { return 1u << ((n - 1) & 31); }
 static int word(int n) { return n > 32; }
 /* Which signals a program ignores comes from the one that started it. */
@@ -66,27 +80,21 @@ hidden long __ure_sigaction(int n, const void *set, void *old)
 	if (old) memcpy(old, &was, sizeof was);
 	return 0;
 }
-/* A child that runs in this memory has a table of its own; the kernel keeps the two apart by itself. */
-struct table { struct k_sigaction actions[_NSIG]; unsigned handled, ignored, told; struct __ure_thread mine; long interval[2]; int known; };
-_Static_assert(sizeof(struct table) <= sizeof(struct __ure_signals), "room for the table");
+/* Before the child becomes this thread's process, and after it was. */
 hidden void __ure_signals_save(struct __ure_signals *to)
 {
-	struct table *t = (void *)to;
-	memcpy(t->actions, actions, sizeof actions);
-	t->handled = handled; t->ignored = ignored; t->told = told; t->mine = mine;
-	t->interval[0] = interval[0]; t->interval[1] = interval[1]; t->known = known;
-	memset(mine.held, 0, sizeof mine.held); interval[0] = interval[1] = 0;
+	struct saved *t = (void *)to;
+	copy_table(&t->table); t->thread = mine;
+	memset(mine.held, 0, sizeof mine.held);
 }
 hidden void __ure_signals_restore(const struct __ure_signals *from)
 {
-	const struct table *t = (const void *)from;
+	const struct saved *t = (const void *)from;
 	struct __ure_thread *next = mine.next;
 	unsigned held[2] = { mine.held[0], mine.held[1] };
-	memcpy(actions, t->actions, sizeof actions);
-	handled = t->handled; ignored = t->ignored; told = t->told;
 	/* Other threads may have ended, or sent this one a signal, meanwhile. */
-	mine = t->mine; mine.next = next; mine.held[0] |= held[0]; mine.held[1] |= held[1];
-	interval[0] = t->interval[0]; interval[1] = t->interval[1]; known = t->known;
+	mine = t->thread; mine.next = next; mine.held[0] |= held[0]; mine.held[1] |= held[1];
+	if (blocked_by_all() != told) tell();
 }
 /* A child has only the thread that made it. */
 hidden void __ure_signals_child(void) { if (told != mine.blocked[0]) tell(); }
@@ -240,6 +248,8 @@ static __attribute__((__noinline__)) void call(const struct k_sigaction *a, int 
 __attribute__((__export_name__("ure_signals"))) int __ure_run_handlers(void)
 {
 	int restart = 1, any = 0, error = errno;
+	/* A handler of the parent's, whose thread is the child just now. The kernel keeps the signal. */
+	if (__ure_is_child()) return 2;
 	for (;;) {
 		for (unsigned came = take_signals(); came; came &= came - 1) route(__builtin_ctz(came) + 1);
 		unsigned low = mine.held[0] & ~mine.blocked[0], high = mine.held[1] & ~mine.blocked[1];

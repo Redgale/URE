@@ -824,7 +824,7 @@
 +}
 --- a/modules/javafx.graphics/src/main/java/com/sun/glass/ui/ure/UreView.java
 +++ b/modules/javafx.graphics/src/main/java/com/sun/glass/ui/ure/UreView.java
-@@ -0,0 +1,150 @@
+@@ -0,0 +1,162 @@
 +/*
 + * The inside of a URE window: Prism's pictures go out, and the window's keys, typed text, pointer and wheel come in, as GTK's Glass
 + * gives them to JavaFX.
@@ -838,7 +838,7 @@
 +import com.sun.glass.ui.View;
 +import java.util.Map;
 +
-+final class UreView extends View {
++public final class UreView extends View {
 +    /** Whether the pointer is over the view, as far as JavaFX was told. */
 +    private boolean under;
 +    private int lastX, lastY;
@@ -923,6 +923,13 @@
 +        }
 +    }
 +
++    private static long pressTime = -1;
++
++    /** When the user made the press that is being handled, in milliseconds since some moment, or -1 if that is not known. */
++    public static long pressTime() {
++        return pressTime;
++    }
++
 +    /** A key, the pointer or the wheel. */
 +    void handle(int[] e, int windowX, int windowY) {
 +        int type = e[UreWindows.TYPE], x = e[UreWindows.X], y = e[UreWindows.Y], buttons = e[UreWindows.BUTTONS];
@@ -953,7 +960,12 @@
 +                }
 +                boolean down = type == UreWindows.POINTER_DOWN;
 +                boolean menu = down && button == MouseEvent.BUTTON_RIGHT;
-+                notifyMouse(down ? MouseEvent.DOWN : MouseEvent.UP, button, x, y, windowX + x, windowY + y, modifiers, menu, false);
++                pressTime = down ? Integer.toUnsignedLong(e[UreWindows.TIME]) : -1;
++                try {
++                    notifyMouse(down ? MouseEvent.DOWN : MouseEvent.UP, button, x, y, windowX + x, windowY + y, modifiers, menu, false);
++                } finally {
++                    pressTime = -1;
++                }
 +                if (menu) {
 +                    notifyMenu(x, y, windowX + x, windowY + y, false);
 +                }
@@ -1361,7 +1373,7 @@
 +    /** What {@link #set} changes. */
 +    static final int SET_POSITION = 1, SET_SIZE = 2, SET_RESIZABLE = 3, SET_GRAB = 4;
 +    /** Where each field of an event is in the array that {@link #event} fills. */
-+    static final int TYPE = 0, MODIFIERS = 1, X = 2, Y = 3, WIDTH = 4, HEIGHT = 5, DX = 6, DY = 7, SCALE = 8,
++    static final int TYPE = 0, MODIFIERS = 1, X = 2, Y = 3, WIDTH = 4, HEIGHT = 5, DX = 6, DY = 7, SCALE = 8, TIME = 8,
 +            BUTTON = 9, BUTTONS = 10, KEY = 11, SYMBOL = 12, REPEAT = 13, FIELDS = 14, TEXT_BYTES = 40;
 +    static final int SHIFT = 1, CTRL = 2, ALT = 4, META = 8;
 +
@@ -1620,6 +1632,56 @@
 +        setNativePFInfo(nCreatePixelFormat(nativeScreen, UreGLFactory.attributes(attrs)));
 +    }
 +}
+--- a/modules/javafx.graphics/src/main/java/javafx/scene/Scene.java
++++ b/modules/javafx.graphics/src/main/java/javafx/scene/Scene.java
+@@ -3719,6 +3719,23 @@
+         private boolean still;
+         private Timeline timeout;
+         private double pressedX, pressedY;
++        /** Whether it is out only because the time has passed. */
++        private boolean late;
++        private long pressTime = -1;
++
++        /** URE says when the user pressed. After a pause of the program, the timeout ends before it sees a press that came in time. */
++        private void pressedAt(long time) {
++            if (time >= 0 && pressTime >= 0) {
++                long since = time - pressTime;
++                if (since < 0 || since > toolkit.getMultiClickTime()) {
++                    out = true;
++                } else if (late) {
++                    out = false;
++                }
++            }
++            late = false;
++            pressTime = time;
++        }
+ 
+         private void inc() { count++; }
+         private int get() { return count; }
+@@ -3731,6 +3748,7 @@
+ 
+         private void out() {
+             out = true;
++            late = false;
+             stopTimeout();
+         }
+ 
+@@ -3759,6 +3777,7 @@
+             timeout.getKeyFrames().add(
+                     new KeyFrame(new Duration(toolkit.getMultiClickTime()),
+                             event -> {
++                                late = !out;
+                                 out = true;
+                                 timeout = null;
+                             }
+@@ -3807,6 +3826,7 @@
+                 if (! e.isBackButtonDown()) { counters.get(MouseButton.BACK).clear(); }
+                 if (! e.isForwardButtonDown()) { counters.get(MouseButton.FORWARD).clear(); }
+                 if (cc != null) {
++                    cc.pressedAt(com.sun.glass.ui.ure.UreView.pressTime());
+                     cc.applyOut();
+                     cc.inc();
+                     cc.start(e.getSceneX(), e.getSceneY());
 --- a/modules/javafx.graphics/src/main/native-glass/ure/ure_glass.c
 +++ b/modules/javafx.graphics/src/main/native-glass/ure/ure_glass.c
 @@ -0,0 +1,187 @@

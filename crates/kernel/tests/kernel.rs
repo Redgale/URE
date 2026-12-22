@@ -89,7 +89,7 @@ impl T {
     async fn event(&self, pid: Pid, fd: Fd) -> Option<WindowEvent> { match self.k.call(pid, Req::WindowEvent { fd }).await.unwrap() { Val::WindowEvent(e) => e, v => panic!("{v:?}") } }
     fn seen(&self) -> Vec<(u32, String)> { std::mem::take(&mut *self.h.windows.borrow_mut()) }
 }
-fn pointer(action: PointerAction, x: i32, buttons: u32) -> WindowEvent { WindowEvent::Pointer { action, x, y: 5, button: 0, buttons, modifiers: 0 } }
+fn pointer(action: PointerAction, x: i32, buttons: u32) -> WindowEvent { WindowEvent::Pointer { action, x, y: 5, button: 0, buttons, modifiers: 0, time: 0 } }
 t!(a_window_lives_as_long_as_its_descriptor, |t| {
     let a = t.spawn(&["/bin/cat"], |_| {}).await.unwrap(); let fd = t.window(a).await.unwrap(); let FdInfo { kind, .. } = t.k.call(a, Req::FdInfo { fd }).await.unwrap().fd_info().unwrap(); assert_eq!(kind, FdKind::Window);
     t.k.call(a, Req::WindowTitle { fd, title: "Draw - new".into() }).await.unwrap(); let seen = t.seen(); let id = seen[0].0; assert_eq!(seen, [(id, format!("open {a} Draw 300x200")), (id, "title Draw - new".into())]);
@@ -213,3 +213,21 @@ t!(writing_after_a_second_descriptor_closed_is_kept, |t| { let p = t.spawn(&["/b
     let f = t.fd(p, "/tmp/f", rw).await.unwrap(); w(f, 0, "0123456789").await.unwrap();
     for (at, s) in [(0, "x"), (9, "!")] { let d = t.k.call(p, Req::DupAbove { fd: f, least: 3, cloexec: true }).await.unwrap().num().unwrap() as Fd; w(d, at, s).await.unwrap(); t.k.call(p, Req::Close { fd: d }).await.unwrap(); }
     t.k.call(p, Req::Exit { code: 0, error: None }).await.ok(); let q = t.spawn(&["/bin/cat"], |_| ()).await.unwrap(); let f = t.fd(q, "/tmp/f", R).await.unwrap(); assert_eq!(t.k.call(q, Req::Read { fd: f, len: 20, at: None }).await.unwrap().data().unwrap(), b"x12345678!"); });
+
+// ---- Symbolic links (ADR 0037) ----
+
+t!(links_are_followed_except_by_those_who_ask_for_them, |t| { t.file("/home/a/f", b"text").await; let ln = |to: &str, at: &str| t.c(Req::LinkMake { target: to.into(), at: at.into() });
+    ln("a/f", "/home/l").await.unwrap(); ln("/home/a", "/home/d").await.unwrap(); ln("/home/new", "/home/n").await.unwrap(); ln("loop", "/home/loop").await.unwrap();
+    let fd = t.fd(t.d, "/home/l", R).await.unwrap(); assert_eq!(t.read(fd, 9, None).await.unwrap(), b"text"); assert_eq!(t.c(Req::PathOf { fd }).await, Ok(Val::Text("/home/a/f".into())));
+    let stat = async |p: &str| t.c(Req::Stat { at: p.into() }).await.unwrap().stat().unwrap(); let itself = async |p: &str| t.c(Req::LinkStat { at: p.into() }).await.unwrap().stat().unwrap();
+    assert_eq!((stat("/home/l").await.kind, stat("/home/d").await.kind, itself("/home/l").await.kind, itself("/home/d/").await.kind, itself("/home/d/f").await.kind), (NodeKind::File, NodeKind::Dir, NodeKind::Link, NodeKind::Dir, NodeKind::File));
+    assert_eq!(t.c(Req::LinkRead { at: "/home/l".into() }).await, Ok(Val::Text("a/f".into()))); err!(t.c(Req::LinkRead { at: "/home/a/f".into() }), EINVAL); err!(t.c(Req::LinkRead { at: "/home/no".into() }), ENOENT); err!(t.c(Req::Stat { at: "/home/n".into() }), ENOENT); err!(t.c(Req::Stat { at: "/home/loop".into() }), ELOOP);
+    err!(t.c(Req::LinkOpen { at: "/home/l".into(), flags: R }), ELOOP); let c = |exclusive| OpenFlags { write: true, create: true, exclusive, ..R }; err!(t.fd(t.d, "/home/n", c(true)), EEXIST); t.fd(t.d, "/home/n", c(false)).await.unwrap(); assert_eq!(itself("/home/new").await.kind, NodeKind::File);
+    t.c(Req::Chdir { path: "/home/d".into() }).await.unwrap(); assert_eq!(t.c(Req::Getcwd).await, Ok(Val::Text("/home/a".into()))); assert_eq!(stat("../l").await.kind, NodeKind::File);
+    t.c(Req::LinkTime { at: "/home/l".into(), mtime_ms: 7000.0 }).await.unwrap(); assert_eq!(itself("/home/l").await.mtime_ms, 7000.0); assert_ne!(stat("/home/l").await.mtime_ms, 7000.0);
+    t.c(Req::Unlink { at: "/home/d".into() }).await.unwrap(); assert_eq!(stat("/home/a/f").await.size, 4); });
+t!(links_do_not_lead_out_of_what_a_program_may_see, |t| { t.file("/home/a/ok", b"ok").await; t.file("/secret", b"s").await; t.c(Req::LinkMake { target: "/secret".into(), at: "/home/a/l".into() }).await.unwrap(); t.c(Req::LinkMake { target: "/".into(), at: "/home/a/r".into() }).await.unwrap();
+    let p = t.spawn(&["/bin/cat"], |s| s.grants = Some(vec![Grant::rw("/home/a"), Grant::ro("/bin")])).await.unwrap(); err!(t.fd(p, "/home/a/l", R), EACCES); err!(t.fd(p, "/home/a/r/secret", R), EACCES); err!(t.k.call(p, Req::Stat { at: "/home/a/l".into() }), EACCES); err!(t.k.call(p, Req::LinkMake { target: "x".into(), at: "/bin/l".into() }), EACCES);
+    t.k.call(p, Req::LinkRead { at: "/home/a/l".into() }).await.unwrap(); t.k.call(p, Req::LinkMake { target: "/secret".into(), at: "/home/a/m".into() }).await.unwrap(); err!(t.fd(p, "/home/a/m", OpenFlags { write: true, ..R }), EACCES); err!(t.k.call(p, Req::LinkMake { target: "x".into(), at: "/.ure/l".into() }), EACCES); });
+t!(programs_start_through_links, |t| { t.c(Req::LinkMake { target: "../../bin/cat".into(), at: "/home/run".into() }).await.unwrap(); t.spawn(&["/home/run", "x"], |_| ()).await.unwrap(); assert_eq!(t.h.started.borrow()[0].argv, strs(&["/home/run", "x"]));
+    t.c(Req::LinkMake { target: "cat".into(), at: "/bin/dog".into() }).await.unwrap(); t.spawn(&["dog"], |s| s.env = Some(vec![("PATH".into(), "/bin".into())])).await.unwrap(); });

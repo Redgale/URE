@@ -1,5 +1,5 @@
 // Maven inside URE. Needs `cargo xtask packages java` and `cargo xtask packages maven`; skipped without those optional packages.
-// Programs in URE have no network: Maven takes plugins and libraries from the repository that its package carries.
+// The network is off here: Maven takes plugins and libraries from the repository that its package carries.
 import assert from 'node:assert/strict';
 import { after, afterEach, before, describe, test } from 'node:test';
 import fs from 'node:fs';
@@ -31,8 +31,7 @@ for (const build of Object.keys(BUILDS)) describe(`Maven, ${build}`, { timeout: 
     assert.equal(await sh(b.page, 'sh build', 1500000), '[0]');
     const log = await output('mvn.txt', 'BUILD SUCCESS');
     assert.match(log, /Tests run: 1, Failures: 0, Errors: 0, Skipped: 0/);
-    assert.match(log, /Downloaded from ure: file:\/\/\/usr\/share\/maven\/repository\//);
-    assert.doesNotMatch(log, /WARNING|ERROR/, 'no warnings: every download is checked against its checksum');
+    assert.doesNotMatch(log, /Download|WARNING|ERROR/, 'nothing is missing, and there are no warnings');
     assert.ok(fs.existsSync(user('.m2/repository/demo/hello/1.0/hello-1.0.jar')), 'installed in the local repository');
     assert.equal(await sh(b.page, 'java -cp hello/target/hello-1.0.jar demo.Hello', 120000), 'Hello from Maven, 25');
   });

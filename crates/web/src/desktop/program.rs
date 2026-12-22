@@ -198,7 +198,7 @@ impl Program {
                 // Dragging out of the window keeps going, as programs expect.
                 if action == PointerAction::Down { p.canvas.set_pointer_capture(e.pointer_id()).ok(); }
                 let all = buttons(e.buttons());
-                let send = |action, button: u32| p.send(WindowEvent::Pointer { action, x: e.offset_x(), y: e.offset_y(), button, buttons: all, modifiers: modifiers(e.shift_key(), e.ctrl_key(), e.alt_key(), e.meta_key()) });
+                let send = |action, button: u32| p.send(WindowEvent::Pointer { action, x: e.offset_x(), y: e.offset_y(), button, buttons: all, modifiers: modifiers(e.shift_key(), e.ctrl_key(), e.alt_key(), e.meta_key()), time: e.time_stamp() as u64 as u32 });
                 // While one button is down, browsers report the others as movements.
                 match (action, e.button()) { (PointerAction::Move, b @ 0..) => send(if all >> b & 1 == 1 { PointerAction::Down } else { PointerAction::Up }, b as u32), (a, b) => send(a, b.max(0) as u32) }
             });

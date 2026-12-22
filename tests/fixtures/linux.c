@@ -1,5 +1,9 @@
 /* Interfaces of Linux's C library that URE adds. Must print the same on Linux and in URE. */
 #define _GNU_SOURCE
+#include <poll.h>
+#include <sys/socket.h>
+#include <arpa/inet.h>
+#include <netinet/in.h>
 #include <dirent.h>
 #include <dlfcn.h>
 #include <errno.h>
@@ -104,7 +108,30 @@ static void reserving(void) {
   IS(mmap(r + 2 * K, K, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0) == r + 2 * K); printf("%d %c ", c[0], c[2 * K - 1]);
   FILE *f = fopen("reserved", "w+"); fputs("from a file", f); fflush(f);
   char *m = mmap(r + 8 * K, K, PROT_READ, MAP_PRIVATE | MAP_FIXED, fileno(f), 0); IS(m == r + 8 * K); printf("%.11s %d ", m, m[11]); fclose(f); remove("reserved");
-  IS(!munmap(r, 16 * K)); printf("given back\n");
+  IS(!munmap(r, 16 * K));
+  /* The same memory again, perhaps: nobody sees what was left there. What is used stays when its protection changes. */
+  r = mmap(NULL, 16 * K, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0); IS(r != MAP_FAILED);
+  IS(!mprotect(r + 2 * K, 7 * K, PROT_READ | PROT_WRITE)); int left = 0; for (int i = 2 * K; i < 9 * K; i++) left |= r[i]; IS(!left);
+  r[3 * K] = 'z'; IS(!mprotect(r + 3 * K, K, PROT_NONE) && !mprotect(r + 3 * K, K, PROT_READ)); IS(r[3 * K] == 'z');
+  IS(mmap(r + 3 * K, 2 * K, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED | MAP_NORESERVE, -1, 0) == r + 3 * K); IS(!r[3 * K]);
+  r[4 * K] = 'w'; IS(!mprotect(r, 16 * K, PROT_READ | PROT_WRITE)); IS((r = mremap(r, 16 * K, 32 * K, MREMAP_MAYMOVE)) != MAP_FAILED); IS(!mprotect(r, 32 * K, PROT_READ)); IS(r[4 * K] == 'w' && !r[5 * K] && !r[31 * K]);
+  IS(!munmap(r, 32 * K)); printf("given back\n");
+}
+/* The two agree on Linux, and event loops count on it. */
+static void same_bits(void) {
+  IS(POLLIN == EPOLLIN && POLLPRI == EPOLLPRI && POLLOUT == EPOLLOUT && POLLERR == EPOLLERR && POLLHUP == EPOLLHUP && POLLRDHUP == EPOLLRDHUP);
+  int p[2]; IS(!pipe(p)); struct pollfd w = {p[1], POLLWRNORM, 0}, r = {p[0], POLLIN | POLLRDNORM, 0}; IS(poll(&w, 1, 0) == 1 && w.revents == POLLWRNORM && poll(&r, 1, 0) == 0);
+  IS(write(p[1], "x", 1) == 1 && poll(&r, 1, 0) == 1 && r.revents == (POLLIN | POLLRDNORM)); close(p[0]); close(p[1]);
+}
+/* A connection that is not waited for: under way, then made or refused. */
+static void connecting(void) {
+  struct sockaddr_in a = {.sin_family = AF_INET, .sin_addr.s_addr = htonl(INADDR_LOOPBACK)}; socklen_t n = sizeof a; int e = -1; socklen_t size = sizeof e;
+  int l = socket(AF_INET, SOCK_STREAM, 0), c = socket(AF_INET, SOCK_STREAM | SOCK_NONBLOCK, 0); IS(!bind(l, (void *)&a, n) && !listen(l, 1) && !getsockname(l, (void *)&a, &n));
+  struct pollfd p = {c, POLLOUT, 0}; IS(connect(c, (void *)&a, n) == -1 && errno == EINPROGRESS); IS(poll(&p, 1, 5000) == 1 && p.revents == POLLOUT); IS(!getsockopt(c, SOL_SOCKET, SO_ERROR, &e, &size) && !e);
+  IS(!connect(c, (void *)&a, n)); IS(connect(c, (void *)&a, n) == -1 && errno == EISCONN); close(c); close(l);
+  c = socket(AF_INET, SOCK_STREAM | SOCK_NONBLOCK, 0); int s = epoll_create1(0); struct epoll_event ev = {EPOLLOUT, {.fd = c}}, got = {0};
+  IS(connect(c, (void *)&a, n) == -1 && errno == EINPROGRESS); IS(!epoll_ctl(s, EPOLL_CTL_ADD, c, &ev) && epoll_wait(s, &got, 1, 5000) == 1 && got.events & EPOLLOUT);
+  IS(!getsockopt(c, SOL_SOCKET, SO_ERROR, &e, &size) && e == ECONNREFUSED); IS(!getsockopt(c, SOL_SOCKET, SO_ERROR, &e, &size) && !e); close(s); close(c); printf("connected and refused\n");
 }
 /* What /proc tells of this process and of a child, as ps and the JDK read it. */
 static void processes(void) {
@@ -135,4 +162,4 @@ static void ticks(void) {
   clock_t r1 = times(&b), c1 = clock(); double cpu = (double)(c1 - c0) / CLOCKS_PER_SEC, user = (double)(b.tms_utime - a.tms_utime) / tck, real = (double)(r1 - r0) / tck;
   printf("ticks %ld %d %d %d\n", tck, cpu > 0.05, user > cpu - 0.05 && user < cpu + 0.05, real > cpu - 0.05 && real < cpu + 1);
 }
-int main(void) { setvbuf(stdout, NULL, _IONBF, 0); epolls(); eventfds(); blocking(); waiting(); files(); rest(); reserving(); processes(); ticks(); aligned(); }
+int main(void) { setvbuf(stdout, NULL, _IONBF, 0); epolls(); eventfds(); blocking(); waiting(); files(); rest(); reserving(); same_bits(); connecting(); processes(); ticks(); aligned(); }

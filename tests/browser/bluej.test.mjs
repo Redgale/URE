@@ -79,7 +79,9 @@ for (const build of Object.keys(BUILDS)) describe(`BlueJ, ${build}`, { timeout: 
     // The class's box opens its editor. Until the class is compiled, this test waits rather than looks: screenshots taken over
     // Chrome's DevTools protocol while BlueJ opens its editor can make its next compile keep no classes (an open problem: see the
     // compatibility matrix).
-    await page.waitForTimeout(5000); await click(MAIN, 246, 90, { clickCount: 2 }); await shown(EDITOR, 180000); await page.waitForTimeout(40000);
+    // The box comes some seconds after the class's file. Its lower part is striped in brown, on a page that is nearly white.
+    const drawn = async () => { const c = await inside(MAIN), p = pixels(await page.screenshot({ clip: { x: c.x + 246, y: c.y + 80, width: 1, height: 1 } })), [r, , bl] = p.at(0, 0); return r - bl > 30; };
+    await until(drawn, 'the class\'s box', 60000); await page.waitForTimeout(3000); await click(MAIN, 246, 90, { clickCount: 2 }); await shown(EDITOR, 180000); await page.waitForTimeout(40000);
     await click(EDITOR, 321, 243); await page.waitForTimeout(1000); await page.keyboard.press('Control+a'); await page.keyboard.press('Delete');
     for (const [i, line] of SOURCE.entries()) { if (i) await page.keyboard.press('Enter'); await page.keyboard.type(line, { delay: 20 }); }
     // Compile saves the class and compiles it, once BlueJ has taken in what was typed. The editor indents lines 2 and 3.

@@ -1,0 +1,9 @@
+import java.awt.*; import java.awt.event.*; import javax.swing.*; import javax.swing.table.*; import javax.swing.tree.*;
+/** A window with the usual parts, which ends when it was painted. */
+public class Windows { public static void main(String[] a) { 
+  SwingUtilities.invokeLater(() -> { JFrame f = new JFrame("Training"); JMenuBar b = new JMenuBar(); JMenu m = new JMenu("File"); m.add(new JMenuItem("Open")); m.addSeparator(); m.add(new JCheckBoxMenuItem("Check")); b.add(m); f.setJMenuBar(b);
+    JPanel p = new JPanel(new BorderLayout()); JToolBar tb = new JToolBar(); tb.add(new JButton("Go")); tb.add(new JComboBox<>(new String[]{"a", "b"})); p.add(tb, BorderLayout.NORTH);
+    JTabbedPane tabs = new JTabbedPane(); tabs.add("Text", new JScrollPane(new JTextArea("text\nmore"))); tabs.add("Tree", new JScrollPane(new JTree())); tabs.add("Table", new JScrollPane(new JTable(new DefaultTableModel(3, 3)))); tabs.add("Html", new JLabel("<html><b>bold</b> text")); tabs.add("Edit", new JEditorPane("text/html", "<p>one"));
+    p.add(new JSplitPane(JSplitPane.HORIZONTAL_SPLIT, new JList<>(new String[]{"x", "y"}), tabs)); JPanel s = new JPanel(); s.add(new JTextField(10)); s.add(new JCheckBox("c")); s.add(new JRadioButton("r")); s.add(new JSlider()); s.add(new JProgressBar()); s.add(new JSpinner()); s.add(new JLabel("label")); p.add(s, BorderLayout.SOUTH);
+    f.setContentPane(new JPanel(new BorderLayout()) { boolean told; { add(p); } @Override protected void paintChildren(Graphics g) { super.paintChildren(g); if (!told) { told = true; for (int i = 0; i < tabs.getTabCount(); i++) { int n = i; SwingUtilities.invokeLater(() -> tabs.setSelectedIndex(n)); } SwingUtilities.invokeLater(() -> { new JDialog(f, "d").dispose(); new JFileChooser(); System.exit(0); }); } } });
+    f.setSize(700, 500); f.setVisible(true); }); } }

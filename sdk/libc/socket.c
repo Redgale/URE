@@ -23,6 +23,7 @@ IMPORT("bind") int ure_bind(int fd, const char *name, size_t n);
 IMPORT("listen") int ure_listen(int fd, int backlog);
 IMPORT("connect") int ure_connect(int fd, const char *name, size_t n);
 IMPORT("accept") int ure_accept(int fd);
+IMPORT("socket_error") int ure_socket_error(int fd);
 IMPORT("socket_name") int ure_socket_name(int fd, int peer, char *to, size_t size);
 IMPORT("datagram") int ure_datagram(const char *unnamed, size_t n);
 IMPORT("send_to") int ure_send_to(int fd, const char *name, size_t n, const void *data, size_t length);
@@ -257,6 +258,7 @@ int getsockopt(int fd, int level, int option, void *restrict value, socklen_t *r
   int length = result(ure_socket_name(fd, 0, name, sizeof name));
   if (length < 0) return -1;
   if (level == SOL_SOCKET) switch (option) {
+    case SO_ERROR: v = result(ure_socket_error(fd)); break;
     case SO_TYPE: v = datagrams(fd) ? SOCK_DGRAM : SOCK_STREAM; break;
     case SO_DOMAIN: v = !length || *name == '/' ? AF_UNIX : *name == '[' ? AF_INET6 : AF_INET; break;
     case SO_PROTOCOL: v = !length || *name == '/' ? 0 : datagrams(fd) ? IPPROTO_UDP : IPPROTO_TCP; break;

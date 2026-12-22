@@ -9,7 +9,7 @@ impl Clock for TokioClock {
 }
 /// The memory backend plus the failures a real folder can produce.
 #[derive(Default)]
-struct Disk { mem: MemoryBackend, /** Bytes and times that contents were read. */ reads: Rc<Cell<(u64, u32)>>, revoked: Cell<bool>, full: Cell<bool>, slow: Cell<bool>, no_move: Cell<bool>, moves: Cell<u32>, /** The next reading fails, as when a file changed after it was opened. */ stale: Rc<Cell<bool>>, /** What was seen a moment ago: nothing. */ outdated: Cell<bool>, writes: Cell<u32>, /** Questions asked; each is a slow round trip in a browser. */ asked: Cell<u32> }
+struct Disk { mem: MemoryBackend, /** Files being written now, and the most there were. */ writing: Cell<(u32, u32)>, /** Bytes and times that contents were read. */ reads: Rc<Cell<(u64, u32)>>, revoked: Cell<bool>, full: Cell<bool>, slow: Cell<bool>, no_move: Cell<bool>, moves: Cell<u32>, /** The next reading fails, as when a file changed after it was opened. */ stale: Rc<Cell<bool>>, /** What was seen a moment ago: nothing. */ outdated: Cell<bool>, writes: Cell<u32>, /** Questions asked; each is a slow round trip in a browser. */ asked: Cell<u32> }
 struct Counted(Rc<dyn Blob>, Rc<Cell<(u64, u32)>>, Rc<Cell<bool>>);
 #[async_trait::async_trait(?Send)]
 impl Blob for Counted { async fn read(&self, a: u64, b: u64) -> Result<Vec<u8>> { if self.2.take() { return Err(Code::EIO.into()); } let r = self.0.read(a, b).await?; let (n, times) = self.1.get(); self.1.set((n + r.len() as u64, times + 1)); Ok(r) } }
@@ -27,7 +27,9 @@ impl Backend for Disk {
     async fn create_file(&self, p: &str) -> Result<BackendStat> { self.check()?; self.asked.set(self.asked.get() + 1); self.mem.create_file(p).await }
     async fn write(&self, p: &str, d: &[u8]) -> Result<BackendStat> {
         self.check()?; if self.full.get() { return Err(Code::ENOSPC.into()); }
+        let (n, most) = self.writing.get(); self.writing.set((n + 1, most.max(n + 1)));
         if self.slow.get() { tokio::time::sleep(Duration::from_millis(10)).await; }
+        let (n, most) = self.writing.get(); self.writing.set((n - 1, most));
         self.writes.set(self.writes.get() + 1); self.mem.write(p, d).await
     }
     async fn mkdir(&self, p: &str) -> Result<()> { self.check()?; self.mem.mkdir(p).await }
@@ -147,6 +149,10 @@ async fn renaming_a_file_that_cannot_be_moved_saves_it_later() { tokio::task::Lo
 t!(creating_and_renaming_ask_little, |d, j| { let (v, _) = boot(&d, &j, NEVER).await; v.mkdir("/d").await.unwrap(); d.asked.set(0); let f = v.open("/d/a.tmp", W).await.unwrap(); assert_eq!(d.asked.get(), 2, "is it there, and create it"); v.write(&f, None, b"x").await.unwrap(); v.release(f); assert_eq!(d.asked.get(), 2);
     v.rename("/d/a.tmp", "/d/a").await.unwrap(); assert_eq!(d.asked.get(), 4, "create the new one and remove the old one"); assert_eq!(get(&v, "/d/a").await, "x"); err!(v.rename("/d/a", "/d"), EISDIR); assert_eq!(get(&v, "/d/a").await, "x"); err!(v.rename("/d/a", "/no/a"), ENOENT); });
 // Programs that look around may get an answer that is a moment old. Whether something is replaced or removed is never decided by one.
+t!(a_new_file_that_must_be_new_asks_as_little, |d, j| { let (v, _) = boot(&d, &j, NEVER).await; v.stat("/n").await.ok(); d.outdated.set(true); d.asked.set(0); let new = OpenFlags { exclusive: true, ..W };
+    let f = v.open("/n", new).await.unwrap(); v.write(&f, None, b"x").await.unwrap(); v.release(f); assert_eq!(d.asked.get(), 1, "only to create it"); err!(v.open("/n", new), EEXIST);
+    // Somebody else made it since anyone looked.
+    d.mem.write("/m", b"theirs").await.unwrap(); err!(v.open("/m", new), EEXIST); d.mem.mkdir("/dir").await.unwrap(); err!(v.open("/dir", new), EEXIST); assert_eq!(d.text("/m").await, "theirs"); });
 t!(decisions_need_a_fresh_look, |d, j| { let (v, _) = boot(&d, &j, NEVER).await; v.mkdir("/d").await.unwrap(); for f in ["/f", "/g", "/d/x"] { d.mem.write(f, b"1").await.unwrap(); } d.outdated.set(true);
     err!(v.look("/f"), ENOENT); assert!(v.look_in("/d").await.unwrap().is_empty()); assert_eq!(v.stat("/f").await.unwrap().size, 1); assert_eq!(v.readdir("/d").await.unwrap().len(), 1);
     err!(v.open("/f", OpenFlags { exclusive: true, ..W }), EEXIST); assert_eq!(get(&v, "/f").await, "1"); err!(v.mkdir("/d"), EEXIST); err!(v.rmdir("/d"), ENOTEMPTY); err!(v.rename("/f", "/d"), EISDIR); v.mkdir("/e").await.unwrap(); err!(v.rename("/e", "/d"), ENOTEMPTY);
@@ -154,6 +160,12 @@ t!(decisions_need_a_fresh_look, |d, j| { let (v, _) = boot(&d, &j, NEVER).await;
 t!(a_folder_moves_several_files_at_once, |d, j| { let (v, _) = boot(&d, &j, NEVER).await; v.mkdirp("/d/sub").await.unwrap(); for n in 0..40 { d.mem.write(&format!("/d/{}{n}", if n % 2 == 0 { "" } else { "sub/" }), n.to_string().as_bytes()).await.unwrap(); }
     d.no_move.set(true); d.slow.set(true); let t = std::time::Instant::now(); v.rename("/d", "/e").await.unwrap(); let took = t.elapsed().as_millis(); assert!(took < 300, "one after another they take 600 ms, this took {took}");
     for n in 0..40 { assert_eq!(d.text(&format!("/e/{}{n}", if n % 2 == 0 { "" } else { "sub/" })).await, n.to_string()); } err!(v.stat("/d"), ENOENT); });
+t!(saving_waits_while_files_are_being_made_but_not_forever, |d, j| { let (v, _) = boot(&d, &j, 40.0).await; let nap = |ms| tokio::time::sleep(Duration::from_millis(ms));
+    for n in 0..10 { put(&v, &format!("/{n}"), "x").await; nap(15).await; } assert_eq!(d.writes.get(), 0, "150 ms of work"); nap(200).await; assert_eq!(d.writes.get(), 10);
+    for n in 0..60 { put(&v, &format!("/more{n}"), "x").await; nap(15).await; } assert!(d.writes.get() > 20, "900 ms of work: {}", d.writes.get()); });
+t!(many_small_files_are_saved_at_once_and_few_large_ones, |d, j| { let (v, _) = boot(&d, &j, 20.0).await; d.slow.set(true);
+    for n in 0..200 { put(&v, &format!("/{n}"), "small").await; } tokio::time::sleep(Duration::from_millis(30)).await; v.sync().await.unwrap(); assert_eq!(d.writing.replace((0, 0)), (0, 64)); assert_eq!(d.text("/199").await, "small");
+    let large = "x".repeat(300 << 10); for n in 0..20 { put(&v, &format!("/{n}"), &large).await; } v.sync().await.unwrap(); assert_eq!(d.writing.get(), (0, 8)); assert_eq!(d.text("/19").await.len(), 300 << 10); });
 t!(what_a_program_just_made_gets_its_name_without_the_browser_moving_it, |d, j| { let (v, _) = boot(&d, &j, NEVER).await;
     put(&v, "/a", "new").await; v.sync().await.unwrap(); d.moves.set(0); v.rename("/a", "/b").await.unwrap(); assert_eq!((d.moves.get(), get(&v, "/b").await.as_str()), (0, "new")); err!(v.stat("/a"), ENOENT);
     v.sync().await.unwrap(); assert_eq!(d.text("/b").await, "new");
@@ -161,3 +173,32 @@ t!(what_a_program_just_made_gets_its_name_without_the_browser_moving_it, |d, j| 
 t!(a_file_that_changed_between_opening_and_reading_is_read_as_it_is_now, |d, j| { let (v, _) = boot(&d, &j, NEVER).await;
     d.mem.write("/a", b"old").await.unwrap(); let f = v.open("/a", R).await.unwrap(); d.mem.write("/a", b"newer").await.unwrap(); d.stale.set(true);
     assert_eq!(read(&v, &f).await, b"newer"); v.release(f); });
+
+// ---- Symbolic links (ADR 0037) ----
+
+fn plain(p: String) -> String { p }
+t!(links_lead_where_they_say, |d, j| { let (v, _) = boot(&d, &j, NEVER).await; v.mkdirp("/a/b").await.unwrap(); put(&v, "/a/b/f", "x").await;
+    v.symlink("b/f", "/a/l").await.unwrap(); v.symlink("/a/b", "/dir").await.unwrap(); v.symlink("nowhere", "/a/dead").await.unwrap(); v.symlink("self", "/self").await.unwrap();
+    let go = |p: &str, last| v.follow(p, last, plain);
+    assert_eq!(go("/a/l", true).unwrap(), "/a/b/f"); assert_eq!(go("/a/l", false).unwrap(), "/a/l"); assert_eq!(go("/dir/f", false).unwrap(), "/a/b/f"); assert_eq!(go("/dir/../l", true).unwrap(), "/a/b/f", "above a folder is above the real one");
+    assert_eq!(go("/a/dead", true).unwrap(), "/a/nowhere"); assert_eq!(go("/self", true).unwrap_err().code, Code::ELOOP); assert_eq!(go("/dir", false).unwrap(), "/dir");
+    assert_eq!(v.link("/a/l").as_deref(), Some("b/f")); assert_eq!(v.link("/a/b/f"), None);
+    let s = v.stat("/a/l").await.unwrap(); assert_eq!((s.kind, s.size), (NodeKind::Link, 3)); assert!((s.mtime_ms - TokioClock.now_ms()).abs() < 5000.0);
+    let l = v.readdir("/a").await.unwrap(); assert_eq!(l.iter().map(|e| (e.name.as_str(), e.kind)).collect::<Vec<_>>(), [("b", NodeKind::Dir), ("dead", NodeKind::Link), ("l", NodeKind::Link)]); assert_eq!(l[2].ino, s.ino); });
+t!(links_are_names_like_others, |d, j| { let (v, _) = boot(&d, &j, NEVER).await; v.mkdirp("/d/e").await.unwrap(); put(&v, "/f", "f").await; v.symlink("/f", "/l").await.unwrap();
+    err!(v.symlink("x", "/l"), EEXIST); err!(v.symlink("x", "/f"), EEXIST); err!(v.symlink("x", "/d"), EEXIST); err!(v.symlink("x", "/no/l"), ENOENT); err!(v.symlink("x", "/f/l"), ENOTDIR); err!(v.symlink("", "/m"), ENOENT); err!(v.mkdir("/l"), EEXIST); err!(v.rmdir("/l"), ENOTDIR);
+    err!(v.open("/l", OpenFlags { exclusive: true, ..W }), EEXIST); err!(v.open("/l", R), ELOOP);
+    v.symlink("x", "/d/e/l").await.unwrap(); err!(v.rmdir("/d/e"), ENOTEMPTY); v.rename("/d", "/g").await.unwrap(); assert_eq!(v.link("/g/e/l").as_deref(), Some("x")); assert_eq!(v.link("/d/e/l"), None);
+    v.rename("/l", "/g/l").await.unwrap(); assert_eq!((v.link("/l"), v.link("/g/l").as_deref()), (None, Some("/f"))); err!(v.stat("/l"), ENOENT); err!(v.rename("/g/l", "/g/e"), EISDIR); err!(v.rename("/g/e", "/g/l"), ENOTDIR);
+    put(&v, "/n", "new").await; v.rename("/n", "/g/l").await.unwrap(); assert_eq!(v.link("/g/l"), None); assert_eq!(get(&v, "/g/l").await, "new"); assert_eq!(get(&v, "/f").await, "f", "what it led to stays as it is");
+    v.symlink("y", "/o").await.unwrap(); v.rename("/o", "/f").await.unwrap(); assert_eq!(v.link("/f").as_deref(), Some("y")); err!(d.mem.stat("/f"), ENOENT);
+    v.set_time("/f", 5000.0).await.unwrap(); assert_eq!(v.stat("/f").await.unwrap().mtime_ms, 5000.0);
+    v.unlink("/f").await.unwrap(); err!(v.stat("/f"), ENOENT); err!(v.unlink("/f"), ENOENT); v.unlink("/g/e/l").await.unwrap(); v.rmdir("/g/e").await.unwrap(); });
+t!(links_are_kept_with_the_folder, |d, j| { let (v, _) = boot(&d, &j, NEVER).await; v.mkdir("/d").await.unwrap(); v.symlink("a\tb\n\\c", "/d/odd\n").await.unwrap(); v.symlink("1", "/d/gone").await.unwrap(); v.unlink("/d/gone").await.unwrap(); v.symlink("t", "/crash").await.unwrap(); drop(v);
+    let (v, r) = boot(&d, &j, NEVER).await; assert!(r.conflicts.is_empty()); assert_eq!(v.link("/crash").as_deref(), Some("t"), "from the journal"); v.sync().await.unwrap(); drop(v);
+    let (v, _) = boot(&d, &Rc::new(MemoryJournal::default()), NEVER).await; assert_eq!(v.link("/d/odd\n").as_deref(), Some("a\tb\n\\c")); assert_eq!(v.link("/d/gone"), None); assert_eq!(v.readdir("/d").await.unwrap().len(), 1);
+    // By another program, outside URE: a file in the place of a link, and another folder in the place of the one that had links.
+    d.mem.write("/d/odd\n", b"real").await.unwrap(); assert_eq!(v.readdir("/d").await.unwrap()[0].kind, NodeKind::File); assert_eq!(v.link("/d/odd\n"), None); assert_eq!(get(&v, "/d/odd\n").await, "real");
+    v.mkdir("/x").await.unwrap(); v.symlink("1", "/x/l").await.unwrap(); d.mem.remove("/x").await.unwrap(); v.mkdir("/x").await.unwrap(); assert!(v.readdir("/x").await.unwrap().is_empty());
+    // The list does not grow for ever.
+    for _ in 0..2000 { v.symlink("some/where", "/x/l").await.unwrap(); v.unlink("/x/l").await.unwrap(); } v.sync().await.unwrap(); assert!(d.text("/.ure/links").await.len() < 20_000); });

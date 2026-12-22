@@ -13,7 +13,7 @@ Status: accepted, 2026-12-15; the journal moved from OPFS to IndexedDB (ADR 0005
 
 ## Decision
 - The **selected folder is the durable home**. `createWritable()` already replaces a file atomically, so a committed file is never half-written.
-- The kernel keeps open file contents in a memory working set. Namespace changes (create, mkdir, unlink, rename) go through immediately; **contents are written back** on close or after a short delay, several files at once.
+- The kernel keeps open file contents in a memory working set. Namespace changes (create, mkdir, unlink, rename) go through immediately; **contents are written back** after a short delay, several files at once (see below).
 - Every content change is also appended to a **journal in IndexedDB**, with a checksum per record. Opening a root replays it. The journal belongs to the browser profile *and* the page address.
 - `fsync` waits for the commit to the user's folder.
 - A blocked process waits in its own worker, so neither the UI nor the kernel freezes, and nothing needs preloading.
@@ -28,12 +28,32 @@ Status: accepted, 2026-12-15; the journal moved from OPFS to IndexedDB (ADR 0005
 | Permission revoked | Changes stay in memory and journal. The user is asked to reconnect |
 
 ## What URE remembers of the folder (2026-12-22)
-Chrome tells through `FileSystemObserver` what others change in the folder, within about 5 ms (measured on Linux, also for 20,000 files at once). While it does, URE believes what it knows of files, missing files and listings for 30 seconds, or until it hears of a change; without it, for one second. Opening a file to read it again then needs no question to the browser. What replaces or removes something always asks. The limit of 30 seconds is for folders on a network drive, where the browser hears nothing of what other computers do.
+Chrome tells through `FileSystemObserver` what others change in the folder, within about 5 ms (measured on Linux, also for 20,000 files at once). While it does, URE believes what it knows of files, missing files and listings for 30 seconds, or until it hears of a change; without it, for one second. Opening a file to read it again then needs no question to the browser. What replaces or removes something always asks. The limit of 30 seconds is for folders on a network drive, where the browser hears nothing of what other computers do. Chrome begins once URE has been quiet for about 1.8 seconds after it starts (measured: 1.7 to 4.4 seconds when nobody types, and 1.8 seconds after the first pause when someone does), so the first moments go without it.
 
 A file of up to 1 MB that a program has just written and now renames (as installers and editors do) is not moved by the browser, which takes 55 ms, but written again in the background under its new name; the journal holds it meanwhile.
 
+## Many small files (2026-12-22)
+Package managers write thousands. Measured in Chrome 158, with files of 600 bytes:
+
+| | per file |
+|---|---|
+| Creating an empty file and asking for its state | 0.7 ms |
+| Writing `.txt`, `.json` or `.md`, 8 or 32 at once | 0.8 ms |
+| Writing `.js` or a file without an ending, one at a time | 91 ms, of which Chrome waits 52 ms in `close()` |
+| the same, 8 at once | 8.5 ms |
+| the same, 64 at once | 1.8 ms |
+
+Chrome checks files that could be programs, like downloads, and waits meanwhile. So:
+
+- Files up to 256 KB are saved 64 at once, larger ones 8 at once, as each needs its size in memory.
+- While programs go on changing files, saving waits for a pause of a quarter of a second, but not longer than 5 seconds nor for more than 64 MB. If it has to begin while they work, it saves 12 at once, because their own questions queue behind these. The journal has everything meanwhile.
+- The browser's handles for files are kept, so that saving a file does not look it up again.
+- Chrome often reports a change before it answers the call that made it. URE notes what it is about to make or remove, and so does not take it for the work of others, which would cost it what it knows of the folder.
+
+Creating 700 files went from 4.5 s to 1.1 s, unpacking 1,600 from a tar file from about 14 s to 9 s in `ure.html` and 6.5 s in `ure-mt.html`. In a new folder all of this is slower until URE's own files are written.
+
 ## Cannot do
-Symlinks, hard links, POSIX modes and owners (the browser API has none). Modification times set by programs last only for the session. Directory rename moves file by file: after an interruption each file is in the old or the new place, never lost. A file being modified is held in memory.
+Hard links, POSIX modes and owners (the browser API has none). Symbolic links are kept by URE itself ([ADR 0037](0037-symbolic-links.md)). Modification times set by programs last only for the session. Directory rename moves file by file: after an interruption each file is in the old or the new place, never lost. A file being modified is held in memory.
 
 ## Evolution
 Backends implement one small interface (memory, directory handle). OPFS uses the same directory-handle backend and serves browsers without `showDirectoryPicker`, with zip import/export.

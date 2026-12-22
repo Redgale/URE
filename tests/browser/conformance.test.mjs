@@ -6,11 +6,11 @@ import { after, before, describe, test } from 'node:test';
 import { ROOT, launch } from './helpers.mjs';
 
 /** Tests that fail today, and why. A test listed here that starts passing is reported as a failure, so the list stays true. */
-const LINKS = 'the browser cannot create or see symbolic and hard links in a folder';
+const HARD = 'the browser cannot create hard links in a folder, nor can URE keep two names for one file true (ADR 0037)';
 const TIMES = 'browsers report file times in milliseconds, and the test needs nanoseconds';
 const EXPECTED = {
-  'rust/fd_filestat_set': TIMES, 'rust/path_filestat': TIMES,
-  'rust/nofollow_errors': LINKS, 'rust/path_exists': LINKS, 'rust/path_link': LINKS, 'rust/path_symlink_trailing_slashes': LINKS, 'rust/readlink': LINKS, 'rust/symlink_create': LINKS, 'rust/symlink_filestat': LINKS,
+  'rust/fd_filestat_set': TIMES, 'rust/path_filestat': TIMES, 'rust/symlink_filestat': TIMES, 'rust/path_link': HARD,
+  'rust/symlink_create': 'it wants links to absolute paths refused; programs for Unix need them, and URE checks what a link leads to when it is followed',
   'rust/truncation_rights': 'URE does not track per-directory WASI rights, which later WASI versions removed; it enforces grants instead',
 };
 

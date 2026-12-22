@@ -158,3 +158,26 @@ t!(answers_that_the_server_holds_back_are_shaken_loose, |t| {
     tokio::time::sleep(std::time::Duration::from_millis(1000)).await;
     assert!(t.sent().is_empty());
 });
+t!(a_program_that_does_not_wait_learns_later_whether_it_is_connected, |t| {
+    let quick = async || { let s = t.tcp().await; t.c(Req::SetFdFlags { fd: s, append: false, nonblock: true }).await.unwrap(); s };
+    let ready = async |fd: Fd, w: Want| !t.c(Req::Poll { subs: vec![(fd, w)], timeout_ms: Some(0.0) }).await.unwrap().ready().unwrap().is_empty();
+    let to = |fd: Fd| t.c(Req::Connect { fd, name: "9.9.9.9:1".into() });
+    let s = quick().await;
+    err!(to(s), EINPROGRESS); err!(to(s), EALREADY); assert!(!ready(s, Want::Write).await);
+    // It is closed before anything came of it; another goes on.
+    let gone = quick().await; err!(to(gone), EINPROGRESS); t.settle().await; t.c(Req::Close { fd: gone }).await.unwrap();
+    let mut wait = Box::pin(t.c(Req::Poll { subs: vec![(s, Want::Write)], timeout_ms: None }));
+    assert!(blocked(&mut wait).await);
+    t.packet(3, 0, &9u32.to_le_bytes()).await;
+    wait.await.unwrap();
+    assert_eq!(t.c(Req::SocketError { fd: s }).await.unwrap().num().unwrap(), 0);
+    to(s).await.unwrap(); err!(to(s), EISCONN);
+    t.write(s, b"hello").await.unwrap(); t.settle().await;
+    assert!(t.asked().iter().any(|m| m[0] == 2 && m.ends_with(b"hello")));
+    // No way to the server any more.
+    t.say(Network::Closed).await;
+    let s = quick().await; err!(to(s), EINPROGRESS); t.settle().await;
+    t.say(Network::Closed).await; t.say(Network::Closed).await;
+    assert!(ready(s, Want::Write).await);
+    assert_eq!(t.c(Req::SocketError { fd: s }).await.unwrap().num().unwrap(), Code::ENETUNREACH as u64);
+});

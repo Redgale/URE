@@ -34,10 +34,12 @@ test(`multithreaded build in ${version ?? 'Firefox'}: browser storage and progra
     await until(() => f.run(`!!document.querySelector('.taskbar')`), async () => `the desktop: ${await f.run('document.body.innerText')}`, 240000); console.log(`first start: ${Date.now() - t} ms`); await f.run(click('URE')); await until(() => f.run(`!!document.querySelector('.menu [data-app]')`), 'the programs'); await f.run(click('Terminal'));
     const screen = () => f.run(`document.querySelector('.term-screen')?.innerText ?? ''`); await until(async () => (await screen()).includes('$'), 'a prompt');
     await f.type('seq 3 | sort -r > x; cat x\n'); await until(async () => (await screen()).includes('3\n2\n1'), screen);
-    await f.type('yes\n'); await until(async () => (await screen()).includes('y\ny\ny'), screen); assert.equal(await f.run('1 + 1'), 2);
+    await f.type('yes\n'); await until(async () => (await screen()).includes('y\ny\ny'), screen); assert.equal(await f.run('1 + 1'), 2); await f.type('\x03');
+    // Python is among what is still being put in place. Firefox's storage takes some 20 ms for each of thousands of files.
+    await until(async () => !/Setting up/.test(await f.run('document.body.innerText')), 'the programs to be in place', 240000);
     // Threads need JSPI in both builds. Without it, programs hear that none can be started.
     const says = await f.run(`!!WebAssembly.Suspending`) ? '49' : "can't start new thread";
-    await f.type('\x03'); await f.type('clear; python3 -c "import threading as t; t.Thread(target=lambda: print(7 * 7)).start()"\n'); await until(async () => (await screen()).includes(says), screen, 60000);
+    await f.type('clear; python3 -c "import threading as t; t.Thread(target=lambda: print(7 * 7)).start()"\n'); await until(async () => (await screen()).includes(says), screen, 60000);
     if (process.env.SHOT) await f.shot(process.env.SHOT);
   } finally { await f.close(); s.close(); }
 });

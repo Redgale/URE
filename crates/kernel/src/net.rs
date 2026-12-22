@@ -94,7 +94,10 @@ impl Net {
             Event::Ready(_) => { self.state.set(State::Ready); self.changed.wake(); }
             Event::Opened(id) => if let Some(s) = of(id) { s.opened.set(true); s.changed.wake(); },
             Event::Data(id, data) => if let Some(s) = of(id) {
-                match &s.datagram { Some((d, from)) => { if self.nudge.get().is_some() { self.nudge.set(Some(0)); } if let Some(d) = d.upgrade() { d.arrive(from, data); } } None => { s.arrived.borrow_mut().push_back(data); s.changed.wake(); } }
+                match &s.datagram { Some((d, from)) => {
+                    if self.nudge.get().is_some() { self.nudge.set(Some(0)); }
+                    if let Some(d) = d.upgrade() { d.arrive(from, data); }
+                } None => { s.arrived.borrow_mut().push_back(data); s.changed.wake(); } }
             },
             Event::Sent(id) => if let Some(s) = of(id) { s.changed.wake(); },
             Event::End(id) => if let Some(s) = of(id) { s.end.set(true); s.changed.wake(); },
@@ -136,6 +139,15 @@ impl Net {
             if let Some(why) = fresh.2.closed.get() { return Err(why.unwrap_or(Code::ECONNREFUSED).into()); }
         }
         Ok(fresh)
+    }
+    async fn connect(self: Rc<Self>, server: &str, s: &Weak<Socket>, name: &str, to: (String, u16), clock: Rc<dyn vfs::Clock>) -> Result<()> {
+        let mut fresh = self.open(server, Kind::Tcp, to, None, true).await?;
+        // The program may have closed it meanwhile.
+        let (from, to, failed) = s.upgrade().ok_or(Code::ECANCELED)?.outside(name, &ADDRESS.to_string())?;
+        fresh.3 = true;
+        clock.after(0.0, self.clone().outward(fresh.1, fresh.2.clone(), to.clone()).boxed_local());
+        clock.after(0.0, self.clone().inward(fresh.1, fresh.2.clone(), from, to, failed, clock.clone()).boxed_local());
+        Ok(())
     }
     /// Carries what the program writes to the server.
     async fn outward(self: Rc<Self>, id: u32, s: Rc<Stream>, to: Rc<Pipe>) {
@@ -203,15 +215,29 @@ impl Kernel {
         if chosen == "off" { return Err(Error::new(Code::ENETUNREACH, format!("the network is off ({CHOICE})"))); }
         Ok(chosen.into())
     }
-    pub(super) async fn connect_outside(&self, p: &Proc, s: &Rc<Socket>, name: &str, to: (String, u16), wait: bool) -> Result<()> {
+    pub(super) async fn connect(&self, p: &Proc, s: &Rc<Socket>, name: &str, wait: bool) -> Result<()> {
+        if let Some(r) = s.asked(wait).await { return r; }
         s.fresh()?;
+        let Some(to) = outside(name)? else {
+            // As on Linux, only a connection by path is there at once.
+            if wait || name.starts_with(['/', '@']) { return s.connect(name, wait).await; }
+            match s.connect(name, false).await {
+                Err(e) if e.code == Code::EAGAIN => { let name = name.to_string(); self.goes_on(s, move |s| async move { s.upgrade().ok_or(Code::ECANCELED)?.connect(&name, true).await }) }
+                r => s.done(r),
+            }
+            return Err(Code::EINPROGRESS.into());
+        };
         let server = self.server(p, name).await?;
-        let mut fresh = self.net.open(&server, Kind::Tcp, to, None, wait).await?;
-        let (from, to, failed) = s.outside(name, &ADDRESS.to_string())?;
-        fresh.3 = true;
-        self.clock.after(0.0, self.net.clone().outward(fresh.1, fresh.2.clone(), to.clone()).boxed_local());
-        self.clock.after(0.0, self.net.clone().inward(fresh.1, fresh.2.clone(), from, to, failed, self.clock.clone()).boxed_local());
-        Ok(())
+        let (net, clock, name) = (self.net.clone(), self.clock.clone(), name.to_string());
+        if wait { return net.connect(&server, &Rc::downgrade(s), &name, to, clock).await; }
+        self.goes_on(s, move |s| async move { net.connect(&server, &s, &name, to, clock).await });
+        Err(Code::EINPROGRESS.into())
+    }
+    /// Connects a socket while its program does something else.
+    fn goes_on<F: Future<Output = Result<()>> + 'static>(&self, s: &Rc<Socket>, f: impl FnOnce(Weak<Socket>) -> F) {
+        s.begin();
+        let (s, done) = (Rc::downgrade(s), f(Rc::downgrade(s)));
+        self.clock.after(0.0, async move { let r = done.await; if let Some(s) = s.upgrade() { s.done(r); } }.boxed_local());
     }
     pub(super) async fn send_datagram(&self, p: &Proc, d: &Rc<Datagram>, to: Option<&str>, data: &[u8], wait: bool) -> Result<usize> {
         let name = match to { Some(t) => t.to_string(), None => d.name(true).map_err(|_| Code::EDESTADDRREQ)? };

@@ -19,7 +19,7 @@ Status: accepted, 2026-12-19.
 - In JavaFX, URE counts as Linux: `PlatformUtil.isLinux()` is true when `os.name` is `wasi`, as the native code is JavaFX's Linux code compiled with `__linux__`, and key bindings, fonts, Prism's settings and Swing interop then behave as on Linux. `PlatformUtil.isURE()` tells the few places that differ, Glass first.
 - Pictures: `javafx_iio` with its own JPEG library; PNG, GIF and BMP are read in Java.
 - Media: GStreamer as JavaFX bundles it (`gstreamer-lite`) and `jfxmedia`. Sound needs an audio output in URE, which does not exist yet, so it gets its own ADR.
-- Web: WebKit as JavaFX ports it, with JavaScriptCore as an interpreter only (its C loop, no code made at run time), and the ICU, libxml2, libxslt and SQLite in JavaFX's tree. Its network goes through Java, so pages from files and `jar:` work; programs in URE have no network.
+- Web: WebKit as JavaFX ports it, with JavaScriptCore as an interpreter only (its C loop, no code made at run time), and the ICU, libxml2, libxslt and SQLite in JavaFX's tree. Its network goes through Java, so pages from files and `jar:` work. Pages from the network, which URE has since ADR 0033, have not been tried.
 - The package `javafx` puts the SDK in `/usr/share/openjfx` as Gluon's SDK lays it out: `lib` with the modules' jars and the libraries. Programs use `--module-path /usr/share/openjfx/lib`, or the class path as BlueJ does.
 
 **Left out.** `javafx.swt`, as SWT has no URE port. Prism's Direct3D pipeline, GTK's Glass and Monocle, which need what URE does not have.

@@ -92,3 +92,18 @@ t!(names_can_stand_beside_the_file_system, |t| { let p = t.one().await; let l = 
 t!(one_waiting_request_can_be_interrupted, |t| { let p = t.one().await; let Val::Fds(r, w) = t.ask(p, Req::Pipe).await.unwrap() else { panic!() }; let keyed = |key, req| t.ask(p, Req::Keyed { key, req: Box::new(req) }); let read = || Req::Read { fd: r, len: 9, at: None };
     let (mut a, mut b) = (Box::pin(keyed(1, read())), Box::pin(keyed(2, Req::Poll { subs: vec![], timeout_ms: None }))); assert!(blocked(&mut a).await && blocked(&mut b).await); t.ask(p, Req::Interrupt { key: 2 }).await.unwrap(); assert_eq!(b.await.unwrap_err().code, Code::EINTR); assert!(blocked(&mut a).await, "only that one");
     t.ask(p, Req::Interrupt { key: 1 }).await.unwrap(); assert_eq!(a.await.unwrap_err().code, Code::EINTR); t.ask(p, Req::Interrupt { key: 1 }).await.unwrap(); t.send(p, w, "x").await.unwrap(); assert_eq!(keyed(1, read()).await.unwrap().data().unwrap(), b"x", "one that is over changes nothing"); });
+// As Linux 7 answers, which was asked with the same steps.
+t!(a_connection_is_made_while_the_program_goes_on, |t| { let p = t.one().await; let quick = async || { let s = t.socket(p).await; t.ask(p, Req::SetFdFlags { fd: s, append: false, nonblock: true }).await.unwrap(); s };
+    let why = async |s: Fd| t.ask(p, Req::SocketError { fd: s }).await.unwrap().num().unwrap();
+    let l = t.listening(p, "127.0.0.1:9", 1).await; let c = quick().await; err!(t.connect(p, c, "127.0.0.1:9"), EINPROGRESS); assert!(t.ready(p, c, Want::Write).await); assert!(!t.ready(p, c, Want::Read).await); assert_eq!(why(c).await, 0);
+    t.connect(p, c, "127.0.0.1:9").await.unwrap(); err!(t.connect(p, c, "127.0.0.1:9"), EISCONN); assert_eq!(t.name(p, c, true).await.unwrap(), "127.0.0.1:9");
+    // The queue is full: it goes on once there is room.
+    let d = quick().await; err!(t.connect(p, d, "127.0.0.1:9"), EINPROGRESS); err!(t.connect(p, d, "127.0.0.1:9"), EALREADY); assert!(!t.ready(p, d, Want::Write).await && !t.ready(p, d, Want::Read).await);
+    err!(t.name(p, d, true), ENOTCONN); err!(t.recv(p, d), EAGAIN); err!(t.ask(p, Req::Write { fd: d, data: vec![1], at: None }), EAGAIN); err!(t.ask(p, Req::Listen { fd: d, backlog: 1 }), EINVAL);
+    t.accept(p, l).await.unwrap(); tokio::time::sleep(std::time::Duration::from_millis(5)).await; assert!(t.ready(p, d, Want::Write).await); t.accept(p, l).await.unwrap();
+    // Nobody listens.
+    let e = quick().await; err!(t.connect(p, e, "127.0.0.1:10"), EINPROGRESS); assert!(t.ready(p, e, Want::Write).await && t.ready(p, e, Want::Read).await); assert_eq!((why(e).await, why(e).await), (Code::ECONNREFUSED as u64, 0));
+    let f = quick().await; err!(t.connect(p, f, "127.0.0.1:10"), EINPROGRESS); err!(t.connect(p, f, "127.0.0.1:9"), ECONNREFUSED); err!(t.connect(p, f, "127.0.0.1:9"), EINPROGRESS); t.accept(p, l).await.unwrap();
+    let g = quick().await; err!(t.connect(p, g, "127.0.0.1:10"), EINPROGRESS); err!(t.recv(p, g), ECONNREFUSED); assert_eq!(why(g).await, 0);
+    // Paths are found or not at once.
+    let h = quick().await; err!(t.connect(p, h, "/tmp/nobody"), ENOENT); let u = t.listening(p, "/tmp/s", 1).await; let i = quick().await; t.connect(p, i, "/tmp/s").await.unwrap(); t.accept(p, u).await.unwrap(); });

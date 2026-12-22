@@ -39,10 +39,10 @@ fn measure(d: &Rc<Desktop>, paths: Vec<String>, alive: std::rc::Weak<super::wm::
     let d = d.clone();
     spawn_local(async move {
         let (mut s, mut todo) = (Sum::default(), vec![]);
-        for p in paths { match ops::stat(&d, &p).await { Some(x) if x.kind == NodeKind::Dir => todo.push(p), Some(x) => { s.files += 1; s.bytes += x.size; } None => {} } }
+        for p in paths { match ops::stat_itself(&d, &p).await { Some(x) if x.kind == NodeKind::Dir => todo.push(p), Some(x) => { s.files += 1; s.bytes += x.size; } None => {} } }
         while let Some(dir) = todo.pop() {
             if alive.upgrade().is_none_or(|w| !w.is_open()) { return; }
-            for i in info::read(&d, &dir).await.unwrap_or_default() { if i.item.dir { s.folders += 1; todo.push(i.path); } else { s.files += 1; s.bytes += i.item.size; } }
+            for i in info::read(&d, &dir).await.unwrap_or_default() { if i.item.dir && !i.item.link { s.folders += 1; todo.push(i.path); } else { s.files += 1; s.bytes += i.item.size; } }
             show(&s);
         }
         show(&s);
@@ -57,7 +57,10 @@ fn many(d: &Rc<Desktop>, paths: Vec<String>) {
     measure(d, paths, Rc::downgrade(&win), move |s| value.set_text_content(Some(&sum_text(s))));
 }
 async fn one(d: &Rc<Desktop>, path: String) {
-    let Some(s) = ops::stat(d, &path).await else { return d.notify(&format!("“{path}” is gone."), true) };
+    let leads = d.client.call(usi::Req::LinkRead { at: path.as_str().into() }).await.and_then(usi::Val::text).ok();
+    // Of a link that leads nowhere, only itself can be told.
+    let found = match ops::stat(d, &path).await { None if leads.is_some() => ops::stat_itself(d, &path).await, s => s };
+    let Some(s) = found else { return d.notify(&format!("“{path}” is gone."), true) };
     let (name, dir) = (basename(&path).to_string(), s.kind == NodeKind::Dir);
     let t = if dir { types::FOLDER } else { info::type_of(d, &path).await };
     let apps = launch::apps(d).await;
@@ -76,8 +79,9 @@ async fn one(d: &Rc<Desktop>, path: String) {
     let what = if key.starts_with('.') { format!("for all files ending in {key}") } else { "for all files of this type".into() };
     let opens = el("div", "field").with(&[&el("label", "field").with(&[&el("span", "").text("Opens with"), &select]), &el("small", "").text(&what)]);
     let form = el("div", "properties").with(&[&el("div", "head").with(&[&dom::icon(t.icon), &el("div", "names").with(&if dir { vec![&name_row] } else { vec![&name_row, &end_row] })]), &fact("Type", t.label).0, &fact("Place", dirname(&path)).0, &size_row, &fact("Changed", &dom::time_text(s.mtime_ms)).0]);
+    if let Some(to) = &leads { form.append_child(&fact("Link to", to).0).ok(); }
     if !dir { form.append_child(&opens).ok(); }
-    if dir { let v = size_value; measure(d, vec![path.clone()], Rc::downgrade(&win), move |s| v.set_text_content(Some(&sum_text(s)))); }
+    if dir { let v = size_value; measure(d, vec![if leads.is_some() { format!("{path}/") } else { path.clone() }], Rc::downgrade(&win), move |s| v.set_text_content(Some(&sum_text(s)))); }
     let save = { let (d, path) = (d.clone(), path.clone()); move || -> LocalBoxFuture<'static, bool> {
         let (d, path, key, ending) = (d.clone(), path.clone(), key.clone(), end_input.value().trim().trim_start_matches('.').to_string());
         let (new, app) = (if ending.is_empty() { name_input.value().trim().to_string() } else { format!("{}.{ending}", name_input.value().trim()) }, select.value());

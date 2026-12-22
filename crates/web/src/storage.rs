@@ -2,7 +2,7 @@
 use crate::js::{self, DirHandle, FileHandle, SyncFile, Writable};
 use async_trait::async_trait;
 use js_sys::{Array, Uint8Array};
-use std::{cell::{Cell, RefCell}, collections::{BTreeMap, HashMap}, ops::Bound, rc::Rc};
+use std::{cell::{Cell, RefCell}, collections::{BTreeMap, HashMap, HashSet}, ops::Bound, rc::Rc};
 use usi::{Code, Error, NodeKind, Result};
 use vfs::{Backend, BackendStat, Blob, names::{on_disk, otherwise, shown}, path::{basename, dirname}};
 use wasm_bindgen::{JsCast, JsValue, closure::Closure};
@@ -30,9 +30,12 @@ pub struct HandleBackend {
     /// The folder without a listing where somebody looked last, and how many times in a row.
     misses: RefCell<(String, u32)>,
     /// What folders contained a moment ago.
-    lists: RefCell<BTreeMap<String, Known<Vec<(String, NodeKind)>>>>, /** Questions to the browser under way. Whatever changes meanwhile strikes those out whose answer it may make wrong. */ asking: RefCell<Vec<(u32, String)>>, asked: Cell<u32>, /** Files that were looked at a moment ago. None: nothing is there. */ stats: RefCell<BTreeMap<String, Known<Option<BackendStat>>>>,
+    lists: RefCell<BTreeMap<String, Known<Vec<(String, NodeKind)>>>>, /** Questions to the browser under way. Whatever changes meanwhile strikes those out whose answer it may make wrong. */ asking: RefCell<Vec<Question>>, /** What we make and take away and the browser has not told yet. It may tell before it answers us. */ made: RefCell<HashSet<String>>, taken: RefCell<HashSet<String>>, asked: Cell<u32>, /** Files that were looked at a moment ago. None: nothing is there. */ stats: RefCell<BTreeMap<String, Known<Option<BackendStat>>>>,
+    /** The browser's names for files, which stay good while the file is there. */ handles: RefCell<HashMap<String, FileHandle>>,
     /** Files as they were opened. */ files: RefCell<BTreeMap<String, Known<web_sys::File>>>, /** When all directory handles were last thrown away. */ renewed: Cell<f64> }
 type Known<T> = (f64, T);
+/// Its number, what it is about, and what we made (or took away) in that folder meanwhile.
+type Question = (u32, String, Vec<(String, Option<NodeKind>)>);
 /// How long anything is believed while the browser tells about changes. It cannot tell what other computers change on a network drive.
 const WATCHED_MS: f64 = 30_000.0;
 const LISTED_AFTER: u32 = 4;
@@ -72,18 +75,18 @@ impl Asked<'_> { /** Whether nothing happened that makes the answer wrong. */ fn
 impl Drop for Asked<'_> { fn drop(&mut self) { self.0.asking.borrow_mut().retain(|q| q.0 != self.1); } }
 impl HandleBackend {
     pub fn new(root: DirHandle) -> Self {
-        HandleBackend { in_place: false, root, dirs: RefCell::default(), seen: RefCell::default(), watched: Cell::default(), misses: RefCell::default(), lists: RefCell::default(), asking: RefCell::default(), asked: Cell::default(), stats: RefCell::default(), files: RefCell::default(), renewed: Cell::default() }
+        HandleBackend { in_place: false, root, dirs: RefCell::default(), seen: RefCell::default(), watched: Cell::default(), misses: RefCell::default(), lists: RefCell::default(), asking: RefCell::default(), asked: Cell::default(), made: RefCell::default(), taken: RefCell::default(), stats: RefCell::default(), files: RefCell::default(), handles: RefCell::default(), renewed: Cell::default() }
     }
     /// An entry of a folder may have appeared or gone. To be called after that, so that no listing from before is kept.
-    fn changed(&self, path: &str) { self.stir(path); self.lists.borrow_mut().remove(dirname(path)); self.stats.borrow_mut().remove(path); self.files.borrow_mut().remove(path); }
-    fn ask(&self, path: &str) -> Asked<'_> { let id = self.asked.get().wrapping_add(1); self.asked.set(id); self.asking.borrow_mut().push((id, path.into())); Asked(self, id) }
-    fn stir(&self, path: &str) { self.asking.borrow_mut().retain(|(_, q)| q != dirname(path) && !vfs::path::within(q, path)); }
+    fn changed(&self, path: &str) { self.stir(path); self.lists.borrow_mut().remove(dirname(path)); self.handles.borrow_mut().remove(path); self.stats.borrow_mut().remove(path); self.files.borrow_mut().remove(path); }
+    fn ask(&self, path: &str) -> Asked<'_> { let id = self.asked.get().wrapping_add(1); self.asked.set(id); self.asking.borrow_mut().push((id, path.into(), vec![])); Asked(self, id) }
+    fn stir(&self, path: &str) { self.asking.borrow_mut().retain(|(_, q, _)| q != dirname(path) && !vfs::path::within(q, path)); }
     /// We made this, or took it away. The listing of its folder goes on being right.
     fn came(&self, path: &str, kind: NodeKind) { self.listed(path, Some(kind)); }
     fn went(&self, path: &str) { self.listed(path, None); }
     fn listed(&self, path: &str, kind: Option<NodeKind>) {
-        self.stir(path);
-        self.stats.borrow_mut().remove(path); self.files.borrow_mut().remove(path);
+        self.asking.borrow_mut().retain_mut(|(_, q, news)| { if q == dirname(path) { news.push((basename(path).into(), kind)); } q == dirname(path) || !vfs::path::within(q, path) });
+        self.stats.borrow_mut().remove(path); self.files.borrow_mut().remove(path); self.handles.borrow_mut().remove(path);
         if let Some((_, l)) = self.lists.borrow_mut().get_mut(dirname(path)) {
             l.retain(|(n, _)| n != basename(path));
             if let Some(k) = kind { l.push((basename(path).into(), k)); }
@@ -109,16 +112,18 @@ impl HandleBackend {
         heard.forget();
         if o.observe(&self.root, &js::object(&[("recursive", true.into())])).await.is_ok() { self.forget(); self.watched.set(true); std::mem::forget(o); }
     }
-    fn forget(&self) { self.asking.borrow_mut().clear(); self.dirs.borrow_mut().clear(); self.seen.borrow_mut().clear(); self.lists.borrow_mut().clear(); self.stats.borrow_mut().clear(); self.files.borrow_mut().clear(); }
+    fn forget(&self) { self.asking.borrow_mut().clear(); self.made.borrow_mut().clear(); self.taken.borrow_mut().clear(); self.dirs.borrow_mut().clear(); self.seen.borrow_mut().clear(); self.handles.borrow_mut().clear(); self.lists.borrow_mut().clear(); self.stats.borrow_mut().clear(); self.files.borrow_mut().clear(); }
     /// URE's own changes are told as well.
     fn hear(&self, record: &JsValue) {
         let place = |key: &str| js::get(record, key).dyn_into::<Array>().ok().map(|parts| parts.iter().map(|p| format!("/{}", shown(&p.as_string().unwrap_or_default()))).collect::<String>());
-        let same = |p: &str| { self.asking.borrow_mut().retain(|(_, q)| q != p); self.stats.borrow_mut().remove(p); self.files.borrow_mut().remove(p); };
+        let same = |p: &str| { self.asking.borrow_mut().retain(|(_, q, _)| q != p); self.stats.borrow_mut().remove(p); self.files.borrow_mut().remove(p); };
         match (js::get(record, "type").as_string().as_deref(), place("relativePathComponents"), place("relativePathMovedFrom")) {
             // Chrome writes a file of its own first, and then gives it the name of the one that is replaced.
             (Some("moved"), Some(p), Some(from)) if self.in_list(&p) == Some(true) && (from.ends_with(".crswap") || self.in_list(&from) == Some(false)) => same(&p),
             (Some(_), Some(p), _) if p.ends_with(".crswap") => {}
             (Some("modified"), Some(p), _) => same(&p),
+            (Some("appeared"), Some(p), _) if self.made.borrow_mut().remove(&p) => same(&p),
+            (Some("disappeared"), Some(p), _) if self.taken.borrow_mut().remove(&p) => {}
             // These say what the listing says already: most often it was URE itself.
             (Some("appeared"), Some(p), _) if self.in_list(&p) == Some(true) && !self.seen.borrow().contains_key(&p) => same(&p),
             (Some("disappeared"), Some(p), _) if self.in_list(&p) == Some(false) => {}
@@ -129,7 +134,7 @@ impl HandleBackend {
     }
     /// Another file or folder may be here now.
     fn replaced(&self, path: &str) {
-        self.changed(path);
+        self.changed(path); self.made.borrow_mut().remove(path);
         fn below<T>(all: &RefCell<BTreeMap<String, T>>, path: &str) {
             let (from, to) = (format!("{path}/"), format!("{path}0"));
             let mut all = all.borrow_mut();
@@ -138,7 +143,7 @@ impl HandleBackend {
         }
         self.lists.borrow_mut().remove(path);
         below(&self.lists, path); below(&self.stats, path); below(&self.files, path);
-        if self.dirs.borrow().contains_key(path) || self.seen.borrow().contains_key(path) { self.dirs.borrow_mut().retain(|k, _| !vfs::path::within(k, path)); self.seen.borrow_mut().retain(|k, _| !vfs::path::within(k, path)); }
+        if self.dirs.borrow().contains_key(path) || self.seen.borrow().contains_key(path) { self.handles.borrow_mut().retain(|k, _| !vfs::path::within(k, path)); self.dirs.borrow_mut().retain(|k, _| !vfs::path::within(k, path)); self.seen.borrow_mut().retain(|k, _| !vfs::path::within(k, path)); }
     }
     async fn dir(&self, path: &str) -> Result<DirHandle> {
         let mut at = self.root.clone();
@@ -163,6 +168,19 @@ impl HandleBackend {
         }
         unreachable!()
     }
+    fn keep(&self, path: &str, h: &FileHandle) { let mut all = self.handles.borrow_mut(); if all.len() >= REMEMBERED_MAX { all.clear(); } all.insert(path.into(), h.clone()); }
+    /// The file as it is now.
+    async fn current(&self, path: &str) -> Result<web_sys::File> {
+        let kept = self.handles.borrow().get(path).cloned();
+        // It may have gone, or something else may be there.
+        if let Some(h) = kept { match self.contents(&h, path).await { Ok(f) => return Ok(f), Err(_) => { self.handles.borrow_mut().remove(path); } } }
+        let h = self.file(path, false).await?;
+        let f = self.contents(&h, path).await?;
+        self.keep(path, &h);
+        Ok(f)
+    }
+    fn own(&self, what: &RefCell<HashSet<String>>, path: &str) { if self.watched.get() { let mut all = what.borrow_mut(); if all.len() >= REMEMBERED_MAX { all.clear(); } all.insert(path.into()); } }
+    fn is_folder(&self, path: &str) -> bool { path == "/" || self.seen.borrow().get(path).is_some_and(|t| if self.watched.get() { self.recent(*t) } else { (0.0..BELIEVED_MS).contains(&(js_sys::Date::now() - t)) }) }
     async fn contents(&self, h: &FileHandle, path: &str) -> Result<web_sys::File> { Ok(h.get_file().await.map_err(|e| translate(e, path, Code::EISDIR))?.unchecked_into()) }
     async fn stat_file(&self, h: &FileHandle, path: &str) -> Result<BackendStat> { Ok(stat_of(&self.contents(h, path).await?)) }
     async fn entries(&self, path: &str) -> Result<Vec<(String, NodeKind)>> {
@@ -188,19 +206,22 @@ impl Backend for HandleBackend {
         let now = js_sys::Date::now();
         if self.seen.borrow().get(path).is_some_and(|t| (0.0..BELIEVED_MS).contains(&(now - t))) { return Ok(DIR); }
         let asking = self.ask(path);
-        match self.file(path, false).await { Ok(h) => { let s = self.stat_file(&h, path).await?; Ok(if asking.holds() { self.known(path, s) } else { s }) } Err(e) if e.code == Code::EISDIR => { self.seen.borrow_mut().insert(path.into(), now); Ok(DIR) } Err(e) => Err(e) }
+        match self.current(path).await { Ok(f) => { let s = stat_of(&f); Ok(if asking.holds() { self.known(path, s) } else { s }) } Err(e) if e.code == Code::EISDIR => { self.seen.borrow_mut().insert(path.into(), now); Ok(DIR) } Err(e) => Err(e) }
     }
     async fn list(&self, path: &str) -> Result<Vec<(String, NodeKind)>> {
         let asking = self.ask(path);
-        let l = match self.entries(path).await { Err(e) if e.code == Code::ENOENT && path != "/" => { self.dirs.borrow_mut().clear(); self.entries(path).await } r => r }?;
-        if asking.holds() { self.remember(&self.lists, path, l.clone()); }
+        let mut l = match self.entries(path).await { Err(e) if e.code == Code::ENOENT && path != "/" => { self.dirs.borrow_mut().clear(); self.entries(path).await } r => r }?;
+        let news = self.asking.borrow().iter().find(|q| q.0 == asking.1).map(|q| q.2.clone());
+        if let Some(news) = news {
+            for (name, kind) in news { l.retain(|(n, _)| *n != name); if let Some(k) = kind { l.push((name, k)); } }
+            self.remember(&self.lists, path, l.clone());
+        }
         Ok(l)
     }
     async fn glance(&self, path: &str) -> Result<BackendStat> {
-        if path == "/" { return Ok(DIR); }
+        if self.is_folder(path) { return Ok(DIR); }
         let absent = || Err(Error::new(Code::ENOENT, path));
         if let Some((t, s)) = self.stats.borrow().get(path) && self.recent(*t) { return s.map_or_else(absent, Ok); }
-        if self.watched.get() && self.seen.borrow().get(path).is_some_and(|t| self.recent(*t)) { return Ok(DIR); }
         // Programs look for many files that are not there. After a few in one folder it is quicker to know them all.
         match self.in_list(path) {
             Some(false) => return absent(),
@@ -221,23 +242,27 @@ impl Backend for HandleBackend {
     }
     async fn open(&self, path: &str) -> Result<(BackendStat, Rc<dyn Blob>)> {
         if path == "/" { return Err(Error::new(Code::EISDIR, path)); }
-        let f = self.contents(&self.file(path, false).await?, path).await?;
+        let f = self.current(path).await?;
         Ok((stat_of(&f), Rc::new(FileBlob(f, path.into()))))
     }
     async fn glance_open(&self, path: &str) -> Result<(BackendStat, Rc<dyn Blob>)> {
-        if !self.watched.get() { return self.open(path).await; }
+        if self.is_folder(path) { return Err(Error::new(Code::EISDIR, path)); }
+        let folder = |e: Error| { if e.code == Code::EISDIR { self.seen.borrow_mut().insert(path.into(), js_sys::Date::now()); } e };
+        if !self.watched.get() { return self.open(path).await.map_err(folder); }
         let known = self.files.borrow().get(path).filter(|(t, _)| self.recent(*t)).map(|(_, f)| f.clone());
         if let Some(f) = known { return Ok((stat_of(&f), Rc::new(FileBlob(f, path.into())))); }
         let gone = self.stats.borrow().get(path).is_some_and(|(t, s)| s.is_none() && self.recent(*t)) || self.in_list(path) == Some(false);
-        if path == "/" || gone { return Err(Error::new(if gone { Code::ENOENT } else { Code::EISDIR }, path)); }
+        if gone { return Err(Error::new(Code::ENOENT, path)); }
         let asking = self.ask(path);
-        let f = self.contents(&self.file(path, false).await?, path).await?;
+        let f = self.current(path).await.map_err(folder)?;
         if asking.holds() { self.known(path, stat_of(&f)); self.remember(&self.files, path, f.clone()); }
         Ok((stat_of(&f), Rc::new(FileBlob(f, path.into()))))
     }
-    async fn create_file(&self, path: &str) -> Result<BackendStat> { let h = self.file(path, true).await; if h.is_ok() { self.came(path, NodeKind::File); } let h = h?; let s = self.stat_file(&h, path).await?; Ok(self.known(path, s)) }
+    async fn create_file(&self, path: &str) -> Result<BackendStat> { self.own(&self.made, path); let h = self.file(path, true).await; if h.is_ok() { self.came(path, NodeKind::File); } else { self.made.borrow_mut().remove(path); } let h = h?; let s = self.stat_file(&h, path).await?; self.keep(path, &h); Ok(self.known(path, s)) }
     async fn write(&self, path: &str, data: &[u8]) -> Result<BackendStat> {
-        let h = self.file(path, true).await?;
+        let kept = if self.in_place { None } else { self.handles.borrow().get(path).cloned() };
+        let begun = match &kept { Some(h) => h.create_writable().await.ok(), None => None };
+        let h = match kept { Some(h) if begun.is_some() => h, _ => self.file(path, true).await? };
         self.stir(path); self.stats.borrow_mut().remove(path); self.files.borrow_mut().remove(path);
         self.came(path, NodeKind::File);
         let fail = |e| translate(e, path, Code::EISDIR);
@@ -249,19 +274,21 @@ impl Backend for HandleBackend {
             if n as usize != data.len() { return Err(Error::new(Code::ENOSPC, path)); }
             return self.stat_file(&h, path).await;
         }
-        let w: Writable = h.create_writable().await.map_err(fail)?.unchecked_into();
+        let w: Writable = match begun { Some(w) => w, None => h.create_writable().await.map_err(fail)? }.unchecked_into();
         if let Err(e) = w.write(&Uint8Array::from(data)).await { w.abort().await.ok(); return Err(fail(e)); }
         // The file is replaced in one step here.
         let closed = w.close().await;
         self.stir(path); self.stats.borrow_mut().remove(path); self.files.borrow_mut().remove(path);
         closed.map_err(fail)?;
+        self.keep(path, &h);
         Ok(self.known(path, self.stat_file(&h, path).await?))
     }
     async fn mkdir(&self, path: &str) -> Result<()> {
         match self.stat(path).await { Ok(_) => return Err(Error::new(Code::EEXIST, path)), Err(e) if e.code != Code::ENOENT => return Err(e), _ => {} }
         let d = self.dir(dirname(path)).await?;
+        self.own(&self.made, path);
         let made = named(basename(path), |n| { let d = d.clone(); async move { d.dir(&n, &js::create()).await } }).await;
-        made.map_err(|e| { self.changed(path); translate(e, path, Code::ENOTDIR) })?;
+        made.map_err(|e| { self.made.borrow_mut().remove(path); self.changed(path); translate(e, path, Code::ENOTDIR) })?;
         self.came(path, NodeKind::Dir);
         // Nothing is in it yet.
         if self.watched.get() { self.remember(&self.lists, path, vec![]); }
@@ -269,8 +296,9 @@ impl Backend for HandleBackend {
     }
     async fn remove(&self, path: &str) -> Result<()> {
         let d = self.dir(dirname(path)).await?;
+        self.own(&self.taken, path);
         let gone = named(basename(path), |n| { let d = d.clone(); async move { d.remove_entry(&n).await } }).await;
-        gone.map_err(|e| { self.changed(path); translate(e, path, Code::ENOTDIR) })?;
+        gone.map_err(|e| { self.taken.borrow_mut().remove(path); self.changed(path); translate(e, path, Code::ENOTDIR) })?;
         self.went(path);
         self.lists.borrow_mut().remove(path);
         self.dirs.borrow_mut().retain(|k, _| !vfs::path::within(k, path));

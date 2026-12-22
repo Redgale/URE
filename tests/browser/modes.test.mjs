@@ -64,13 +64,13 @@ describe('browsers with fewer features', { timeout: 90000 }, () => {
   }));
   test('a temporary system says so, and moves to another by ZIP export and import', () => on({ build: 'st', open: launch }, async ({ page }, folder) => {
     const zip = path.join(folder, 'out.zip'), temporary = async () => { await page.click('button:has-text("Try without saving")'); await page.waitForSelector('.saving:has-text("Not saved anywhere")'); };
-    await temporary(); await terminal(page); await sh(page, 'mkdir -p Projects/a; echo moved > Projects/a/x');
+    await temporary(); await terminal(page); await sh(page, 'mkdir -p Projects/a; echo moved > Projects/a/x; ln -s a/x Projects/l');
     await app(page, 'Settings'); const [d] = await Promise.all([page.waitForEvent('download'), win(page, 'settings').locator('button:has-text("Export as ZIP")').click()]); await d.saveAs(zip);
     assert.match(execFileSync('unzip', ['-l', zip], { encoding: 'utf8' }), /home\/user\/Projects\/a\/x/);
     await win(page, 'settings').locator('button:has-text("Show licences")').click(); await page.waitForFunction(() => document.querySelector('.window[data-app=editor] textarea')?.value.includes('coreutils 0.9.0'));
     page.on('dialog', d => d.accept()); await page.reload(); await temporary(); await app(page, 'Settings');
     const [chooser] = await Promise.all([page.waitForEvent('filechooser'), win(page, 'settings').locator('button:has-text("Import a ZIP")').click()]); await chooser.setFiles(zip); await page.locator('dialog button.primary').click();
-    await page.locator('.toast:has-text("Imported")').waitFor(); await terminal(page); assert.equal(await sh(page, 'cat Projects/a/x'), 'moved');
+    await page.locator('.toast:has-text("Imported")').waitFor(); await terminal(page); assert.equal(await sh(page, 'cat Projects/a/x; readlink Projects/l; cat Projects/l'), 'moved\na/x\nmoved');
   }));
   test('the multithreaded file without isolation headers falls back to JSPI', () => on({ build: 'st', open: async o => { fs.copyFileSync(path.join(ROOT, 'dist/ure-mt.html'), path.join(o.folder, 'ure.html')); return launch({ ...o, dir: o.folder }); } }, async ({ page }) => {
     await page.click('button:has-text("Try without saving")'); await terminal(page); assert.equal(await sh(page, 'echo works | cat'), 'works');

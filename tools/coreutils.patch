@@ -1,0 +1,130 @@
+--- a/uucore-0.9.0/src/lib/features/fs.rs
++++ b/uucore-0.9.0/src/lib/features/fs.rs
+@@ -41,8 +41,7 @@
+ pub struct FileInformation(
+     #[cfg(unix)] rustix::fs::Stat,
+     #[cfg(windows)] winapi_util::file::Information,
+-    // WASI does not have nix::sys::stat, so we store std::fs::Metadata instead.
+-    #[cfg(target_os = "wasi")] fs::Metadata,
++    #[cfg(target_os = "wasi")] rustix::fs::Stat,
+ );
+ 
+ impl FileInformation {
+@@ -89,15 +88,14 @@
+             let file = open_options.read(true).open(path.as_ref())?;
+             Self::from_file(&file)
+         }
+-        // WASI: use std::fs::metadata / symlink_metadata since nix is not available
+         #[cfg(target_os = "wasi")]
+         {
+-            let metadata = if dereference {
+-                fs::metadata(path.as_ref())
++            let stat = if dereference {
++                rustix::fs::stat(path.as_ref())
+             } else {
+-                fs::symlink_metadata(path.as_ref())
++                rustix::fs::lstat(path.as_ref())
+             };
+-            Ok(Self(metadata?))
++            Ok(Self(stat?))
+         }
+     }
+ 
+@@ -113,7 +111,7 @@
+         }
+         #[cfg(target_os = "wasi")]
+         {
+-            self.0.len()
++            self.0.st_size as u64
+         }
+     }
+ 
+@@ -187,12 +185,10 @@
+     }
+ }
+ 
+-// WASI: compare by file type and size as a basic heuristic since
+-// device/inode numbers are not available through std::fs::Metadata.
+ #[cfg(target_os = "wasi")]
+ impl PartialEq for FileInformation {
+     fn eq(&self, other: &Self) -> bool {
+-        self.0.file_type() == other.0.file_type() && self.0.len() == other.0.len()
++        self.0.st_dev == other.0.st_dev && self.0.st_ino == other.0.st_ino
+     }
+ }
+ 
+@@ -220,8 +216,8 @@
+         }
+         #[cfg(target_os = "wasi")]
+         {
+-            self.0.len().hash(state);
+-            self.0.file_type().is_dir().hash(state);
++            self.0.st_dev.hash(state);
++            self.0.st_ino.hash(state);
+         }
+     }
+ }
+@@ -464,12 +460,26 @@
+ #[cfg(not(unix))]
+ /// Display the permissions of a file
+ pub fn display_permissions(metadata: &fs::Metadata, display_file_type: bool) -> String {
++    #[cfg(target_os = "wasi")]
++    {
++        // What URE says of everything (tools/no-modes.c).
++        let (kind, mode) = if metadata.is_symlink() {
++            ("l", "rwxrwxrwx")
++        } else if metadata.is_dir() {
++            ("d", "rwxr-xr-x")
++        } else {
++            ("-", "rw-r--r--")
++        };
++        return format!("{}{mode}", if display_file_type { kind } else { "" });
++    }
++    #[cfg(not(target_os = "wasi"))]
+     let write = if metadata.permissions().readonly() {
+         '-'
+     } else {
+         'w'
+     };
+ 
++    #[cfg(not(target_os = "wasi"))]
+     if display_file_type {
+         let file_type = if metadata.is_symlink() {
+             'l'
+--- a/uu_cp-0.9.0/src/cp.rs
++++ b/uu_cp-0.9.0/src/cp.rs
+@@ -1927,17 +1927,18 @@
+ fn symlink_file(
+     source: &Path,
+     dest: &Path,
+-    #[cfg(not(target_os = "wasi"))] symlinked_files: &mut HashSet<FileInformation>,
+-    #[cfg(target_os = "wasi")] _symlinked_files: &mut HashSet<FileInformation>,
++    symlinked_files: &mut HashSet<FileInformation>,
+ ) -> CopyResult<()> {
+     #[cfg(target_os = "wasi")]
+     {
+-        Err(CpError::IoErrContext(
+-            io::Error::new(io::ErrorKind::Unsupported, "symlinks not supported"),
+-            translate!("cp-error-cannot-create-symlink",
+-                       "dest" => get_filename(dest).unwrap_or("?").quote(),
+-                       "source" => get_filename(source).unwrap_or("?").quote()),
+-        ))
++        rustix::fs::symlink(source, dest).map_err(|e| {
++            CpError::IoErrContext(
++                e.into(),
++                translate!("cp-error-cannot-create-symlink",
++                           "dest" => get_filename(dest).unwrap_or("?").quote(),
++                           "source" => get_filename(source).unwrap_or("?").quote()),
++            )
++        })?;
+     }
+     #[cfg(not(any(windows, target_os = "wasi")))]
+     {
+@@ -1961,7 +1962,6 @@
+             )
+         })?;
+     }
+-    #[cfg(not(target_os = "wasi"))]
+     {
+         if let Ok(file_info) = FileInformation::from_path(dest, false) {
+             symlinked_files.insert(file_info);

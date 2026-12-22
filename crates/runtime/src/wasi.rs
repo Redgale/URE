@@ -36,7 +36,7 @@ imports! {
     81 ure "tty_group" 82 ure "tty_mode" 83 ure "tty_size" 84 ure "poll_signals" 85 ure "pause" 86 ure "getppid" 87 ure "sync" 88 ure "fd_path" 89 ure "max_fds" 90 ure "lock" 91 ure "locked_by" 92 ure "spawn_with"
     93 ure "socket" 94 ure "bind" 95 ure "listen" 96 ure "connect" 97 ure "accept" 98 ure "socket_name" 99 ure "eventfd"
     100 ure "window_create" 101 ure "window_set" 102 ure "window_cursor" 103 ure "choose" 104 ure "sound_open" 105 ure "sound_control"
-    106 ure "datagram" 107 ure "send_to" 108 ure "receive_from"
+    106 ure "datagram" 107 ure "send_to" 108 ure "receive_from" 109 ure "socket_error"
     110 linux "start_size" 111 linux "start" 112 linux "syscall" 113 linux "borrow"
 }
 
@@ -66,7 +66,7 @@ pub fn dispatch(c: Rc<Core>, id: u32, a: Vec<i64>) -> Pin<Box<dyn Future<Output 
             111 => return crate::linux::start(&c, u(&a, 0)).map_or(-1, |_| 0),
             113 => return crate::linux::borrow(&c, u(&a, 0)).await,
             112 => return crate::linux::call(&c, u(&a, 0), std::array::from_fn(|i| u(&a, i + 1))).await,
-            106..=108 => return process(&c, id, &a).await.unwrap_or_else(|e| -(e.code as i32)),
+            106..=109 => return process(&c, id, &a).await.unwrap_or_else(|e| -(e.code as i32)),
             _ => {}
         }
         wasi(&c, id, &a).await.map_or_else(|e| e.code as i32, |_| 0)
@@ -178,6 +178,7 @@ async fn process(c: &Core, id: u32, a: &[i64]) -> Result<i32> {
             c.memory.put(u(a, 2), &name)?;
             Ok(name.len() as i32)
         }
+        109 => c.sys(Req::SocketError { fd: u(a, 0) }).await?.num().map(|n| n as i32),
         67 => {
             let pids = (0..u(a, 1).min(4096)).map(|i| c.memory.u32(u(a, 0) + i * 4)).collect::<Result<Vec<_>>>()?;
             let Some((pid, s)) = c.sys(Req::WaitAny { pids, block: u(a, 2) != 0 }).await?.child()? else { return Ok(0) };
@@ -289,11 +290,11 @@ impl Core {
         self.memory.put(ptr, &b)
     }
     /// The browser stores only modification times, so access times are accepted and ignored.
-    async fn set_times(&self, at: At, mtim: u64, flags: u32) -> Result<()> {
+    async fn set_times(&self, at: At, follow: bool, mtim: u64, flags: u32) -> Result<()> {
         if flags & 3 == 3 || flags & 12 == 12 { return Err(Code::EINVAL.into()); }
         let ms = if flags & 8 != 0 { js_sys::Date::now() } else { mtim as f64 / 1e6 };
         if flags & 12 == 0 { return unit(self.sys(Req::Stat { at }).await.map(|_| Val::Unit)); }
-        unit(self.sys(Req::SetTime { at, mtime_ms: ms }).await)
+        unit(self.sys(if follow { Req::SetTime { at, mtime_ms: ms } } else { Req::LinkTime { at, mtime_ms: ms } }).await)
     }
     pub async fn listing(&self, fd: Fd, cookie: u64) -> Result<Rc<Vec<Dirent>>> {
         if cookie != 0 && let Some(l) = self.listings.borrow().get(&fd) { return Ok(l.clone()); }
@@ -325,7 +326,7 @@ impl Core {
         if files.len() as u32 + v.iter().filter(|s| s.tag == 0).count() as u32 == n {
             let timeout_ms = || soonest.is_finite().then(|| (soonest - performance_now()).max(0.0));
             let want: Vec<_> = files.iter().map(|(s, _)| (s.fd, if s.tag == 1 { Want::Read } else { Want::Write })).collect();
-            let first = self.thread.get() == 0;
+            let first = matches!(self.thread.get(), 0 | crate::ASIDE);
             let ready = loop { match self.sys(Req::Poll { subs: want.clone(), timeout_ms: timeout_ms() }).await { Err(e) if e.code == Code::EINTR && !first => {} r => break r?.ready()? } };
             for i in ready {
                 let (gone, (s, info)) = (i & usi::GONE != 0, &files[(i & !usi::GONE) as usize]);
@@ -341,7 +342,7 @@ impl Core {
     }
 }
 const DEVICE: u8 = 255;
-fn node_type(k: NodeKind) -> u8 { match k { NodeKind::Dir => 3, NodeKind::File => 4, NodeKind::Device => DEVICE } }
+fn node_type(k: NodeKind) -> u8 { match k { NodeKind::Dir => 3, NodeKind::File => 4, NodeKind::Device => DEVICE, NodeKind::Link => 7 } }
 fn fd_type(k: FdKind) -> u8 { match k { FdKind::Dir => 3, FdKind::File => 4, FdKind::Tty | FdKind::Null => 2, FdKind::Pipe | FdKind::Window | FdKind::Event | FdKind::Sound => 0, FdKind::Socket => 6, FdKind::Datagram => 5 } }
 fn rights(i: &FdInfo) -> (u64, u64) {
     if i.rights.0 & RIGHTS_SET != 0 { return (i.rights.0 & !RIGHTS_SET, i.rights.1); }
@@ -385,7 +386,7 @@ async fn wasi(c: &Rc<Core>, id: u32, a: &[i64]) -> Result<()> {
         }
         13 => { let i = c.info(fd).await?; c.put_filestat(u(a, 1), if i.kind == FdKind::Null { DEVICE } else { fd_type(i.kind) }, i.ino, if i.kind == FdKind::File { i.size } else { 0 }, i.mtime_ms) }
         14 => unit(c.sys(Req::Truncate { fd, size: offset(long(1))?.unwrap_or_default() }).await),
-        15 => c.set_times(At { dir: Some(fd), path: String::new() }, long(2), u(a, 3)).await,
+        15 => c.set_times(At { dir: Some(fd), path: String::new() }, true, long(2), u(a, 3)).await,
         16 => c.read_into(fd, (u(a, 1), u(a, 2)), offset(long(3))?, u(a, 4)).await,
         17 => { let name = c.info(fd).await?.preopen.ok_or(Code::EBADF)?; m.put_u32(u(a, 1), 0)?; m.put_u32(u(a, 1) + 4, name.len() as u32) }
         18 => { let name = c.info(fd).await?.preopen.ok_or(Code::EBADF)?; if (u(a, 2) as usize) < name.len() { return Err(Code::ENAMETOOLONG.into()); } m.put(u(a, 1), name.as_bytes()) }
@@ -406,24 +407,30 @@ async fn wasi(c: &Rc<Core>, id: u32, a: &[i64]) -> Result<()> {
         25 => { let n = c.sys(Req::Seek { fd, offset: 0, whence: Whence::Cur }).await?.num()?; m.put_u64(u(a, 1), n) }
         26 => c.write_from(fd, (u(a, 1), u(a, 2)), None, u(a, 3)).await,
         27 => unit(c.sys(Req::Mkdir { at: c.at(fd, u(a, 1), u(a, 2))? }).await),
-        28 => { let s = c.sys(Req::Stat { at: c.at(fd, u(a, 2), u(a, 3))? }).await?.stat()?; c.put_filestat(u(a, 4), node_type(s.kind), s.ino, s.size, s.mtime_ms) }
-        29 => c.set_times(c.at(fd, u(a, 2), u(a, 3))?, long(5), u(a, 6)).await,
-        30 | 35 => Err(Error::new(Code::ENOTSUP, "the browser's file access has no links")),
+        28 => { let at = c.at(fd, u(a, 2), u(a, 3))?; let s = c.sys(if u(a, 1) & 1 != 0 { Req::Stat { at } } else { Req::LinkStat { at } }).await?.stat()?; c.put_filestat(u(a, 4), node_type(s.kind), s.ino, s.size, s.mtime_ms) }
+        29 => c.set_times(c.at(fd, u(a, 2), u(a, 3))?, u(a, 1) & 1 != 0, long(5), u(a, 6)).await,
+        30 => Err(Error::new(Code::ENOTSUP, "the browser's file access has no hard links")),
         31 => {
             let (at, oflags, base, fdflags) = (c.at(fd, u(a, 2), u(a, 3))?, u(a, 4), long(5), u(a, 7));
             let directory = oflags & 2 != 0;
             if directory && oflags & 1 != 0 { return Err(Code::EINVAL.into()); }
             if directory && base & RIGHT_WRITE != 0 { return Err(Code::EISDIR.into()); }
             let flags = OpenFlags { read: base & RIGHT_READ != 0, write: base & RIGHT_WRITE != 0, append: fdflags & 1 != 0, nonblock: fdflags & 4 != 0, create: oflags & 1 != 0, directory, exclusive: oflags & 4 != 0, truncate: oflags & 8 != 0, rights: (0, 0) };
-            let n = c.sys(Req::Open { at, flags }).await?.num()?;
+            let n = c.sys(if u(a, 1) & 1 != 0 { Req::Open { at, flags } } else { Req::LinkOpen { at, flags } }).await?.num()?;
             c.forget(n as Fd);
             if fdflags & SYNC != 0 { c.synced.borrow_mut().insert(n as Fd, (fdflags & SYNC) as u8); }
             m.put_u32(u(a, 8), n as u32)
         }
-        // Nothing is ever a symbolic link here.
-        32 => { c.sys(Req::Stat { at: c.at(fd, u(a, 1), u(a, 2))? }).await?; Err(Code::EINVAL.into()) }
+        32 => {
+            let to = c.sys(Req::LinkRead { at: c.at(fd, u(a, 1), u(a, 2))? }).await?.text()?;
+            let b = usi::bytes_of(&to);
+            let n = b.len().min(u(a, 4) as usize);
+            m.put(u(a, 3), &b[..n])?;
+            m.put_u32(u(a, 5), n as u32)
+        }
         33 => unit(c.sys(Req::Rmdir { at: c.at(fd, u(a, 1), u(a, 2))? }).await),
         34 => unit(c.sys(Req::Rename { from: c.at(fd, u(a, 1), u(a, 2))?, to: c.at(u(a, 3), u(a, 4), u(a, 5))? }).await),
+        35 => unit(c.sys(Req::LinkMake { target: m.text(u(a, 0), u(a, 1))?, at: c.at(u(a, 2), u(a, 3), u(a, 4))? }).await),
         36 => unit(c.sys(Req::Unlink { at: c.at(fd, u(a, 1), u(a, 2))? }).await),
         37 => c.poll(u(a, 0), u(a, 1), u(a, 2), u(a, 3)).await,
         // The kernel ends this worker, so control must never return to the program.

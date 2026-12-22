@@ -3,7 +3,8 @@ import assert from 'node:assert/strict';
 import { after, before, describe, test } from 'node:test';
 import fs from 'node:fs';
 import path from 'node:path';
-import { boot, screen, sh, tempFolder, terminal, until, win } from './helpers.mjs';
+import { execFileSync } from 'node:child_process';
+import { boot, file, files, ROOT, screen, sh, tempFolder, terminal, until, win } from './helpers.mjs';
 
 const D = '$', SCRIPT = String.raw`#!/bin/bash
 # What small scripts are made of.
@@ -57,6 +58,17 @@ for (const build of ['st', 'mt']) describe(`Bash (${build})`, () => {
   test('what only the small shell had', async () => {
     assert.match(await sh(page, 'ps'), /COMMAND[^]*bash/); assert.match(await sh(page, 'sleep 9 & kill %1; wait; echo ok'), /ok$/);
     assert.match(await sh(page, 'confine --rw /tmp ls /home/user; echo $?'), /ermission denied|not allowed|Capabilities/);
+  });
+  test('symbolic links and copies are as on Linux', async () => {
+    const script = path.join(ROOT, 'tests/fixtures/links.sh'), dir = tempFolder(); fs.mkdirSync(path.join(dir, 'w')); fs.mkdirSync(home('links/w'), { recursive: true }); fs.copyFileSync(script, home('links.sh'));
+    let want; try { want = execFileSync('bash', [script], { cwd: path.join(dir, 'w'), encoding: 'utf8', env: { ...process.env, LC_ALL: 'C' } }); } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+    assert.equal(await sh(page, 'cd ~/links/w; bash ~/links.sh > ~/links.log; cd; sync; echo ran', 60000), 'ran'); assert.equal(fs.readFileSync(home('links.log'), 'utf8'), want);
+  });
+  test('Files shows a link and deletes only the link', async () => {
+    await sh(page, 'mkdir far seen; echo kept > far/f'); assert.equal(await sh(page, 'ln -s ../far seen/near; readlink seen/near'), '../far');
+    const w = await files(page, '/home/user/seen'); await file(page, 'near').locator('.mark').waitFor(); await file(page, 'near').click(); await page.keyboard.press('Shift+Delete'); await page.locator('.dialog button.primary').last().click();
+    await file(page, 'near').waitFor({ state: 'detached' }); await w.locator('.close, [aria-label=Close]').first().click(); await win(page, 'terminal').click();
+    assert.equal(await sh(page, 'cat far/f; ls seen; [ -L seen/near ] || echo gone'), 'kept\ngone');
   });
   test('history lasts, exit closes', async () => {
     await sh(page, 'echo remembered'); await type('exit\n'); await until(async () => await page.locator('.window[data-app=terminal]').count() === 0, 'the window closes');

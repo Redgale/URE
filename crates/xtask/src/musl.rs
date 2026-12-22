@@ -88,6 +88,17 @@ exec clang -Wno-unused-command-line-argument -B '{ld}' --ld-path='{ld}/wasm-ld' 
     fs::set_permissions(&at, fs::Permissions::from_mode(0o755))?;
     Ok(at)
 }
+/// The same for C++, with libc++ (cxx.rs) and exceptions.
+pub fn compiler_cxx() -> Res<PathBuf> {
+    let cc = compiler()?;
+    let cxx = crate::cxx::linux(&cc)?;
+    let at = root().join("target/system/linux-c++");
+    let text = fs::read_to_string(&cc)?.replace("set -- ", "set -- -fwasm-exceptions -nostdinc++ ").replace(" -isystem '", &format!(" -isystem '{}/include/c++/v1' -isystem '", cxx.display()))
+        .replace("exec clang ", "exec clang++ ").replace(" -x none -L", &format!(" -x none -L'{}/lib' -lc++ -lc++abi -lunwind -L", cxx.display()));
+    fs::write(&at, text)?;
+    fs::set_permissions(&at, fs::Permissions::from_mode(0o755))?;
+    Ok(at)
+}
 const FASTFETCH: Source = Source { url: "https://github.com/fastfetch-cli/fastfetch/archive/refs/tags/2.72.0.tar.gz", sha256: "7d5964e7e91a2bc04725cf8fb7f4b0481d528e797dbf2ef60a095cc1b82123e7" };
 /// Libraries that fastfetch would load with `dlopen`, which programs for Linux cannot do yet.
 const WITHOUT: &str = "VULKAN WAYLAND XCB_RANDR XRANDR DRM VADRM VAX11 VDPAU GIO DCONF EET DBUS SQLITE3 RPM EGL GLX OPENCL FREETYPE ELF IMAGE_LOGO IMAGEMAGICK7 IMAGEMAGICK6 SIXEL CHAFA ZLIB LUA LIBZFS";

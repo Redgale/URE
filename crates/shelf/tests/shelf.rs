@@ -61,7 +61,7 @@ fn names_for_copies_are_free_and_keep_the_ending() {
 }
 #[test]
 fn sorting_is_natural_and_puts_folders_first() {
-    let item = |name: &str, dir, size, mtime| Item { name: name.into(), dir, size, mtime_ms: mtime };
+    let item = |name: &str, dir, size, mtime| Item { name: name.into(), dir, link: false, size, mtime_ms: mtime };
     let all = [item("file10", false, 1, 5.0), item("File2", false, 9, 1.0), item("zoo", true, 0, 2.0), item("file1.c", false, 5, 9.0), item("Alpha", true, 0, 3.0)];
     let by = |k, down| { let mut v = all.to_vec(); names::sort(&mut v, k, down); v.into_iter().map(|i| i.name).collect::<Vec<_>>().join(" ") };
     assert_eq!(by(SortKey::Name, false), "Alpha zoo file1.c File2 file10"); assert_eq!(by(SortKey::Name, true), "zoo Alpha file10 File2 file1.c");

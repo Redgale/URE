@@ -11,12 +11,24 @@
 #include <unistd.h>
 
 enum { PAGE = 65536 };
-struct map { struct map *next; char *at; size_t size; int fd, anonymous; off_t offset; };
+/* What a reserved page of nobody holds: zeros, or what was left there, which nobody may see. */
+enum { ZEROS, LEFT, USED };
+/* `pages` says that of each page, for what was reserved with PROT_NONE: virtual machines reserve far more than they use, and
+   clearing takes time. */
+struct map { struct map *next; char *at; size_t size; int fd, anonymous; off_t offset; unsigned char *pages; };
 static struct map *maps;
 
 static struct map **find(const void *at) {
   for (struct map **m = &maps; *m; m = &(*m)->next) if ((const char *)at >= (*m)->at && (const char *)at < (*m)->at + (*m)->size) return m;
   return NULL;
+}
+/* The program may use these from now on. `fresh`: what they held is gone. */
+static void hand_out(struct map *m, char *at, size_t size, int fresh) {
+  if (!m->pages) { if (fresh) memset(at, 0, size); return; }
+  for (size_t i = (at - m->at) / PAGE, end = (at - m->at + size + PAGE - 1) / PAGE; i < end; i++) {
+    if (m->pages[i] == LEFT || (fresh && m->pages[i] == USED)) memset(m->at + i * PAGE, 0, PAGE);
+    m->pages[i] = USED;
+  }
 }
 /* What lies behind the end of the file is lost, as everywhere. */
 static int write_back(struct map *m, size_t from, size_t n) {
@@ -57,7 +69,12 @@ void *mmap(void *where, size_t size, int prot, int flags, int fd, off_t offset) 
     /* Only a private part of something mapped can be replaced: elsewhere there is the program's own memory. */
     struct map **p = find(where);
     if (!p || keep || (*p)->fd >= 0 || whole > (size_t)((*p)->at + (*p)->size - (char *)where)) { errno = ENOTSUP; return MAP_FAILED; }
-    memset(where, 0, whole);
+    if (prot == PROT_NONE && anonymous && (*p)->pages) {
+      unsigned char *page = (*p)->pages + ((char *)where - (*p)->at) / PAGE;
+      for (size_t i = 0; i < whole / PAGE; i++) if (page[i] == USED) page[i] = LEFT;
+      return where;
+    }
+    hand_out(*p, where, whole, 1);
     if (!anonymous && fill(where, size, fd, offset) < 0) return MAP_FAILED;
     return where;
   }
@@ -65,8 +82,11 @@ void *mmap(void *where, size_t size, int prot, int flags, int fd, off_t offset) 
   /* Memory that was never used is all zeros, which saves clearing the large reservations of virtual machines. */
   char *end = (char *)(__builtin_wasm_memory_size(0) * PAGE), *at = m ? aligned_alloc(PAGE, whole) : NULL;
   if (!at) { free(m); errno = ENOMEM; return MAP_FAILED; }
-  if (at < end) memset(at, 0, (size_t)(end - at) < whole ? (size_t)(end - at) : whole);
-  *m = (struct map){maps, at, whole, -1, anonymous, offset};
+  size_t old = at >= end ? 0 : (size_t)(end - at) < whole ? (size_t)(end - at) : whole;
+  unsigned char *pages = anonymous && prot == PROT_NONE ? malloc(whole / PAGE) : NULL;
+  if (pages) for (size_t i = 0; i < whole / PAGE; i++) pages[i] = i * PAGE < old ? LEFT : ZEROS;
+  else memset(at, 0, old);
+  *m = (struct map){maps, at, whole, -1, anonymous, offset, pages};
   if (!anonymous) {
     ssize_t n = fill(at, size, fd, offset);
     if (n >= 0 && keep) n = m->fd = fcntl(fd, F_DUPFD_CLOEXEC, 3);
@@ -95,7 +115,7 @@ int munmap(void *at, size_t n) {
   if (from) { m->size = from; return r; }
   if (m->fd >= 0) close(m->fd);
   *p = m->next;
-  free(m->at); free(m);
+  free(m->at); free(m->pages); free(m);
   return r;
 }
 void *mremap(void *at, size_t was, size_t size, int flags, ...) {
@@ -107,6 +127,8 @@ void *mremap(void *at, size_t was, size_t size, int flags, ...) {
   if (whole == m->size) return at;
   if (!(flags & MREMAP_MAYMOVE)) { errno = ENOMEM; return MAP_FAILED; }
   if (write_back(m, 0, m->size) < 0) return MAP_FAILED;
+  hand_out(m, m->at, m->size, 0);
+  free(m->pages); m->pages = NULL;
   char *to = aligned_alloc(PAGE, whole);
   if (!to) { errno = ENOMEM; return MAP_FAILED; }
   size_t kept = whole < m->size ? whole : m->size;
@@ -118,7 +140,12 @@ void *mremap(void *at, size_t was, size_t size, int flags, ...) {
   return to;
 }
 /* Everything can be read and written. */
-int mprotect(void *at, size_t n, int prot) { (void)at; (void)n; if (prot & PROT_EXEC) { errno = ENOTSUP; return -1; } return 0; }
+int mprotect(void *at, size_t n, int prot) {
+  if (prot & PROT_EXEC) { errno = ENOTSUP; return -1; }
+  struct map **m = prot == PROT_NONE ? NULL : find(at);
+  if (m && (*m)->pages) { size_t left = (*m)->at + (*m)->size - (char *)at; hand_out(*m, at, n < left ? n : left, 0); }
+  return 0;
+}
 int madvise(void *at, size_t n, int advice) {
   struct map **m = find(at);
   if (!m) { errno = ENOMEM; return -1; }

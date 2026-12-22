@@ -34,7 +34,7 @@ pub fn jedit() -> Res<(Manifest, Files)> {
     for n in ["COPYING.txt", "COPYING.DOC.txt", "COPYING.PLUGINS.txt", "Apache.LICENSE.txt", "README.txt"] { f.push((format!("/usr/share/licenses/jedit/{n}"), fs::read(release.join("doc").join(n))?)); }
     Ok((Manifest {
         name: "jedit".into(), version: "5.7.0".into(), title: "jEdit 5.7.0".into(),
-        description: "jEdit, the programmer's text editor, as its project releases it, with the Console 5.1.4 and ErrorList 2.4.0 plugins to run commands and builds from jEdit. Needs the java package. Plugins cannot be downloaded: programs in URE have no network.".into(),
+        description: "jEdit, the programmer's text editor, as its project releases it, with the Console 5.1.4 and ErrorList 2.4.0 plugins to run commands and builds from jEdit. Needs the java package. Its Plugin Manager has not been tried over URE's network.".into(),
         // jEdit and its plugins; the user's guide; BeanShell and ASM, which jedit.jar contains.
         license: "GPL-2.0-or-later AND GFDL-1.1-or-later AND (SPL-1.0 OR LGPL-2.1-or-later) AND LGPL-2.1-or-later".into(),
         homepage: "https://www.jedit.org/".into(), ..Manifest::default()
