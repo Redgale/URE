@@ -8,6 +8,7 @@
 #include <ucontext.h>
 #include "ksigaction.h"
 #include "syscall.h"
+#include "borrow.h"
 #include "ure.h"
 #define FROM_URE(n) __attribute__((__import_module__("ure_v0"), __import_name__(n)))
 /* Tells the kernel, if `set`, and returns which signals the process ignores. */
@@ -18,7 +19,7 @@ FROM_URE("alarm") int set_alarm(int ms);
 FROM_URE("pause") int wait_for_signal(void);
 
 /* Those above are the C library's own, between threads. */
-enum { LAST = 31, NOTHING = -1 };
+enum { URE_SIGNAL_SENDER = 0x10001 /* crates/runtime/src/linux.rs */, LAST = 31, NOTHING = -1 };
 static struct k_sigaction actions[_NSIG];
 static unsigned handled, ignored, blocked[2];
 /* The signals whose handlers run, which wait meanwhile. */
@@ -53,6 +54,24 @@ hidden long __ure_sigaction(int n, const void *set, void *old)
 	if (old) memcpy(old, &was, sizeof was);
 	return 0;
 }
+/* A child that runs in this memory has a table of its own; the kernel keeps the two apart by itself. */
+struct table { struct k_sigaction actions[_NSIG]; unsigned handled, ignored, blocked[2], held; long interval[2]; int known; };
+_Static_assert(sizeof(struct table) <= sizeof(struct __ure_signals), "room for the table");
+hidden void __ure_signals_save(struct __ure_signals *to)
+{
+	struct table *t = (void *)to;
+	memcpy(t->actions, actions, sizeof actions);
+	t->handled = handled; t->ignored = ignored; t->blocked[0] = blocked[0]; t->blocked[1] = blocked[1]; t->held = held;
+	t->interval[0] = interval[0]; t->interval[1] = interval[1]; t->known = known;
+	held = 0; interval[0] = interval[1] = 0;
+}
+hidden void __ure_signals_restore(const struct __ure_signals *from)
+{
+	const struct table *t = (const void *)from;
+	memcpy(actions, t->actions, sizeof actions);
+	handled = t->handled; ignored = t->ignored; blocked[0] = t->blocked[0]; blocked[1] = t->blocked[1]; held = t->held;
+	interval[0] = t->interval[0]; interval[1] = t->interval[1]; known = t->known;
+}
 static void block(unsigned a, unsigned b)
 {
 	unsigned was = blocked[0];
@@ -81,10 +100,11 @@ hidden long __ure_sigsuspend(const unsigned *set)
 }
 static siginfo_t about(int n)
 {
-	siginfo_t i = { .si_signo = n, .si_code = n == SIGALRM ? SI_KERNEL : SI_USER };
-	int s;
-	if (n != SIGCHLD || (i.si_pid = wait_for(-1, WNOHANG | WUNTRACED | WCONTINUED | WNOWAIT, &s)) <= 0) return i;
-	i.si_uid = __syscall(SYS_getuid);
+	siginfo_t i = { .si_signo = n, .si_code = SI_KERNEL };
+	int s, child = n == SIGCHLD ? wait_for(-1, WNOHANG | WUNTRACED | WCONTINUED | WNOWAIT, &s) : 0;
+	i.si_pid = child > 0 ? child : __syscall(URE_SIGNAL_SENDER, n);
+	if (i.si_pid > 0) i.si_uid = __syscall(SYS_getuid), i.si_code = SI_USER;
+	if (child <= 0) return i;
 	i.si_code = WIFEXITED(s) ? CLD_EXITED : WIFCONTINUED(s) ? CLD_CONTINUED : WIFSTOPPED(s) ? CLD_STOPPED : CLD_KILLED;
 	i.si_status = WIFEXITED(s) ? WEXITSTATUS(s) : WIFCONTINUED(s) ? SIGCONT : WIFSTOPPED(s) ? WSTOPSIG(s) : WTERMSIG(s);
 	return i;

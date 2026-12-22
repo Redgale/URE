@@ -21,6 +21,8 @@ int __ure_clone_thread(int (*f)(void *), void *stack, int flags, void *arg, int 
 __attribute__((__export_name__("ure_thread_run"))) void __ure_thread_run(pthread_t t)
 {
 	struct begin *b = (void *)t->sysinfo;
+	/* From now on this is where a child would be (src/ure/borrow.c). */
+	t->sysinfo = 0;
 	b->f(b->arg);
 }
 /* Returns where the variables of the thread are whose turn it is; 0 is the first thread. */

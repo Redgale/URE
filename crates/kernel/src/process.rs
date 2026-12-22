@@ -6,7 +6,7 @@ use usi::{Change, Who};
 
 /// Masks with bit n - 1 for signal n.
 #[derive(Default)]
-pub struct Signals { handled: Cell<u64>, ignored: Cell<u64>, blocked: Cell<u64>, pending: Cell<u64>, /** Counts alarms, so that an old one does nothing. */ alarm: Cell<u64>, alarm_at: Cell<Option<f64>> }
+pub struct Signals { handled: Cell<u64>, ignored: Cell<u64>, blocked: Cell<u64>, pending: Cell<u64>, /** Counts alarms, so that an old one does nothing. */ alarm: Cell<u64>, alarm_at: Cell<Option<f64>>, /** Of each signal that has come: which process sent it. */ senders: RefCell<BTreeMap<i32, Pid>> }
 impl Signals {
     /// The program has a handler to run.
     pub fn waiting(&self) -> bool { self.due() != 0 }
@@ -20,10 +20,13 @@ fn stops(s: Signal) -> bool { matches!(s, Signal::Stop | Signal::Tstp | Signal::
 fn harmless(s: Signal) -> bool { matches!(s, Signal::Chld | Signal::Cont | Signal::Winch | Signal::Urg) }
 
 impl Kernel {
-    /// Delivers a signal. False when that changed nothing.
-    pub(super) fn signal(&self, p: &Proc, s: Signal) -> bool {
+    /// Delivers a signal of the kernel's own. False when that changed nothing.
+    pub(super) fn signal(&self, p: &Proc, s: Signal) -> bool { self.signal_from(p, s, 0) }
+    pub(super) fn signal_from(&self, p: &Proc, s: Signal, sender: Pid) -> bool {
         if !p.alive() { return false; }
         let g = &p.signals;
+        // One that waits already is not followed by a second one.
+        if g.pending.get() & s.bit() == 0 { g.senders.borrow_mut().insert(s.number() as i32, sender); }
         if s == Signal::Cont {
             g.pending.set(g.pending.get() & !(Signal::Stop.bit() | Signal::Tstp.bit() | Signal::Ttin.bit() | Signal::Ttou.bit()));
             if p.stopped.take().is_some() { p.news.set(Some(None)); p.changed.wake(); self.tell_parent(p); self.host.changed(); }
@@ -57,6 +60,11 @@ impl Kernel {
         let num = |n: u64| Ok(Val::Num(n));
         match req {
             Req::Fork { stack } => self.fork(p, stack, attached.ok_or(Code::EINVAL)?).map(|pid| Val::Num(pid as u64)),
+            Req::Borrow => { self.room_for_worker()?; let c = self.copy(p); c.borrowing.set(true); self.host.changed(); num(c.pid as u64) }
+            Req::As { child, req } => {
+                let c = self.proc(child).filter(|c| c.ppid == p.pid && c.borrowing.get() && c.alive()).ok_or(Code::ESRCH)?;
+                Box::pin(self.call_with(c.pid, *req, attached)).await
+            }
             Req::Exec { path, argv, env, cwd } => self.exec(p, path, argv, env, cwd).await.map(|_| Val::Unit),
             Req::CloseOnExec { fd, to } => {
                 p.fd(fd)?;
@@ -83,7 +91,7 @@ impl Kernel {
                 let members: Vec<_> = self.group(if group == 0 { p.group.get() } else { group }).into_iter().filter(|q| p.ppid == 0 || q.session == p.session).collect();
                 if members.is_empty() { return Err(Code::ESRCH.into()); }
                 // The caller last, because it may end itself.
-                if let Some(s) = signal { for q in members.iter().filter(|q| q.pid != p.pid).chain(members.iter().filter(|q| q.pid == p.pid)) { self.signal(q, s); } }
+                if let Some(s) = signal { for q in members.iter().filter(|q| q.pid != p.pid).chain(members.iter().filter(|q| q.pid == p.pid)) { self.signal_from(q, s, p.pid); } }
                 Ok(Val::Unit)
             }
             Req::Signals { set } => {
@@ -99,6 +107,15 @@ impl Kernel {
                 num(p.signals.ignored.get())
             }
             Req::TakeSignals => { let due = p.signals.due(); p.signals.pending.set(p.signals.pending.get() & !due); num(due) }
+            Req::SignalsPending => num(p.signals.pending.get()),
+            Req::SignalSender { signal } => num(p.signals.senders.borrow().get(&(signal.number() as i32)).copied().unwrap_or(0) as u64),
+            Req::WaitSignal { set, ms } => {
+                let late = Rc::new(Cell::new(ms.is_some_and(|ms| ms <= 0.0)));
+                if let Some(ms) = ms.filter(|ms| *ms > 0.0) { let (p, late) = (Rc::downgrade(p), late.clone()); self.clock.after(ms, Box::pin(async move { late.set(true); if let Some(p) = p.upgrade() { p.changed.wake(); } })); }
+                let g = &p.signals;
+                let came = p.changed.until(|| { let due = g.pending.get() & set; if due != 0 { Some(due.trailing_zeros() + 1) } else { late.get().then_some(0) } });
+                match self.interruptible(p, came).await? { 0 => Err(Code::EAGAIN.into()), n => { g.pending.set(g.pending.get() & !(1 << (n - 1))); num(n as u64) } }
+            }
             Req::Alarm { ms } => {
                 let (g, now) = (&p.signals, self.clock.now_ms());
                 let left = g.alarm_at.replace(ms.map(|ms| now + ms)).map_or(0.0, |at| (at - now).max(1.0));
@@ -147,6 +164,17 @@ impl Kernel {
         let (module, info) = p.program.borrow().clone().ok_or(Code::ENOTSUP)?;
         if info.shared_memory.is_some() { return Err(Error::new(Code::ENOTSUP, "a program with threads cannot fork")); }
         self.room_for_worker()?;
+        let c = self.copy(p);
+        self.launch(&c, module, info, Some((stack, image)))?;
+        Ok(c.pid)
+    }
+    /// Children that run in the memory of `p`, which it loses.
+    pub(super) fn end_borrowers(&self, p: &Proc) {
+        let all: Vec<_> = self.procs.borrow().values().filter(|c| c.ppid == p.pid && c.borrowing.get() && c.alive()).cloned().collect();
+        for c in all { self.finish(&c, ExitStatus { code: 128 + Signal::Kill.number(), signal: Some(Signal::Kill), error: None }); }
+    }
+    /// A child with what a fork copies, except memory.
+    fn copy(&self, p: &Proc) -> Rc<Proc> {
         let c = self.add(p.pid, Some(p.session), p.argv.borrow().clone(), p.env.borrow().clone(), p.cwd.borrow().clone(), p.grants.borrow().clone());
         *c.fds.borrow_mut() = p.fds.borrow().clone();
         *c.close_on_exec.borrow_mut() = p.close_on_exec.borrow().clone();
@@ -154,8 +182,7 @@ impl Kernel {
         c.group.set(p.group.get());
         c.max_fds.set(p.max_fds.get());
         c.signals.set((p.signals.handled.get(), p.signals.ignored.get(), p.signals.blocked.get()));
-        self.launch(&c, module, info, Some((stack, image)))?;
-        Ok(c.pid)
+        c
     }
     async fn exec(&self, p: &Rc<Proc>, path: String, argv: Vec<String>, mut env: Vec<(String, String)>, cwd: String) -> Result<()> {
         if p.threads.get() > 1 { return Err(Error::new(Code::ENOTSUP, "a program with threads cannot start another in its place")); }
@@ -176,6 +203,8 @@ impl Kernel {
             (p.worker.take(), closing)
         };
         if let Some(w) = worker { w.terminate(); }
+        p.borrowing.set(false);
+        self.end_borrowers(p);
         drop(closing);
         *p.argv.borrow_mut() = argv; *p.env.borrow_mut() = env; *p.cwd.borrow_mut() = cwd;
         let g = &p.signals;

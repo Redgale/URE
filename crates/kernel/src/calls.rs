@@ -208,7 +208,7 @@ impl Kernel {
                 let target = self.proc(pid).filter(|t| t.alive() || (t.ppid == p.pid && !t.reaped.get() && p.ppid != 0)).ok_or_else(|| Error::new(Code::ESRCH, pid.to_string()))?;
                 if p.ppid != 0 && target.session != p.session { return Err(Error::new(Code::EPERM, "the process belongs to another terminal")); }
                 if target.ppid == 0 { return Err(Error::new(Code::EPERM, "this is the desktop")); }
-                self.signal(&target, signal);
+                self.signal_from(&target, signal, p.pid);
                 Ok(Val::Unit)
             }
             Req::Ps => Ok(Val::Procs(self.processes())),
@@ -301,7 +301,7 @@ impl Kernel {
                     _ => self.read(p, fd, len, None).await.map(Val::Data),
                 }
             }
-            Req::Fork { .. } | Req::Exec { .. } | Req::CloseOnExec { .. } | Req::DupAbove { .. } | Req::Group { .. } | Req::KillGroup { .. } | Req::Signals { .. } | Req::TakeSignals | Req::Alarm { .. } | Req::WaitFor { .. } | Req::TtyGroup { .. } | Req::TtyMode { .. } | Req::PathOf { .. } | Req::MaxFds { .. } => self.process_call(p, req, attached).await,
+            Req::SignalsPending | Req::SignalSender { .. } | Req::WaitSignal { .. } | Req::Borrow | Req::As { .. } | Req::Fork { .. } | Req::Exec { .. } | Req::CloseOnExec { .. } | Req::DupAbove { .. } | Req::Group { .. } | Req::KillGroup { .. } | Req::Signals { .. } | Req::TakeSignals | Req::Alarm { .. } | Req::WaitFor { .. } | Req::TtyGroup { .. } | Req::TtyMode { .. } | Req::PathOf { .. } | Req::MaxFds { .. } => self.process_call(p, req, attached).await,
             Req::Lock { fd, kind, start, len, to, block } => self.lock(p, fd, kind, (start, len), to, block).await,
             Req::LockedBy { fd, kind, start, len, exclusive } => self.locked_by(p, fd, kind, (start, len), exclusive),
             Req::ThreadDone => { p.threads.set(p.threads.get().saturating_sub(1)); Ok(Val::Unit) }

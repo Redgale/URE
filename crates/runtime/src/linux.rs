@@ -1,12 +1,37 @@
 //! Linux's system calls (ADR 0032) for programs built with musl (sdk/musl): the numbers and structures of a 32-bit processor with
 //! the generic table and 64-bit time, as 32-bit RISC-V has. Results are Linux's too: a number, or a negative error number.
 use crate::{Core, unit, wasi::{self, Dirent}};
-use std::rc::Rc;
-use usi::{At, Code, Error, Fd, FdInfo, FdKind, LockKind, NodeKind, OpenFlags, Req, Result, Stat, TtyMode, Val, Want, Whence};
+use std::{collections::HashMap, rc::Rc};
+use usi::{Signal, At, Change, Code, Error, Fd, FdInfo, FdKind, LockKind, NodeKind, OpenFlags, Pid, Req, Result, Stat, TtyMode, Val, Want, Whence, Who};
+
+/// A child that runs in this process's memory until it starts a program or ends (sdk/musl/src/ure/borrow.c), and what this process
+/// gets back then.
+pub struct Borrowed { pub child: Pid, memory: Option<js_sys::Uint8Array>, listings: HashMap<Fd, Rc<Vec<Dirent>>>, places: HashMap<Fd, u64>, synced: HashMap<Fd, u8>, umask: u32 }
+/// 0 ends the innermost one of this thread; 1 begins one; 2 as well, and its end brings the memory back. Returns the child.
+pub async fn borrow(c: &Rc<Core>, kind: u32) -> i32 {
+    let thread = c.thread.get();
+    if kind == 0 {
+        let Some(b) = c.borrowed.borrow_mut().get_mut(&thread).and_then(Vec::pop) else { return -errno(Code::EINVAL) };
+        if let Some(m) = b.memory { c.memory.restore(&m).ok(); }
+        (*c.listings.borrow_mut(), *c.places.borrow_mut(), *c.synced.borrow_mut()) = (b.listings, b.places, b.synced);
+        c.umask.set(b.umask);
+        return b.child as i32;
+    }
+    let begin = async {
+        let child = number(c, Req::Borrow).await? as Pid;
+        let memory = if kind == 2 { Some(c.memory.all()?) } else { None };
+        c.borrowed.borrow_mut().entry(thread).or_default().push(Borrowed { child, memory, listings: c.listings.borrow().clone(), places: c.places.borrow().clone(), synced: c.synced.borrow().clone(), umask: c.umask.get() });
+        Ok(child as i32)
+    };
+    begin.await.unwrap_or_else(|e: Error| -errno(e.code))
+}
+fn as_child(c: &Core) -> bool { c.borrowed.borrow().get(&c.thread.get()).is_some_and(|v| !v.is_empty()) }
 
 /// Which Linux the interface is that of. Programs compare this with what they need.
 const RELEASE: &str = "6.18.0-ure";
 const PAGE: u32 = 4096;
+/// A number that Linux does not use, for sdk/musl/src/ure/signal.c.
+const SIGNAL_SENDER: u32 = 0x10001;
 const UID: u32 = 1000;
 const AT_FDCWD: i32 = -100;
 const AT_SYMLINK_NOFOLLOW: u32 = 0x100;
@@ -376,6 +401,19 @@ async fn copy(c: &Core, from: Fd, to: Fd, mut from_at: Option<u64>, mut to_at: O
     Ok((all as i32, from_at, to_at))
 }
 /// Words that end with a null address, as text.
+/// The start of `siginfo_t`, about a child.
+fn about_child(change: Option<(Pid, Change)>) -> Vec<u8> {
+    let (signal, code, pid, status) = match change {
+        None => (0, 0, 0, 0),
+        Some((pid, Change::Exited(s))) => match s.signal { None => (17, 1, pid, s.code as u32 & 255), Some(n) => (17, 2, pid, n.number() as u32) },
+        Some((pid, Change::Stopped(s))) => (17, 5, pid, s.number() as u32),
+        Some((pid, Change::Continued)) => (17, 6, pid, 18),
+    };
+    Out::default().u32(signal).u32(0).u32(code).u32(pid).u32(if pid == 0 { 0 } else { UID }).u32(status).0
+}
+async fn wait(c: &Core, who: Who, flags: u32) -> Result<Option<(Pid, Change)>> {
+    c.sys(Req::WaitFor { who, block: flags & 1 == 0, stopped: flags & 2 != 0, continued: flags & 8 != 0, peek: flags & 0x100_0000 != 0 }).await?.change()
+}
 fn list(c: &Core, mut ptr: u32) -> Result<Vec<String>> {
     let mut v = vec![];
     if ptr == 0 { return Ok(v); }
@@ -389,6 +427,11 @@ async fn answer(c: &Rc<Core>, n: u32, a: [u32; 6]) -> Result<i32> {
     let offset = |i: usize| { let v = wide(a[i], a[i + 1]); if v > i64::MAX as u64 { Err(Error::from(Code::EINVAL)) } else { Ok(v) } };
     match n {
         // Files
+        19 => {
+            let fd = number(c, Req::EventFd { count: a[0] as u64, semaphore: a[1] & 1 != 0 }).await?;
+            if a[1] & O_NONBLOCK != 0 { c.sys(Req::SetFdFlags { fd: fd as Fd, append: false, nonblock: true }).await?; }
+            keep(c, fd, a[1]).await
+        }
         17 => { let p = c.sys(Req::Getcwd).await?.text()?; let mut b = usi::bytes_of(&p).to_vec(); b.push(0); if b.len() > a[1] as usize { return no(Code::ERANGE); } m.put(a[0], &b)?; Ok(b.len() as i32) }
         23 => number(c, Req::Dup { fd, to: None }).await,
         24 => {
@@ -513,9 +556,51 @@ async fn answer(c: &Rc<Core>, n: u32, a: [u32; 6]) -> Result<i32> {
         }
 
         // Processes
+        93 | 94 if as_child(c) => done(c, Req::Exit { code: a[0] as i32 & 255, error: None }).await,
         93 | 94 => { c.exit(a[0] as i32 & 255, None).await; std::future::pending().await }
+        96 | 172 | 178 if as_child(c) => number(c, Req::Getpid).await,
         96 | 172 | 178 => Ok(c.init.pid as i32),
-        173 => Ok(c.sys(Req::Ps).await?.procs()?.iter().find(|p| p.pid == c.init.pid).map_or(1, |p| p.ppid) as i32),
+        173 => { let me = number(c, Req::Getpid).await? as Pid; Ok(c.sys(Req::Ps).await?.procs()?.iter().find(|p| p.pid == me).map_or(1, |p| p.ppid) as i32) }
+        // A thread's number is not that of any process, whose numbers stay below 0x4000.
+        220 => {
+            if a[0] & 0x10000 == 0 { return no(Code::ENOSYS); }
+            c.last_thread.set(c.last_thread.get() + 1);
+            Ok((c.init.pid % 0x4000 + c.last_thread.get() % 0xffff * 0x4000) as i32)
+        }
+        // Of sdk/musl itself: who sent the last signal of this kind.
+        SIGNAL_SENDER => number(c, Req::SignalSender { signal: Signal::from_number(a[0]).ok_or(Code::EINVAL)? }).await,
+        136 => { let waiting = c.sys(Req::SignalsPending).await?.num()?; m.put(a[0], &waiting.to_le_bytes()[..a[1].min(8) as usize]).map(|_| 0) }
+        421 => {
+            if a[3] != 8 { return no(Code::EINVAL); }
+            let (set, ms) = (m.u64(a[0])?, span_ms(c, a[2])?);
+            let n = number(c, Req::WaitSignal { set, ms }).await? as u32;
+            if a[1] != 0 {
+                m.put(a[1], &[0; 128])?;
+                let child = if n == 17 { wait(c, Who::Any, 0x100_000b).await.ok().flatten() } else { None };
+                match child {
+                    Some(_) => m.put(a[1], &about_child(child))?,
+                    None => { let from = number(c, Req::SignalSender { signal: Signal::from_number(n).ok_or(Code::EINVAL)? }).await? as u32; m.put(a[1], &Out::default().u32(n).u32(0).u32(if from == 0 { 0x80 } else { 0 }).u32(from).u32(UID).0)?; }
+                }
+            }
+            Ok(n as i32)
+        }
+        95 => {
+            let who = match a[0] { 0 => Who::Any, 1 => Who::Pid(a[1]), 2 => Who::Group(a[1]), _ => return no(Code::EINVAL) };
+            if a[3] & 0xe == 0 { return no(Code::EINVAL); }
+            let got = wait(c, who, a[3]).await?;
+            if a[2] != 0 { m.put(a[2], &about_child(got))?; }
+            if a[4] != 0 { m.put(a[4], &[0; 72])?; }
+            Ok(0)
+        }
+        260 => {
+            let who = match a[0] as i32 { -1 => Who::Any, 0 => Who::Group(0), p if p < 0 => Who::Group(p.unsigned_abs()), p => Who::Pid(p as u32) };
+            if a[2] & !0xb != 0 { return no(Code::EINVAL); }
+            let Some((pid, change)) = wait(c, who, a[2]).await? else { return Ok(0) };
+            if a[1] != 0 { m.put_u32(a[1], match &change { Change::Exited(s) => wasi::unix_status(s), Change::Stopped(s) => (s.number() as u32) << 8 | 0x7f, Change::Continued => 0xffff })?; }
+            // What a child used is not measured.
+            if a[3] != 0 { m.put(a[3], &[0; 72])?; }
+            Ok(pid as i32)
+        }
         129 => wasi::kill(c, a[0] as i32, a[1]).await,
         154 => { if (a[0] | a[1]) as i32 >= 0 { number(c, Req::Group { pid: a[0], to: Some(a[1]) }).await.map(|_| 0) } else { no(Code::EINVAL) } }
         155 | 156 => number(c, Req::Group { pid: a[0], to: None }).await,
@@ -526,10 +611,11 @@ async fn answer(c: &Rc<Core>, n: u32, a: [u32; 6]) -> Result<i32> {
             let env = list(c, a[2])?.into_iter().filter_map(|e| e.split_once('=').map(|(k, v)| (k.to_string(), v.to_string()))).collect();
             let cwd = c.sys(Req::Getcwd).await?.text()?;
             c.sys(Req::Exec { path, argv: list(c, a[1])?, env, cwd }).await?;
-            no(Code::EIO)
+            // Only a child in this memory gets here.
+            Ok(0)
         }
         261 => {
-            if a[0] != 0 && a[0] != c.init.pid { return no(Code::EPERM); }
+            if a[0] != 0 && a[0] != number(c, Req::Getpid).await? as Pid { return no(Code::EPERM); }
             let endless = (u64::MAX, u64::MAX);
             let (soft, hard) = match a[1] { 7 => { let n = number(c, Req::MaxFds { to: None }).await? as u64; (n, n.max(1024)) } 3 => (8 << 20, u64::MAX), 4 => (0, 0), 13 | 14 => (0, 0), 0..=15 => endless, _ => return no(Code::EINVAL) };
             if a[3] != 0 { m.put(a[3], &Out::default().u64(soft).u64(hard).0)?; }

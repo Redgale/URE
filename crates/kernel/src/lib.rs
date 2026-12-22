@@ -69,7 +69,7 @@ struct Proc {
     pid: Pid, ppid: Pid, /** The process at the top of this terminal or launch. */ session: Pid,
     argv: RefCell<Vec<String>>, env: RefCell<Vec<(String, String)>>, cwd: RefCell<String>, grants: RefCell<Vec<Grant>>,
     fds: RefCell<BTreeMap<Fd, Rc<Desc>>>, close_on_exec: RefCell<BTreeSet<Fd>>, program: RefCell<Option<(Module, Rc<ModuleInfo>)>>, status: RefCell<Option<ExitStatus>>, changed: Waiters,
-    worker: RefCell<Option<Box<dyn Worker>>>, threads: Cell<u32>, next_thread: Cell<u32>,
+    worker: RefCell<Option<Box<dyn Worker>>>, /** Runs in its parent's memory (`Req::Borrow`). */ borrowing: Cell<bool>, threads: Cell<u32>, next_thread: Cell<u32>,
     group: Cell<Pid>, max_fds: Cell<u32>, terminal: RefCell<Option<Rc<Tty>>>, signals: process::Signals, /** Set while stopped. */ stopped: Cell<Option<Signal>>, /** Stopped or continued, and the parent has not been told. */ news: Cell<Option<Option<Signal>>>, /** The parent has been told how it ended. */ reaped: Cell<bool>,
     started_ms: f64, ended_ms: Cell<Option<f64>>, syscalls: Cell<u64>, memory_bytes: Cell<u64>,
 }
@@ -105,7 +105,7 @@ impl Kernel {
     fn proc(&self, pid: Pid) -> Option<Rc<Proc>> { self.procs.borrow().get(&pid).cloned() }
     fn add(&self, ppid: Pid, session: Option<Pid>, argv: Vec<String>, env: Vec<(String, String)>, cwd: String, grants: Vec<Grant>) -> Rc<Proc> {
         let pid = self.next_pid.replace(self.next_pid.get() + 1);
-        let p = Rc::new(Proc { pid, ppid, session: session.unwrap_or(pid), argv: RefCell::new(argv), env: RefCell::new(env), cwd: RefCell::new(cwd), grants: RefCell::new(grants), fds: RefCell::default(), close_on_exec: RefCell::default(), program: RefCell::default(), group: Cell::new(pid), max_fds: Cell::new(calls::MAX_FDS), terminal: RefCell::default(), signals: process::Signals::default(), stopped: Cell::default(), news: Cell::default(), reaped: Cell::default(), status: RefCell::default(), changed: Waiters::default(), worker: RefCell::default(), threads: Cell::new(1), next_thread: Cell::new(1),
+        let p = Rc::new(Proc { pid, ppid, session: session.unwrap_or(pid), argv: RefCell::new(argv), env: RefCell::new(env), cwd: RefCell::new(cwd), grants: RefCell::new(grants), fds: RefCell::default(), close_on_exec: RefCell::default(), program: RefCell::default(), group: Cell::new(pid), max_fds: Cell::new(calls::MAX_FDS), terminal: RefCell::default(), signals: process::Signals::default(), stopped: Cell::default(), news: Cell::default(), reaped: Cell::default(), status: RefCell::default(), changed: Waiters::default(), worker: RefCell::default(), borrowing: Cell::default(), threads: Cell::new(1), next_thread: Cell::new(1),
             started_ms: self.clock.now_ms(), ended_ms: Cell::default(), syscalls: Cell::default(), memory_bytes: Cell::default() });
         self.procs.borrow_mut().insert(pid, p.clone());
         p
@@ -146,6 +146,7 @@ impl Kernel {
         drop(p.terminal.take()); drop(p.program.take());
         p.changed.wake();
         self.tell_parent(p);
+        self.end_borrowers(p);
         let mut procs = self.procs.borrow_mut();
         // A parent may still ask how its child ended.
         let (asked, unasked): (Vec<_>, Vec<_>) = procs.values().filter(|p| !p.alive()).partition(|p| p.reaped.get() || procs.get(&p.ppid).is_none_or(|q| !q.alive() || q.ppid == 0));

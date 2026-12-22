@@ -28,6 +28,10 @@ pub(crate) struct Core {
     /// How far a Linux program has read a directory.
     pub places: RefCell<HashMap<Fd, u64>>,
     pub umask: Cell<u32>,
+    /// How many threads a Linux program has made.
+    pub last_thread: Cell<u32>,
+    /// The children that each thread speaks for, because they run in this memory (`linux::borrow`). The last is the innermost.
+    pub borrowed: RefCell<HashMap<u32, Vec<linux::Borrowed>>>,
     /// This process is over; nothing more may be reported about it.
     ended: Cell<bool>,
     /// Runs the program's signal handlers (sdk/libc/signal.c). Returns 1 if interrupted calls may go on.
@@ -58,6 +62,9 @@ impl Core {
     }
     pub async fn raw(&self, req: &[u8]) -> Vec<u8> { self.raw_with(req, None).await }
     pub async fn raw_with(&self, req: &[u8], mut attached: Option<JsValue>) -> Vec<u8> {
+        let child = self.child();
+        // What this process's handlers are for waits until it speaks for itself again.
+        if !child.is_empty() { return self.exchange(&[&child[..], req].concat(), attached).await.0; }
         loop {
             let (reply, signals) = self.exchange(req, attached.take()).await;
             self.last_call.set(wasi::performance_now());
@@ -71,6 +78,12 @@ impl Core {
             if thread != 0 && interrupted() && !matches!(usi::decode(req), Ok(Req::Poll { .. })) { continue; }
             if !(go_on && interrupted() && matches!(usi::decode(req), Ok(Req::Open { .. } | Req::Read { .. } | Req::ReadLine { .. } | Req::Write { .. } | Req::Wait { .. } | Req::WaitAny { .. } | Req::WaitFor { .. }))) { return reply; }
         }
+    }
+    /// What precedes the requests of a child that runs in this memory (`Req::As`).
+    fn child(&self) -> Vec<u8> {
+        let nothing = usi::encode(&Req::Getpid).len();
+        let one = |b: &linux::Borrowed| { let mut v = usi::encode(&Req::As { child: b.child, req: Box::new(Req::Getpid) }); v.truncate(v.len() - nothing); v };
+        self.borrowed.borrow().get(&self.thread.get()).map_or(vec![], |v| v.iter().flat_map(one).collect())
     }
     /// One request and its answer, and whether signals wait for the program.
     async fn exchange(&self, req: &[u8], attached: Option<JsValue>) -> (Vec<u8>, bool) {
@@ -139,7 +152,7 @@ impl Process {
     pub fn new(init: &[u8], port: MessagePort, shared: JsValue) -> Result<Process, JsError> {
         #[cfg(not(feature = "threads"))]
         let _ = shared;
-        let core = Rc::new(Core { init: usi::decode(init).map_err(|e| JsError::new(&e.to_string()))?, memory: Memory::default(), reply: RefCell::default(), listings: RefCell::default(), synced: RefCell::default(), places: RefCell::default(), umask: Cell::new(0o22), ended: Cell::default(), handlers: RefCell::default(), thrown: RefCell::default(), thread: Cell::default(), last_call: Cell::default(), sizes: RefCell::default(), port,
+        let core = Rc::new(Core { init: usi::decode(init).map_err(|e| JsError::new(&e.to_string()))?, memory: Memory::default(), reply: RefCell::default(), listings: RefCell::default(), synced: RefCell::default(), places: RefCell::default(), borrowed: RefCell::default(), last_thread: Cell::default(), umask: Cell::new(0o22), ended: Cell::default(), handlers: RefCell::default(), thrown: RefCell::default(), thread: Cell::default(), last_call: Cell::default(), sizes: RefCell::default(), port,
             #[cfg(feature = "threads")] shared: RefCell::new(shared.dyn_into().ok()), next_id: Cell::new(1), waiting: RefCell::default() });
         let c = core.clone();
         let on_message = Closure::<dyn Fn(MessageEvent)>::new(move |e: MessageEvent| {

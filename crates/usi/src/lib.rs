@@ -252,6 +252,17 @@ pub enum Req {
     ReceiveFrom { fd: Fd, len: u32, peek: bool },
     /// A counter that reads of 8 bytes take, all of it or in `semaphore` mode one, and writes of 8 bytes add to (Linux's `eventfd`).
     EventFd { count: u64, semaphore: bool },
+    /// A child like that of `Fork`, but without memory or a worker of its own until it runs another program (`vfork`). Its parent
+    /// makes its calls for it, with `As`. Returns the child.
+    Borrow,
+    /// A call of such a child. ESRCH once it has ended or runs another program.
+    As { child: Pid, req: Box<Req> },
+    /// Signals that have arrived and wait, as a mask.
+    SignalsPending,
+    /// Who sent the last signal of this kind: a process, or 0 for the kernel.
+    SignalSender { signal: Signal },
+    /// Takes one of these signals, which the program holds back, and returns its number. EAGAIN when none came in time.
+    WaitSignal { set: u64, ms: Option<f64> },
 }
 /// Whom a lock belongs to: the process, or the open file with all its descriptors. Those of `flock` are a world of their own.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

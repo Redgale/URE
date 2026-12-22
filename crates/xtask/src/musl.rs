@@ -7,6 +7,19 @@ const LINUX: Source = Source { url: "https://cdn.kernel.org/pub/linux/kernel/v6.
 /// For Clang on this computer. Its driver does not link for Linux on WebAssembly, so only the compiler proper hears of it.
 pub const TARGET: &str = "--target=wasm32-wasip1 -Xclang -triple -Xclang wasm32-unknown-linux-musl -matomics -mbulk-memory -mllvm -wasm-enable-sjlj -mllvm -wasm-use-legacy-eh=false -mexception-handling";
 
+/// A child runs in its parent's memory and on its stack until it starts a program or ends (sdk/musl/src/ure/borrow.c). To come back
+/// from there, the function that makes it must be the one that calls `setjmp`.
+const CHILDREN: &str = "\
+struct __jmp_buf_tag;
+int setjmp(struct __jmp_buf_tag *) __attribute__((__returns_twice__));
+struct __jmp_buf_tag *__ure_child_env(void);
+pid_t __ure_fork(int);
+pid_t __ure_vfork(int);
+#define fork() __ure_fork(setjmp(__ure_child_env()))
+#define vfork() __ure_vfork(setjmp(__ure_child_env()))
+
+";
+
 fn make(dir: &Path) -> Command { let mut c = Command::new("make"); c.current_dir(dir).arg("--silent").arg(format!("-j{}", available_parallelism().map_or(4, |n| n.get()))); c }
 fn copy(from: &Path, to: &Path) -> Res { run(Command::new("cp").arg("-r").arg(from).arg(to)) }
 
@@ -18,6 +31,10 @@ pub fn musl() -> Res<PathBuf> {
         let work = out.join("source");
         copy(&source, &work)?;
         copy(&port.join("."), &work)?;
+        let unistd = work.join("include/unistd.h");
+        let text = fs::read_to_string(&unistd)?;
+        let end = text.rfind("#ifdef __cplusplus\n}").ok_or("the end of unistd.h")?;
+        fs::write(&unistd, format!("{}{CHILDREN}{}", &text[..end], &text[end..]))?;
         fs::write(work.join("config.mak"), format!("ARCH = wasm32\nsrcdir = .\nprefix = {}\nCC = clang {TARGET} -nostdlibinc\nCFLAGS = -O2 -fno-builtin -Wno-everything -Werror=implicit-function-declaration\nCFLAGS_AUTO = -pipe\nAR = llvm-ar\nRANLIB = llvm-ranlib\n", out.display()))?;
         run(make(&work).args(["lib/libc.a", "lib/crt1.o", "install-headers"]).stdout(std::process::Stdio::null()))?;
         fs::create_dir_all(out.join("lib"))?;

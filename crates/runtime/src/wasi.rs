@@ -64,8 +64,7 @@ pub fn dispatch(c: Rc<Core>, id: u32, a: Vec<i64>) -> Pin<Box<dyn Future<Output 
             100..=105 => return window(&c, id, &a).await.unwrap_or_else(|e| -(e.code as i32)),
             110 => return crate::linux::start_size(&c),
             111 => return crate::linux::start(&c, u(&a, 0)).map_or(-1, |_| 0),
-            // A child in its parent's memory: not yet (Docs/plans/2026-12-21-linux.md, step 2).
-            113 => return -crate::linux::errno(Code::ENOSYS),
+            113 => return crate::linux::borrow(&c, u(&a, 0)).await,
             112 => return crate::linux::call(&c, u(&a, 0), std::array::from_fn(|i| u(&a, i + 1))).await,
             106..=108 => return process(&c, id, &a).await.unwrap_or_else(|e| -(e.code as i32)),
             _ => {}
@@ -247,7 +246,7 @@ pub fn random(b: &mut [u8]) -> Result<()> {
     Ok(())
 }
 async fn number(c: &Core, r: Req) -> Result<i32> { Ok(c.sys(r).await?.num()? as i32) }
-fn unix_status(s: &usi::ExitStatus) -> u32 { s.signal.map_or(((s.code & 255) << 8) as u32, |s| s.number() as u32) }
+pub fn unix_status(s: &usi::ExitStatus) -> u32 { s.signal.map_or(((s.code & 255) << 8) as u32, |s| s.number() as u32) }
 fn u(a: &[i64], i: usize) -> u32 { a.get(i).copied().unwrap_or_default() as u32 }
 
 impl Core {

@@ -6,6 +6,7 @@
 #include "futex.h"
 #include "pthread_impl.h"
 #include "syscall.h"
+#include "borrow.h"
 #include "ure.h"
 #define FROM_URE(m, n) __attribute__((__import_module__(m), __import_name__(n)))
 FROM_URE("linux", "syscall") long call_ure(long, long, long, long, long, long, long);
@@ -43,8 +44,22 @@ static long futex(int *at, int op, int value, const long long *time, int *other,
 	}
 	return -ENOSYS;
 }
+weak hidden _Noreturn void __ure_borrow_end(struct __ure_borrow *);
+/* What a child in this memory asks. When it has ended or another program runs in its place, its parent goes on. */
+static long as_child(struct __ure_borrow *child, long n, long a, long b, long c, long d, long e, long f)
+{
+	long r = call_ure(n == SYS_exit ? SYS_exit_group : n, a, b, c, d, e, f);
+	if (n == SYS_exit || n == SYS_exit_group || (n == SYS_execve && !r) || (r < 0 && call_ure(SYS_getpid, 0, 0, 0, 0, 0, 0) == -ESRCH)) __ure_borrow_end(child);
+	return r;
+}
+static long ask(long n, long a, long b, long c, long d, long e, long f)
+{
+	struct __ure_borrow *child = __ure_borrow_end ? (void *)__pthread_self()->sysinfo : 0;
+	return child ? as_child(child, n, a, b, c, d, e, f) : call_ure(n, a, b, c, d, e, f);
+}
 hidden long __ure_syscall(long n, long a, long b, long c, long d, long e, long f)
 {
+	if (n == SYS_exit || n == SYS_exit_group) if (__ure_borrow_end && __pthread_self()->sysinfo) return ask(n, a, 0, 0, 0, 0, 0);
 	switch (n) {
 	case SYS_mmap2: return __ure_mmap((char *)a, b, c, d, e, (long long)(unsigned long)f * 4096);
 	case SYS_munmap: return __ure_munmap((char *)a, b);
@@ -66,8 +81,8 @@ hidden long __ure_syscall(long n, long a, long b, long c, long d, long e, long f
 	case SYS_getitimer: return __ure_itimer(a, 0, (void *)b);
 	case SYS_setitimer: return __ure_itimer(a, (void *)b, (void *)c);
 	/* A signal for a thread goes to the process, of which one thread runs at a time. */
-	case SYS_tkill: return call_ure(SYS_kill, call_ure(SYS_getpid, 0, 0, 0, 0, 0, 0), b, 0, 0, 0, 0);
-	case SYS_tgkill: return call_ure(SYS_kill, a, c, 0, 0, 0, 0);
+	case SYS_tkill: return ask(SYS_kill, ask(SYS_getpid, 0, 0, 0, 0, 0, 0), b, 0, 0, 0, 0);
+	case SYS_tgkill: return ask(SYS_kill, a, c, 0, 0, 0, 0);
 	}
-	return call_ure(n, a, b, c, d, e, f);
+	return ask(n, a, b, c, d, e, f);
 }
