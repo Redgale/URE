@@ -14,6 +14,8 @@ const LEFT_OUT: &str = "java.instrument java.management.rmi java.se jdk.accessib
 const KEPT: [&str; 43] = ["java.base", "java.compiler", "java.datatransfer", "java.desktop", "java.logging", "java.management", "java.naming", "java.net.http", "java.prefs", "java.rmi", "java.scripting", "java.security.jgss", "java.security.sasl", "java.sql",
     "java.sql.rowset", "java.transaction.xa", "java.xml", "java.xml.crypto", "jdk.attach", "jdk.charsets", "jdk.compiler", "jdk.crypto.ec", "jdk.dynalink", "jdk.httpserver", "jdk.internal.jvmstat", "jdk.internal.md", "jdk.internal.opt", "jdk.jartool",
     "jdk.javadoc", "jdk.jdeps", "jdk.jdi", "jdk.jdwp.agent", "jdk.jlink", "jdk.jsobject", "jdk.localedata", "jdk.naming.dns", "jdk.naming.rmi", "jdk.nio.mapmode", "jdk.security.jgss", "jdk.unsupported", "jdk.unsupported.desktop", "jdk.xml.dom", "jdk.zipfs"];
+/// URE's compiler from Java bytecode to WebAssembly, which the patch connects to Zero (ADR 0034).
+const JIT: [&str; 2] = ["wasmJit_zero.cpp", "wasmJit_zero.hpp"];
 /// Fonts for Java 2D and Swing, as there is no fontconfig to find others.
 const FONTS: Source = Source { url: "https://github.com/dejavu-fonts/dejavu-fonts/releases/download/version_2_37/dejavu-fonts-ttf-2.37.tar.bz2", sha256: "fa9ca4d13871dd122f61258a80d01751d603b4d3ee14095d65453b4e846e17d7" };
 /// The JDK's other commands are its launcher with a main class, from make/modules/*/Launcher.gmk.
@@ -77,6 +79,7 @@ pub(crate) fn java_files() -> Res<std::path::PathBuf> {
         fs::create_dir_all(&unix)?;
         for e in fs::read_dir(&mac)? { let e = e?; if e.file_type()?.is_file() { fs::copy(e.path(), unix.join(e.file_name()))?; } }
         patch(&source, "-p1", &ours.join("ure.patch"))?;
+        for f in JIT { fs::copy(ours.join(f), source.join("src/hotspot/cpu/zero").join(f))?; }
         compilers(&sdk, &tools)?;
 
         let stubs = tools.join("stubs");
@@ -85,7 +88,7 @@ pub(crate) fn java_files() -> Res<std::path::PathBuf> {
         c.arg(source.join("configure")).args(["--openjdk-target=wasm32-unknown-linux-gnu", "--with-jvm-variants=zero", "--with-toolchain-type=clang", "--enable-headless-only", "--disable-warnings-as-errors",
             "--with-debug-level=release", "--with-native-debug-symbols=none", "--disable-precompiled-headers", "--with-version-pre=", "--with-version-build=2", "--with-version-opt=ure",
             "--with-freetype=bundled", "--with-zlib=bundled", "--with-libjpeg=bundled", "--with-giflib=bundled", "--with-libpng=bundled", "--with-lcms=bundled", "--with-harfbuzz=bundled",
-            // Zero interprets; the rest needs code made at run time. JVMTI, which needs services, is for debuggers (ADR 0028).
+            // Zero interprets, and URE's own compiler makes the rest faster; HotSpot's make code for processors. JVMTI, which needs services, is for debuggers (ADR 0028).
             "--with-jvm-features=-cds,-jfr,-epsilongc,-g1gc,-parallelgc,-shenandoahgc,-zgc,-compiler1,-compiler2,-jvmci"])
             .arg(format!("--with-boot-jdk={b}")).arg(format!("--with-build-jdk={b}")).arg(format!("--with-libffi={t}/ffi")).arg(format!("--with-cups={s}")).arg(format!("--with-fontconfig={s}"))
             .arg(format!("CC={t}/cc")).arg(format!("CXX={t}/cxx")).args(["BUILD_CC=clang", "BUILD_CXX=clang++", "AR=llvm-ar", "NM=llvm-nm", "STRIP=llvm-strip", "OBJCOPY=llvm-objcopy", "OBJDUMP=llvm-objdump"]);
@@ -143,13 +146,13 @@ pub(crate) fn java_files() -> Res<std::path::PathBuf> {
         fs::copy(root().join("crates/xtask/licenses/wasi-libc.txt"), licenses.join("wasi-libc.txt"))?;
         fs::copy(dejavu.join("LICENSE"), licenses.join("dejavu-fonts.txt"))?;
         // The source of these programs: the archive, and all that was changed and done to build it.
-        fs::copy(ours.join("ure.patch"), licenses.join("ure.patch"))?;
+        for f in JIT.into_iter().chain(["ure.patch"]) { fs::copy(ours.join(f), licenses.join(f))?; }
         fs::copy(ours.join("OldApi.java"), licenses.join("OldApi.java"))?;
         fs::write(licenses.join("java.rs"), include_bytes!("java.rs"))?;
         fs::write(licenses.join("SOURCE.txt"), format!("This is OpenJDK, built for URE from
   {}
   (SHA-256 {})
-with the changes in ure.patch, by the steps in java.rs (URE's crates/xtask/src/java.rs), with the JDK
+with the changes in ure.patch and the files wasmJit_zero.cpp and .hpp in src/hotspot/cpu/zero, by the steps in java.rs (URE's crates/xtask/src/java.rs), with the JDK
   {}
   (SHA-256 {})
 lib/rt.jar is the API of these classes, written by OldApi.java.
@@ -168,7 +171,7 @@ pub fn java() -> Res<(Manifest, Files)> {
     for name in std::iter::once("java").chain(TOOLS.map(|t| t.0)) { f.push((format!("/usr/bin/{name}"), format!("#!/bin/sh\nexec {HOME}/bin/{name} \"$@\"\n").into_bytes())); }
     Ok((Manifest {
         name: "java".into(), version: "25.0.5.1".into(), title: "Java (OpenJDK 25)".into(),
-        description: "java, javac, jar and the JDK's other tools, with the class library, and AWT and Swing in URE windows. HotSpot's interpreter (Zero): no compiler at run time, so programs run much slower than on a desktop JVM.".into(),
+        description: "java, javac, jar and the JDK's other tools, with the class library, and AWT and Swing in URE windows. HotSpot's interpreter (Zero), and URE's compiler to WebAssembly for the methods that run often.".into(),
         license: "GPL-2.0-only WITH Classpath-exception-2.0 AND Bitstream-Vera".into(), homepage: "https://openjdk.org/".into(), ..Manifest::default()
     }, f))
 }

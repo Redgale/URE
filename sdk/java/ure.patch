@@ -13,18 +13,6 @@
      riscv32)
        VAR_CPU=riscv32
        VAR_CPU_ARCH=riscv
---- a/make/modules/java.desktop/Lib.gmk
-+++ b/make/modules/java.desktop/Lib.gmk
-@@ -37,7 +37,8 @@
- include lib/AwtLibraries.gmk
- include lib/ClientLibraries.gmk
- 
--ifeq ($(call isTargetOs, aix), false)
-+# URE has no sound yet.
-+ifeq ($(call isTargetOs, aix)+$(call isTargetCpu, wasm32), false+false)
-   ##############################################################################
-   # Build libjsound
-   ##############################################################################
 --- a/make/modules/java.desktop/lib/AwtLibraries.gmk
 +++ b/make/modules/java.desktop/lib/AwtLibraries.gmk
 @@ -179,6 +179,11 @@
@@ -39,6 +27,192 @@
    LIBAWT_HEADLESS_EXTRA_HEADER_DIRS := \
        $(LIBAWT_DEFAULT_HEADER_DIRS) \
        common/awt/debug \
+--- a/make/modules/java.desktop/Lib.gmk
++++ b/make/modules/java.desktop/Lib.gmk
+@@ -37,7 +37,8 @@
+ include lib/AwtLibraries.gmk
+ include lib/ClientLibraries.gmk
+ 
+-ifeq ($(call isTargetOs, aix), false)
++# URE has no sound yet.
++ifeq ($(call isTargetOs, aix)+$(call isTargetCpu, wasm32), false+false)
+   ##############################################################################
+   # Build libjsound
+   ##############################################################################
+--- a/src/hotspot/cpu/zero/globals_zero.hpp
++++ b/src/hotspot/cpu/zero/globals_zero.hpp
+@@ -86,6 +86,16 @@
+   product(bool, UseFastAccessorMethods, true,                               \
+           "Use fast method entry code for accessor methods")                \
+                                                                             \
++  product(bool, UseWasmJit, true,                                           \
++          "Compile methods that run often to WebAssembly")                  \
++                                                                            \
++  product(bool, TraceWasmJit, false,                                        \
++          "Print what is compiled to WebAssembly")                          \
++                                                                            \
++  product(int, WasmJitThreshold, 1500,                                      \
++          "Calls and rounds of loops before a method is compiled")          \
++          range(1, 1000000000)                                              \
++                                                                            \
+   product(bool, DecodeErrorContext, false, DIAGNOSTIC,                      \
+           "Try to decode the architecture-specific context for better "     \
+           "diagnostics")
+--- a/src/hotspot/cpu/zero/interpreterFrame_zero.hpp
++++ b/src/hotspot/cpu/zero/interpreterFrame_zero.hpp
+@@ -48,6 +48,7 @@
+ 
+ class InterpreterFrame : public ZeroFrame {
+   friend class AbstractInterpreter;
++  friend class WasmJit;
+ 
+  private:
+   InterpreterFrame() : ZeroFrame() {
+--- a/src/hotspot/cpu/zero/stack_zero.cpp
++++ b/src/hotspot/cpu/zero/stack_zero.cpp
+@@ -32,7 +32,7 @@
+ 
+ // Inlined causes circular inclusion with thread.hpp
+ ZeroStack::ZeroStack()
+-    : _base(nullptr), _top(nullptr), _sp(nullptr) {
++    : _base(nullptr), _top(nullptr), _sp(nullptr), _native_used(0) {
+     _shadow_pages_size = StackOverflow::stack_shadow_zone_size();
+   }
+ 
+--- a/src/hotspot/cpu/zero/stack_zero.hpp
++++ b/src/hotspot/cpu/zero/stack_zero.hpp
+@@ -37,10 +37,22 @@
+ 
+  private:
+   int _shadow_pages_size; // how much ABI stack must we keep free?
++  int _native_used;       // About how much of the stack is used that WebAssembly keeps to itself.
+ 
+  public:
+   ZeroStack();
+ 
++  // Browsers give a thread about 984 KB, however large the stack that Java asked for, and running out of that ends the program.
++  // Nobody can ask how much is left, so what calls Java or runs it counts. The rest is for the VM's own work.
++  static int native_limit() { return 760 * K; }
++  static ByteSize native_used_offset() { return byte_offset_of(ZeroStack, _native_used); }
++  class Native {
++    ZeroStack* _stack; int _before;
++   public:
++    Native(ZeroStack* stack, int size) : _stack(stack), _before(stack->_native_used) { stack->_native_used += size; }
++    ~Native() { _stack->_native_used = _before; }
++  };
++
+   bool needs_setup() const {
+     return _base == nullptr;
+   }
+@@ -141,6 +153,8 @@
+     ShouldNotCallThis();
+   }
+ 
++  friend class WasmJit;
++  friend class WasmCompiler;
+   enum Layout {
+     next_frame_off,
+     frame_type_off,
+--- a/src/hotspot/cpu/zero/stack_zero.inline.hpp
++++ b/src/hotspot/cpu/zero/stack_zero.inline.hpp
+@@ -37,7 +37,7 @@
+   }
+ 
+   // Check the ABI stack
+-  if (abi_stack_available(THREAD) < 0) {
++  if (abi_stack_available(THREAD) < 0 || _native_used > native_limit()) {
+     handle_overflow(THREAD);
+     return;
+   }
+--- a/src/hotspot/cpu/zero/stubGenerator_zero.cpp
++++ b/src/hotspot/cpu/zero/stubGenerator_zero.cpp
+@@ -64,6 +64,8 @@
+     // Make sure we have no pending exceptions
+     assert(!HAS_PENDING_EXCEPTION, "call_stub called with pending exception");
+ 
++    ZeroStack::Native counted(stack, 2500);
++
+     // Set up the stack if necessary
+     bool stack_needs_teardown = false;
+     if (stack->needs_setup()) {
+--- a/src/hotspot/cpu/zero/zeroInterpreter_zero.cpp
++++ b/src/hotspot/cpu/zero/zeroInterpreter_zero.cpp
+@@ -49,6 +49,7 @@
+ 
+ #include "entry_zero.hpp"
+ #include "stack_zero.inline.hpp"
++#include "wasmJit_zero.hpp"
+ 
+ void ZeroInterpreter::initialize_stub() {
+   if (_code != nullptr) return;
+@@ -103,6 +104,11 @@
+ int ZeroInterpreter::normal_entry(Method* method, intptr_t UNUSED, TRAPS) {
+   JavaThread *thread = THREAD;
+ 
++  if (UseWasmJit && !method->is_synchronized() && method->jit_tick() && !JvmtiExport::can_post_interpreter_events() && WasmJit::prepare(method, thread)) {
++    WasmJit::call(method, thread);
++    return 0;
++  }
++
+   // Allocate and initialize our frame.
+   InterpreterFrame *frame = InterpreterFrame::build(method, CHECK_0);
+   thread->push_zero_frame(frame);
+@@ -165,6 +171,7 @@
+ void ZeroInterpreter::main_loop(int recurse, TRAPS) {
+   JavaThread *thread = THREAD;
+   ZeroStack *stack = thread->zero_stack();
++  ZeroStack::Native counted(stack, 320);
+ 
+   // If we are entering from a deopt we may need to call
+   // ourself a few times in order to get to our frame.
+@@ -185,8 +192,10 @@
+     // on return from vm but that is it.
+     thread->set_last_Java_frame();
+ 
+-    // Call the interpreter
+-    if (JvmtiExport::can_post_interpreter_events()) {
++    // Call the interpreter, or what the method was compiled to
++    if (istate->msg() == BytecodeInterpreter::method_entry && UseWasmJit && !JvmtiExport::can_post_interpreter_events() && method->is_synchronized() && method->jit_tick() && WasmJit::enter(istate, thread)) {
++      // It has returned.
++    } else if (JvmtiExport::can_post_interpreter_events()) {
+       if (RewriteBytecodes) {
+         BytecodeInterpreter::run<true, true>(istate);
+       } else {
+@@ -224,7 +233,8 @@
+       stack->set_sp(istate->stack() + 1);
+ 
+       // Make the call
+-      Interpreter::invoke_method(callee, istate->callee_entry_point(), THREAD);
++      if (callee->jit_place() != 0 && !JvmtiExport::can_post_interpreter_events()) WasmJit::call(callee, thread);
++      else Interpreter::invoke_method(callee, istate->callee_entry_point(), THREAD);
+       fixup_after_potential_safepoint();
+ 
+       // Convert the result
+@@ -320,6 +330,8 @@
+   JavaThread *thread = THREAD;
+   ZeroStack *stack = thread->zero_stack();
+ 
++  ZeroStack::Native counted(stack, 1000);
++
+   // Allocate and initialize our frame
+   InterpreterFrame *frame = InterpreterFrame::build(method, CHECK_0);
+   thread->push_zero_frame(frame);
+--- a/src/hotspot/os_cpu/linux_zero/globals_linux_zero.hpp
++++ b/src/hotspot/os_cpu/linux_zero/globals_linux_zero.hpp
+@@ -31,7 +31,13 @@
+ // runtime system.  See globals.hpp for details of what they do.
+ //
+ 
++#ifdef __wasm__
++// Each Java call also takes room on the browser's own stack, which Zero does not see. With more than this,
++// deep recursion through reflection reaches its end before Zero throws StackOverflowError.
++define_pd_global(intx,  ThreadStackSize,         1024);
++#else
+ define_pd_global(intx,  ThreadStackSize,         1536);
++#endif
+ #ifdef _LP64
+ define_pd_global(intx,  VMThreadStackSize,       1024);
+ #else
 --- a/src/hotspot/os/linux/os_linux.cpp
 +++ b/src/hotspot/os/linux/os_linux.cpp
 @@ -110,13 +110,17 @@
@@ -344,6 +518,18 @@
    } while (barrier_tag == _futex_barrier);
  }
 +#endif // __wasm__
+--- a/src/hotspot/os/posix/attachListener_posix.cpp
++++ b/src/hotspot/os/posix/attachListener_posix.cpp
+@@ -266,7 +266,8 @@
+     }
+ 
+     // get the credentials of the peer and check the effective uid/guid
+-#ifdef LINUX
++    // URE has one user, and its sockets carry no credentials.
++#if defined(LINUX) && !defined(__wasm__)
+     struct ucred cred_info;
+     socklen_t optlen = sizeof(cred_info);
+     if (::getsockopt(s, SOL_SOCKET, SO_PEERCRED, (void *)&cred_info, &optlen) ==
 --- a/src/hotspot/os/posix/signals_posix.cpp
 +++ b/src/hotspot/os/posix/signals_posix.cpp
 @@ -1198,8 +1198,10 @@
@@ -357,25 +543,65 @@
    }
  }
  
---- a/src/hotspot/os_cpu/linux_zero/globals_linux_zero.hpp
-+++ b/src/hotspot/os_cpu/linux_zero/globals_linux_zero.hpp
-@@ -31,7 +31,13 @@
- // runtime system.  See globals.hpp for details of what they do.
- //
- 
-+#ifdef __wasm__
-+// Each Java call also takes room on the browser's own stack, which Zero does not see. With more than this,
-+// deep recursion through reflection reaches its end before Zero throws StackOverflowError.
-+define_pd_global(intx,  ThreadStackSize,         512);
-+#else
- define_pd_global(intx,  ThreadStackSize,         1536);
+--- a/src/hotspot/share/classfile/classLoaderDataGraph.cpp
++++ b/src/hotspot/share/classfile/classLoaderDataGraph.cpp
+@@ -46,6 +46,9 @@
+ #include "utilities/growableArray.hpp"
+ #include "utilities/macros.hpp"
+ #include "utilities/ostream.hpp"
++#ifdef ZERO
++#include "wasmJit_zero.hpp"
 +#endif
- #ifdef _LP64
- define_pd_global(intx,  VMThreadStackSize,       1024);
- #else
+ 
+ volatile size_t ClassLoaderDataGraph::_num_array_classes = 0;
+ volatile size_t ClassLoaderDataGraph::_num_instance_classes = 0;
+@@ -435,6 +438,7 @@
+ 
+   log_debug(class, loader, data)("do_unloading: loaders processed %u, loaders removed %u", loaders_processed, loaders_removed);
+ 
++  ZERO_ONLY(if (loaders_removed != 0) WasmJit::classes_unloaded();)
+   return loaders_removed != 0;
+ }
+ 
+--- a/src/hotspot/share/classfile/verifier.cpp
++++ b/src/hotspot/share/classfile/verifier.cpp
+@@ -26,6 +26,7 @@
+ #include "classfile/classFileStream.hpp"
+ #include "classfile/classLoader.hpp"
+ #include "classfile/javaClasses.hpp"
++#include "classfile/moduleEntry.hpp"
+ #include "classfile/stackMapTable.hpp"
+ #include "classfile/stackMapFrame.hpp"
+ #include "classfile/stackMapTableFormat.hpp"
+@@ -130,8 +131,17 @@
+ 
+ // Callers will pass should_verify_class as true, depending on the results of should_verify_for() above,
+ // or pass true for redefinition of any class.
++// Classes from the JDK's own image, such as javac's, are as trusted as those of the boot loader, which are not verified either.
++static bool is_from_image(InstanceKlass* klass) {
++  oop loader = klass->class_loader();
++  if (loader == nullptr || !java_lang_ClassLoader::is_trusted_loader(loader) || klass->module() == nullptr) return false;
++  Symbol* location = klass->module()->location();
++  return location != nullptr && location->starts_with("jrt:/");
++}
++
+ static bool is_eligible_for_verification(InstanceKlass* klass, bool should_verify_class) {
+   Symbol* name = klass->name();
++  if (is_from_image(klass)) return false;
+ 
+   return (should_verify_class &&
+     // Can not verify the bytecodes for shared classes because they have
 --- a/src/hotspot/share/interpreter/zero/bytecodeInterpreter.cpp
 +++ b/src/hotspot/share/interpreter/zero/bytecodeInterpreter.cpp
-@@ -302,7 +302,20 @@
+@@ -63,6 +63,7 @@
+ #include "utilities/exceptions.hpp"
+ #include "utilities/globalDefinitions.hpp"
+ #include "utilities/macros.hpp"
++#include "wasmJit_zero.hpp"
+ 
+ /*
+  * USELABELS - If using GCC, then use labels for the opcode dispatching
+@@ -302,7 +303,28 @@
  
  #define METHOD istate->method()
  #define GET_METHOD_COUNTERS(res)
@@ -387,8 +613,16 @@
 +static unsigned int ure_backedges;
 +// Waking nobody tells whether this thread's turn has lasted too long.
 +#define DO_BACKEDGE_CHECKS(skip, branch_pc)                         \
-+    if ((++ure_backedges & 1023) == 0 && ure_thread_wake(nullptr, 0)) { \
-+      ure_thread_yield();                                           \
++    if ((skip) <= 0) {                                              \
++      if ((++ure_backedges & 1023) == 0 && ure_thread_wake(nullptr, 0)) { \
++        ure_thread_yield();                                         \
++      }                                                             \
++      if (!JVMTI_ENABLED && UseWasmJit && METHOD->jit_tick()) {     \
++        DECACHE_STATE();                                            \
++        if (WasmJit::run(istate, (int)(pc - METHOD->code_base()), THREAD)) return; \
++        CACHE_STATE();                                              \
++        if (THREAD->has_pending_exception()) goto handle_exception; \
++      }                                                             \
 +    }
 +#else
  #define DO_BACKEDGE_CHECKS(skip, branch_pc)
@@ -396,7 +630,7 @@
  
  /*
   * For those opcodes that need to have a GC point on a backwards branch
-@@ -1602,7 +1615,13 @@
+@@ -1602,7 +1624,13 @@
              // Seems way more expensive now that we must dispatch
              //
              if (rhsKlass != elemKlass && !rhsKlass->is_subtype_of(elemKlass)) { // ebx->is...
@@ -411,6 +645,128 @@
              }
            }
            ((objArrayOop) arrObj)->obj_at_put(index, rhsObject);
+--- a/src/hotspot/share/interpreter/zero/bytecodeInterpreter.hpp
++++ b/src/hotspot/share/interpreter/zero/bytecodeInterpreter.hpp
+@@ -80,6 +80,8 @@
+ friend class InterpreterMacroAssembler;
+ friend class frame;
+ friend class VMStructs;
++friend class WasmCompiler;
++friend class WasmJit;
+ 
+ public:
+     enum messages {
+--- a/src/hotspot/share/oops/method.cpp
++++ b/src/hotspot/share/oops/method.cpp
+@@ -82,6 +82,9 @@
+ #include "utilities/quickSort.hpp"
+ #include "utilities/vmError.hpp"
+ #include "utilities/xmlstream.hpp"
++#ifdef ZERO
++#include "wasmJit_zero.hpp"
++#endif
+ 
+ // Implementation of Method
+ 
+@@ -105,6 +108,7 @@
+ 
+ Method::Method(ConstMethod* xconst, AccessFlags access_flags, Symbol* name) {
+   NoSafepointVerifier no_safepoint;
++  ZERO_ONLY(_jit_code = nullptr; _jit_place = 0; _jit_count = 0;)
+   set_constMethod(xconst);
+   set_access_flags(access_flags);
+   set_intrinsic_id(vmIntrinsics::_none);
+@@ -130,6 +134,7 @@
+ // Release Method*.  The nmethod will be gone when we get here because
+ // we've walked the code cache.
+ void Method::deallocate_contents(ClassLoaderData* loader_data) {
++  ZERO_ONLY(WasmJit::release(this);)
+   MetadataFactory::free_metadata(loader_data, constMethod());
+   set_constMethod(nullptr);
+   MetadataFactory::free_metadata(loader_data, method_data());
+@@ -142,6 +147,7 @@
+ }
+ 
+ void Method::release_C_heap_structures() {
++  ZERO_ONLY(WasmJit::release(this);)
+   if (method_data()) {
+     method_data()->release_C_heap_structures();
+ 
+--- a/src/hotspot/share/oops/method.hpp
++++ b/src/hotspot/share/oops/method.hpp
+@@ -64,6 +64,7 @@
+ class InlineTableSizes;
+ class nmethod;
+ class InterpreterOopMap;
++class WasmJitCode;
+ 
+ class Method : public Metadata {
+  friend class VMStructs;
+@@ -102,6 +103,10 @@
+   nmethod* volatile _code;                   // Points to the corresponding piece of native code
+   volatile address  _from_interpreted_entry; // Cache of _code ? _adapter->i2c_entry() : _i2i_entry
+ 
++  ZERO_ONLY(WasmJitCode* _jit_code;)         // What it was compiled to, and how often it ran (wasmJit_zero.hpp)
++  ZERO_ONLY(int _jit_place;)                 // Where calls find it, or 0.
++  ZERO_ONLY(int _jit_count;)
++
+   // Constructor
+   Method(ConstMethod* xconst, AccessFlags access_flags, Symbol* name);
+  public:
+@@ -117,6 +122,17 @@
+   // CDS and vtbl checking can create an empty Method to get vtbl pointer.
+   Method(){}
+ 
++#ifdef ZERO
++  WasmJitCode* jit_code() const { return _jit_code; }
++  void set_jit_code(WasmJitCode* c) { _jit_code = c; }
++  int jit_place() const { return _jit_place; }
++  void set_jit_place(int place) { _jit_place = place; }
++  static ByteSize jit_place_offset() { return byte_offset_of(Method, _jit_place); }
++  void set_jit_count(int n) { _jit_count = n; }
++  // True once it has run often enough to be compiled.
++  bool jit_tick() { return _jit_count > WasmJitThreshold || ++_jit_count > WasmJitThreshold; }
++#endif
++
+   virtual bool is_method() const { return true; }
+ 
+ #if INCLUDE_CDS
+--- a/src/hotspot/share/runtime/arguments.cpp
++++ b/src/hotspot/share/runtime/arguments.cpp
+@@ -2594,6 +2594,9 @@
+     // -Xdebug
+     } else if (match_option(option, "-Xdebug")) {
+       warning("Option -Xdebug was deprecated in JDK 22 and will likely be removed in a future release.");
++    // -Xnoagent, which later JDKs removed: programs made for older ones still give it when they start a JVM. URE takes it as JDK 22 did.
++    } else if (match_option(option, "-Xnoagent")) {
++      warning("Option -Xnoagent was deprecated in JDK 22 and will likely be removed in a future release.");
+     } else if (match_option(option, "-Xloggc:", &tail)) {
+       // Deprecated flag to redirect GC output to a file. -Xloggc:<filename>
+       log_warning(gc)("-Xloggc is deprecated. Will use -Xlog:gc:%s instead.", tail);
+--- a/src/hotspot/share/runtime/globals.hpp
++++ b/src/hotspot/share/runtime/globals.hpp
+@@ -1764,7 +1764,8 @@
+   product(bool, ManagementServer, false,                                    \
+           "Create JMX Management Server")                                   \
+                                                                             \
+-  product(bool, DisableAttachMechanism, false,                              \
++  /* Off in URE: untested there, and its tools, jcmd and jconsole, are left out. */ \
++  product(bool, DisableAttachMechanism, NOT_WASM(false) WASM_ONLY(true),                              \
+           "Disable mechanism that allows tools to attach to this VM")       \
+                                                                             \
+   product(bool, StartAttachListener, false,                                 \
+--- a/src/hotspot/share/runtime/vframe.cpp
++++ b/src/hotspot/share/runtime/vframe.cpp
+@@ -94,7 +94,8 @@
+ 
+ vframe* vframe::sender() const {
+   assert(is_top(), "just checking");
+-  if (_fr.is_empty()) return nullptr;
++  // Zero's interpreted frames have no pc, which would make each of them look empty: an empty one has no ZeroFrame.
++  if (ZERO_ONLY(_fr.zeroframe() == nullptr) NOT_ZERO(_fr.is_empty())) return nullptr;
+   if (_fr.is_entry_frame() && _fr.is_first_frame()) return nullptr;
+ 
+   RegisterMap temp_map = *register_map();
 --- a/src/hotspot/share/utilities/macros.hpp
 +++ b/src/hotspot/share/utilities/macros.hpp
 @@ -399,6 +399,14 @@
@@ -450,20 +806,6 @@
  #include "waitBarrier_linux.hpp"
  typedef LinuxWaitBarrier WaitBarrierDefault;
  #else
---- a/src/java.base/unix/native/libnio/ch/NativeThread.c
-+++ b/src/java.base/unix/native/libnio/ch/NativeThread.c
-@@ -34,7 +34,10 @@
- #include <signal.h>
- #include <pthread.h>
- 
--#ifdef __linux__
-+#if defined(__linux__) && defined(__wasm__)
-+  /* URE: handlers can be had for signals up to 31. */
-+  #define INTERRUPT_SIGNAL SIGIO
-+#elif defined(__linux__)
-   /* Also defined in net/linux_close.c */
-   #define INTERRUPT_SIGNAL (SIGRTMAX - 2)
- #elif defined(_AIX)
 --- a/src/java.base/unix/native/libjava/ProcessImpl_md.c
 +++ b/src/java.base/unix/native/libjava/ProcessImpl_md.c
 @@ -651,8 +651,41 @@
@@ -587,6 +929,20 @@
  #endif
  
  #if defined(_AIX)
+--- a/src/java.base/unix/native/libnio/ch/NativeThread.c
++++ b/src/java.base/unix/native/libnio/ch/NativeThread.c
+@@ -34,7 +34,10 @@
+ #include <signal.h>
+ #include <pthread.h>
+ 
+-#ifdef __linux__
++#if defined(__linux__) && defined(__wasm__)
++  /* URE: handlers can be had for signals up to 31. */
++  #define INTERRUPT_SIGNAL SIGIO
++#elif defined(__linux__)
+   /* Also defined in net/linux_close.c */
+   #define INTERRUPT_SIGNAL (SIGRTMAX - 2)
+ #elif defined(_AIX)
 --- a/src/java.desktop/share/classes/java/awt/SplashScreen.java
 +++ b/src/java.desktop/share/classes/java/awt/SplashScreen.java
 @@ -129,7 +129,13 @@
@@ -2501,51 +2857,3 @@
 +  free(buf);
 +  return r;
 +}
---- a/src/hotspot/os/posix/attachListener_posix.cpp
-+++ b/src/hotspot/os/posix/attachListener_posix.cpp
-@@ -266,7 +266,8 @@
-     }
- 
-     // get the credentials of the peer and check the effective uid/guid
--#ifdef LINUX
-+    // URE has one user, and its sockets carry no credentials.
-+#if defined(LINUX) && !defined(__wasm__)
-     struct ucred cred_info;
-     socklen_t optlen = sizeof(cred_info);
-     if (::getsockopt(s, SOL_SOCKET, SO_PEERCRED, (void *)&cred_info, &optlen) ==
---- a/src/hotspot/share/runtime/globals.hpp
-+++ b/src/hotspot/share/runtime/globals.hpp
-@@ -1764,7 +1764,8 @@
-   product(bool, ManagementServer, false,                                    \
-           "Create JMX Management Server")                                   \
-                                                                             \
--  product(bool, DisableAttachMechanism, false,                              \
-+  /* Off in URE: untested there, and its tools, jcmd and jconsole, are left out. */ \
-+  product(bool, DisableAttachMechanism, NOT_WASM(false) WASM_ONLY(true),                              \
-           "Disable mechanism that allows tools to attach to this VM")       \
-                                                                             \
-   product(bool, StartAttachListener, false,                                 \
---- a/src/hotspot/share/runtime/vframe.cpp
-+++ b/src/hotspot/share/runtime/vframe.cpp
-@@ -94,7 +94,8 @@
- 
- vframe* vframe::sender() const {
-   assert(is_top(), "just checking");
--  if (_fr.is_empty()) return nullptr;
-+  // Zero's interpreted frames have no pc, which would make each of them look empty: an empty one has no ZeroFrame.
-+  if (ZERO_ONLY(_fr.zeroframe() == nullptr) NOT_ZERO(_fr.is_empty())) return nullptr;
-   if (_fr.is_entry_frame() && _fr.is_first_frame()) return nullptr;
- 
-   RegisterMap temp_map = *register_map();
---- a/src/hotspot/share/runtime/arguments.cpp
-+++ b/src/hotspot/share/runtime/arguments.cpp
-@@ -2594,6 +2594,9 @@
-     // -Xdebug
-     } else if (match_option(option, "-Xdebug")) {
-       warning("Option -Xdebug was deprecated in JDK 22 and will likely be removed in a future release.");
-+    // -Xnoagent, which later JDKs removed: programs made for older ones still give it when they start a JVM. URE takes it as JDK 22 did.
-+    } else if (match_option(option, "-Xnoagent")) {
-+      warning("Option -Xnoagent was deprecated in JDK 22 and will likely be removed in a future release.");
-     } else if (match_option(option, "-Xloggc:", &tail)) {
-       // Deprecated flag to redirect GC output to a file. -Xloggc:<filename>
-       log_warning(gc)("-Xloggc is deprecated. Will use -Xlog:gc:%s instead.", tail);

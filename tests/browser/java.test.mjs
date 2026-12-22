@@ -621,6 +621,18 @@ for (const build of Object.keys(BUILDS)) describe(`Java, ${build}`, { timeout: 9
     assert.equal(r.code, 0); assert.equal(r.out, '');
     assert.match(r.err, /^openjdk version "25\.0\.5\.1" \d{4}-\d\d-\d\d\nOpenJDK Runtime Environment \(build 25\.0\.5\.1\+2-ure\)\nOpenJDK Zero VM \(build 25\.0\.5\.1\+2-ure, interpreted mode, static\)\n$/);
   });
+  test('compiled methods do what interpreted ones do, whenever they are compiled', async () => {
+    const want = fs.readFileSync(path.join(ROOT, 'tests/fixtures/java/Hot.txt'), 'utf8');
+    fs.copyFileSync(path.join(ROOT, 'tests/fixtures/java/Hot.java'), user('Hot.java'));
+    assert.equal((await run('javac -d hot Hot.java')).code, 0);
+    for (const o of ['', '-XX:WasmJitThreshold=1', '-XX:-UseWasmJit']) { const t = Date.now(); assert.deepEqual(await run(`java ${o} -cp hot Hot`), { code: 0, out: want, err: '' }, o); console.log(`Hot ${o}: ${Date.now() - t} ms`); }
+    const { out } = await run('java -XX:+TraceWasmJit -cp hot Hot');
+    assert.match(out, /^compiled .* Hot\.numbers/m); assert.doesNotMatch(out, /^not compiled .* Hot\./m);
+  });
+  test('recursion without end is an exception, however large the stack that was asked for', async () => {
+    fs.writeFileSync(user('Endless.java'), 'public class Endless { static int n; static void go() { n++; go(); }\n  static void main(String[] a) throws Exception { Runnable r = () -> { for (int i = 0; i < 3; i++) { n = 0; try { go(); } catch (StackOverflowError e) { IO.println(n > 1500); } } }; r.run(); var t = new Thread(null, r, "deep", 64 << 20); t.start(); t.join(); } }\n');
+    for (const o of ['', '-XX:-UseWasmJit', '-Xss8m']) assert.deepEqual(await run(`java ${o} Endless.java`), { code: 0, out: 'true\n'.repeat(6), err: '' }, o);
+  });
   test('what programs made before Java 9 expect: -Xnoagent, and the platform\'s classes as Java 6 class files in lib/rt.jar', async () => {
     assert.deepEqual(await run('java -Xnoagent Old.java'), { code: 0, out: 'java/lang/Object 50\njava/util/List 50\njavax/swing/JFrame 50\njava/lang/AbstractStringBuilder 50\njdk/internal/misc/Unsafe none\njava/util/ArrayList$Itr 50\n',
       err: 'OpenJDK Zero VM warning: Option -Xnoagent was deprecated in JDK 22 and will likely be removed in a future release.\n' });

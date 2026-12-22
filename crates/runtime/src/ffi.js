@@ -18,6 +18,12 @@ const foreign = (x, memory) => {
       table.set(place, new WebAssembly.Instance(module(true, signature(at, n)), env({ sp: x.__stack_pointer, data: i32(data), entry: i32(entry) })).exports.f);
       return 0;
     }),
+    // A function that the program wrote itself as WebAssembly, such as Java's compiler (sdk/java): the export `f` of a module.
+    ffi_code: (at, n) => attempt(() => {
+      let f;
+      try { f = new WebAssembly.Instance(new WebAssembly.Module(new Uint8Array(memory.buffer, at, n).slice()), env()).exports.f; } catch (e) { console.warn(`a program made code that does not work: ${e.message}`); throw e; }
+      const i = room(); table.set(i, f); return i;
+    }),
     ffi_release: place => { if (table && place > 0) { table.set(place, null); free.push(place); } },
   };
 };
