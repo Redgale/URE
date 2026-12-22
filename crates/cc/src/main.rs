@@ -4,9 +4,10 @@ use ure_sys::{ExitStatus, Fd, Pid, Req, SpawnArgs, Val, close, read_to_end, sys,
 
 const TOOLS: &str = "/usr/lib/llvm/bin";
 
-fn start(argv: Vec<String>, stdio: [Fd; 3]) -> Pid {
+fn start(argv: Vec<String>, stdio: [Fd; 3]) -> Pid { start_with(argv, stdio, None) }
+fn start_with(argv: Vec<String>, stdio: [Fd; 3], env: Option<Vec<(String, String)>>) -> Pid {
     let tool = argv[0].clone();
-    match sys(Req::Spawn(SpawnArgs { argv: [format!("{TOOLS}/{tool}")].into_iter().chain(argv.into_iter().skip(1)).collect(), stdio: Some(stdio), ..SpawnArgs::default() })).and_then(Val::num) {
+    match sys(Req::Spawn(SpawnArgs { argv: [format!("{TOOLS}/{tool}")].into_iter().chain(argv.into_iter().skip(1)).collect(), stdio: Some(stdio), env, ..SpawnArgs::default() })).and_then(Val::num) {
         Ok(pid) => pid as Pid,
         Err(e) => { eprintln!("clang: cannot start {tool}: {e}"); exit(1) }
     }
@@ -28,7 +29,9 @@ fn main() {
     if args.iter().any(|a| matches!(a.as_str(), "-###" | "--version" | "-help" | "--help" | "--help-hidden") || a.starts_with("-print-") || a.starts_with("--print-") || a.starts_with("-dump")) { exit(wait(start(command(&[]), [0, 1, 2])).code); }
 
     let Ok(Val::Fds(r, w)) = sys(Req::Pipe) else { eprintln!("clang: cannot create a pipe"); exit(1) };
-    let pid = start(command(&["-###"]), [0, w, w]);
+    // Clang writes its plan byte by byte.
+    let env = std::env::vars().chain([("URE_GATHER".into(), "2".into())]).collect();
+    let pid = start_with(command(&["-###"]), [0, w, w], Some(env));
     close(w);
     let out = String::from_utf8_lossy(&read_to_end(r).unwrap_or_default()).into_owned();
     close(r);

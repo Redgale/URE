@@ -13,7 +13,7 @@ pub use journal::{JournalStore, MemoryJournal};
 use futures::{FutureExt, future::LocalBoxFuture, lock::Mutex, stream::{self, StreamExt}};
 use journal::{Base, Rec, crc32};
 use std::{cell::{Cell, RefCell}, collections::HashMap, rc::{Rc, Weak}};
-use usi::{Code, DirEntry, Error, NodeKind, OpenFlags, Result, Stat};
+use usi::{Changes, Code, DirEntry, Error, NodeKind, OpenFlags, Result, Stat};
 
 /// Files up to this size are not copied at once when the browser cannot move them.
 const MOVED_LATER_MAX: u64 = 16 << 20;
@@ -85,7 +85,7 @@ pub struct Inner {
     me: Weak<Inner>,
     backend: Rc<dyn Backend>, journal: Rc<dyn JournalStore>, clock: Rc<dyn Clock>, options: Options,
     nodes: RefCell<HashMap<String, NodeRef>>,
-    inos: RefCell<HashMap<String, u64>>, next_ino: Cell<u64>, next_journal: Cell<u64>, part_uses: Cell<u64>,
+    inos: RefCell<HashMap<String, u64>>, next_ino: Cell<u64>, next_journal: Cell<u64>, part_uses: Cell<u64>, own: Cell<Changes>, changing: Cell<u32>, /** At least how many bytes of closed, unchanged files are in memory. */ spare: Cell<usize>,
     /// Times set by programs (the browser cannot store them): path -> (time, backend time it applies to).
     set_times: RefCell<HashMap<String, (f64, f64)>>,
     /// Serialises changes to the namespace and node table.
@@ -100,12 +100,23 @@ fn err<T>(code: Code, path: &str) -> Result<T> { Err(Error::new(code, path)) }
 
 impl Vfs {
     pub fn new(backend: Rc<dyn Backend>, journal: Rc<dyn JournalStore>, clock: Rc<dyn Clock>, options: Options) -> Vfs {
-        Vfs(Rc::new_cyclic(|me| Inner { me: me.clone(), backend, journal, clock, options, nodes: Default::default(), inos: Default::default(), next_ino: Cell::new(2), next_journal: Cell::new(1), part_uses: Cell::new(0),
+        Vfs(Rc::new_cyclic(|me| Inner { me: me.clone(), backend, journal, clock, options, nodes: Default::default(), inos: Default::default(), next_ino: Cell::new(2), next_journal: Cell::new(1), part_uses: Cell::new(0), own: Default::default(), changing: Default::default(), spare: Cell::new(0),
             set_times: Default::default(), names: Mutex::new(()), syncing: Mutex::new(()), links: Default::default(), timer: Cell::new((0, f64::INFINITY)), last_change: Cell::new(0.0), waiting: Cell::new(None), blocked: RefCell::new(None) }))
     }
 }
 
+/// Something is being changed, until this is dropped.
+struct Changing<'a>(&'a Inner);
+impl Drop for Changing<'_> { fn drop(&mut self) { self.0.count(true); self.0.changing.set(self.0.changing.get() - 1); } }
+
 impl Inner {
+    fn count(&self, names: bool) { let mut c = self.own.get(); if names { c.names = c.names.wrapping_add(1); } c.contents = c.contents.wrapping_add(1); self.own.set(c); }
+    /// For whatever makes, removes or moves something. What is seen meanwhile is not to be relied on.
+    fn change(&self) -> Changing<'_> { self.changing.set(self.changing.get() + 1); self.count(true); Changing(self) }
+    /// How often anything has changed.
+    pub fn changes(&self) -> Changes { let (a, b) = (self.own.get(), self.backend.changes().unwrap_or_default()); Changes { names: a.names.wrapping_add(b.names), contents: a.contents.wrapping_add(b.contents) } }
+    /// The same, if what is seen now will be true for as long as this number stays.
+    pub fn lasting(&self) -> Option<Changes> { (self.changing.get() == 0 && self.backend.changes().is_some()).then(|| self.changes()) }
     fn ino(&self, path: &str) -> u64 {
         if path == "/" { return 1; }
         *self.inos.borrow_mut().entry(path.into()).or_insert_with(|| { let i = self.next_ino.get(); self.next_ino.set(i + 1); i })
@@ -142,6 +153,7 @@ impl Inner {
         Ok(report)
     }
     async fn keep_copy(&self, path: &str, data: &[u8]) -> Result<String> {
+        let _change = self.change();
         ignore(self.backend.mkdir("/.ure").await, Code::EEXIST)?;
         ignore(self.backend.mkdir(RECOVERED_DIR).await, Code::EEXIST)?;
         let mut stamp = self.clock.now_ms() as u64;
@@ -170,6 +182,7 @@ impl Inner {
                 Ok(_) if flags.create && flags.exclusive => return err(Code::EEXIST, path),
                 Err(e) if e.code == Code::EISDIR && flags.create && flags.exclusive => return err(Code::EEXIST, path),
                 Err(e) if e.code == Code::ENOENT && flags.create => {
+                    let _change = self.change();
                     let st = match self.backend.create_file(path).await { Err(e) if e.code == Code::EISDIR && flags.exclusive => return err(Code::EEXIST, path), r => r? };
                     // Somebody else made it since anyone looked. Of an empty file that cannot be told.
                     if st.size > 0 && flags.exclusive { return err(Code::EEXIST, path); }
@@ -191,11 +204,23 @@ impl Inner {
     }
     pub fn release(&self, node: NodeRef) {
         let save = { let mut s = node.st.borrow_mut(); s.refs -= 1; s.dirty && s.path.is_some() };
-        if save { self.schedule(self.options.flush_delay_ms) } else { self.evict() }
+        if save { return self.schedule(self.options.flush_delay_ms); }
+        let (kept, unread) = {
+            let s = node.st.borrow();
+            if s.refs > 0 || s.dirty { return; }
+            // Nobody has read any of it: then nothing of it is worth keeping.
+            let unread = if s.data.is_none() && s.kept() == 0 && node.busy.try_lock().is_some() { s.path.clone() } else { None };
+            (s.data.as_ref().map_or(0, Vec::len) + s.kept(), unread)
+        };
+        if let Some(p) = unread { let mut all = self.nodes.borrow_mut(); if all.get(&p).is_some_and(|n| Rc::ptr_eq(n, &node)) { all.remove(&p); } }
+        self.spare.set(self.spare.get() + kept);
+        if self.spare.get() > CLEAN_CACHE_MAX { self.evict(); }
     }
     /// How many bytes of unchanged files are in memory.
     pub fn cached(&self) -> usize { self.nodes.borrow().values().map(|n| { let s = n.st.borrow(); if s.dirty { 0 } else { s.data.as_ref().map_or(0, Vec::len) + s.kept() } }).sum() }
+    /// Looks at all files, so not at every occasion. Makes room for the next ones too.
     fn evict(&self) {
+        let limit = if self.cached() > CLEAN_CACHE_MAX { CLEAN_CACHE_MAX / 4 * 3 } else { CLEAN_CACHE_MAX };
         let mut total = 0;
         self.nodes.borrow_mut().retain(|_, n| {
             let s = n.st.borrow();
@@ -203,8 +228,11 @@ impl Inner {
             let kept = s.data.as_ref().map_or(0, Vec::len) + s.kept();
             if s.data.is_none() && kept == 0 { return false; }
             total += kept;
-            total <= CLEAN_CACHE_MAX
+            if total <= limit { return true; }
+            total -= kept;
+            false
         });
+        self.spare.set(total);
     }
     async fn load(&self, node: &Node) -> Result<()> {
         let (blob, size, path) = { let s = node.st.borrow(); if s.data.is_some() { return Ok(()); } (s.blob.clone(), s.size, s.path.clone()) };
@@ -271,6 +299,7 @@ impl Inner {
             s.journal_id = self.next_journal.replace(self.next_journal.get() + 1);
             if let Some(p) = &s.path { self.log(Rec::Begin { id: s.journal_id, path: p.clone(), base: s.base }); }
         }
+        self.count(false);
         s.generation += 1; s.mtime_ms = self.clock.now_ms(); s.changed_ms = s.mtime_ms; s.set_time = None;
         self.last_change.set(s.mtime_ms);
         let linked = s.path.is_some();
@@ -328,13 +357,14 @@ impl Inner {
         l.sort_by(|a, b| a.name.cmp(&b.name));
         Ok(l)
     }
-    pub async fn mkdir(&self, path: &str) -> Result<()> { let _g = self.names.lock().await; if path == "/" || self.is_link(path) { return err(Code::EEXIST, path); } self.backend.mkdir(path).await?; self.forget_links(path); self.changed(path); self.changed(path::dirname(path)); Ok(()) }
+    pub async fn mkdir(&self, path: &str) -> Result<()> { let _change = self.change(); let _g = self.names.lock().await; if path == "/" || self.is_link(path) { return err(Code::EEXIST, path); } self.backend.mkdir(path).await?; self.forget_links(path); self.changed(path); self.changed(path::dirname(path)); Ok(()) }
     pub async fn mkdirp(&self, path: &str) -> Result<()> {
         let mut p = String::new();
         for part in path.split('/').filter(|s| !s.is_empty()) { p = format!("{p}/{part}"); ignore(self.mkdir(&p).await, Code::EEXIST)?; }
         Ok(())
     }
     pub async fn rmdir(&self, path: &str) -> Result<()> {
+        let _change = self.change();
         let _g = self.names.lock().await;
         if path == "/" { return err(Code::EBUSY, path); }
         if self.is_link(path) { return err(Code::ENOTDIR, path); }
@@ -346,6 +376,7 @@ impl Inner {
         Ok(())
     }
     pub async fn unlink(&self, path: &str) -> Result<()> {
+        let _change = self.change();
         if self.is_link(path) { { let _g = self.names.lock().await; if !self.drop_link(path) { return err(Code::ENOENT, path); } } return self.save_links().await; }
         let _g = self.names.lock().await;
         self.unlink_held(path).await
@@ -370,6 +401,7 @@ impl Inner {
         self.notify();
     }
     pub async fn set_time(&self, path: &str, mtime_ms: f64) -> Result<()> {
+        let _change = self.change();
         if self.set_link_time(path, mtime_ms) { return self.save_links().await; }
         if let Some(n) = self.node(path) && n.st.borrow().dirty { n.st.borrow_mut().set_time = Some(mtime_ms); return Ok(()); }
         let basis = self.backend.stat(path).await?.mtime_ms;
@@ -377,6 +409,7 @@ impl Inner {
         Ok(())
     }
     pub async fn rename(&self, from: &str, to: &str) -> Result<()> {
+        let _change = self.change();
         { let _g = self.names.lock().await; self.rename_held(from, to).await?; }
         self.save_links().await
     }

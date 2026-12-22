@@ -2,6 +2,7 @@
 //! One asynchronous implementation covers both builds: over shared memory every call completes immediately
 //! (the worker blocks), over messages the program is suspended with JSPI.
 
+mod ahead;
 mod ffi;
 mod linux;
 mod linux_socket;
@@ -58,12 +59,17 @@ pub(crate) struct Core {
     /// The size of the inside of each window, as the program opened it and as its events said since: EGL's window surfaces are
     /// that big (gl.js).
     pub sizes: RefCell<HashMap<Fd, (u32, u32)>>,
+    /// What is known without asking the kernel.
+    ahead: RefCell<ahead::Ahead>,
     port: MessagePort,
     #[cfg(feature = "threads")]
     shared: RefCell<Option<js_sys::SharedArrayBuffer>>,
     next_id: Cell<u32>,
-    waiting: RefCell<HashMap<u32, oneshot::Sender<(Vec<u8>, bool)>>>,
+    waiting: RefCell<HashMap<u32, oneshot::Sender<Answer>>>,
 }
+
+/// The reply, whether signals wait for the program, and what has changed by now.
+type Answer = (Vec<u8>, bool, usi::Changes);
 
 impl Core {
     /// `attached` is handed over, not copied: bytes' buffer, or a picture (`ImageBitmap`) itself.
@@ -76,11 +82,22 @@ impl Core {
     pub async fn raw(&self, req: &[u8]) -> Vec<u8> { self.raw_with(req, None).await }
     pub async fn raw_with(&self, req: &[u8], mut attached: Option<JsValue>) -> Vec<u8> {
         let child = self.child();
+        let plain = child.is_empty().then(|| self.known(req)).flatten();
+        if let Some(Req::Exit { .. } | Req::Exec { .. }) = plain { self.flush(matches!(plain, Some(Req::Exit { .. }))).await; }
+        let instead = if let Some(r) = &plain {
+            let mut ahead = self.ahead.borrow_mut();
+            if let Some(v) = ahead.answer(r, wasi::performance_now()) { self.spurious.set(false); return usi::encode(&v); }
+            ahead.instead(r).map(|(r, asked)| (usi::encode(&r), if let Req::Look { at, .. } = r { Some(at) } else { None }, asked))
+        } else { None };
         // What this process's handlers are for waits until it speaks for itself again.
         if !child.is_empty() { return self.exchange(&[&child[..], req].concat(), attached).await.0; }
         loop {
             let thread = self.thread.get();
-            let (reply, signals) = self.exchange_for(thread, req, attached.take()).await;
+            let (mut reply, signals) = self.exchange_for(thread, instead.as_ref().map_or(req, |i| &i.0), attached.take()).await;
+            if let Some((_, looked, asked)) = &instead {
+                let (mut ahead, now) = (self.ahead.borrow_mut(), wasi::performance_now());
+                reply = usi::encode(&usi::decode::<Reply>(&reply).and_then(|r| match looked { Some(at) => ahead.looked(at.clone(), r, now), None => ahead.opened(r, *asked, now) }));
+            }
             self.last_call.set(wasi::performance_now());
             self.spurious.set(false);
             let nudged = self.nudged.borrow_mut().remove(&thread);
@@ -101,6 +118,16 @@ impl Core {
                 || self.linux.get() && matches!(usi::decode(req), Ok(Req::WriteQuietly { .. } | Req::Accept { .. } | Req::Connect { .. } | Req::SendTo { .. } | Req::ReceiveFrom { .. } | Req::Peek { .. } | Req::Lock { .. }));
             if !(go_on && waits) { return reply; }
         }
+    }
+    /// The request, if it may be one that `ahead` answers or changes. Large writes are not looked at.
+    fn known(&self, req: &[u8]) -> Option<Req> {
+        let write = usi::encode(&Req::Write { fd: 0, data: vec![], at: None })[0];
+        (req.first() != Some(&write) || self.ahead.borrow().gathers.is_some()).then(|| usi::decode(req).ok()).flatten()
+    }
+    /// Tells the kernel what it has yet to know. When the program ends, only what it wrote.
+    async fn flush(&self, ends: bool) {
+        let before = { let mut a = self.ahead.borrow_mut(); if ends { a.ends() } else { a.leaves() } };
+        if !before.is_empty() { self.exchange(&usi::encode(&Req::After { before, req: Box::new(Req::Getpid) }), None).await; }
     }
     /// Whether the last call was interrupted by a signal that is not this thread's affair.
     pub fn spurious(&self) -> bool { self.spurious.get() }
@@ -125,6 +152,13 @@ impl Core {
     }
     /// One request and its answer, and whether signals wait for the program.
     async fn exchange(&self, req: &[u8], attached: Option<JsValue>) -> (Vec<u8>, bool) {
+        let before = self.ahead.borrow_mut().leaves();
+        let whole = (!before.is_empty()).then(|| { let mut w = usi::encode(&Req::After { before, req: Box::new(Req::Getpid) }); w.truncate(w.len() - usi::encode(&Req::Getpid).len()); w.extend(req); w });
+        let (reply, signals, changes) = self.carry(whole.as_deref().unwrap_or(req), attached).await;
+        self.ahead.borrow_mut().came(changes, wasi::performance_now());
+        (reply, signals)
+    }
+    async fn carry(&self, req: &[u8], attached: Option<JsValue>) -> Answer {
         #[cfg(feature = "threads")]
         { let shared = self.shared.borrow(); if let Some(sab) = shared.as_ref() { return self.raw_shared(sab, req, attached); } }
         let id = self.next_id.replace(self.next_id.get().wrapping_add(1));
@@ -135,9 +169,9 @@ impl Core {
     }
     /// Blocks this worker until the kernel answers. Long answers arrive in chunks.
     #[cfg(feature = "threads")]
-    fn raw_shared(&self, sab: &js_sys::SharedArrayBuffer, req: &[u8], mut attached: Option<JsValue>) -> (Vec<u8>, bool) {
+    fn raw_shared(&self, sab: &js_sys::SharedArrayBuffer, req: &[u8], mut attached: Option<JsValue>) -> Answer {
         use js_sys::{Atomics, Int32Array};
-        let head = Int32Array::new_with_byte_offset_and_length(sab, 0, 3);
+        let head = Int32Array::new_with_byte_offset_and_length(sab, 0, 5);
         let mut out = vec![];
         let mut next = Some(req);
         loop {
@@ -149,7 +183,7 @@ impl Core {
             let total = head.get_index(1) as usize;
             let n = (total - out.len()).min(usi::SHARED_CHUNK as usize);
             out.extend(Uint8Array::new_with_byte_offset_and_length(sab, usi::SHARED_HEADER, n as u32).to_vec());
-            if out.len() >= total { return (out, head.get_index(2) != 0); }
+            if out.len() >= total { return (out, head.get_index(2) != 0, usi::Changes { names: head.get_index(3) as u32, contents: head.get_index(4) as u32 }); }
         }
     }
     /// Leaves the program by throwing, so that the browser can free this worker at once. A worker that stays
@@ -158,6 +192,7 @@ impl Core {
     fn stop(&self) -> ! { self.ended.set(true); wasm_bindgen::throw_str("process ended") }
     /// Reports the end of the process. The kernel never answers; it ends this worker.
     pub async fn exit(&self, code: i32, error: Option<String>) {
+        self.flush(true).await;
         let req = Req::Exit { code, error };
         #[cfg(feature = "threads")]
         if self.shared.borrow().is_some() { self.post(0, Some(&usi::encode(&req)), None); self.stop(); }
@@ -192,13 +227,18 @@ impl Process {
     pub fn new(init: &[u8], port: MessagePort, shared: JsValue) -> Result<Process, JsError> {
         #[cfg(not(feature = "threads"))]
         let _ = shared;
-        let core = Rc::new(Core { init: usi::decode(init).map_err(|e| JsError::new(&e.to_string()))?, memory: Memory::default(), reply: RefCell::default(), listings: RefCell::default(), synced: RefCell::default(), places: RefCell::default(), borrowed: RefCell::default(), last_thread: Cell::default(), limits: RefCell::default(), linux: Cell::default(), active: RefCell::default(), next_key: Cell::new(1), nudged: RefCell::default(), spurious: Cell::default(), options: RefCell::default(), umask: Cell::new(0o22), ended: Cell::default(), handlers: RefCell::default(), thrown: RefCell::default(), thread: Cell::default(), last_call: Cell::default(), sizes: RefCell::default(), port,
+        let core = Rc::new(Core { ahead: RefCell::default(), init: usi::decode(init).map_err(|e| JsError::new(&e.to_string()))?, memory: Memory::default(), reply: RefCell::default(), listings: RefCell::default(), synced: RefCell::default(), places: RefCell::default(), borrowed: RefCell::default(), last_thread: Cell::default(), limits: RefCell::default(), linux: Cell::default(), active: RefCell::default(), next_key: Cell::new(1), nudged: RefCell::default(), spurious: Cell::default(), options: RefCell::default(), umask: Cell::new(0o22), ended: Cell::default(), handlers: RefCell::default(), thrown: RefCell::default(), thread: Cell::default(), last_call: Cell::default(), sizes: RefCell::default(), port,
             #[cfg(feature = "threads")] shared: RefCell::new(shared.dyn_into().ok()), next_id: Cell::new(1), waiting: RefCell::default() });
+        {
+            let mut a = core.ahead.borrow_mut();
+            a.off = core.init.thread.is_some() || core.init.shared_memory.is_some();
+            a.gathers = core.init.env.iter().find(|(k, _)| k == "URE_GATHER").and_then(|(_, v)| v.parse().ok());
+        }
         let c = core.clone();
         let on_message = Closure::<dyn Fn(MessageEvent)>::new(move |e: MessageEvent| {
             let a: Array = e.data().unchecked_into();
             let id = a.get(0).as_f64().unwrap_or_default() as u32;
-            if let Some(tx) = c.waiting.borrow_mut().remove(&id) { tx.send((a.get(1).unchecked_into::<Uint8Array>().to_vec(), a.get(2).is_truthy())).ok(); }
+            if let Some(tx) = c.waiting.borrow_mut().remove(&id) { { let n = |i| a.get(i).as_f64().unwrap_or_default() as u32; tx.send((a.get(1).unchecked_into::<Uint8Array>().to_vec(), a.get(2).is_truthy(), usi::Changes { names: n(3), contents: n(4) })).ok(); } }
         });
         core.port.set_onmessage(Some(on_message.as_ref().unchecked_ref()));
         Ok(Process { core, _on_message: on_message })

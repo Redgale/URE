@@ -3,7 +3,7 @@ use crate::js::{self, DirHandle, FileHandle, SyncFile, Writable};
 use async_trait::async_trait;
 use js_sys::{Array, Uint8Array};
 use std::{cell::{Cell, RefCell}, collections::{BTreeMap, HashMap, HashSet}, ops::Bound, rc::Rc};
-use usi::{Code, Error, NodeKind, Result};
+use usi::{Changes, Code, Error, NodeKind, Result};
 use vfs::{Backend, BackendStat, Blob, names::{on_disk, otherwise, shown}, path::{basename, dirname}};
 use wasm_bindgen::{JsCast, JsValue, closure::Closure};
 use wasm_bindgen_futures::JsFuture;
@@ -27,6 +27,8 @@ pub struct HandleBackend {
     root: DirHandle, dirs: RefCell<HashMap<String, DirHandle>>, seen: RefCell<HashMap<String, f64>>,
     /// The browser tells what others change in the folder (`watch`), so what is known stays true until then.
     watched: Cell<bool>,
+    /// How much has been heard of (`Backend::changes`).
+    heard: Cell<Changes>,
     /// The folder without a listing where somebody looked last, and how many times in a row.
     misses: RefCell<(String, u32)>,
     /// What folders contained a moment ago.
@@ -75,10 +77,11 @@ impl Asked<'_> { /** Whether nothing happened that makes the answer wrong. */ fn
 impl Drop for Asked<'_> { fn drop(&mut self) { self.0.asking.borrow_mut().retain(|q| q.0 != self.1); } }
 impl HandleBackend {
     pub fn new(root: DirHandle) -> Self {
-        HandleBackend { in_place: false, root, dirs: RefCell::default(), seen: RefCell::default(), watched: Cell::default(), misses: RefCell::default(), lists: RefCell::default(), asking: RefCell::default(), asked: Cell::default(), made: RefCell::default(), taken: RefCell::default(), stats: RefCell::default(), files: RefCell::default(), handles: RefCell::default(), renewed: Cell::default() }
+        HandleBackend { in_place: false, root, dirs: RefCell::default(), seen: RefCell::default(), watched: Cell::default(), heard: Cell::default(), misses: RefCell::default(), lists: RefCell::default(), asking: RefCell::default(), asked: Cell::default(), made: RefCell::default(), taken: RefCell::default(), stats: RefCell::default(), files: RefCell::default(), handles: RefCell::default(), renewed: Cell::default() }
     }
     /// An entry of a folder may have appeared or gone. To be called after that, so that no listing from before is kept.
-    fn changed(&self, path: &str) { self.stir(path); self.lists.borrow_mut().remove(dirname(path)); self.handles.borrow_mut().remove(path); self.stats.borrow_mut().remove(path); self.files.borrow_mut().remove(path); }
+    fn count(&self, names: bool) { let mut c = self.heard.get(); if names { c.names = c.names.wrapping_add(1); } c.contents = c.contents.wrapping_add(1); self.heard.set(c); }
+    fn changed(&self, path: &str) { self.count(true); self.stir(path); self.lists.borrow_mut().remove(dirname(path)); self.handles.borrow_mut().remove(path); self.stats.borrow_mut().remove(path); self.files.borrow_mut().remove(path); }
     fn ask(&self, path: &str) -> Asked<'_> { let id = self.asked.get().wrapping_add(1); self.asked.set(id); self.asking.borrow_mut().push((id, path.into(), vec![])); Asked(self, id) }
     fn stir(&self, path: &str) { self.asking.borrow_mut().retain(|(_, q, _)| q != dirname(path) && !vfs::path::within(q, path)); }
     /// We made this, or took it away. The listing of its folder goes on being right.
@@ -112,11 +115,11 @@ impl HandleBackend {
         heard.forget();
         if o.observe(&self.root, &js::object(&[("recursive", true.into())])).await.is_ok() { self.forget(); self.watched.set(true); std::mem::forget(o); }
     }
-    fn forget(&self) { self.asking.borrow_mut().clear(); self.made.borrow_mut().clear(); self.taken.borrow_mut().clear(); self.dirs.borrow_mut().clear(); self.seen.borrow_mut().clear(); self.handles.borrow_mut().clear(); self.lists.borrow_mut().clear(); self.stats.borrow_mut().clear(); self.files.borrow_mut().clear(); }
+    fn forget(&self) { self.count(true); self.asking.borrow_mut().clear(); self.made.borrow_mut().clear(); self.taken.borrow_mut().clear(); self.dirs.borrow_mut().clear(); self.seen.borrow_mut().clear(); self.handles.borrow_mut().clear(); self.lists.borrow_mut().clear(); self.stats.borrow_mut().clear(); self.files.borrow_mut().clear(); }
     /// URE's own changes are told as well.
     fn hear(&self, record: &JsValue) {
         let place = |key: &str| js::get(record, key).dyn_into::<Array>().ok().map(|parts| parts.iter().map(|p| format!("/{}", shown(&p.as_string().unwrap_or_default()))).collect::<String>());
-        let same = |p: &str| { self.asking.borrow_mut().retain(|(_, q, _)| q != p); self.stats.borrow_mut().remove(p); self.files.borrow_mut().remove(p); };
+        let same = |p: &str| { self.count(false); self.asking.borrow_mut().retain(|(_, q, _)| q != p); self.stats.borrow_mut().remove(p); self.files.borrow_mut().remove(p); };
         match (js::get(record, "type").as_string().as_deref(), place("relativePathComponents"), place("relativePathMovedFrom")) {
             // Chrome writes a file of its own first, and then gives it the name of the one that is replaced.
             (Some("moved"), Some(p), Some(from)) if self.in_list(&p) == Some(true) && (from.ends_with(".crswap") || self.in_list(&from) == Some(false)) => same(&p),
@@ -201,6 +204,7 @@ impl HandleBackend {
 #[async_trait(?Send)]
 impl Backend for HandleBackend {
     fn changed_outside(&self, path: &str) { self.changed(path); }
+    fn changes(&self) -> Option<Changes> { self.watched.get().then(|| self.heard.get()) }
     async fn stat(&self, path: &str) -> Result<BackendStat> {
         if path == "/" { return Ok(DIR); }
         let now = js_sys::Date::now();

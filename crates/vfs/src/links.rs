@@ -85,6 +85,7 @@ impl Inner {
     }
     /// Makes a link at `at` that leads to `to`, whatever is there.
     pub async fn symlink(&self, to: &str, at: &str) -> Result<()> {
+        let _change = self.change();
         if to.is_empty() { return err(Code::ENOENT, at); }
         {
             let _g = self.names.lock().await;

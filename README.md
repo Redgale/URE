@@ -24,12 +24,13 @@ URE has a desktop with files and shortcuts, a file manager, a text editor, an im
 | C and C++ (Clang 22) | `cc`, `c++`, `ar`, `nm`… | `cc /usr/share/ure/examples/paint.c -o paint && ./paint` |
 | GNU make | `make` | `make` |
 | JavaScript and TypeScript, with a part of Node's API | `js` | `js app.ts` |
+| Node.js 26 with npm. Not inside the HTML file: copy `node.urepkg` (10 MB) into the folder and double-click it | `node`, `npm`, `npx` | `npm init -y && npm install express` |
 | Python 3.15 with pip | `python3`, `pip` | `python3 -m venv v && . v/bin/activate && pip install pytest` |
 | Rust, experimental. Not inside the HTML file: copy `rust.urepkg` (59 MB) into the folder and double-click it. Needs `ure-mt.html` | `rustc` | `rustc -O main.rs && ./main` |
 
 The first start in a new folder takes some seconds longer, because it unpacks the compilers and Python there (160 MB).
 
-Programs reach the internet through a [wisp server](Docs/architecture/decisions/0033-network.md), `wss://anura.pro/` unless you choose another in Settings or turn the network off. There is **no npm or cargo yet**; see the [roadmap](Docs/roadmap.md). Exact status and limits are in the [compatibility matrix](Docs/compatibility/matrix.md).
+Programs reach the internet through a [wisp server](Docs/architecture/decisions/0033-network.md), `wss://anura.pro/` unless you choose another in Settings or turn the network off. There is **no cargo yet**; see the [roadmap](Docs/roadmap.md). Exact status and limits are in the [compatibility matrix](Docs/compatibility/matrix.md).
 
 ## Build and test
 Needs Rust (tested with 1.100) with the targets `wasm32-unknown-unknown` and `wasm32-wasip1`, `clang`, `llvm-ar`, `gcc`, `make`, `curl` and `patch`. Tests also need Node 22.12+ and Chrome.

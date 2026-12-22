@@ -202,3 +202,7 @@ t!(links_are_kept_with_the_folder, |d, j| { let (v, _) = boot(&d, &j, NEVER).awa
     v.mkdir("/x").await.unwrap(); v.symlink("1", "/x/l").await.unwrap(); d.mem.remove("/x").await.unwrap(); v.mkdir("/x").await.unwrap(); assert!(v.readdir("/x").await.unwrap().is_empty());
     // The list does not grow for ever.
     for _ in 0..2000 { v.symlink("some/where", "/x/l").await.unwrap(); v.unlink("/x/l").await.unwrap(); } v.sync().await.unwrap(); assert!(d.text("/.ure/links").await.len() < 20_000); });
+t!(closing_a_file_does_not_look_at_all_others, |d, j| { let (v, _) = boot(&d, &j, NEVER).await; for i in 0..4000 { d.mem.write(&format!("/f{i}"), &[7; 32]).await.unwrap(); let f = v.open(&format!("/f{i}"), R).await.unwrap(); v.read(&f, 0, 9).await.unwrap(); v.release(f); }
+    assert_eq!(v.cached(), 4000 * 32); let t = std::time::Instant::now(); for _ in 0..4000 { let f = v.open("/f1", R).await.unwrap(); v.release(f); } let t = t.elapsed(); assert!(t < Duration::from_millis(300), "{t:?}"); });
+t!(what_is_kept_of_closed_files_has_a_limit, |d, j| { let (v, _) = boot(&d, &j, NEVER).await; let big = vec![7; 1 << 20]; for i in 0..150 { d.mem.write(&format!("/f{i}"), &big).await.unwrap(); let f = v.open(&format!("/f{i}"), R).await.unwrap(); v.read(&f, 0, 9).await.unwrap(); v.release(f); assert!(v.cached() <= 66 << 20, "{}", v.cached()); }
+    assert!(v.cached() >= 16 << 20, "{}", v.cached()); });

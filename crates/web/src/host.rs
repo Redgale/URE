@@ -62,13 +62,13 @@ fn serve(state: &Shared, pid: Pid, port: &MessagePort, shared: JsValue) -> Closu
             let replacing = matches!(req, Ok(Req::Exec { .. }));
             let reply = match req { Ok(r) => k.call_with(pid, r, attached).await, Err(e) => Err(e) };
             if exiting || (replacing && reply.is_ok()) { return; }
-            let signals = k.signals_waiting(pid);
+            let (signals, changes) = (k.signals_waiting(pid), k.changes());
             let bytes = usi::encode(&reply);
             #[cfg(feature = "threads")]
             // A program with threads stops blocking, and then numbers its calls.
-            if !shared.is_undefined() && id == 0 { shared_reply(&shared, &rest, Some((bytes, signals))); return; }
+            if !shared.is_undefined() && id == 0 { shared_reply(&shared, &rest, Some((bytes, signals, changes))); return; }
             let b = Uint8Array::from(&bytes[..]);
-            port.post_message_with_transferable(&Array::of3(&id, &b, &signals.into()), &Array::of1(&b.buffer())).ok();
+            port.post_message_with_transferable(&Array::of(&[id, b.clone().into(), signals.into(), changes.names.into(), changes.contents.into()]), &Array::of1(&b.buffer())).ok();
         });
     })
 }
@@ -77,11 +77,11 @@ fn serve(state: &Shared, pid: Pid, port: &MessagePort, shared: JsValue) -> Closu
 fn wake_to_end(sab: &JsValue) { if !sab.is_undefined() { let head = js_sys::Int32Array::new_with_byte_offset_and_length(sab, 0, 2); js_sys::Atomics::store(&head, 0, 2).ok(); js_sys::Atomics::notify(&head, 0).ok(); } }
 /// Writes the next chunk of a reply into shared memory and wakes the worker. `new` starts a reply; None continues it.
 #[cfg(feature = "threads")]
-fn shared_reply(sab: &JsValue, rest: &RefCell<Vec<u8>>, new: Option<(Vec<u8>, bool)>) {
+fn shared_reply(sab: &JsValue, rest: &RefCell<Vec<u8>>, new: Option<(Vec<u8>, bool, usi::Changes)>) {
     use js_sys::{Atomics, Int32Array};
-    let head = Int32Array::new_with_byte_offset_and_length(sab, 0, 3);
+    let head = Int32Array::new_with_byte_offset_and_length(sab, 0, 5);
     let mut rest = rest.borrow_mut();
-    if let Some((b, signals)) = new { head.set_index(1, b.len() as i32); head.set_index(2, signals as i32); *rest = b; }
+    if let Some((b, signals, changes)) = new { for (i, v) in [b.len() as i32, signals as i32, changes.names as i32, changes.contents as i32].into_iter().enumerate() { head.set_index(i as u32 + 1, v); } *rest = b; }
     let n = rest.len().min(usi::SHARED_CHUNK as usize);
     Uint8Array::new_with_byte_offset_and_length(sab, usi::SHARED_HEADER, n as u32).copy_from(&rest[..n]);
     rest.drain(..n);

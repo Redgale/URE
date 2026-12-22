@@ -42,12 +42,12 @@ impl Host for FakeHost {
     fn window(&self, id: u32, c: WindowChange) { self.windows.borrow_mut().push((id, match c { WindowChange::Open { pid, title, width, height, owner, popup, transparent, at } => format!("open {pid} {title} {width}x{height}{}{}{}{}", if popup { " popup" } else { "" }, if transparent { " transparent" } else { "" }, owner.map_or(String::new(), |o| format!(" of {o}")), at.map_or(String::new(), |(x, y)| format!(" at {x},{y}"))), WindowChange::Title(t) => format!("title {t}"),
         WindowChange::Set(s) => match s { WindowSetting::Position { x, y } => format!("position {x},{y}"), WindowSetting::Size { width, height } => format!("size {width}x{height}"), WindowSetting::Resizable(r) => format!("resizable {r}"), WindowSetting::Grab(g) => format!("grab {g}"), WindowSetting::Cursor(c) => format!("cursor {c}") }, WindowChange::Frame { width, height, pixels } => format!("frame {width}x{height} {}", pixels.downcast_ref::<&str>().unwrap()), WindowChange::Close => "close".into() })); }
 }
-pub struct T { pub k: Rc<Kernel>, pub h: Rc<FakeHost>, pub d: Pid }
+pub struct T { pub b: Rc<MemoryBackend>, pub k: Rc<Kernel>, pub h: Rc<FakeHost>, pub d: Pid }
 impl T {
     pub async fn new() -> T {
-        let vfs = Vfs::new(Rc::new(MemoryBackend::default()), Rc::new(MemoryJournal::default()), Rc::new(TokioClock), Options { flush_delay_ms: 1e9, on_unsaved: None });
+        let b = Rc::new(MemoryBackend::default()); let vfs = Vfs::new(b.clone(), Rc::new(MemoryJournal::default()), Rc::new(TokioClock), Options { flush_delay_ms: 1e9, on_unsaved: None });
         let h = Rc::new(FakeHost::default()); let k = Kernel::new(vfs, h.clone(), Rc::new(TokioClock)); let d = k.create_root(vec![Grant::rw("/")]);
-        let t = T { k, h, d }; for p in ["/usr", "/usr/bin", "/tmp", "/home", "/home/a"] { t.c(Req::Mkdir { at: p.into() }).await.unwrap(); } t.file("/bin/cat", WASM).await; t
+        let t = T { b, k, h, d }; for p in ["/usr", "/usr/bin", "/tmp", "/home", "/home/a"] { t.c(Req::Mkdir { at: p.into() }).await.unwrap(); } t.file("/bin/cat", WASM).await; t
     }
     pub async fn c(&self, r: Req) -> Reply { self.k.call(self.d, r).await }
     pub async fn fd(&self, pid: Pid, p: &str, f: OpenFlags) -> Result<Fd> { self.k.call(pid, Req::Open { at: p.into(), flags: f }).await?.num().map(|n| n as Fd) }

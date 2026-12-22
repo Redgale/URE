@@ -1,7 +1,7 @@
 use crate::path::{basename, dirname};
 use async_trait::async_trait;
 use std::{cell::{Cell, RefCell}, collections::BTreeMap, rc::Rc};
-use usi::{Code, Error, NodeKind, Result};
+use usi::{Changes, Code, Error, NodeKind, Result};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct BackendStat { pub kind: NodeKind, pub size: u64, pub mtime_ms: f64 }
@@ -32,6 +32,8 @@ pub trait Backend {
     async fn remove(&self, path: &str) -> Result<()>;
     /// Something here was changed by another hand: what was remembered of it is no longer true.
     fn changed_outside(&self, _path: &str) {}
+    /// Counts what others changed here, as far as it was heard of. None while nobody would tell.
+    fn changes(&self) -> Option<Changes> { None }
     /// Moves a file without copying, replacing the target. Returns false, with nothing changed, when that is not possible.
     async fn move_file(&self, from: &str, to: &str) -> Result<bool>;
 }
@@ -39,7 +41,7 @@ pub trait Backend {
 enum Entry { File(Rc<Vec<u8>>, f64), Dir }
 /// Ephemeral storage: tests, and trying URE without choosing a folder.
 #[derive(Default)]
-pub struct MemoryBackend { files: RefCell<BTreeMap<String, Entry>>, ticks: Cell<u32> }
+pub struct MemoryBackend { files: RefCell<BTreeMap<String, Entry>>, ticks: Cell<u32>, /** As if others could change it unnoticed. */ pub unwatched: Cell<bool> }
 struct MemoryBlob(Rc<Vec<u8>>);
 #[async_trait(?Send)]
 impl Blob for MemoryBlob { async fn read(&self, s: u64, e: u64) -> Result<Vec<u8>> { let n = self.0.len() as u64; Ok(self.0[s.min(n) as usize..e.min(n) as usize].to_vec()) } }
@@ -59,6 +61,7 @@ impl MemoryBackend {
 }
 #[async_trait(?Send)]
 impl Backend for MemoryBackend {
+    fn changes(&self) -> Option<Changes> { (!self.unwatched.get()).then(Changes::default) }
     async fn stat(&self, path: &str) -> Result<BackendStat> {
         let kind = self.kind(path)?;
         Ok(match self.files.borrow().get(path) { Some(Entry::File(d, t)) => BackendStat { kind, size: d.len() as u64, mtime_ms: *t }, _ => BackendStat { kind, size: 0, mtime_ms: 0.0 } })

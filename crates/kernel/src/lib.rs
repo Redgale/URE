@@ -103,6 +103,8 @@ impl Proc {
 
 type Compiled = (f64, u64, Module, Rc<ModuleInfo>);
 pub struct Kernel {
+    /// How often somebody may see something else than before.
+    regrants: Cell<u32>,
     me: Weak<Kernel>, pub vfs: Vfs, host: Rc<dyn Host>, clock: Rc<dyn Clock>, /** When the system started. */ booted_ms: f64,
     procs: RefCell<BTreeMap<Pid, Rc<Proc>>>, next_pid: Cell<Pid>, modules: RefCell<HashMap<String, Compiled>>,
     locks: Rc<lock::Locks>, sockets: Rc<socket::Names>, windows: RefCell<BTreeMap<u32, Weak<Window>>>, next_window: Cell<u32>,
@@ -111,7 +113,7 @@ pub struct Kernel {
 
 impl Kernel {
     pub fn new(vfs: Vfs, host: Rc<dyn Host>, clock: Rc<dyn Clock>) -> Rc<Kernel> {
-        Rc::new_cyclic(|me| Kernel { me: me.clone(), vfs, machine: host.machine(), net: net::Net::new(host.clone()), host, load: work::Load::new(clock.now_ms()), booted_ms: clock.now_ms(), clock, procs: RefCell::default(), next_pid: Cell::new(1), modules: RefCell::default(), locks: Rc::default(), sockets: Rc::default(), windows: RefCell::default(), next_window: Cell::new(1), key: Cell::default(), sounds: RefCell::default(), next_sound: Cell::new(1) })
+        Rc::new_cyclic(|me| Kernel { regrants: Cell::new(0), me: me.clone(), vfs, machine: host.machine(), net: net::Net::new(host.clone()), host, load: work::Load::new(clock.now_ms()), booted_ms: clock.now_ms(), clock, procs: RefCell::default(), next_pid: Cell::new(1), modules: RefCell::default(), locks: Rc::default(), sockets: Rc::default(), windows: RefCell::default(), next_window: Cell::new(1), key: Cell::default(), sounds: RefCell::default(), next_sound: Cell::new(1) })
     }
     fn proc(&self, pid: Pid) -> Option<Rc<Proc>> { self.procs.borrow().get(&pid).cloned() }
     fn add(&self, ppid: Pid, session: Option<Pid>, argv: Vec<String>, env: Vec<(String, String)>, cwd: String, grants: Vec<Grant>) -> Rc<Proc> {
@@ -132,6 +134,7 @@ impl Kernel {
     pub fn set_grants(&self, pid: Pid, grants: Vec<Grant>) -> Result<()> {
         let p = self.proc(pid).filter(|p| p.alive()).ok_or(Code::ESRCH)?;
         *p.grants.borrow_mut() = grants;
+        self.regrants.set(self.regrants.get().wrapping_add(1));
         let lost: Vec<_> = p.fds.borrow().iter().filter(|(_, d)| match &d.file { File::Node(n) => n.path().is_some_and(|path| !p.allowed(&path, d.flags.get().write)), _ => false }).map(|(fd, _)| *fd).collect();
         let closed: Vec<_> = lost.iter().filter_map(|fd| p.fds.borrow_mut().remove(fd)).collect();
         drop(closed);
@@ -186,6 +189,9 @@ impl Kernel {
     pub fn sound_played(&self, id: u32, generation: u32, frames: u64) { if let Some(s) = self.sounds.borrow().get(&id).and_then(Weak::upgrade) { s.played(generation, frames); } }
 
     pub async fn call(&self, pid: Pid, req: Req) -> Reply { self.call_with(pid, req, None).await }
+    /// What every answer says, so that programs know whether what they saw still holds.
+    pub fn changes(&self) -> usi::Changes { self.seen(self.vfs.changes()) }
+    fn seen(&self, mut c: usi::Changes) -> usi::Changes { c.names = c.names.wrapping_add(self.regrants.get()); c }
     /// Performs one system call for a process. Calls that wait are abandoned if the process ends.
     pub async fn call_with(&self, pid: Pid, req: Req, attached: Option<Box<dyn Any>>) -> Reply {
         let p = self.proc(pid).filter(|p| p.alive()).ok_or(Code::ESRCH)?;

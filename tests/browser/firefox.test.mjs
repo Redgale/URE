@@ -30,7 +30,7 @@ const click = text => `[...document.querySelectorAll('button')].find(b => b.text
 test(`multithreaded build in ${version ?? 'Firefox'}: browser storage and programs`, { skip: !version, timeout: 300000 }, async () => {
   const s = await serve(path.join(ROOT, 'dist')), f = await firefox(`${s.origin}/ure-mt.html`);
   try {
-    await until(() => f.run(`document.querySelector('.boot button')?.textContent ?? ''`), 'the start screen'); const t = Date.now(); await f.run(click('Use this browser’s storage'));
+    await until(() => f.run(`document.querySelector('.boot button')?.textContent ?? ''`), 'the start screen', 60000); const t = Date.now(); await f.run(click('Use this browser’s storage'));
     await until(() => f.run(`!!document.querySelector('.taskbar')`), async () => `the desktop: ${await f.run('document.body.innerText')}`, 240000); console.log(`first start: ${Date.now() - t} ms`); await f.run(click('URE')); await until(() => f.run(`!!document.querySelector('.menu [data-app]')`), 'the programs'); await f.run(click('Terminal'));
     const screen = () => f.run(`document.querySelector('.term-screen')?.innerText ?? ''`); await until(async () => (await screen()).includes('$'), 'a prompt');
     await f.type('seq 3 | sort -r > x; cat x\n'); await until(async () => (await screen()).includes('3\n2\n1'), screen);

@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 /// Added to an index in `Val::Ready`.
 pub const GONE: u32 = 1 << 31;
 
-pub const VERSION: (u16, u16) = (0, 3);
+pub const VERSION: (u16, u16) = (0, 4);
 /// Largest payload of one read or write.
 pub const MAX_IO: usize = 1 << 20;
 /// Largest width and height of a window's picture.
@@ -129,7 +129,7 @@ pub struct SpawnArgs {
 
 /// A path is relative to `dir` when given (and may not leave it), otherwise to the working directory.
 /// An empty path with `dir` means that descriptor itself.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct At { pub dir: Option<Fd>, pub path: String }
 impl From<&str> for At { fn from(p: &str) -> Self { At { dir: None, path: p.into() } } }
 
@@ -297,6 +297,13 @@ pub enum Req {
     /// Opens what is at a path, but no link (ELOOP).
     LinkOpen { at: At, flags: OpenFlags },
     LinkTime { at: At, mtime_ms: f64 },
+    /// Like `Open` (or `LinkOpen`, when not to `follow`), for a program that will read. The answer says at once what it would ask next
+    /// about a file, and its bytes if there are at most `AHEAD_MAX` (`Val::Opened`).
+    OpenAhead { at: At, flags: OpenFlags, follow: bool },
+    /// Requests whose answers nobody waits for, and then one whose answer counts.
+    After { before: Vec<Req>, req: Box<Req> },
+    /// Like `Stat` (or `LinkStat`, when not to `follow`). The answer says too for how long it holds (`Val::Looked`).
+    Look { at: At, follow: bool },
 }
 /// The release of Linux whose answers URE gives.
 pub const LINUX_RELEASE: &str = "6.18.0-ure";
@@ -433,8 +440,18 @@ pub enum Val {
     /// What is left of a time, and its interval.
     Span(f64, f64),
     System(Box<System>),
+    /// The new descriptor. For a file also what is known of it, and its bytes unless it is large.
+    Opened { fd: Fd, info: Option<FdInfo>, #[serde(with = "serde_bytes")] data: Option<Vec<u8>> },
+    /// What is there, or that nothing is, and since which change: it holds, for `Stat` and `LinkStat` alike, as long as that is the
+    /// last one. None when that cannot be told, or a link is on the way.
+    Looked { found: Result<Stat>, since: Option<Changes> },
 }
 pub type Reply = Result<Val>;
+/// Counts what changes in the file system: names (what is there, and folders' times), and what is in files. Every answer to a program says it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Changes { pub names: u32, pub contents: u32 }
+/// The largest file whose bytes come with its descriptor.
+pub const AHEAD_MAX: u64 = 128 << 10;
 
 /// Values the kernel hands to a new process worker.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -445,8 +462,8 @@ pub const RIGHT_READ: u64 = 1 << 1;
 pub const RIGHT_WRITE: u64 = 1 << 6;
 
 /// Shared-memory replies: an i32 state (0 waiting, 1 chunk ready, 2 this process is over), an i32 total length, an i32 that is 1 while
-/// signals wait for the program, 4 unused bytes, then up to this many bytes.
-pub const SHARED_HEADER: u32 = 16;
+/// signals wait for the program, the two numbers of `Changes`, 4 unused bytes, then up to this many bytes.
+pub const SHARED_HEADER: u32 = 24;
 pub const SHARED_CHUNK: u32 = (MAX_IO + (64 << 10)) as u32;
 
 pub fn encode<T: Serialize>(v: &T) -> Vec<u8> { postcard::to_stdvec(v).expect("USI types always encode") }

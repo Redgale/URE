@@ -1,0 +1,216 @@
+//! Answers to what a program asks next, without asking the kernel (ADR 0039).
+//!
+//! Most files are opened, looked at, read to the end and closed, with nothing in between. The kernel sends a small file's bytes along with
+//! its descriptor, and what follows is answered here. That holds only while the program hears nothing else from the kernel: then
+//! nobody can tell that a change made since should have been seen. What the kernel must know goes along with the next request.
+use std::collections::HashMap;
+use usi::{AHEAD_MAX, At, Changes, Code, Error, Fd, FdInfo, OpenFlags, Reply, Req, Val, Whence};
+
+/// A program that waits before it reads may expect to find what others have written meanwhile.
+const BELIEVED_MS: f64 = 50.0;
+/// For how long what was seen is believed although nothing seems to have changed. The browser cannot tell of everything.
+const SEEN_MS: f64 = 10_000.0;
+const SEEN_MAX: usize = 20_000;
+/// How much is gathered of what a program writes byte by byte.
+const GATHERED_MAX: usize = 16 << 10;
+
+struct Near { fd: Fd, info: FdInfo, data: Option<Vec<u8>>, pos: u64, cloexec: bool, until: f64 }
+
+struct Seen { found: usi::Result<usi::Stat>, since: Changes, at: f64 }
+
+#[derive(Default)]
+pub struct Ahead {
+    seen: HashMap<At, Seen>,
+    /// The folders' descriptors in there.
+    dirs: Vec<Fd>,
+    /// What the kernel said last of changes, and when.
+    last: (Changes, f64),
+    near: Option<Near>,
+    /// What the kernel has yet to be told, in this order.
+    untold: Vec<Req>,
+    /// How often something went to the kernel or came from it.
+    events: u64,
+    /// Other threads that share this memory tell each other what they do without asking the kernel.
+    pub off: bool,
+    /// The descriptor on which a program writes many small pieces that may arrive together (`URE_GATHER`).
+    pub gathers: Option<Fd>,
+}
+
+impl Ahead {
+    /// The answer, if it is known here.
+    pub fn answer(&mut self, req: &Req, now: f64) -> Option<Reply> {
+        match req {
+            Req::Stat { at } | Req::LinkStat { at } => return Some(self.saw(at, now)?.clone().map(Val::Stat)),
+            Req::LinkRead { at } => return Some(Err(self.saw(at, now)?.clone().err().unwrap_or_else(|| Error::new(Code::EINVAL, &at.path)))),
+            Req::Open { at, flags } | Req::LinkOpen { at, flags } if !flags.create => return self.saw(at, now)?.clone().err().map(Err),
+            Req::Chdir { .. } | Req::Renumber { .. } | Req::Dup { to: Some(_), .. } => { self.seen.clear(); self.dirs.clear(); }
+            Req::Close { fd } if self.dirs.contains(fd) => { self.dirs.retain(|d| d != fd); self.seen.retain(|at, _| at.dir != Some(*fd)); }
+            _ => {}
+        }
+        self.near_answer(req, now).map(Ok)
+    }
+    /// What is known to be there, and still so when the kernel answered last.
+    fn saw(&self, at: &At, now: f64) -> Option<&usi::Result<usi::Stat>> {
+        let s = self.seen.get(at)?;
+        let holds = match &s.found { Ok(f) if f.kind == usi::NodeKind::File => s.since == self.last.0, _ => s.since.names == self.last.0.names };
+        (holds && now < self.last.1 + BELIEVED_MS && now < s.at + SEEN_MS).then_some(&s.found)
+    }
+    fn near_answer(&mut self, req: &Req, now: f64) -> Option<Val> {
+        if let Req::Write { fd, data, at: None } = req && self.gathers == Some(*fd) {
+            self.settle();
+            let had = match self.untold.last_mut() { Some(Req::Write { fd: f, data: d, .. }) if f == fd => { d.extend(data); d.len() } _ => { self.untold.push(req.clone()); data.len() } };
+            // The last piece goes by itself, and takes the others along.
+            if had > GATHERED_MAX && let Some(Req::Write { data: d, .. }) = self.untold.last_mut() { d.truncate(had - data.len()); return None; }
+            return Some(Val::Num(data.len() as u64));
+        }
+        if matches!(req, Req::Lock { .. }) { self.off = true; }
+        let n = self.near.as_mut().filter(|n| now < n.until)?;
+        match req {
+            Req::Close { fd } if *fd == n.fd => { self.near = None; self.untold.push(req.clone()); Some(Val::Unit) }
+            Req::CloseOnExec { fd, to } if *fd == n.fd => { n.cloexec = to.unwrap_or(n.cloexec); Some(Val::Num(n.cloexec as u64)) }
+            Req::FdInfo { fd } if *fd == n.fd => Some(Val::FdInfo(n.info.clone())),
+            Req::Read { fd, len, at } if *fd == n.fd => {
+                let d = n.data.as_ref()?;
+                let from = at.unwrap_or(n.pos).min(d.len() as u64) as usize;
+                let part = d[from..(from + (*len as usize).min(usi::MAX_IO)).min(d.len())].to_vec();
+                if at.is_none() { n.pos += part.len() as u64; }
+                Some(Val::Data(part))
+            }
+            Req::Seek { fd, offset, whence } if *fd == n.fd => {
+                let base = match whence { Whence::Set => 0, Whence::Cur => n.pos, Whence::End => n.info.size };
+                n.pos = base.checked_add_signed(*offset).filter(|p| *p <= i64::MAX as u64)?;
+                Some(Val::Num(n.pos))
+            }
+            _ => None,
+        }
+    }
+    /// What to ask instead of this, so that the next answers come along, and what `opened` needs to know.
+    pub fn instead(&self, req: &Req) -> Option<(Req, u64)> {
+        if self.off { return None; }
+        match req { Req::Stat { at } => return Some((Req::Look { at: at.clone(), follow: true }, self.events)), Req::LinkStat { at } => return Some((Req::Look { at: at.clone(), follow: false }, self.events)), _ => {} }
+        let (at, flags, follow) = match req { Req::Open { at, flags } => (at, flags, true), Req::LinkOpen { at, flags } => (at, flags, false), _ => return None };
+        let OpenFlags { read: true, write: false, create: false, truncate: false, directory: false, .. } = flags else { return None };
+        Some((Req::OpenAhead { at: at.clone(), flags: *flags, follow }, self.events))
+    }
+    /// The answer to that, as the program expects it. It counts only if nothing else went or came meanwhile.
+    pub fn opened(&mut self, reply: Reply, asked: u64, now: f64) -> Reply {
+        let Val::Opened { fd, info, data } = reply? else { return Err(usi::Code::EIO.into()) };
+        if let Some(info) = info && self.events == asked + 2 && !self.off { self.near = Some(Near { fd, info, data, pos: 0, cloexec: false, until: now + BELIEVED_MS }); }
+        Ok(Val::Num(fd as u64))
+    }
+    /// The answer to `Look`, as the program expects it.
+    pub fn looked(&mut self, at: At, reply: Reply, now: f64) -> Reply {
+        let Val::Looked { found, since } = reply? else { return Err(Code::EIO.into()) };
+        if let Some(since) = since {
+            if self.seen.len() >= SEEN_MAX { self.seen.clear(); self.dirs.clear(); }
+            if let Some(d) = at.dir && !self.dirs.contains(&d) { self.dirs.push(d); }
+            self.seen.insert(at, Seen { found: found.clone(), since, at: now });
+        }
+        found.map(Val::Stat)
+    }
+    fn settle(&mut self) {
+        let Some(n) = self.near.take() else { return };
+        if n.cloexec { self.untold.push(Req::CloseOnExec { fd: n.fd, to: Some(true) }); }
+        if n.pos > 0 { self.untold.push(Req::Seek { fd: n.fd, offset: n.pos as i64, whence: Whence::Set }); }
+    }
+    /// A request goes to the kernel: what it has to be told first.
+    pub fn leaves(&mut self) -> Vec<Req> { self.settle(); self.events += 1; std::mem::take(&mut self.untold) }
+    /// An answer came, to whichever thread.
+    pub fn came(&mut self, last: Changes, now: f64) { self.settle(); self.events += 1; self.last = (last, now); }
+    /// The program ends. Only what it wrote still matters.
+    pub fn ends(&mut self) -> Vec<Req> { self.near = None; self.untold.drain(..).filter(|r| matches!(r, Req::Write { .. })).collect() }
+}
+const _: () = assert!(AHEAD_MAX <= usi::MAX_IO as u64);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use usi::{FdFlags, FdKind, NodeKind};
+
+    const READ: OpenFlags = OpenFlags { read: true, write: false, append: false, nonblock: false, create: false, exclusive: false, truncate: false, directory: false, rights: (0, 0) };
+    fn info(size: u64) -> FdInfo { FdInfo { kind: FdKind::File, size, mtime_ms: 5.0, ino: 9, flags: FdFlags { read: true, ..FdFlags::default() }, rights: (0, 0), preopen: None } }
+    fn open(a: &mut Ahead, data: Option<&[u8]>) {
+        let asked = a.events; a.leaves(); a.came(A, 0.0);
+        let size = data.map_or(1 << 20, |d| d.len() as u64);
+        assert_eq!(a.opened(Ok(Val::Opened { fd: 7, info: Some(info(size)), data: data.map(<[u8]>::to_vec) }), asked, 0.0), Ok(Val::Num(7)));
+    }
+    fn read(len: u32) -> Req { Req::Read { fd: 7, len, at: None } }
+    fn data(b: &[u8]) -> Option<Reply> { Some(Ok(Val::Data(b.to_vec()))) }
+
+    #[test] fn only_plain_reading_is_opened_ahead() {
+        let a = Ahead::default(); let o = |flags| a.instead(&Req::Open { at: "f".into(), flags }).map(|r| r.0);
+        assert_eq!(o(READ), Some(Req::OpenAhead { at: "f".into(), flags: READ, follow: true }));
+        for f in [OpenFlags { write: true, ..READ }, OpenFlags { create: true, ..READ }, OpenFlags { truncate: true, ..READ }, OpenFlags { directory: true, ..READ }] { assert_eq!(o(f), None); }
+        assert_eq!(a.instead(&Req::LinkOpen { at: "f".into(), flags: READ }).map(|r| r.0), Some(Req::OpenAhead { at: "f".into(), flags: READ, follow: false }));
+    }
+    #[test] fn a_file_is_looked_at_read_and_closed_without_a_question() {
+        let mut a = Ahead::default(); open(&mut a, Some(b"hello"));
+        assert_eq!(a.answer(&Req::CloseOnExec { fd: 7, to: Some(true) }, 1.0), Some(Ok(Val::Num(1))));
+        assert_eq!(a.answer(&Req::FdInfo { fd: 7 }, 1.0), Some(Ok(Val::FdInfo(info(5)))));
+        assert_eq!(a.answer(&read(3), 1.0), data(b"hel")); assert_eq!(a.answer(&read(9), 1.0), data(b"lo")); assert_eq!(a.answer(&read(9), 1.0), data(b""));
+        assert_eq!(a.answer(&Req::Read { fd: 7, len: 2, at: Some(1) }, 1.0), data(b"el"));
+        assert_eq!(a.answer(&Req::Seek { fd: 7, offset: -1, whence: Whence::End }, 1.0), Some(Ok(Val::Num(4)))); assert_eq!(a.answer(&read(9), 1.0), data(b"o"));
+        assert_eq!(a.answer(&Req::Close { fd: 7 }, 1.0), Some(Ok(Val::Unit))); assert_eq!(a.answer(&read(9), 1.0), None);
+        assert_eq!(a.leaves(), [Req::Close { fd: 7 }]); assert_eq!(a.leaves(), []);
+    }
+    #[test] fn the_kernel_learns_the_position_before_anything_else() {
+        let mut a = Ahead::default(); open(&mut a, Some(b"hello")); a.answer(&Req::CloseOnExec { fd: 7, to: Some(true) }, 1.0); a.answer(&read(3), 1.0);
+        assert_eq!(a.leaves(), [Req::CloseOnExec { fd: 7, to: Some(true) }, Req::Seek { fd: 7, offset: 3, whence: Whence::Set }]);
+        assert_eq!(a.answer(&read(3), 1.0), None);
+    }
+    #[test] fn what_may_have_changed_is_asked_again() {
+        let mut a = Ahead::default(); open(&mut a, Some(b"hello")); assert_eq!(a.answer(&read(3), 60.0), None, "after a while");
+        open(&mut a, Some(b"hello")); a.came(A, 0.0); assert_eq!(a.answer(&read(3), 1.0), None, "another thread heard something");
+        let asked = a.events; a.leaves(); a.leaves(); a.came(A, 0.0);
+        a.opened(Ok(Val::Opened { fd: 7, info: Some(info(1)), data: Some(vec![1]) }), asked, 0.0).unwrap(); assert_eq!(a.answer(&read(3), 1.0), None, "another thread asked meanwhile");
+        let (o, one) = (Req::Open { at: "f".into(), flags: READ }, |fd| Ok(Val::Opened { fd, info: Some(info(1)), data: Some(vec![1]) }));
+        let asked = a.instead(&o).unwrap().1; a.leaves(); a.instead(&o); a.leaves(); a.came(A, 0.0); a.opened(one(7), asked, 0.0).unwrap(); assert_eq!(a.answer(&read(3), 1.0), None, "two threads open files at once");
+        open(&mut a, None); assert_eq!(a.answer(&Req::FdInfo { fd: 7 }, 1.0), Some(Ok(Val::FdInfo(info(1 << 20))))); assert_eq!(a.answer(&read(3), 1.0), None, "a large file");
+        assert_eq!(a.answer(&Req::Seek { fd: 7, offset: -1, whence: Whence::Set }, 1.0), None, "the kernel says what is wrong");
+        assert_eq!(a.answer(&Req::Close { fd: 8 }, 1.0), None);
+    }
+    const A: Changes = Changes { names: 4, contents: 8 };
+    fn looked(a: &mut Ahead, path: &str, found: usi::Result<usi::Stat>, now: f64) {
+        let Some((Req::Look { at, .. }, _)) = a.instead(&Req::Stat { at: path.into() }) else { panic!("it is not asked for") };
+        a.leaves(); a.came(A, now); let want = found.clone().map(Val::Stat); assert_eq!(a.looked(at, Ok(Val::Looked { found, since: Some(A) }), now), want);
+    }
+    fn stat(kind: NodeKind) -> usi::Stat { usi::Stat { kind, size: 5, mtime_ms: 1.0, ino: 3 } }
+    fn file() -> usi::Result<usi::Stat> { Ok(stat(NodeKind::File)) }
+    fn none(path: &str) -> usi::Result<usi::Stat> { Err(Error::new(Code::ENOENT, path)) }
+    #[test] fn what_was_seen_is_not_asked_again() {
+        let mut a = Ahead::default(); looked(&mut a, "/f", file(), 0.0); looked(&mut a, "/none", none("/none"), 1.0);
+        for r in [Req::Stat { at: "/f".into() }, Req::LinkStat { at: "/f".into() }] { assert_eq!(a.answer(&r, 2.0), Some(Ok(Val::Stat(stat(NodeKind::File))))); }
+        let gone = Some(none("/none").map(Val::Stat)); assert_eq!(a.answer(&Req::Stat { at: "/none".into() }, 2.0), gone); assert_eq!(a.answer(&Req::Open { at: "/none".into(), flags: READ }, 2.0), gone);
+        assert_eq!(a.answer(&Req::Open { at: "/none".into(), flags: OpenFlags { create: true, ..READ } }, 2.0), None); assert_eq!(a.answer(&Req::Open { at: "/f".into(), flags: READ }, 2.0), None);
+        assert_eq!(a.answer(&Req::LinkRead { at: "/f".into() }, 2.0), Some(Err(Error::new(Code::EINVAL, "/f")))); assert_eq!(a.answer(&Req::Stat { at: "f".into() }, 2.0), None);
+    }
+    #[test] fn what_was_seen_holds_until_something_changes() {
+        let f = Req::Stat { at: "/f".into() }; let d = Req::Stat { at: "/d".into() }; let n = Req::Stat { at: "/none".into() };
+        let new = || { let mut a = Ahead::default(); looked(&mut a, "/f", file(), 0.0); looked(&mut a, "/d", Ok(stat(NodeKind::Dir)), 0.0); looked(&mut a, "/none", none("/none"), 0.0); a };
+        let knows = |a: &mut Ahead, now| [&f, &d, &n].map(|r| a.answer(r, now).is_some());
+        let mut a = new(); assert_eq!(knows(&mut a, 1.0), [true; 3]); a.came(Changes { contents: 9, ..A }, 1.0); assert_eq!(knows(&mut a, 1.0), [false, true, true]);
+        a.came(Changes { names: 5, contents: 9 }, 1.0); assert_eq!(knows(&mut a, 1.0), [false; 3]);
+        let mut a = new(); assert_eq!(knows(&mut a, 60.0), [false; 3], "nothing was heard for a while"); a.came(A, 60.0); assert_eq!(knows(&mut a, 61.0), [true; 3]); a.came(A, 20_000.0); assert_eq!(knows(&mut a, 20_001.0), [false; 3], "long ago");
+        let mut a = Ahead::default(); a.looked("/f".into(), Ok(Val::Looked { found: file(), since: None }), 0.0).unwrap(); assert_eq!(a.answer(&f, 1.0), None);
+    }
+    #[test] fn paths_lead_elsewhere_from_another_folder() {
+        let at = |dir| At { dir, path: "f".into() }; let r = |dir| Req::Stat { at: at(dir) };
+        let new = || { let mut a = Ahead::default(); a.came(A, 0.0); for dir in [None, Some(3), Some(5)] { a.looked(at(dir), Ok(Val::Looked { found: file(), since: Some(A) }), 0.0).unwrap(); } a };
+        let knows = |a: &mut Ahead| [None, Some(3), Some(5)].map(|d| a.answer(&r(d), 1.0).is_some());
+        let mut a = new(); assert_eq!(knows(&mut a), [true; 3]); a.answer(&Req::Close { fd: 3 }, 1.0); assert_eq!(knows(&mut a), [true, false, true]);
+        a.answer(&Req::Chdir { path: "/x".into() }, 1.0); assert_eq!(knows(&mut a), [false; 3]);
+        for q in [Req::Renumber { from: 9, to: 5 }, Req::Dup { fd: 9, to: Some(5) }] { let mut a = new(); a.answer(&q, 1.0); assert!(!knows(&mut a)[2], "{q:?}"); }
+    }
+    #[test] fn whoever_locks_files_closes_them_at_once() {
+        let mut a = Ahead::default(); a.answer(&Req::Lock { fd: 3, kind: usi::LockKind::Process, start: 0, len: 0, to: Some(true), block: false }, 0.0);
+        assert_eq!(a.instead(&Req::Open { at: "f".into(), flags: READ }), None);
+    }
+    #[test] fn small_pieces_are_gathered_where_asked() {
+        let w = |b: &[u8]| Req::Write { fd: 2, data: b.to_vec(), at: None };
+        let mut a = Ahead::default(); assert_eq!(a.answer(&w(b"a"), 0.0), None);
+        a.gathers = Some(2); for b in [b"a", b"b", b"c"] { assert_eq!(a.answer(&w(b), 0.0), Some(Ok(Val::Num(1)))); }
+        assert_eq!(a.leaves(), [w(b"abc")]);
+        a.answer(&w(b"x"), 0.0); assert_eq!(a.answer(&w(&[b'y'; GATHERED_MAX]), 0.0), None, "a large one goes itself"); assert_eq!(a.leaves(), [w(b"x")]);
+        a.answer(&w(b"last"), 0.0); a.untold.push(Req::Close { fd: 9 }); assert_eq!(a.ends(), [w(b"last")]);
+    }
+}

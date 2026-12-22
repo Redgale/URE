@@ -231,3 +231,23 @@ t!(links_do_not_lead_out_of_what_a_program_may_see, |t| { t.file("/home/a/ok", b
     t.k.call(p, Req::LinkRead { at: "/home/a/l".into() }).await.unwrap(); t.k.call(p, Req::LinkMake { target: "/secret".into(), at: "/home/a/m".into() }).await.unwrap(); err!(t.fd(p, "/home/a/m", OpenFlags { write: true, ..R }), EACCES); err!(t.k.call(p, Req::LinkMake { target: "x".into(), at: "/.ure/l".into() }), EACCES); });
 t!(programs_start_through_links, |t| { t.c(Req::LinkMake { target: "../../bin/cat".into(), at: "/home/run".into() }).await.unwrap(); t.spawn(&["/home/run", "x"], |_| ()).await.unwrap(); assert_eq!(t.h.started.borrow()[0].argv, strs(&["/home/run", "x"]));
     t.c(Req::LinkMake { target: "cat".into(), at: "/bin/dog".into() }).await.unwrap(); t.spawn(&["dog"], |s| s.env = Some(vec![("PATH".into(), "/bin".into())])).await.unwrap(); });
+
+// ---- Fewer requests (ADR 0039) ----
+
+t!(an_opened_file_brings_what_is_asked_next, |t| { t.file("/f", b"hello").await; t.file("/big", &vec![7; AHEAD_MAX as usize + 1]).await;
+    let open = async |p: &str, flags| t.c(Req::OpenAhead { at: p.into(), flags, follow: true }).await; let opened = |v| match v { Ok(Val::Opened { fd, info, data }) => (fd, info, data), v => panic!("{v:?}") };
+    let (fd, info, data) = opened(open("/f", R).await); assert_eq!(data.as_deref(), Some(&b"hello"[..])); assert_eq!(Ok(Val::FdInfo(info.unwrap())), t.c(Req::FdInfo { fd }).await); assert_eq!(t.read(fd, 9, None).await.unwrap(), b"hello", "the position has not moved");
+    let (fd, info, data) = opened(open("/big", R).await); assert_eq!((info.unwrap().size, data), (AHEAD_MAX + 1, None)); t.c(Req::Close { fd }).await.unwrap();
+    let (_, info, data) = opened(open("/dev/null", R).await); assert_eq!((info, data), (None, None)); let (_, info, _) = opened(open("/", R).await); assert_eq!(info, None);
+    err!(open("/none", R), ENOENT); });
+t!(requests_nobody_waits_for_come_first, |t| { t.file("/f", b"hello").await; let fd = t.fd(t.d, "/f", R).await.unwrap(); let other = t.fd(t.d, "/f", R).await.unwrap();
+    let r = t.c(Req::After { before: vec![Req::Close { fd: other }, Req::Close { fd: 99 }, Req::Seek { fd, offset: 3, whence: Whence::Set }], req: Box::new(Req::Read { fd, len: 9, at: None }) }).await;
+    assert_eq!(r, Ok(Val::Data(b"lo".to_vec()))); err!(t.read(other, 1, None), EBADF); });
+t!(a_look_says_how_long_it_holds, |t| { t.c(Req::Mkdir { at: "/d".into() }).await.unwrap(); t.file("/d/f", b"hello").await; t.k.vfs.symlink("/d", "/l").await.unwrap(); let look = async |p: &str, follow| match t.c(Req::Look { at: p.into(), follow }).await { Ok(Val::Looked { found, since }) => (found, since), v => panic!("{v:?}") };
+    let (found, since) = look("/d/f", true).await; assert_eq!(Ok(Val::Stat(found.unwrap())), t.c(Req::Stat { at: "/d/f".into() }).await); assert_eq!(since, Some(t.k.changes())); let (none, since) = look("/d/none", true).await; assert_eq!((none.unwrap_err().code, since), (Code::ENOENT, Some(t.k.changes())));
+    for (p, follow) in [("/l/f", true), ("/l", true), ("/l", false), ("/l/none", true), ("/dev/null", true), ("/proc", true), ("/proc/none", true)] { assert_eq!(look(p, follow).await.1, None, "{p}"); }
+    let names = async |what: Req| { let was = t.k.changes(); let r = t.c(what).await; r.unwrap(); t.k.changes().names != was.names }; let contents = async |what: Req| { let was = t.k.changes(); t.c(what).await.unwrap(); let is = t.k.changes(); (is.names == was.names, is.contents != was.contents) };
+    assert!(names(Req::Mkdir { at: "/m".into() }).await); assert!(names(Req::Rename { from: "/m".into(), to: "/n".into() }).await); assert!(names(Req::Rmdir { at: "/n".into() }).await); assert!(names(Req::LinkMake { target: "/d".into(), at: "/k".into() }).await); assert!(names(Req::Unlink { at: "/k".into() }).await);
+    let w = OpenFlags { write: true, create: true, ..R }; assert!(names(Req::Open { at: "/new".into(), flags: w }).await); assert!(names(Req::SetTime { at: "/d".into(), mtime_ms: 5.0 }).await); assert!(!names(Req::Open { at: "/new".into(), flags: w }).await); assert!(!names(Req::Stat { at: "/new".into() }).await);
+    let fd = t.fd(t.d, "/new", w).await.unwrap(); assert_eq!(contents(Req::Write { fd, data: vec![1], at: None }).await, (true, true)); assert_eq!(contents(Req::Truncate { fd, size: 0 }).await, (true, true)); assert_eq!(contents(Req::Read { fd, len: 1, at: None }).await, (true, false)); assert!(names(Req::Unlink { at: "/new".into() }).await);
+    t.b.unwatched.set(true); assert_eq!(look("/d/f", true).await.1, None, "nobody would tell"); t.b.unwatched.set(false); let was = t.k.changes(); t.k.set_grants(t.d, vec![Grant::rw("/tmp")]).unwrap(); assert_ne!(t.k.changes().names, was.names, "what was seen may be hidden now"); });
