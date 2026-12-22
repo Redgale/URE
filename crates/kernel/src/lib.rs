@@ -15,11 +15,13 @@ pub mod builtin;
 pub mod root;
 mod tty;
 mod wait;
+mod net;
 mod watch;
 mod work;
 mod window;
 
 pub use exec::{ModuleInfo, inspect};
+pub use net::{CHOICE, Link, Network, SERVER};
 pub use pipe::Pipe;
 pub use tty::Tty;
 
@@ -43,6 +45,8 @@ pub trait Host {
     fn machine(&self) -> usi::Machine;
     /// How much may be stored, and how much of it is free, in bytes.
     async fn space(&self) -> Option<(u64, u64)>;
+    /// A WebSocket to a wisp server, which offers these protocols. `tell` hears what comes, after this has returned.
+    fn link(&self, url: &str, offer: &[&str], tell: Rc<dyn Fn(Network)>) -> Result<Box<dyn Link>>;
     /// The process table changed.
     fn changed(&self);
     fn window(&self, id: u32, change: WindowChange);
@@ -102,12 +106,12 @@ pub struct Kernel {
     me: Weak<Kernel>, pub vfs: Vfs, host: Rc<dyn Host>, clock: Rc<dyn Clock>, /** When the system started. */ booted_ms: f64,
     procs: RefCell<BTreeMap<Pid, Rc<Proc>>>, next_pid: Cell<Pid>, modules: RefCell<HashMap<String, Compiled>>,
     locks: Rc<lock::Locks>, sockets: Rc<socket::Names>, windows: RefCell<BTreeMap<u32, Weak<Window>>>, next_window: Cell<u32>,
-    sounds: RefCell<BTreeMap<u32, Weak<Sound>>>, next_sound: Cell<u32>, /** The number of the request that runs now, if it has one (`Req::Keyed`). */ key: Cell<u32>, load: work::Load, machine: usi::Machine,
+    sounds: RefCell<BTreeMap<u32, Weak<Sound>>>, next_sound: Cell<u32>, /** The number of the request that runs now, if it has one (`Req::Keyed`). */ key: Cell<u32>, load: work::Load, net: Rc<net::Net>, machine: usi::Machine,
 }
 
 impl Kernel {
     pub fn new(vfs: Vfs, host: Rc<dyn Host>, clock: Rc<dyn Clock>) -> Rc<Kernel> {
-        Rc::new_cyclic(|me| Kernel { me: me.clone(), vfs, machine: host.machine(), host, load: work::Load::new(clock.now_ms()), booted_ms: clock.now_ms(), clock, procs: RefCell::default(), next_pid: Cell::new(1), modules: RefCell::default(), locks: Rc::default(), sockets: Rc::default(), windows: RefCell::default(), next_window: Cell::new(1), key: Cell::default(), sounds: RefCell::default(), next_sound: Cell::new(1) })
+        Rc::new_cyclic(|me| Kernel { me: me.clone(), vfs, machine: host.machine(), net: net::Net::new(host.clone()), host, load: work::Load::new(clock.now_ms()), booted_ms: clock.now_ms(), clock, procs: RefCell::default(), next_pid: Cell::new(1), modules: RefCell::default(), locks: Rc::default(), sockets: Rc::default(), windows: RefCell::default(), next_window: Cell::new(1), key: Cell::default(), sounds: RefCell::default(), next_sound: Cell::new(1) })
     }
     fn proc(&self, pid: Pid) -> Option<Rc<Proc>> { self.procs.borrow().get(&pid).cloned() }
     fn add(&self, ppid: Pid, session: Option<Pid>, argv: Vec<String>, env: Vec<(String, String)>, cwd: String, grants: Vec<Grant>) -> Rc<Proc> {

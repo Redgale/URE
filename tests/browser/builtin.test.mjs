@@ -13,7 +13,7 @@ for (const build of ['st', 'mt']) describe(`built in, ${build}`, { timeout: 3000
     const folder = tempFolder(), user = (...p) => path.join(folder, 'home/user', ...p), t = Date.now(); let b = await boot({ build, folder, packages: true });
     try {
       const { page } = b; console.log(`${build}: first start: ${Date.now() - t} ms`); await terminal(page);
-      assert.match(await sh(page, 'pkg list'), /^bash +5\.3\.20 .*\nclang +22\S* .*\njs +\S+ .*\nmake +4\.4\.1 .*\npython +3\.15\.3 .*\ntoybox +0\.8\.15 .*$/);
+      assert.match(await sh(page, 'pkg list', 120000), /^bash +5\.3\.20 .*\nclang +22\S* .*\njs +\S+ .*\nmake +4\.4\.1 .*\npython +3\.15\.3 .*\ntoybox +0\.8\.15 .*$/);
       for (const [n, s] of Object.entries(PROJECT)) fs.writeFileSync(user(n), s);
       assert.match(await sh(page, 'make && ./hello', 60000), /\nbuilt here$/); assert.equal(await sh(page, `js -e 'console.log([1, 2].map(x => x * 2))'`), '[ 2, 4 ]');
       assert.equal(await sh(page, 'pkg check', 60000), 'bash: ok\nclang: ok\njs: ok\nmake: ok\npython: ok\ntoybox: ok');
@@ -43,8 +43,10 @@ for (const build of ['st', 'mt']) describe(`built in, ${build}`, { timeout: 3000
       const { page } = b; await terminal(page);
       assert.equal(await page.locator('.toast:has-text("could not be set up")').count(), 0);
       const tomllib = 'usr/lib/python3.15/tomllib';
-      assert.ok(fs.existsSync(at(tomllib, 'mypy\u{f02e}ini')) && !fs.existsSync(at(tomllib, 'mypy.ini')), 'mypy.ini stored otherwise');
-      await sh(page, `t=/${tomllib}`); assert.equal(await sh(page, 'ls $t | grep mypy; head -c 6 $t/mypy.ini; echo; pkg check python'), `mypy.ini\n${fs.readFileSync(at(tomllib, 'mypy\u{f02e}ini'), 'utf8').slice(0, 6)}\npython: ok`);
+      // The programs are still being unpacked when the desktop is there.
+      await until(() => fs.existsSync(at(tomllib, 'mypy\u{f02e}ini')), 'Python to be unpacked', 120000);
+      assert.ok(!fs.existsSync(at(tomllib, 'mypy.ini')), 'mypy.ini stored otherwise');
+      await sh(page, `t=/${tomllib}`); assert.equal(await sh(page, 'ls $t | grep mypy; head -c 6 $t/mypy.ini; echo; pkg check python', 120000), `mypy.ini\n${fs.readFileSync(at(tomllib, 'mypy\u{f02e}ini'), 'utf8').slice(0, 6)}\npython: ok`);
       assert.equal(await sh(page, 'echo one > a.ini && mv a.ini b.ini && cat b.ini && ls *.ini'), 'one\nb.ini');
       assert.equal(await sh(page, 'rm b.ini && ls | grep -c ini'), '0');
       assert.equal(fs.readdirSync(at('home/user')).filter(n => n.includes('ini')).length, 0); assert.deepEqual(b.errors, []);

@@ -167,7 +167,7 @@ for (const build of ['st', 'mt']) describe(`Unix programs (${build})`, () => {
   after(() => o?.close());
   test('sleeps, locks and what programs inherit', async () => { fs.writeFileSync(path.join(folder, 'home/user/more.c'), MORE); assert.equal(await sh(page, 'cc more.c -o more && ./more', 30000), 'all right'); });
   test('local connections and files in memory', async () => {
-    fs.writeFileSync(path.join(folder, 'home/user/local.c'), LOCAL); assert.equal(await sh(page, 'cc -Wall -D_GNU_SOURCE local.c -o local && ./local && cat mapped && echo', 30000), 'URE has no network, and knows only localhost\nall right\nx1w345678!');
+    fs.writeFileSync(path.join(folder, 'home/user/local.c'), LOCAL); assert.equal(await sh(page, 'cc -Wall -D_GNU_SOURCE local.c -o local && ./local && cat mapped && echo', 30000), 'Temporary failure in name resolution\nall right\nx1w345678!');
   });
   test('signals, children, descriptors and exec', async () => assert.equal(await sh(page, './u; echo $?', 30000), 'handed over -1 1\n7'));
   test('a program that computes hears about Ctrl-C', async () => { await page.keyboard.type('./u spin\n'); await until(async () => /^spinning/m.test(await screen(page)), 'it started'); await page.keyboard.press('Control+c'); await until(async () => /stopped spinning/.test(await screen(page)), 'the handler'); });

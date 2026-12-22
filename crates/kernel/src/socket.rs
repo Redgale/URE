@@ -8,7 +8,7 @@ const BUFFER: usize = 64 << 10;
 const ANY_PORT: std::ops::Range<u16> = 32768..61000;
 
 enum State { New, Listening { waiting: VecDeque<Rc<Socket>>, limit: usize }, Connected { from: Rc<Pipe>, to: Rc<Pipe> } }
-pub struct Socket { state: RefCell<State>, unnamed: String, /** None: not bound. */ name: RefCell<Option<String>>, peer: RefCell<String>, /** Connections come and go while it listens. */ pub changed: Waiters, names: Weak<Names> }
+pub struct Socket { state: RefCell<State>, unnamed: String, /** None: not bound. */ name: RefCell<Option<String>>, peer: RefCell<String>, /** Why a connection to the outside ended, until the program is told. */ pub failed: Rc<Cell<Option<Code>>>, /** Connections come and go while it listens. */ pub changed: Waiters, names: Weak<Names> }
 /// Who listens where, or will. Internet addresses are known by their port.
 #[derive(Default)]
 pub struct Names { bound: RefCell<BTreeMap<String, Weak<Socket>>>, datagrams: RefCell<BTreeMap<String, Weak<Datagram>>>, next: Cell<u16> }
@@ -34,7 +34,7 @@ impl Names {
     }
 }
 impl Socket {
-    pub fn new(names: &Rc<Names>, unnamed: String) -> Rc<Socket> { Rc::new(Socket { state: RefCell::new(State::New), unnamed, name: RefCell::default(), peer: RefCell::default(), changed: Waiters::default(), names: Rc::downgrade(names) }) }
+    pub fn new(names: &Rc<Names>, unnamed: String) -> Rc<Socket> { Rc::new(Socket { state: RefCell::new(State::New), unnamed, name: RefCell::default(), peer: RefCell::default(), failed: Rc::default(), changed: Waiters::default(), names: Rc::downgrade(names) }) }
     pub fn pair(names: &Rc<Names>) -> (Rc<Socket>, Rc<Socket>) { let (a, b) = (Socket::new(names, String::new()), Socket::new(names, String::new())); a.join(&b); (a, b) }
     fn join(&self, other: &Socket) {
         let (x, y) = (Pipe::new(BUFFER), Pipe::new(BUFFER));
@@ -71,8 +71,20 @@ impl Socket {
         waiting.push_back(other);
         Some(Ok(()))
     }
+    /// Whether it can be connected.
+    pub fn fresh(&self) -> Result<()> { match &*self.state.borrow() { State::New => Ok(()), State::Connected { .. } => Err(Code::EISCONN.into()), State::Listening { .. } => Err(Code::EINVAL.into()) } }
+    /// Connects it to the outside: what arrives, what leaves, and where to say why it failed.
+    pub fn outside(self: &Rc<Self>, to: &str, own: &str) -> Result<(Rc<Pipe>, Rc<Pipe>, Rc<Cell<Option<Code>>>)> {
+        self.fresh()?;
+        if self.name.borrow().is_none() { self.bind(&if self.unnamed.starts_with('[') { format!("[::ffff:{own}]:0") } else { format!("{own}:0") })?; }
+        let (from, out) = (Pipe::new(BUFFER), Pipe::new(BUFFER));
+        *self.state.borrow_mut() = State::Connected { from: from.clone(), to: out.clone() };
+        *self.peer.borrow_mut() = to.into();
+        self.changed.wake();
+        Ok((from, out, self.failed.clone()))
+    }
     pub async fn connect(self: &Rc<Self>, name: &str, wait: bool) -> Result<()> {
-        match &*self.state.borrow() { State::New => {} State::Connected { .. } => return Err(Code::EISCONN.into()), State::Listening { .. } => return Err(Code::EINVAL.into()) }
+        self.fresh()?;
         let names = self.names.upgrade().ok_or(Code::EINVAL)?;
         let to = Rc::downgrade(&names.find(name)?);
         if !local(name) && self.name.borrow().is_none() { self.bind(if self.unnamed.starts_with('[') { "[::1]:0" } else { "127.0.0.1:0" })?; }
@@ -122,9 +134,9 @@ impl Drop for Socket {
 const QUEUED: usize = 256;
 /// The most that one datagram carries, as for UDP.
 const LARGEST: usize = 65507;
-pub struct Datagram { queue: RefCell<VecDeque<(String, Vec<u8>)>>, unnamed: String, name: RefCell<Option<String>>, peer: RefCell<Option<String>>, pub changed: Waiters, names: Weak<Names> }
+pub struct Datagram { queue: RefCell<VecDeque<(String, Vec<u8>)>>, unnamed: String, name: RefCell<Option<String>>, peer: RefCell<Option<String>>, /** What to do when it goes, if it has spoken to the outside. */ end: RefCell<Option<Box<dyn Fn()>>>, pub changed: Waiters, names: Weak<Names> }
 impl Datagram {
-    pub fn new(names: &Rc<Names>, unnamed: String) -> Rc<Datagram> { Rc::new(Datagram { queue: RefCell::default(), unnamed, name: RefCell::default(), peer: RefCell::default(), changed: Waiters::default(), names: Rc::downgrade(names) }) }
+    pub fn new(names: &Rc<Names>, unnamed: String) -> Rc<Datagram> { Rc::new(Datagram { queue: RefCell::default(), unnamed, name: RefCell::default(), peer: RefCell::default(), end: RefCell::default(), changed: Waiters::default(), names: Rc::downgrade(names) }) }
     pub fn bind(self: &Rc<Self>, name: &str) -> Result<()> {
         let names = self.names.upgrade().ok_or(Code::EINVAL)?;
         if self.name.borrow().is_some() { return Err(Error::new(Code::EINVAL, "the socket has a name already")); }
@@ -147,6 +159,14 @@ impl Datagram {
         self.named()?;
         *self.peer.borrow_mut() = Some(name.into());
         Ok(())
+    }
+    pub fn at_end(&self, f: Box<dyn Fn()>) { *self.end.borrow_mut() = Some(f); }
+    pub fn check(self: &Rc<Self>, data: &[u8]) -> Result<()> { if data.len() > LARGEST { return Err(Code::EMSGSIZE.into()); } self.named().map(drop) }
+    /// One came from the outside.
+    pub fn arrive(&self, from: &str, data: Vec<u8>) {
+        if self.peer.borrow().as_deref().is_some_and(|p| p != from) || self.queue.borrow().len() >= QUEUED { return; }
+        self.queue.borrow_mut().push_back((from.into(), data));
+        self.changed.wake();
     }
     pub fn send(self: &Rc<Self>, to: Option<&str>, data: &[u8]) -> Result<usize> {
         let to = match to { Some(t) => t.to_string(), None => self.peer.borrow().clone().ok_or(Code::EDESTADDRREQ)? };
@@ -177,6 +197,7 @@ impl Datagram {
 }
 impl Drop for Datagram {
     fn drop(&mut self) {
+        if let Some(f) = self.end.take() { f(); }
         if let (Some(names), Some(Ok(k))) = (self.names.upgrade(), self.name.get_mut().as_deref().map(key)) && !names.datagram_taken(&k) { names.datagrams.borrow_mut().remove(&k); }
     }
 }

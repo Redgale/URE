@@ -109,12 +109,13 @@ impl Desktop {
         if o.upgraded { self.notify("The system files in this folder were updated to this version.", false); }
         if !o.restored.is_empty() { self.notify(&format!("URE closed before everything was saved. Restored: {}.", o.restored.join(", ")), false); }
         for (path, copy) in &o.conflicts { self.notify(&format!("{path} was changed outside URE while it had unsaved changes. The outside version was kept, and yours is in {copy}."), true); }
-        if let Some(e) = o.no_packages { self.notify(&format!("C, C++, make and JavaScript could not be set up: {e}. URE tries again at the next start."), true); }
+        if let Some(e) = o.no_packages { self.notify(&crate::builtin::failed(&e), true); }
         if let Some(e) = o.no_journal { self.notify(&format!("Changes are not protected if the browser crashes: {e}"), true); }
         if !js::jspi() && !(cfg!(feature = "threads") && js::isolated()) { self.notify(boot::NO_PROGRAMS, true); }
     }
     fn show_saving(self: &Rc<Self>, label: &HtmlElement) {
         let u = self.client.unsaved.borrow().clone();
+        if let Some(p) = self.client.setting_up.get() { label.set_text_content(Some(&format!("Setting up programs: {p}%"))); return; }
         label.set_text_content(Some(&match self.root { Root::Memory => "Not saved anywhere".into(), _ if u.files == 0 => "Saved".into(), _ => format!("Saving {}…", dom::size_text(u.bytes)) }));
         set_class(label, "warn", u.blocked.is_some() || matches!(self.root, Root::Memory));
         let Some(why) = u.blocked else { self.banner.set_attribute("hidden", "").ok(); return };

@@ -18,6 +18,7 @@ vfs = { path = "crates/vfs" }
 pkg = { path = "crates/pkg" }
 shelf = { path = "crates/shelf" }
 kernel = { path = "crates/kernel" }
+wisp = { path = "crates/wisp" }
 ure-sys = { path = "crates/ure-sys" }
 async-trait = "0.1"
 futures = { version = "0.3", default-features = false, features = ["std", "async-await"] }

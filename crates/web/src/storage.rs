@@ -110,6 +110,7 @@ impl HandleBackend {
 }
 #[async_trait(?Send)]
 impl Backend for HandleBackend {
+    fn changed_outside(&self, path: &str) { self.changed(path); }
     async fn stat(&self, path: &str) -> Result<BackendStat> {
         if path == "/" { return Ok(DIR); }
         let now = js_sys::Date::now();

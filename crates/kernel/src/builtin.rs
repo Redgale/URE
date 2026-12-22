@@ -1,12 +1,12 @@
 //! Packages that come with URE, such as the C compiler. They are ordinary packages that `pkg` knows, but URE puts them in
 //! place itself, directly on storage and from one compressed stream, so that only a small part is in memory at a time.
-use crate::{path, root::{hash, mkdirp, read}};
+use crate::{path, root::{hash, mkdirp, read}, wait::Waiters};
 use futures::stream::{self, StreamExt, TryStreamExt};
 use pkg::{Installed, Manifest};
 use serde::{Deserialize, Serialize};
-use std::{cell::{Cell, RefCell}, collections::BTreeSet, io::Read};
-use usi::{Code, Error, Result};
-use vfs::Backend;
+use std::{cell::{Cell, RefCell}, collections::{BTreeMap, BTreeSet}, io::Read, ops::Bound, rc::Rc};
+use usi::{Code, Error, NodeKind, Result};
+use vfs::{Backend, BackendStat, Blob};
 
 /// Records what was put in place. Without it, everything is put in place again, including what the user removed.
 pub const STATE: &str = "/var/state/builtin.json";
@@ -56,15 +56,19 @@ impl<R: Read> Counted<R> {
     }
 }
 
-/// Puts the packages in place. Can be interrupted and repeated. `progress` gets what is done and the total.
-pub async fn place(b: &dyn Backend, stream: impl Read, progress: &dyn Fn(u64, u64)) -> Result<()> {
+/// What `place` tells while it works.
+pub enum Step { /** First: every file that it will write. */ Coming(Vec<String>), /** This one is as it should be. */ Here(String), /** What is done, and the total. */ Progress(u64, u64) }
+
+/// Puts the packages in place. Can be interrupted and repeated.
+pub async fn place(b: &dyn Backend, stream: impl Read, say: &dyn Fn(Step)) -> Result<()> {
+    struct Work { files: Vec<(String, u64)>, at: String, /** Else the user has it already, or removed it. */ wanted: bool, now: Installed }
     let mut from = Counted { from: stream, sum: sha2::Digest::new() };
     let len = u32::from_le_bytes(from.take(4)?.try_into().expect("four bytes"));
     let header: Header = usi::decode(&from.take(len as u64)?)?;
     let before = state(b).await?;
     let total: u64 = header.packages.iter().flat_map(|p| &p.1).map(|f| f.1 + PER_FILE).sum();
-    let (done, from) = (Cell::new(0), RefCell::new(from));
     let mut names = before.names.clone();
+    let (mut work, mut coming) = (vec![], vec![]);
     for (manifest, files) in header.packages {
         let manifest: Manifest = serde_json::from_str(&manifest).map_err(json)?;
         let at = format!("/var/packages/{}.json", manifest.name);
@@ -75,7 +79,14 @@ pub async fn place(b: &dyn Backend, stream: impl Read, progress: &dyn Fn(u64, u6
         let wanted = !removed && !same;
         names.insert(manifest.name.clone());
         let previous = old.map(|i| { let mut f = i.previous; f.extend(i.manifest.files); f }).unwrap_or_default();
-        let mut now = Installed { manifest, complete: false, previous };
+        if wanted { coming.extend(files.iter().map(|f| f.0.clone())); coming.push(at.clone()); }
+        work.push(Work { files, at, wanted, now: Installed { manifest, complete: false, previous } });
+    }
+    coming.push(STATE.into());
+    coming.sort();
+    say(Step::Coming(coming));
+    let (done, from) = (Cell::new(0), RefCell::new(from));
+    for Work { files, at, wanted, mut now } in work {
         if wanted {
             save(b, &at, &now).await?;
             for d in files.iter().map(|f| path::dirname(&f.0)).collect::<BTreeSet<_>>() { mkdirp(b, d).await?; }
@@ -83,18 +94,21 @@ pub async fn place(b: &dyn Backend, stream: impl Read, progress: &dyn Fn(u64, u6
         let (record, from, done) = (&now, &from, &done);
         stream::iter(files).map(|(p, size)| (from.borrow_mut().take(size), p)).map(|(data, p)| async move {
             let data = data?;
-            if wanted { put(b, &p, &data, record).await?; }
+            if wanted { put(b, &p, &data, record).await?; say(Step::Here(p)); }
             done.set(done.get() + data.len() as u64 + PER_FILE);
-            progress(done.get(), total);
+            say(Step::Progress(done.get(), total));
             Ok::<_, Error>(())
         }).buffer_unordered(AT_ONCE).try_collect::<Vec<()>>().await?;
         if !wanted { continue; }
         for (p, was) in std::mem::take(&mut now.previous) { if !now.manifest.files.contains_key(&p) && read(b, &p).await?.is_some_and(|c| hash(&c) == was) { b.remove(&p).await?; } }
         now.complete = true;
         save(b, &at, &now).await?;
+        say(Step::Here(at));
     }
     let sum: String = sha2::Digest::finalize(from.into_inner().sum).iter().map(|b: &u8| format!("{b:02x}")).collect();
-    save(b, STATE, &State { id: sum, names }).await
+    save(b, STATE, &State { id: sum, names }).await?;
+    say(Step::Here(STATE.into()));
+    Ok(())
 }
 async fn put(b: &dyn Backend, p: &str, data: &[u8], record: &Installed) -> Result<()> {
     if let Some(c) = read(b, p).await? {
@@ -104,4 +118,49 @@ async fn put(b: &dyn Backend, p: &str, data: &[u8], record: &Installed) -> Resul
         if record.previous.get(p) != Some(&sum) { b.write(&format!("{p}.yours"), &c).await?; }
     }
     b.write(p, data).await.map(|_| ())
+}
+
+/// Storage into which `place` still writes, from another worker. Whoever needs a file that is arriving waits for it; folders show
+/// already what they will contain. So a system can be used before all of it is there, and nobody sees a half of it.
+pub struct Arriving { real: Rc<dyn Backend>, files: RefCell<BTreeSet<String>>, changed: Waiters }
+impl Arriving {
+    pub fn new(real: Rc<dyn Backend>) -> Arriving { Arriving { real, files: RefCell::default(), changed: Waiters::default() } }
+    pub fn coming(&self, files: Vec<String>) { self.files.borrow_mut().extend(files); }
+    pub fn here(&self, path: &str) { self.real.changed_outside(path); self.files.borrow_mut().remove(path); self.changed.wake(); }
+    /// Nothing more arrives, whether or not everything did.
+    pub fn settled(&self) { for p in std::mem::take(&mut *self.files.borrow_mut()) { self.real.changed_outside(&p); } self.changed.wake(); }
+    /// The files that arrive below a folder, by their paths from there.
+    fn below(&self, dir: &str) -> BTreeMap<String, NodeKind> {
+        let files = self.files.borrow();
+        if files.is_empty() { return BTreeMap::new(); }
+        let start = format!("{}/", dir.trim_end_matches('/'));
+        files.range::<str, _>((Bound::Included(start.as_str()), Bound::Unbounded)).map_while(|p| p.strip_prefix(&start))
+            .map(|rest| match rest.split_once('/') { Some((d, _)) => (d.to_string(), NodeKind::Dir), None => (rest.to_string(), NodeKind::File) }).collect()
+    }
+    async fn whole(&self, path: &str) { self.changed.until(|| (!self.files.borrow().contains(path)).then_some(())).await }
+    /// For what changes a file or folder: also nothing below it may still arrive.
+    async fn still(&self, path: &str) { self.changed.until(|| (!self.files.borrow().contains(path) && self.below(path).is_empty()).then_some(())).await }
+    fn or_folder(&self, path: &str, r: Result<BackendStat>) -> Result<BackendStat> { match r { Err(e) if e.code == Code::ENOENT && !self.below(path).is_empty() => Ok(BackendStat { kind: NodeKind::Dir, size: 0, mtime_ms: 0.0 }), r => r } }
+    fn with(&self, dir: &str, r: Result<Vec<(String, NodeKind)>>) -> Result<Vec<(String, NodeKind)>> {
+        let more = self.below(dir);
+        let mut l = match r { Err(e) if e.code == Code::ENOENT && !more.is_empty() => vec![], r => r? };
+        if !more.is_empty() { let known: BTreeSet<String> = l.iter().map(|e| e.0.clone()).collect(); l.extend(more.into_iter().filter(|(n, _)| !known.contains(n))); }
+        Ok(l)
+    }
+    /// The folder of a new file may itself be arriving.
+    async fn folder(&self, path: &str) -> Result<()> { let d = path::dirname(path); if self.below(d).is_empty() { Ok(()) } else { mkdirp(&*self.real, d).await } }
+}
+#[async_trait::async_trait(?Send)]
+impl Backend for Arriving {
+    async fn stat(&self, path: &str) -> Result<BackendStat> { self.whole(path).await; let r = self.real.stat(path).await; self.or_folder(path, r) }
+    async fn glance(&self, path: &str) -> Result<BackendStat> { self.whole(path).await; let r = self.real.glance(path).await; self.or_folder(path, r) }
+    async fn list(&self, path: &str) -> Result<Vec<(String, NodeKind)>> { let r = self.real.list(path).await; self.with(path, r) }
+    async fn glance_list(&self, path: &str) -> Result<Vec<(String, NodeKind)>> { let r = self.real.glance_list(path).await; self.with(path, r) }
+    async fn open(&self, path: &str) -> Result<(BackendStat, Rc<dyn Blob>)> { self.whole(path).await; self.real.open(path).await }
+    async fn create_file(&self, path: &str) -> Result<BackendStat> { self.whole(path).await; self.folder(path).await?; self.real.create_file(path).await }
+    async fn write(&self, path: &str, data: &[u8]) -> Result<BackendStat> { self.whole(path).await; self.folder(path).await?; self.real.write(path, data).await }
+    async fn mkdir(&self, path: &str) -> Result<()> { if !self.below(path).is_empty() { return Err(Error::new(Code::EEXIST, path)); } self.real.mkdir(path).await }
+    async fn remove(&self, path: &str) -> Result<()> { self.still(path).await; self.real.remove(path).await }
+    fn changed_outside(&self, path: &str) { self.real.changed_outside(path); }
+    async fn move_file(&self, from: &str, to: &str) -> Result<bool> { self.still(from).await; self.still(to).await; self.real.move_file(from, to).await }
 }

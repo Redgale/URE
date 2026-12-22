@@ -30,6 +30,10 @@ pub fn open(d: &Rc<Desktop>) {
     let theme: HtmlSelectElement = el("select", "").attr("aria-label", "Theme").unchecked_into();
     for (t, name) in [(Theme::System, "Same as the system"), (Theme::Light, "Light"), (Theme::Dark, "Dark")] { let o = el("option", "").attr("value", name).text(name); if d.theme() == t { o.set_attribute("selected", "").ok(); } theme.append_child(&o).ok(); }
     let licences = button("", "Show licences");
+    let online: HtmlInputElement = el("input", "").attr("type", "checkbox").unchecked_into();
+    let server: HtmlInputElement = el("input", "").attr("type", "text").attr("spellcheck", "false").unchecked_into();
+    let complaint = el("p", "complaint").attr("role", "status");
+    network(d, &win.scope, &online, &server, &complaint);
     let build = if cfg!(feature = "threads") { "multithreaded" } else { "single-threaded" };
     let back = button("", "Put back at the next start");
     let keys = el("ul", "").with(&[("Alt+Shift+← / →", "fill the left or right half"), ("Alt+Shift+↑", "maximize or restore"), ("Alt+Shift+↓", "minimize"), ("Alt+Shift+N / P", "next or previous window"), ("Alt+Shift+W", "close"), ("Hold Esc", "leave full screen, where every other key belongs to URE")].map(|(k, t)| el("li", "").with(&[&el("kbd", "").text(k), &el("span", "").text(&format!(" {t}"))])).each_ref().map(|e| e as &HtmlElement));
@@ -37,10 +41,14 @@ pub fn open(d: &Rc<Desktop>) {
     win.body.clone().with(&[
         &section("Files", &[&el("p", "").text(&place), &el("div", "toolbar").with(&[&sync, &export, &import])]),
         &section("Built-in programs", &[&el("p", "").text("C, C++, make and JavaScript come with URE, and the terminal’s pkg command can remove them. URE can put them back as they were."), &el("div", "toolbar").with(&[&back])]),
+        &section("Network", &[
+            &el("p", "").text("Programs reach the internet through a wisp server, which sees where they connect, but not what is inside encrypted connections. URE connects to it when a program first needs the network."),
+            &el("label", "field").with(&[&el("span", "").text("Let programs use the network"), &online]), &el("label", "field").with(&[&el("span", "").text("Wisp server"), &server]), &complaint,
+        ]),
         &section("Appearance", &[&el("label", "field").with(&[&el("span", "").text("Theme"), &theme])]),
         &section("Shortcuts", &[&keys]),
         &section("This browser", &[&capability_list()]),
-        &section("About", &[&el("p", "").text(&format!("URE {} ({build} build). Everything runs on this computer; URE never contacts a server. URE itself is open source, under the MIT or Apache 2.0 licence.", env!("CARGO_PKG_VERSION"))), &licences]),
+        &section("About", &[&el("p", "").text(&format!("URE {} ({build} build). Everything runs on this computer; only programs that use the network send anything elsewhere. URE itself is open source, under the MIT or Apache 2.0 licence.", env!("CARGO_PKG_VERSION"))), &licences]),
     ]);
     win.focus_on(theme.unchecked_ref());
     { let d = d.clone(); let t = theme.clone(); win.scope.on(&theme, "change", move |_: Event| d.set_theme([Theme::System, Theme::Light, Theme::Dark][t.selected_index().clamp(0, 2) as usize], true)); }
@@ -62,3 +70,31 @@ pub fn open(d: &Rc<Desktop>) {
         i.click();
     }); }
 }
+/// The part about the wisp server. `/etc/wisp.conf` holds the choice; while the network is off, a comment remembers the server.
+fn network(d: &Rc<Desktop>, scope: &dom::Scope, online: &HtmlInputElement, server: &HtmlInputElement, complaint: &HtmlElement) {
+    server.set_value(kernel::SERVER);
+    online.set_checked(true);
+    // Until the choice is known: what somebody clicked before would be lost.
+    for i in [online, server] { i.set_disabled(true); }
+    { let (d, online, server) = (d.clone(), online.clone(), server.clone()); spawn_local(async move {
+        let read = d.client.read_file(kernel::CHOICE).await;
+        for i in [&online, &server] { i.set_disabled(false); }
+        let Ok(b) = read else { return };
+        let text = String::from_utf8_lossy(&b).into_owned();
+        online.set_checked(!text.lines().any(|l| l.trim() == "off"));
+        if let Some(l) = text.lines().map(|l| l.trim_start_matches(['#', ' ']).trim()).find(|l| is_server(l)) { server.set_value(l); }
+    }); }
+    for input in [online, server] {
+        let (d, online, server, complaint) = (d.clone(), online.clone(), server.clone(), complaint.clone());
+        scope.on(input, "change", move |_: Event| {
+            let url = server.value().trim().to_string();
+            if !is_server(&url) { complaint.set_text_content(Some("The address of a wisp server starts with wss:// or ws:// (ws:// only on this computer).")); return; }
+            complaint.set_text_content(None);
+            let text = if online.checked() { format!("{url}\n") } else { format!("off\n# {url}\n") };
+            let d = d.clone();
+            spawn_local(async move { if let Err(e) = d.client.write_file(kernel::CHOICE, text.as_bytes()).await { d.notify(&format!("The choice could not be kept: {e}"), true); } });
+        });
+    }
+}
+/// Whether the page may connect to it, by its content security policy.
+fn is_server(url: &str) -> bool { url.strip_prefix("wss://").or_else(|| url.strip_prefix("ws://").filter(|h| ["localhost", "127.0.0.1"].iter().any(|l| h.strip_prefix(l).is_some_and(|r| r.is_empty() || r.starts_with([':', '/']))))).is_some_and(|h| !h.is_empty() && !h.contains(char::is_whitespace)) }

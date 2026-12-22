@@ -37,14 +37,14 @@ async fn name_of(c: &Core, ptr: u32, len: u32, to: bool) -> Or<String> {
         INET => {
             let h: [u8; 4] = b.get(4..8).filter(|_| b.len() >= 16).ok_or(Code::EINVAL)?.try_into().expect("4 bytes");
             let any = h == [0; 4];
-            if h[0] != 127 && !any { return Ok(Err(elsewhere)); }
+            if h[0] != 127 && !any && !to { return Ok(Err(elsewhere)); }
             let h = if any && to { [127, 0, 0, 1] } else { h };
             Ok(Ok(format!("{}.{}.{}.{}:{port}", h[0], h[1], h[2], h[3])))
         }
         INET6 => {
             let h = Ipv6Addr::from(<[u8; 16]>::try_from(b.get(8..24).ok_or(Code::EINVAL)?).expect("16 bytes"));
             // An IPv4 address in an IPv6 one.
-            if let Some(four) = h.to_ipv4_mapped() { return Ok(if four.is_loopback() || to && four.is_unspecified() { Ok(format!("[::1]:{port}")) } else if four.is_unspecified() { Ok(format!("[::]:{port}")) } else { Err(elsewhere) }); }
+            if let Some(four) = h.to_ipv4_mapped() { return Ok(if four.is_loopback() || to && four.is_unspecified() { Ok(format!("[::1]:{port}")) } else if four.is_unspecified() { Ok(format!("[::]:{port}")) } else if to { Ok(format!("[::ffff:{four}]:{port}")) } else { Err(elsewhere) }); }
             if !h.is_unspecified() && !h.is_loopback() { return Ok(Err(elsewhere)); }
             Ok(Ok(format!("[{}]:{port}", if h.is_unspecified() && !to { "::" } else { "::1" })))
         }

@@ -9,6 +9,7 @@ description = "URE kernel: processes, descriptors, pipes, terminals and permissi
 [dependencies]
 usi.workspace = true
 vfs.workspace = true
+wisp.workspace = true
 pkg.workspace = true
 async-trait.workspace = true
 futures.workspace = true

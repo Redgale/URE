@@ -1,6 +1,7 @@
-use kernel::builtin;
+use kernel::builtin::{self, Arriving, Step};
 use pkg::{Installed, Manifest};
-use std::{cell::Cell, collections::BTreeMap};
+use std::{cell::{Cell, RefCell}, collections::BTreeMap, future::Future, rc::Rc, time::Duration};
+use usi::{Code, NodeKind};
 use vfs::{Backend, MemoryBackend};
 
 async fn text(b: &dyn Backend, p: &str) -> Option<String> { let (s, f) = b.open(p).await.ok()?; Some(String::from_utf8(f.read(0, s.size).await.unwrap()).unwrap()) }
@@ -8,13 +9,13 @@ fn set(version: &str, packages: &[(&str, &[(&str, &str)])]) -> Vec<u8> {
     builtin::pack(packages.iter().map(|(n, files)| (Manifest { name: n.to_string(), version: version.into(), ..Manifest::default() }, files.iter().map(|(p, c)| (p.to_string(), c.as_bytes().to_vec())).collect())).collect()).unwrap()
 }
 async fn current(b: &dyn Backend, s: &[u8]) -> bool { text(b, builtin::STATE).await.is_some_and(|t| builtin::is_current(t.as_bytes(), &builtin::id(s))) }
-async fn place(b: &dyn Backend, s: &[u8]) { builtin::place(b, s, &|_, _| {}).await.unwrap() }
+async fn place(b: &dyn Backend, s: &[u8]) { builtin::place(b, s, &|_| {}).await.unwrap() }
 async fn record(b: &dyn Backend, n: &str) -> Installed { serde_json::from_str(&text(b, &format!("/var/packages/{n}.json")).await.unwrap()).unwrap() }
 
 #[tokio::test] async fn puts_packages_in_place_once_and_pkg_knows_them() {
     let (b, s) = (MemoryBackend::default(), set("1", &[("cc", &[("/usr/bin/cc", "c"), ("/usr/lib/a/b/x.h", "")]), ("js", &[("/usr/bin/js", "j")])]));
     assert!(!current(&b, &s).await);
-    let (seen, last) = (Cell::new(0), Cell::new((0, 1))); builtin::place(&b, &s[..], &|d, t| { assert!(d >= last.get().0); last.set((d, t)); seen.set(seen.get() + 1); }).await.unwrap(); assert!(seen.get() >= 3); assert_eq!(last.get().0, last.get().1);
+    let (seen, last) = (Cell::new(0), Cell::new((0, 1))); builtin::place(&b, &s[..], &|x| { let Step::Progress(d, t) = x else { return }; assert!(d >= last.get().0); last.set((d, t)); seen.set(seen.get() + 1); }).await.unwrap(); assert!(seen.get() >= 3); assert_eq!(last.get().0, last.get().1);
     assert_eq!((text(&b, "/usr/bin/cc").await.unwrap(), text(&b, "/usr/lib/a/b/x.h").await.unwrap()), ("c".into(), "".into()));
     let r = record(&b, "cc").await; assert!(r.complete && r.previous.is_empty()); assert_eq!(r.manifest.files["/usr/bin/js".replace("js", "cc").as_str()], pkg::hash(b"c"));
     assert!(current(&b, &s).await);
@@ -35,7 +36,45 @@ async fn record(b: &dyn Backend, n: &str) -> Installed { serde_json::from_str(&t
 }
 #[tokio::test] async fn continues_after_an_interruption_and_refuses_damage() {
     let (b, s) = (MemoryBackend::default(), set("1", &[("cc", &[("/usr/bin/a", "1234"), ("/usr/bin/b", "5678")])]));
-    builtin::place(&b, &s[..s.len() - 2], &|_, _| {}).await.unwrap_err(); assert!(!record(&b, "cc").await.complete); assert!(!current(&b, &s).await);
+    builtin::place(&b, &s[..s.len() - 2], &|_| {}).await.unwrap_err(); assert!(!record(&b, "cc").await.complete); assert!(!current(&b, &s).await);
     place(&b, &s).await; assert!(record(&b, "cc").await.complete); assert_eq!(text(&b, "/usr/bin/b").await.unwrap(), "5678"); assert_eq!(text(&b, "/usr/bin/a.yours").await, None);
     let _: BTreeMap<String, String> = record(&b, "cc").await.previous;
+}
+async fn waits<F: Future + Unpin>(f: &mut F) -> bool { tokio::time::timeout(Duration::from_millis(5), f).await.is_err() }
+#[tokio::test] async fn tells_what_is_coming_and_what_has_arrived() {
+    let b = MemoryBackend::default();
+    place(&b, &set("1", &[("cc", &[("/usr/bin/cc", "c")]), ("js", &[("/usr/bin/js", "j")]), ("sh", &[("/usr/bin/sh", "s")])])).await;
+    // One is unchanged, one the user removed, one is new.
+    b.remove("/usr/bin/js").await.unwrap(); b.remove("/var/packages/js.json").await.unwrap();
+    let s = set("1", &[("cc", &[("/usr/bin/cc", "c")]), ("js", &[("/usr/bin/js", "j")]), ("sh", &[("/usr/bin/sh", "s"), ("/usr/bin/sh2", "s")])]);
+    let seen = RefCell::new(vec![]);
+    builtin::place(&b, &s[..], &|x| if !matches!(x, Step::Progress(..)) { seen.borrow_mut().push(match x { Step::Coming(l) => format!("coming {}", l.join(" ")), Step::Here(p) => p, Step::Progress(..) => unreachable!() }) }).await.unwrap();
+    let mut seen = seen.into_inner();
+    assert_eq!(seen.remove(0), "coming /usr/bin/sh /usr/bin/sh2 /var/packages/sh.json /var/state/builtin.json");
+    seen.sort(); assert_eq!(seen, ["/usr/bin/sh", "/usr/bin/sh2", "/var/packages/sh.json", "/var/state/builtin.json"]);
+}
+#[tokio::test] async fn programs_wait_for_a_file_that_is_still_arriving() {
+    let real = Rc::new(MemoryBackend::default()); for d in ["/usr", "/usr/bin", "/tmp"] { real.mkdir(d).await.unwrap(); }
+    real.write("/usr/bin/old", b"o").await.unwrap(); real.write("/usr/bin/cc", b"last version").await.unwrap();
+    let b = Arriving::new(real.clone());
+    b.coming(["/usr/bin/cc", "/usr/bin/make", "/usr/lib/python/a.py"].map(String::from).into());
+    // What is there already, and what is not coming, answers at once.
+    assert_eq!(text(&b, "/usr/bin/old").await.unwrap(), "o"); assert_eq!(b.stat("/usr/bin/nope").await.unwrap_err().code, Code::ENOENT); b.write("/tmp/x", b"x").await.unwrap();
+    // Folders show what they will contain.
+    let mut l = b.list("/usr/bin").await.unwrap(); l.sort_by(|a, b| a.0.cmp(&b.0)); assert_eq!(l, ["cc", "make", "old"].map(|n| (n.to_string(), NodeKind::File)));
+    let mut l = b.glance_list("/usr").await.unwrap(); l.sort_by(|a, b| a.0.cmp(&b.0)); assert_eq!(l, ["bin", "lib"].map(|n| (n.to_string(), NodeKind::Dir)));
+    assert_eq!(b.list("/usr/lib").await.unwrap(), [("python".to_string(), NodeKind::Dir)]); assert_eq!(b.list("/usr/nope").await.unwrap_err().code, Code::ENOENT);
+    assert_eq!((b.stat("/usr/lib/python").await.unwrap().kind, b.glance("/usr/lib").await.unwrap().kind), (NodeKind::Dir, NodeKind::Dir));
+    assert_eq!(b.mkdir("/usr/lib").await.unwrap_err().code, Code::EEXIST);
+    // A file waits until it is whole, also where an older one is.
+    let mut c = Box::pin(text(&b, "/usr/bin/cc")); assert!(waits(&mut c).await);
+    let mut m = Box::pin(b.glance("/usr/bin/make")); assert!(waits(&mut m).await);
+    real.write("/usr/bin/cc", b"new").await.unwrap(); b.here("/usr/bin/cc"); assert_eq!(c.await.unwrap(), "new"); assert!(waits(&mut m).await);
+    // Nobody changes what is still arriving, also not a folder around it.
+    let mut r = Box::pin(b.remove("/usr/lib/python")); let mut w = Box::pin(b.write("/usr/bin/make", b"mine")); let mut v = Box::pin(b.move_file("/usr/lib", "/tmp/lib")); assert!(waits(&mut r).await && waits(&mut w).await && waits(&mut v).await);
+    drop((r, w, v));
+    // A new file beside them does not wait.
+    b.write("/usr/lib/python/mine.py", b"1").await.unwrap(); assert_eq!(text(&*real, "/usr/lib/python/mine.py").await.unwrap(), "1");
+    // If they never arrive, they are not there.
+    b.settled(); assert_eq!(m.await.unwrap_err().code, Code::ENOENT); assert_eq!(b.list("/usr/bin").await.unwrap().len(), 2);
 }

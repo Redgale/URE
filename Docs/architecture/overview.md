@@ -11,7 +11,7 @@
                         Selected folder (durable) + IndexedDB (crash journal)
 ```
 
-Everything is Rust compiled to WASM, packed into one HTML file. A content security policy in the file forbids all network access.
+Everything is Rust compiled to WASM, packed into one HTML file. A content security policy in the file forbids all network access except WebSockets, through which programs reach the outside by way of a [wisp server](decisions/0033-network.md).
 
 | Crate | Responsibility |
 |---|---|

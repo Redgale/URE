@@ -29,7 +29,7 @@ URE has a desktop with files and shortcuts, a file manager, a text editor, an im
 
 The first start in a new folder takes some seconds longer, because it unpacks the compilers and Python there (160 MB).
 
-There is **no network, Java, npm or cargo yet**, so pip installs from files; see the [roadmap](Docs/roadmap.md). Exact status and limits are in the [compatibility matrix](Docs/compatibility/matrix.md).
+Programs reach the internet through a [wisp server](Docs/architecture/decisions/0033-network.md), `wss://anura.pro/` unless you choose another in Settings or turn the network off. There is **no npm or cargo yet**; see the [roadmap](Docs/roadmap.md). Exact status and limits are in the [compatibility matrix](Docs/compatibility/matrix.md).
 
 ## Build and test
 Needs Rust (tested with 1.100) with the targets `wasm32-unknown-unknown` and `wasm32-wasip1`, `clang`, `llvm-ar`, `gcc`, `make`, `curl` and `patch`. Tests also need Node 22.12+ and Chrome.

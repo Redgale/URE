@@ -13,7 +13,7 @@ type Listener = Rc<dyn Fn()>;
 type OnWindow = Box<dyn Fn(u32, WindowMsg, JsValue)>;
 pub struct Client {
     worker: Worker, next: Cell<u32>, waiting: RefCell<HashMap<u32, oneshot::Sender<FromKernel>>>, terms: RefCell<HashMap<u32, Rc<dyn Fn(TermEvent)>>>,
-    pub processes: RefCell<Vec<ProcInfo>>, pub unsaved: RefCell<UnsavedInfo>,
+    pub processes: RefCell<Vec<ProcInfo>>, pub unsaved: RefCell<UnsavedInfo>, /** How far the built-in programs are, in percent. */ pub setting_up: Cell<Option<u32>>,
     listeners: RefCell<Vec<(u32, Listener)>>, on_problem: RefCell<Option<Box<dyn Fn(String)>>>, on_window: RefCell<Option<OnWindow>>, on_message: RefCell<Option<Closure<dyn Fn(MessageEvent)>>>,
     on_choose: RefCell<Option<Box<dyn Fn(u32, usi::Choosing, Option<u32>)>>>,
     on_sound: RefCell<Option<Box<dyn Fn(u32, SoundMsg, JsValue)>>>,
@@ -24,7 +24,7 @@ impl Drop for Subscription { fn drop(&mut self) { self.0.listeners.borrow_mut().
 
 impl Client {
     pub fn new(worker: Worker) -> Rc<Client> {
-        let c = Rc::new(Client { worker, next: Cell::new(1), waiting: RefCell::default(), terms: RefCell::default(), processes: RefCell::default(), unsaved: RefCell::default(), listeners: RefCell::default(), on_problem: RefCell::default(), on_window: RefCell::default(), on_message: RefCell::default(), on_choose: RefCell::default(), on_sound: RefCell::default() });
+        let c = Rc::new(Client { worker, next: Cell::new(1), waiting: RefCell::default(), terms: RefCell::default(), processes: RefCell::default(), unsaved: RefCell::default(), setting_up: Cell::default(), listeners: RefCell::default(), on_problem: RefCell::default(), on_window: RefCell::default(), on_message: RefCell::default(), on_choose: RefCell::default(), on_sound: RefCell::default() });
         let me = c.clone();
         let f = Closure::<dyn Fn(MessageEvent)>::new(move |e: MessageEvent| {
             let (bytes, attached) = match e.data().dyn_into::<Array>() { Ok(a) => (a.get(0), a.get(1)), Err(b) => (b, JsValue::UNDEFINED) };
@@ -56,6 +56,9 @@ impl Client {
     fn notify(&self) { let l: Vec<Listener> = self.listeners.borrow().iter().map(|l| l.1.clone()).collect(); for f in l { f() } }
     /// Calls `f` whenever processes or unsaved changes change.
     pub fn subscribe(self: &Rc<Self>, f: impl Fn() + 'static) -> Subscription { let id = self.id(); self.listeners.borrow_mut().push((id, Rc::new(f))); Subscription(self.clone(), id) }
+    /// How far the built-in programs are, in percent, while they are being put in place.
+    pub fn set_up(&self, percent: Option<u32>) { if self.setting_up.replace(percent) != percent { self.notify(); } }
+    pub fn problem(&self, p: String) { if let Some(f) = &*self.on_problem.borrow() { f(p); } }
     fn id(&self) -> u32 { self.next.replace(self.next.get() + 1) }
     fn post(&self, id: u32, m: &ToKernel, attached: &JsValue) { let b = Uint8Array::from(&usi::encode(m)[..]); self.worker.post_message(&Array::of3(&id.into(), &b, attached)).expect("the kernel worker accepts messages"); }
     async fn request(&self, m: &ToKernel, attached: &JsValue) -> Result<FromKernel> {

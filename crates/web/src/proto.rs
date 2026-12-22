@@ -10,6 +10,8 @@ pub enum ToKernel {
     Open,
     /// Puts the built-in packages into a temporary root. Attachment: the packages.
     Place,
+    /// Another worker puts the built-in packages into the open root.
+    Arriving(Arrival),
     Call(Req),
     /// Changes another process's permissions. Only the desktop can ask for this.
     SetGrants(Pid, Vec<Grant>),
@@ -26,6 +28,9 @@ pub enum ToKernel {
     /// The user's answer to `FromKernel::Choose`: None when cancelled.
     Chosen { choice: u32, paths: Option<Vec<String>> },
 }
+/// How far the worker is that puts the built-in packages in place.
+#[derive(Debug, Serialize, Deserialize)]
+pub enum Arrival { Coming(Vec<String>), Here(Vec<String>), /** In percent. */ Progress(u32), /** Nothing more comes. */ Settled }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum RootState { Empty, Foreign { files: usize }, Ready { version: String }, Incomplete, Newer { format: u32 }, Damaged }
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]

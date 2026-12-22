@@ -1,7 +1,7 @@
 //! A kernel without a browser.
 #![allow(dead_code)]
 use futures::future::LocalBoxFuture;
-use kernel::{Host, Kernel, Module, SoundChange, WindowChange, Worker};
+use kernel::{Host, Kernel, Link, Network, Module, SoundChange, WindowChange, Worker};
 use std::{any::Any, cell::RefCell, future::Future, rc::Rc, time::Duration};
 use usi::*;
 use vfs::{Clock, MemoryBackend, MemoryJournal, Options, Vfs};
@@ -14,7 +14,10 @@ impl Clock for TokioClock {
 /// Starts nothing: tests act as the process by calling the kernel with its pid.
 #[derive(Default)]
 pub struct FakeHost { pub started: RefCell<Vec<ProcessInit>>, pub stopped: Rc<RefCell<Vec<Pid>>>, pub threads: bool, pub images: RefCell<Vec<&'static str>>, pub windows: RefCell<Vec<(u32, String)>>, pub sounds: RefCell<Vec<(u32, String)>>,
-    /** What the user chooses, what was asked, and whether the user never answers. */ pub chosen: RefCell<Option<Vec<String>>>, pub asked: RefCell<Vec<(Pid, String)>>, pub waits: std::cell::Cell<bool> }
+    /** What the user chooses, what was asked, and whether the user never answers. */ pub chosen: RefCell<Option<Vec<String>>>, pub asked: RefCell<Vec<(Pid, String)>>, pub waits: std::cell::Cell<bool>,
+    /** Connections to a wisp server: where, what was offered, and how to speak as the server. */ pub links: RefCell<Vec<(String, Vec<String>, Rc<dyn Fn(Network)>)>>, pub sent: Rc<RefCell<Vec<Vec<u8>>>> }
+struct FakeLink(Rc<RefCell<Vec<Vec<u8>>>>);
+impl Link for FakeLink { fn send(&self, m: &[u8]) { self.0.borrow_mut().push(m.to_vec()); } }
 struct FakeWorker(Pid, Rc<RefCell<Vec<Pid>>>);
 impl Worker for FakeWorker { fn start_thread(&self, _: ProcessInit) -> Result<()> { Ok(()) } fn terminate(&self) { self.1.borrow_mut().push(self.0) } }
 #[async_trait::async_trait(?Send)]
@@ -23,6 +26,7 @@ impl Host for FakeHost {
     fn random(&self, b: &mut [u8]) { b.fill(4) }
     fn start(&self, i: ProcessInit, _: &Module, image: Option<Box<dyn Any>>) -> Result<Box<dyn Worker>> { self.images.borrow_mut().extend(image.map(|i| *i.downcast_ref::<&str>().unwrap())); let p = i.pid; self.started.borrow_mut().push(i); Ok(Box::new(FakeWorker(p, self.stopped.clone()))) }
     fn threads(&self) -> bool { self.threads }
+    fn link(&self, url: &str, offer: &[&str], tell: Rc<dyn Fn(Network)>) -> Result<Box<dyn Link>> { self.links.borrow_mut().push((url.into(), strs(offer), tell)); Ok(Box::new(FakeLink(self.sent.clone()))) }
     fn machine(&self) -> Machine { Machine { cores: 4, memory: Some(8 << 30), browser: "Chrome 158".into() } }
     async fn space(&self) -> Option<(u64, u64)> { Some((1000 << 20, 900 << 20)) }
     fn changed(&self) {}

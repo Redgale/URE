@@ -36,7 +36,7 @@ zip.workspace = true
 [dependencies.web-sys]
 workspace = true
 features = [
-  "AudioBuffer", "AudioBufferSourceNode", "AudioContext", "AudioContextState", "AudioDestinationNode", "AudioNode", "AudioScheduledSourceNode", "BaseAudioContext", "Blob", "BlobPropertyBag", "CanvasRenderingContext2d", "HtmlCanvasElement", "ImageBitmap", "ImageData", "Clipboard", "ClipboardEvent", "CssStyleDeclaration", "DataTransfer", "DataTransferItem", "DataTransferItemList", "DedicatedWorkerGlobalScope",
+  "AudioBuffer", "BinaryType", "WebSocket", "AudioBufferSourceNode", "AudioContext", "AudioContextState", "AudioDestinationNode", "AudioNode", "AudioScheduledSourceNode", "BaseAudioContext", "Blob", "BlobPropertyBag", "CanvasRenderingContext2d", "HtmlCanvasElement", "ImageBitmap", "ImageData", "Clipboard", "ClipboardEvent", "CssStyleDeclaration", "DataTransfer", "DataTransferItem", "DataTransferItemList", "DedicatedWorkerGlobalScope",
   "Document", "DomException", "DomTokenList", "DomRect", "DragEvent", "Element", "Event", "EventTarget", "File", "FileList", "FileSystemDirectoryHandle", "FileSystemFileHandle", "FileSystemGetDirectoryOptions",
   "FileSystemGetFileOptions", "FileSystemHandle", "FileSystemHandleKind", "FileSystemWritableFileStream", "HtmlAnchorElement", "HtmlButtonElement", "HtmlDialogElement", "HtmlDocument", "HtmlElement", "HtmlImageElement", "HtmlSelectElement", "ScrollIntoViewOptions", "ScrollLogicalPosition", "HtmlInputElement", "HtmlTextAreaElement",
   "FocusEvent", "IdbDatabase", "IdbFactory", "IdbKeyRange", "IdbObjectStore", "IdbOpenDbRequest", "IdbRequest", "IdbTransaction", "IdbTransactionMode", "KeyboardEvent", "Location", "MediaQueryList", "MessageChannel",

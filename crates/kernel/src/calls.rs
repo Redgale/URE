@@ -160,7 +160,7 @@ impl Kernel {
             Req::Socket { unnamed } => p.add_fd(self.socket(Socket::new(&self.sockets, unnamed))).map(|fd| Val::Num(fd as u64)),
             Req::Datagram { unnamed } => p.add_fd(self.desc(File::Datagram(Datagram::new(&self.sockets, unnamed)), FdFlags { read: true, write: true, ..FdFlags::default() }, (0, 0))).map(|fd| Val::Num(fd as u64)),
             Req::Bind { fd, name } if let Some((d, _)) = p.datagram(fd)? => unit(d.bind(&name)),
-            Req::Connect { fd, name } if let Some((d, _)) = p.datagram(fd)? => unit(d.connect(&name)),
+            Req::Connect { fd, name } if let Some((d, _)) = p.datagram(fd)? => { crate::net::outside(&name)?; unit(d.connect(&name)) }
             Req::SocketName { fd, peer } if let Some((d, _)) = p.datagram(fd)? => d.name(peer).map(Val::Text),
             Req::Shutdown { fd, .. } if p.datagram(fd)?.is_some() => Ok(Val::Unit),
             Req::Peek { fd, len } if let Some((d, wait)) = p.datagram(fd)? => self.interruptible(p, d.receive(len as usize, true, wait)).await?.map(|(data, _)| Val::Data(data)),
@@ -200,7 +200,7 @@ impl Kernel {
             Req::SignalFd { fd: Some(fd), set } => { let d = p.fd(fd)?; let File::Signals(s) = &d.file else { return Err(Code::EINVAL.into()) }; s.set.set(set); p.changed.wake(); Ok(Val::Num(fd as u64)) }
             Req::SignalFd { fd: None, set } => { let of = self.proc(p.pid).map(|p| Rc::downgrade(&p)).ok_or(Code::ESRCH)?; let d = self.desc(File::Signals(crate::watch::SignalFd { set: Cell::new(set), of }), FdFlags { read: true, ..FdFlags::default() }, (0, 0)); Ok(Val::Num(p.add_fd(d)? as u64)) }
             Req::SendTo { fd, to, data } => match p.datagram(fd)? {
-                Some((d, _)) => d.send(to.as_deref(), &data).map(|n| Val::Num(n as u64)),
+                Some((d, wait)) => self.interruptible(p, self.send_datagram(p, &d, to.as_deref(), &data, wait)).await?.map(|n| Val::Num(n as u64)),
                 None if to.is_some() => Err(if p.socket(fd)?.0.pipes().is_ok() { Code::EISCONN } else { Code::ENOTCONN }.into()),
                 None => self.write(p, fd, &data, None).await,
             },
@@ -210,7 +210,7 @@ impl Kernel {
             },
             Req::Bind { fd, name } => unit(p.socket(fd)?.0.bind(&name)),
             Req::Listen { fd, backlog } => unit(p.socket(fd)?.0.listen(backlog)),
-            Req::Connect { fd, name } => { let (s, wait) = p.socket(fd)?; unit(self.interruptible(p, s.connect(&name, wait)).await?) }
+            Req::Connect { fd, name } => { let (s, wait) = p.socket(fd)?; if let Some(to) = crate::net::outside(&name)? { return unit(self.interruptible(p, self.connect_outside(p, &s, &name, to, wait)).await?); } unit(self.interruptible(p, s.connect(&name, wait)).await?) }
             Req::Accept { fd } => { let (s, wait) = p.socket(fd)?; let c = self.interruptible(p, s.accept(wait)).await??; p.add_fd(self.socket(c)).map(|fd| Val::Num(fd as u64)) }
             Req::SocketName { fd, peer } => p.socket(fd)?.0.name(peer).map(Val::Text),
             Req::Shutdown { fd, read, write } => unit(p.socket(fd)?.0.shutdown(read, write)),
@@ -410,7 +410,7 @@ impl Kernel {
             File::Made(b) => { let from = (at.unwrap_or(d.pos.get()) as usize).min(b.len()); let part = b[from..(from + len).min(b.len())].to_vec(); if at.is_none() { d.pos.set((from + part.len()) as u64); } Ok(part) }
             _ if idle => Err(Code::EAGAIN.into()),
             File::PipeRead(pipe) => self.interruptible(p, pipe.read(len)).await,
-            File::Socket(s) => { let (from, _) = s.pipes()?; self.interruptible(p, from.read(len)).await }
+            File::Socket(s) => { let (from, _) = s.pipes()?; let b = self.interruptible(p, from.read(len)).await?; match s.failed.get() { Some(why) if b.is_empty() && len > 0 => { s.failed.set(None); Err(why.into()) } _ => Ok(b) } }
             File::Datagram(s) => self.interruptible(p, s.receive(len, false, true)).await?.map(|(data, _)| data),
             File::Tty(t) => self.read_tty(p, t, len).await,
             File::Null => Ok(vec![]),
@@ -454,7 +454,7 @@ impl Kernel {
                 }
             }
             File::Tty(t) => self.interruptible(p, t.write(data)).await??,
-            File::Datagram(s) => return s.send(None, data).map(|n| Val::Num(n as u64)),
+            File::Datagram(s) => return self.interruptible(p, self.send_datagram(p, s, None, data, !d.flags.get().nonblock)).await?.map(|n| Val::Num(n as u64)),
             File::Sound(s) => return Ok(Val::Num((if d.flags.get().nonblock { s.write(data, true).await } else { self.interruptible(p, s.write(data, false)).await? })? as u64)),
             File::Null | File::Zero | File::Random => {}
             File::Event(e) => {

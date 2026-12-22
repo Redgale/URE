@@ -1,14 +1,14 @@
 //! The kernel worker: connects the kernel crate to workers, storage and the page.
-use crate::{idb::IdbJournal, js::{self, BrowserClock, DirHandle}, proto::{FromKernel, Opened, RootState, ToKernel, SoundMsg, UnsavedInfo, WindowMsg}, storage::HandleBackend};
+use crate::{idb::IdbJournal, js::{self, BrowserClock, DirHandle}, proto::{Arrival, FromKernel, Opened, RootState, ToKernel, SoundMsg, UnsavedInfo, WindowMsg}, storage::HandleBackend};
 use async_trait::async_trait;
 use js_sys::{Array, Function, Uint8Array, WebAssembly};
-use kernel::{Host, Kernel, Module, SoundChange, Terminal, WindowChange, Worker, root::{self, Image, Root}};
+use kernel::{Host, Kernel, Link, Module, Network, SoundChange, Terminal, WindowChange, Worker, builtin::Arriving, root::{self, Image, Root}};
 use std::{cell::{Cell, RefCell}, collections::HashMap, rc::Rc};
 use usi::{Code, Error, ExitStatus, Grant, Pid, ProcessInit, Req, Result};
 use vfs::{Backend, JournalStore, MemoryBackend, MemoryJournal, Options, Vfs};
 use wasm_bindgen::{JsCast, JsValue, prelude::*};
 use wasm_bindgen_futures::{JsFuture, spawn_local};
-use web_sys::{DedicatedWorkerGlobalScope, MessageChannel, MessageEvent, MessagePort};
+use web_sys::{DedicatedWorkerGlobalScope, MessageChannel, MessageEvent, MessagePort, WebSocket};
 
 fn scope() -> DedicatedWorkerGlobalScope { js_sys::global().unchecked_into() }
 fn send(m: &FromKernel) { let b = Uint8Array::from(&usi::encode(m)[..]); scope().post_message_with_transfer(&b, &Array::of1(&b.buffer())).ok(); }
@@ -21,7 +21,7 @@ struct State {
     runtime: JsValue, script: String,
     /// A worker started ahead of time: starting one takes longer than everything else in a launch.
     spare: RefCell<Option<web_sys::Worker>>,
-    backend: RefCell<Option<(Rc<dyn Backend>, bool)>>, kernel: RefCell<Option<Rc<Kernel>>>, desktop: Cell<Pid>, terms: RefCell<HashMap<u32, Rc<Terminal>>>,
+    backend: RefCell<Option<(Rc<dyn Backend>, bool)>>, arriving: RefCell<Option<Rc<Arriving>>>, kernel: RefCell<Option<Rc<Kernel>>>, desktop: Cell<Pid>, terms: RefCell<HashMap<u32, Rc<Terminal>>>,
     /// A process table update is already on its way.
     announcing: Cell<bool>,
     /// Programs waiting for the user to choose files.
@@ -119,6 +119,17 @@ impl Worker for BrowserWorker {
         js::after(0.0, move || drop(threads));
     }
 }
+/// The connection to the wisp server.
+struct SocketLink { socket: WebSocket, closures: Option<(Closure<dyn Fn(MessageEvent)>, Closure<dyn Fn(web_sys::Event)>)> }
+impl Link for SocketLink { fn send(&self, message: &[u8]) { self.socket.send_with_u8_array(message).ok(); } }
+impl Drop for SocketLink {
+    fn drop(&mut self) {
+        self.socket.set_onmessage(None); self.socket.set_onclose(None); self.socket.close().ok();
+        // This can run inside one of these closures, so they are freed afterwards.
+        let c = self.closures.take();
+        js::after(0.0, move || drop(c));
+    }
+}
 #[async_trait(?Send)]
 impl Host for BrowserHost {
     async fn compile(&self, wasm: Vec<u8>) -> Result<Module> {
@@ -137,6 +148,18 @@ impl Host for BrowserHost {
         let e = JsFuture::from(s.estimate().ok()?).await.ok()?;
         let (quota, usage) = (js::get(&e, "quota").as_f64()?, js::get(&e, "usage").as_f64()?);
         Some((quota as u64, (quota - usage).max(0.0) as u64))
+    }
+    fn link(&self, url: &str, offer: &[&str], tell: Rc<dyn Fn(Network)>) -> Result<Box<dyn Link>> {
+        let offers: Array = offer.iter().map(|o| JsValue::from_str(o)).collect();
+        let socket = if offer.is_empty() { WebSocket::new(url) } else { WebSocket::new_with_str_sequence(url, &offers) }.map_err(|e| Error::new(Code::ENETUNREACH, js::describe(&e)))?;
+        socket.set_binary_type(web_sys::BinaryType::Arraybuffer);
+        let hear = tell.clone();
+        // The protocol has no text.
+        let message = Closure::<dyn Fn(MessageEvent)>::new(move |e: MessageEvent| if let Ok(b) = e.data().dyn_into::<js_sys::ArrayBuffer>() { hear(Network::Message(Uint8Array::new(&b).to_vec())); });
+        let closed = Closure::<dyn Fn(web_sys::Event)>::new(move |_| tell(Network::Closed));
+        socket.set_onmessage(Some(message.as_ref().unchecked_ref()));
+        socket.set_onclose(Some(closed.as_ref().unchecked_ref()));
+        Ok(Box::new(SocketLink { socket, closures: Some((message, closed)) }))
     }
     fn start(&self, init: ProcessInit, module: &Module, image: Option<Box<dyn std::any::Any>>) -> Result<Box<dyn Worker>> {
         if !self.0.can_run() { return Err(Error::new(Code::ENOTSUP, "this browser can run programs only in an isolated page or with JSPI, and has neither")); }
@@ -235,6 +258,8 @@ async fn open(s: &Shared, image: JsValue) -> Result<Opened> {
         match IdbJournal::open(&id, Box::new(|e| send(&FromKernel::Problem(format!("Crash protection stopped working: {e}"))))).await { Ok(j) => j, Err(e) => { report.no_journal = Some(e.to_string()); Rc::new(MemoryJournal::default()) } }
     };
     let on_unsaved = move |u: vfs::Unsaved| if durable { send(&FromKernel::Unsaved(UnsavedInfo { files: u.files, bytes: u.bytes, blocked: u.blocked })) };
+    let backend = Rc::new(Arriving::new(backend));
+    *s.arriving.borrow_mut() = Some(backend.clone());
     let vfs = Vfs::new(backend, journal, Rc::new(BrowserClock), Options { flush_delay_ms: 250.0, on_unsaved: Some(Box::new(on_unsaved)) });
     let r = vfs.recover().await?;
     report.restored = r.restored; report.conflicts = r.conflicts;
@@ -260,7 +285,8 @@ async fn handle(s: Shared, id: u32, m: ToKernel, attached: JsValue) {
     match m {
         ToKernel::Inspect => send(&FromKernel::Inspected { id, result: inspect(&s, attached).await }),
         ToKernel::Open => send(&FromKernel::Opened { id, result: open(&s, attached).await }),
-        ToKernel::Place => { let b = s.backend.borrow().clone(); let reply = match b { Some((b, _)) => crate::builtin::unpack(&*b, &attached.unchecked_into::<Uint8Array>().to_vec(), &|_, _| {}).await.map(|_| usi::Val::Unit), None => Err(Code::EINVAL.into()) }; send(&FromKernel::Reply { id, reply }); }
+        ToKernel::Place => { let b = s.backend.borrow().clone(); let reply = match b { Some((b, _)) => crate::builtin::unpack(&*b, &attached.unchecked_into::<Uint8Array>().to_vec(), &|_| {}).await.map(|_| usi::Val::Unit), None => Err(Code::EINVAL.into()) }; send(&FromKernel::Reply { id, reply }); }
+        ToKernel::Arriving(a) => if let Some(b) = &*s.arriving.borrow() { match a { Arrival::Coming(l) => b.coming(l), Arrival::Here(l) => l.iter().for_each(|p| b.here(p)), Arrival::Settled => b.settled(), Arrival::Progress(_) => {} } },
         ToKernel::Call(req) => { let reply = match s.kernel() { Ok(k) => k.call(s.desktop.get(), req).await, Err(e) => Err(e) }; send(&FromKernel::Reply { id, reply }); }
         ToKernel::SetGrants(pid, g) => { let reply = s.kernel().and_then(|k| k.set_grants(pid, g)).map(|_| usi::Val::Unit); send(&FromKernel::Reply { id, reply }); }
         ToKernel::TermOpen { term, cols, rows, args } => if let Err(e) = term_open(&s, term, (cols, rows), args).await { send(&FromKernel::TermExited { term, status: ExitStatus { code: 127, signal: None, error: Some(e.to_string()) } }); },
@@ -278,7 +304,7 @@ async fn handle(s: Shared, id: u32, m: ToKernel, attached: JsValue) {
 /// Entry point of the kernel worker.
 #[wasm_bindgen]
 pub fn start_kernel(runtime: JsValue, process_script: String) {
-    let s: Shared = Rc::new(State { runtime, script: process_script, spare: RefCell::default(), backend: RefCell::default(), kernel: RefCell::default(), desktop: Cell::default(), terms: RefCell::default(), announcing: Cell::default(), choosing: RefCell::default(), next_choice: Cell::default() });
+    let s: Shared = Rc::new(State { runtime, script: process_script, spare: RefCell::default(), backend: RefCell::default(), arriving: RefCell::default(), kernel: RefCell::default(), desktop: Cell::default(), terms: RefCell::default(), announcing: Cell::default(), choosing: RefCell::default(), next_choice: Cell::default() });
     let on_message = Closure::<dyn Fn(MessageEvent)>::new(move |e: MessageEvent| {
         let a: Array = e.data().unchecked_into();
         let Ok(m) = usi::decode::<ToKernel>(&a.get(1).unchecked_into::<Uint8Array>().to_vec()) else { return };

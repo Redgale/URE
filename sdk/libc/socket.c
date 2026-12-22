@@ -62,7 +62,7 @@ int socketpair(int family, int type, int protocol, int fds[2]) {
   return 0;
 }
 
-/* Only this machine can be reached, and only its addresses can be had. */
+/* Only this machine's addresses can be had. Others are reached as the kernel can (ADR 0033): not over IPv6. */
 static int name_of(const struct sockaddr *a, socklen_t n, char name[NAME], int to_connect) {
   int other = to_connect ? ENETUNREACH : EADDRNOTAVAIL;
   if (n < (socklen_t)sizeof a->sa_family) return wrong(EINVAL);
@@ -70,7 +70,7 @@ static int name_of(const struct sockaddr *a, socklen_t n, char name[NAME], int t
     const struct sockaddr_in *i = (const void *)a;
     if (n < (socklen_t)sizeof *i) return wrong(EINVAL);
     uint32_t h = ntohl(i->sin_addr.s_addr);
-    if (h >> 24 != 127 && h) return wrong(other);
+    if (h >> 24 != 127 && h && !to_connect) return wrong(other);
     if (!h && to_connect) h = INADDR_LOOPBACK;
     return snprintf(name, NAME, "%u.%u.%u.%u:%u", h >> 24, h >> 16 & 255, h >> 8 & 255, h & 255, ntohs(i->sin_port));
   }
@@ -78,6 +78,14 @@ static int name_of(const struct sockaddr *a, socklen_t n, char name[NAME], int t
     const struct sockaddr_in6 *i = (const void *)a;
     if (n < (socklen_t)sizeof *i) return wrong(EINVAL);
     int any = IN6_IS_ADDR_UNSPECIFIED(&i->sin6_addr);
+    /* An IPv4 address in an IPv6 one, as programs with one kind of socket for both use. */
+    if (IN6_IS_ADDR_V4MAPPED(&i->sin6_addr)) {
+      const uint8_t *b = &i->sin6_addr.s6_addr[12];
+      int none = !b[0] && !b[1] && !b[2] && !b[3];
+      if (b[0] == 127 || none) return snprintf(name, NAME, "[%s]:%u", none && !to_connect ? "::" : "::1", ntohs(i->sin6_port));
+      if (!to_connect) return wrong(other);
+      return snprintf(name, NAME, "[::ffff:%u.%u.%u.%u]:%u", b[0], b[1], b[2], b[3], ntohs(i->sin6_port));
+    }
     if (!any && !IN6_IS_ADDR_LOOPBACK(&i->sin6_addr)) return wrong(other);
     return snprintf(name, NAME, "[%s]:%u", any && !to_connect ? "::" : "::1", ntohs(i->sin6_port));
   }
@@ -288,7 +296,8 @@ const char *gai_strerror(int e) {
     case 0: return "Success";
     case EAI_BADFLAGS: return "Bad value for ai_flags";
     case EAI_NONAME: return "Name or service not known";
-    case EAI_FAIL: return "URE has no network, and knows only localhost";
+    case EAI_AGAIN: return "Temporary failure in name resolution";
+    case EAI_FAIL: return "Non-recoverable failure in name resolution";
     case EAI_FAMILY: return "ai_family not supported";
     case EAI_SOCKTYPE: return "ai_socktype not supported";
     case EAI_SERVICE: return "Servname not supported for ai_socktype";
@@ -301,12 +310,85 @@ const char *gai_strerror(int e) {
 const char *hstrerror(int e) { return e == HOST_NOT_FOUND ? "Unknown host" : e == NO_RECOVERY ? gai_strerror(EAI_FAIL) : e ? "Unknown server error" : "Resolver Error 0 (no error)"; }
 void herror(const char *s) { fprintf(stderr, "%s%s%s\n", s ? s : "", s && *s ? ": " : "", hstrerror(h_errno)); }
 
+/* The addresses of a name, asked of the servers in /etc/resolv.conf over UDP (RFC 1035). How many, or an error of getaddrinfo. */
+enum { ADDRESSES = 16 };
+static size_t past_name(const uint8_t *b, size_t n, size_t at) {
+  while (at < n && b[at] && b[at] < 192) at += 1 + b[at];
+  return at + (at < n && b[at] ? 2 : 1);
+}
+/* All servers are asked at once, and the first that knows is believed. */
+static int ask(const struct sockaddr_in *servers, int count, const uint8_t *q, size_t size, struct in_addr *to) {
+  uint8_t b[1500];
+  int fd = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0), found = EAI_AGAIN;
+  if (fd < 0) return EAI_SYSTEM;
+  struct pollfd p = {.fd = fd, .events = POLLIN};
+  for (int attempt = 0; attempt < 3 && found == EAI_AGAIN; attempt++) {
+    int sent = 0;
+    for (int i = 0; i < count; i++) sent += sendto(fd, q, size, 0, (const void *)&servers[i], sizeof *servers) >= 0;
+    if (!sent) break;
+    for (int failed = 0; failed < sent && poll(&p, 1, 2500) == 1;) {
+      ssize_t got = recv(fd, b, sizeof b, 0);
+      size_t n = got < 0 ? 0 : got, at = size;
+      if (n < size || b[0] != q[0] || b[1] != q[1] || !(b[2] & 128)) continue;
+      int code = b[3] & 15;
+      if (code && code != 3) { failed++; continue; }
+      found = code ? EAI_NONAME : 0;
+      for (int left = b[6] << 8 | b[7]; !code && left && found < ADDRESSES; left--) {
+        at = past_name(b, n, at);
+        if (at + 10 > n) break;
+        int type = b[at] << 8 | b[at + 1], length = b[at + 8] << 8 | b[at + 9];
+        at += 10;
+        if (at + length > n) break;
+        if (type == 1 && length == 4) memcpy(&to[found++], b + at, 4);
+        at += length;
+      }
+      if (!found) found = EAI_NONAME;
+      break;
+    }
+  }
+  close(fd);
+  return found;
+}
+static int look_up(const char *host, struct in_addr *to) {
+  uint8_t q[300] = {0, 0, 1, 0, 0, 1};
+  size_t n = 12;
+  getentropy(q, 2);
+  for (const char *s = host; *s;) {
+    size_t part = strcspn(s, ".");
+    if (!part || part > 63 || n + part > 270) return EAI_NONAME;
+    q[n++] = part; memcpy(q + n, s, part); n += part; s += part;
+    if (*s) s++;
+  }
+  n++; q[n + 1] = 1; q[n + 3] = 1; n += 4;
+  struct sockaddr_in servers[3];
+  int count = 0;
+  char line[256];
+  /* Names that the user gave by hand come first. */
+  FILE *f = fopen("/etc/hosts", "re");
+  while (f && fgets(line, sizeof line, f)) {
+    char *rest, *word = strtok_r(line, " \t\n", &rest);
+    struct in_addr a;
+    if (!word || inet_pton(AF_INET, word, &a) != 1) continue;
+    while ((word = strtok_r(NULL, " \t\n", &rest)) && *word != '#') if (!strcasecmp(word, host)) { fclose(f); *to = a; return 1; }
+  }
+  if (f) fclose(f);
+  if (!(f = fopen("/etc/resolv.conf", "re"))) return EAI_AGAIN;
+  while (count < 3 && fgets(line, sizeof line, f)) {
+    char *rest, *word = strtok_r(line, " \t\n", &rest);
+    struct sockaddr_in server = {.sin_family = AF_INET, .sin_port = htons(53)};
+    if (!word || strcmp(word, "nameserver") || !(word = strtok_r(NULL, " \t\n", &rest)) || inet_pton(AF_INET, word, &server.sin_addr) != 1) continue;
+    servers[count++] = server;
+  }
+  fclose(f);
+  return count ? ask(servers, count, q, n, to) : EAI_AGAIN;
+}
 int getaddrinfo(const char *restrict host, const char *restrict service, const struct addrinfo *restrict hints, struct addrinfo **restrict out) {
   static const struct addrinfo none;
   const struct addrinfo *h = hints ? hints : &none;
   struct in_addr four = {htonl(h->ai_flags & AI_PASSIVE ? INADDR_ANY : INADDR_LOOPBACK)};
   struct in6_addr six = h->ai_flags & AI_PASSIVE ? in6addr_any : in6addr_loopback;
-  int family = h->ai_family, port = 0, type = h->ai_socktype;
+  struct in_addr more[ADDRESSES];
+  int family = h->ai_family, port = 0, type = h->ai_socktype, many = 1, looked = 0;
   *out = NULL;
   if (!host && !service) return EAI_NONAME;
   if (family != AF_UNSPEC && family != AF_INET && family != AF_INET6) return EAI_FAMILY;
@@ -326,12 +408,21 @@ int getaddrinfo(const char *restrict host, const char *restrict service, const s
     if (inet_pton(AF_INET, host, &four) == 1) { if (family == AF_INET6) return EAI_NONAME; family = AF_INET; }
     else if (inet_pton(AF_INET6, host, &six) == 1) { if (family == AF_INET) return EAI_NONAME; family = AF_INET6; }
     else if (h->ai_flags & AI_NUMERICHOST) return EAI_NONAME;
-    else if (!local(host)) return EAI_FAIL;
+    else if (!local(host)) {
+      /* There is no way out over IPv6. */
+      many = family == AF_INET6 && !(h->ai_flags & AI_V4MAPPED) ? EAI_NONAME : look_up(host, more);
+      if (many < 0) return many;
+      looked = 1;
+    }
     else { four.s_addr = htonl(INADDR_LOOPBACK); six = in6addr_loopback; }
   }
+  if (!looked) more[0] = four;
   /* Both are one machine with one set of ports, so whoever does not ask for the new kind gets the old one. */
   int is_six = family == AF_INET6, types[] = {SOCK_STREAM, SOCK_DGRAM};
-  for (int i = 1; i >= 0; i--) {
+  for (int k = 2 * many - 1; k >= 0; k--) {
+    int i = k & 1;
+    four = more[k / 2];
+    if (looked) { six = (struct in6_addr){.s6_addr = {[10] = 255, [11] = 255}}; memcpy(&six.s6_addr[12], &four, 4); }
     if (type && type != types[i]) continue;
     if (h->ai_protocol && h->ai_protocol != (i ? IPPROTO_UDP : IPPROTO_TCP)) continue;
     struct { struct addrinfo info; union { struct sockaddr_in four; struct sockaddr_in6 six; } a; char name[]; } *r = calloc(1, sizeof *r + (host ? strlen(host) : 0) + 1);

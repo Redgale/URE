@@ -23,7 +23,7 @@ Phases follow the master guide (sections 60 onwards).
 5. **Windows and macOS** have not been tried: case-insensitive names, Safari.
 
 ## Highest risks
-1. **JVM speed**: OpenJDK runs in its interpreter (Zero), so Java programs are many times slower than on a desktop JVM. A compiler to WebAssembly at run time would be a project of its own.
+1. **JVM speed**: methods that run often become WebAssembly ([ADR 0034](architecture/decisions/0034-java-to-webassembly.md)), but starting a large program still takes seconds, most of it spent loading classes.
 2. **rustc in the browser**: works, but relies on one person's build of a two-year-old version ([ADR 0012](architecture/decisions/0012-rust-compiler.md)).
 3. **Address space**: about 60 simultaneous programs per tab in Chrome. Parallel builds must limit themselves.
-4. **Registry CORS**: PyPI allows requests from pages; others must be measured. The file's security policy also forbids all network access today, so networking needs its own decision.
+4. **The network depends on a wisp server** that somebody else runs ([ADR 0033](architecture/decisions/0033-network.md)). It sees where programs connect.

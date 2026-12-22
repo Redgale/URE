@@ -71,7 +71,7 @@ export const until = async (f, what, ms = 10000) => { const end = Date.now() + m
 export const win = (page, app) => page.locator(`.window[data-app=${app}]`).last();
 export const screen = page => win(page, 'terminal').locator('.term-screen').innerText();
 export const app = async (page, name) => { await page.click('.launcher'); await page.click(`.menu button:has-text("${name}")`); };
-/** Opens a build on a folder, up to the desktop. */
+/** Opens a build on a folder, up to the desktop. The network is off, so that no test reaches the outside, except with `online: true`. */
 export async function boot(o) {
   const b = await launch(o);
   try {
@@ -79,7 +79,10 @@ export async function boot(o) {
     // A folder that is remembered from the last time opens by itself.
     try { await dropFolder(b.page, '.boot', o.folder); } catch (e) { if (!o.profile) throw e; }
     // The built-in programs are thousands of files, which take a while when other tests write to the same disk.
-    await b.page.waitForSelector('.taskbar', { timeout: o.packages ? 120000 : 30000 }); return b;
+    await b.page.waitForSelector('.taskbar', { timeout: o.packages ? 120000 : 30000 });
+    const conf = o.folder && path.join(o.folder, 'etc/wisp.conf');
+    if (conf && !o.online && !fs.existsSync(conf)) { fs.mkdirSync(path.dirname(conf), { recursive: true }); fs.writeFileSync(conf, 'off\n'); }
+    return b;
     // An open browser would keep the tests from ever ending.
   } catch (e) { await b.close(); throw e; }
 }
