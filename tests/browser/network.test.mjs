@@ -1,8 +1,11 @@
 // The way to the outside through a wisp server (ADR 0033): one that the test runs, so nothing here leaves this computer. Needs `cargo xtask build`.
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
+import https from 'node:https';
+import os from 'node:os';
 import path from 'node:path';
 import { after, afterEach, before, describe, test } from 'node:test';
 import { ROOT, app, boot, sh, tempFolder, terminal, until, win } from './helpers.mjs';
@@ -12,15 +15,37 @@ const LARGE = crypto.createHash('sha512').update('ure').digest(), body = Buffer.
 const head = n => `HTTP/1.0 200 OK\r\nContent-Length: ${n}\r\n\r\n`;
 const sum = b => { let s = 0; for (const x of b) s = (Math.imul(s, 31) + x) >>> 0; return s.toString(16).padStart(8, '0'); };
 
+/** An authority of its own, a certificate by it for packages.test, and an index like PyPI's with one package, `farewell`. */
+function index() {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ure-index-')), at = n => path.join(dir, n), openssl = (...a) => execFileSync('openssl', a, { cwd: dir, stdio: 'pipe' });
+  try {
+    openssl('req', '-x509', '-addext', 'keyUsage=critical,keyCertSign', '-newkey', 'rsa:2048', '-nodes', '-days', '2', '-subj', '/CN=Test authority', '-keyout', 'ca.key', '-out', 'ca.pem');
+    openssl('req', '-newkey', 'rsa:2048', '-nodes', '-subj', '/CN=packages.test', '-keyout', 'key.pem', '-out', 'asked.pem');
+    fs.writeFileSync(at('for'), 'subjectAltName=DNS:packages.test\nauthorityKeyIdentifier=keyid\nsubjectKeyIdentifier=hash\n'); openssl('x509', '-req', '-in', 'asked.pem', '-CA', 'ca.pem', '-CAkey', 'ca.key', '-CAcreateserial', '-days', '2', '-extfile', 'for', '-out', 'cert.pem');
+    const name = 'farewell-1.0-py3-none-any.whl', info = 'farewell-1.0.dist-info/';
+    execFileSync('python3', ['-I', '-c', `import sys, zipfile
+with zipfile.ZipFile(sys.argv[1], 'w') as z:
+    z.writestr('farewell.py', 'print("goodbye")\\n'); z.writestr('${info}METADATA', 'Metadata-Version: 2.1\\nName: farewell\\nVersion: 1.0\\n')
+    z.writestr('${info}WHEEL', 'Wheel-Version: 1.0\\nGenerator: test\\nRoot-Is-Purelib: true\\nTag: py3-none-any\\n'); z.writestr('${info}RECORD', '')`, at(name)]);
+    const wheel = fs.readFileSync(at(name)), page = `<!DOCTYPE html><a href="/files/${name}#sha256=${crypto.createHash('sha256').update(wheel).digest('hex')}">${name}</a>`;
+    const web = https.createServer({ key: fs.readFileSync(at('key.pem')), cert: fs.readFileSync(at('cert.pem')) }, (q, r) => {
+      if (q.url === '/simple/farewell/') r.writeHead(200, { 'content-type': 'text/html' }).end(page); else if (q.url === `/files/${name}`) r.writeHead(200).end(wheel); else r.writeHead(404).end();
+    });
+    web.on('tlsClientError', () => {});
+    return { web, ca: fs.readFileSync(at('ca.pem'), 'utf8') };
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+}
+
 for (const build of ['st', 'mt']) describe(`network, ${build}`, { timeout: 300000 }, () => {
-  let b, folder, web, server;
+  let b, folder, web, server, packages;
   before(async () => {
     web = http.createServer((q, r) => { const d = q.url === '/large' ? body : Buffer.from('hello\n'); r.socket.end(Buffer.concat([Buffer.from(head(d.length)), d])); });
     await new Promise(ok => web.listen(0, '127.0.0.1', ok));
-    server = await wisp({ tcp: { '192.0.2.1:80': web.address().port }, names: { 'test.example': '192.0.2.1' } });
+    packages = index(); await new Promise(ok => packages.web.listen(0, '127.0.0.1', ok));
+    server = await wisp({ tcp: { '192.0.2.1:80': web.address().port, '192.0.2.2:443': packages.web.address().port }, names: { 'test.example': '192.0.2.1', 'packages.test': '192.0.2.2' } });
     folder = tempFolder(); b = await boot({ build, folder, packages: true, online: true, viewport: { width: 1500, height: 900 } });
   });
-  after(async () => { await b?.close(); server?.close(); web?.close(); fs.rmSync(folder, { recursive: true, force: true }); });
+  after(async () => { await b?.close(); server?.close(); web?.close(); packages?.web.close(); fs.rmSync(folder, { recursive: true, force: true }); });
   afterEach(() => assert.deepEqual(b.errors.splice(0).filter(e => !e.includes('WebSocket connection to')), [], 'the page reported no errors'));
 
   test('the user chooses the server in Settings', async () => {
@@ -40,10 +65,17 @@ for (const build of ['st', 'mt']) describe(`network, ${build}`, { timeout: 30000
       'test.example is 192.0.2.1', 'poll 1, writable 1, error 0', `/small: ${small.length} bytes, ${sum(small)}, end`, '192.0.2.9 is 192.0.2.9', 'refused: -1 Connection refused', 'none.example: Name does not resolve', 'IPv6: -1 Network unreachable'].join('\n'));
     assert.equal(server.connections, 1, 'everything shares one connection'); assert.ok(server.seen.includes('udp 1.1.1.1:53'));
   });
+  test('Python speaks TLS, and pip installs from an index', async () => {
+    const { page } = b, home = path.join(folder, 'home/user'), script = async (text, ms = 120000) => { fs.writeFileSync(path.join(home, 'run.sh'), text); await sh(page, 'cd; bash run.sh > said 2>&1; sync', ms); return fs.readFileSync(path.join(home, 'said'), 'utf8'); };
+    fs.writeFileSync(path.join(home, 'ca.pem'), packages.ca);
+    fs.writeFileSync(path.join(home, 'tls.py'), `import ssl, sys, urllib.request\ntry: print(urllib.request.urlopen('https://packages.test/simple/farewell/').status)\nexcept urllib.error.URLError as e: print(e.reason.verify_message)\nprint(len(ssl.create_default_context().get_ca_certs()) > 100)\n`);
+    assert.equal(await script('python3 tls.py; SSL_CERT_FILE=ca.pem python3 tls.py'), 'unable to get local issuer certificate\nTrue\n200\nFalse\n');
+    assert.match(await script('export SSL_CERT_FILE=~/ca.pem PIP_INDEX_URL=https://packages.test/simple/\npython3 -m venv v; . v/bin/activate; pip install farewell; python3 -m farewell; pip install nothere'), /Successfully installed farewell-1\.0\ngoodbye\n[^]*ERROR: No matching distribution found for nothere\n$/);
+  });
   test('the network can be turned off', async () => {
     const { page } = b, seen = server.seen.length; await app(page, 'Settings'); const w = win(page, 'settings'), on = w.getByLabel('Let programs use the network');
     await on.uncheck(); await until(() => fs.readFileSync(path.join(folder, 'etc/wisp.conf'), 'utf8') === `off\n# ${server.url}\n`, 'off is kept'); await w.locator('.close').click();
-    await win(page, 'terminal').click(); assert.match(await sh(page, './net | tail -3', 60000), /^connect: Network unreachable$/m); assert.equal(server.seen.length, seen);
+    await win(page, 'terminal').click(); assert.match(await sh(page, 'cd ~/net; ./net | tail -3', 60000), /^connect: Network unreachable$/m); assert.equal(server.seen.length, seen);
     await app(page, 'Settings'); await until(async () => !(await on.isChecked()), 'the choice to be shown'); await on.check(); await until(() => fs.readFileSync(path.join(folder, 'etc/wisp.conf'), 'utf8') === `${server.url}\n`, 'the server is remembered');
   });
 });

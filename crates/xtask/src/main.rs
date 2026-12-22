@@ -15,6 +15,7 @@ mod musl;
 mod packages;
 mod python;
 mod stack;
+mod tls;
 mod unix;
 mod serve;
 

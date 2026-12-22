@@ -1,3 +1,52 @@
+--- a/pip/_internal/cli/index_command.py
++++ b/pip/_internal/cli/index_command.py
+@@ -37,7 +37,7 @@
+     try:
+         import ssl
+     except ImportError:
+-        logger.warning("Disabling truststore since ssl support is missing")
++        logger.debug("Disabling truststore since ssl support is missing")
+         return None
+ 
+     try:
+--- a/pip/_internal/index/collector.py
++++ b/pip/_internal/index/collector.py
+@@ -37,6 +37,7 @@
+ from pip._internal.models.search_scope import SearchScope
+ from pip._internal.network.session import PipSession
+ from pip._internal.network.utils import raise_for_status
++from pip._internal.utils import ure
+ from pip._internal.utils.filetypes import is_archive_file
+ from pip._internal.utils.misc import redact_auth_from_url
+ from pip._internal.utils.urls import url_to_path
+@@ -418,6 +419,8 @@
+             when constructing the SearchScope object.
+         """
+         index_urls = [options.index_url] + options.extra_index_urls
++        if ure.offline():
++            options.no_index = True
+         if options.no_index and not suppress_no_index:
+             logger.debug(
+                 "Ignoring indexes: %s",
+--- a/pip/_internal/index/package_finder.py
++++ b/pip/_internal/index/package_finder.py
+@@ -38,6 +38,7 @@
+ from pip._internal.models.target_python import TargetPython
+ from pip._internal.models.wheel import Wheel
+ from pip._internal.req import InstallRequirement
++from pip._internal.utils import ure
+ from pip._internal.utils._log import getLogger
+ from pip._internal.utils.filetypes import WHEEL_EXTENSION
+ from pip._internal.utils.hashes import Hashes
+@@ -811,6 +812,8 @@
+         # Put the link at the end so the reason is more visible and because
+         # the link string is usually very long.
+         logger.debug("Skipping link: %s: %s", detail, link)
++        if result == LinkType.platform_mismatch:
++            ure.foreign[link.filename] = None
+         if result == LinkType.requires_python_mismatch:
+             self._requires_python_skipped.add(detail)
+ 
 --- a/pip/_internal/resolution/resolvelib/factory.py
 +++ b/pip/_internal/resolution/resolvelib/factory.py
 @@ -44,6 +44,7 @@
@@ -25,25 +74,6 @@
          if str(req) == "requirements.txt":
              logger.info(
                  "HINT: You are attempting to install a package literally "
---- a/pip/_internal/index/package_finder.py
-+++ b/pip/_internal/index/package_finder.py
-@@ -38,6 +38,7 @@
- from pip._internal.models.target_python import TargetPython
- from pip._internal.models.wheel import Wheel
- from pip._internal.req import InstallRequirement
-+from pip._internal.utils import ure
- from pip._internal.utils._log import getLogger
- from pip._internal.utils.filetypes import WHEEL_EXTENSION
- from pip._internal.utils.hashes import Hashes
-@@ -811,6 +812,8 @@
-         # Put the link at the end so the reason is more visible and because
-         # the link string is usually very long.
-         logger.debug("Skipping link: %s: %s", detail, link)
-+        if result == LinkType.platform_mismatch:
-+            ure.foreign[link.filename] = None
-         if result == LinkType.requires_python_mismatch:
-             self._requires_python_skipped.add(detail)
- 
 --- a/pip/_internal/utils/appdirs.py
 +++ b/pip/_internal/utils/appdirs.py
 @@ -49,4 +49,5 @@
@@ -53,20 +83,9 @@
 -    return dirval.split(os.pathsep) + ["/etc"]
 +    # URE: its defaults come first, so that the other files can change them.
 +    return ["/usr/share/pip"] + dirval.split(os.pathsep) + ["/etc"]
---- a/pip/_internal/cli/index_command.py
-+++ b/pip/_internal/cli/index_command.py
-@@ -37,7 +37,7 @@
-     try:
-         import ssl
-     except ImportError:
--        logger.warning("Disabling truststore since ssl support is missing")
-+        logger.debug("Disabling truststore since ssl support is missing")
-         return None
- 
-     try:
 --- /dev/null
 +++ b/pip/_internal/utils/ure.py
-@@ -0,0 +1,37 @@
+@@ -0,0 +1,52 @@
 +"""What pip says in URE, the system this copy belongs to, when a package cannot be had."""
 +
 +from __future__ import annotations
@@ -83,6 +102,15 @@
 +)
 +
 +
++def offline() -> bool:
++    """Whether the user turned URE's network off. pip would otherwise try for a while."""
++    try:
++        with open("/etc/wisp.conf") as f:
++            return any(line.strip() == "off" for line in f)
++    except OSError:
++        return False
++
++
 +def explain_wheel(filename: str) -> str:
 +    """Why a wheel cannot be installed."""
 +    system = filename.removesuffix(".whl").rpartition("-")[2]
@@ -95,12 +123,18 @@
 +
 +def explain_missing(project: str, index_urls: list[str]) -> None:
 +    """Why a package was not found."""
-+    for filename in foreign:
-+        logger.critical("%s", explain_wheel(filename))
++    if len(foreign) > 3:
++        logger.critical(
++            "The %d wheels of %s contain machine code for other systems, which URE cannot run. %s", len(foreign), project, USABLE
++        )
++    else:
++        for filename in foreign:
++            logger.critical("%s", explain_wheel(filename))
 +    if foreign or index_urls:
 +        return
-+    logger.critical(
-+        "URE has no connection to the internet. Download %s and what it needs in the browser, from "
-+        "https://pypi.org/project/%s/#files, put the files in one folder, and run: pip install --find-links FOLDER %s. %s",
-+        project, project, project, USABLE,
-+    )
++    if offline():
++        logger.critical(
++            "URE's network is off. Turn it on in Settings, or download %s and what it needs elsewhere, from "
++            "https://pypi.org/project/%s/#files, put the files in one folder, and run: pip install --find-links FOLDER %s. %s",
++            project, project, project, USABLE,
++        )

@@ -112,9 +112,9 @@ fn libraries(cc: &(PathBuf, Vec<u8>)) -> Res<PathBuf> {
 fn python_files() -> Res<PathBuf> {
     let ours = root().join("sdk/python");
     let (cc, host) = (cc()?, host()?);
-    let libs = libraries(&cc)?;
+    let (libs, tls) = (libraries(&cc)?, crate::tls::openssl(&cc)?);
     let hashes: String = WHEELS.iter().map(|w| w.1.sha256).collect();
-    kept("python", &[PYTHON.sha256.as_bytes(), hashes.as_bytes(), libs.as_os_str().as_encoded_bytes(), &contents(&ours)?, &cc.1, include_bytes!("python.rs"), include_bytes!("stack.rs")], |dir| {
+    kept("python", &[PYTHON.sha256.as_bytes(), hashes.as_bytes(), libs.as_os_str().as_encoded_bytes(), tls.as_os_str().as_encoded_bytes(), &contents(&ours)?, &cc.1, include_bytes!("python.rs"), include_bytes!("stack.rs")], |dir| {
         unpack(&PYTHON, dir)?;
         let (source, build, installed, files) = (only_entry(dir)?, dir.join("build"), dir.join("installed"), dir.join("files"));
         patch(&source, "-p1", &ours.join("ure.patch"))?;
@@ -124,7 +124,7 @@ fn python_files() -> Res<PathBuf> {
         for (k, v) in [("CFLAGS", &*include), ("LDFLAGS", &lib), ("ZLIB_CFLAGS", &include), ("ZLIB_LIBS", "-lz"), ("BZIP2_CFLAGS", &include), ("BZIP2_LIBS", "-lbz2"), ("LIBLZMA_CFLAGS", &include), ("LIBLZMA_LIBS", "-llzma"),
             ("LIBSQLITE3_CFLAGS", &include), ("LIBSQLITE3_LIBS", "-lsqlite3"), ("LINKFORSHARED", "-rdynamic"), ("AR", "llvm-ar"), ("RANLIB", "llvm-ranlib"), ("HOSTRUNNER", "false"), ("PKG_CONFIG", "false")] { c.env(k, v); }
         quiet(c.env("CC", &cc.0).env("CONFIG_SITE", ours.join("config.site")).arg(format!("--with-build-python={}", host.display()))
-            .args(["--host=wasm32-wasip1", "--build=x86_64-pc-linux-gnu", "--prefix=/usr", "--disable-test-modules", "--with-ensurepip=no", "--enable-wasm-dynamic-linking"]), &build)?;
+            .args(["--host=wasm32-wasip1", "--build=x86_64-pc-linux-gnu", "--prefix=/usr", "--disable-test-modules", "--with-ensurepip=no", "--enable-wasm-dynamic-linking"]).arg(format!("--with-openssl={}", tls.display())), &build)?;
         make(&build, &[])?;
         make(&build, &["install", &format!("DESTDIR={}", installed.display())])?;
 
@@ -150,6 +150,7 @@ fn python_files() -> Res<PathBuf> {
         fs::copy(source.join("Doc/license.rst"), licenses.join("incorporated-software.rst"))?;
         fs::copy(root().join("crates/xtask/licenses/wasi-libc.txt"), licenses.join("wasi-libc.txt"))?;
         for e in fs::read_dir(libs.join("licenses"))? { let e = e?; fs::copy(e.path(), licenses.join(e.file_name()))?; }
+        fs::copy(tls.join("LICENSE.txt"), licenses.join("openssl.txt"))?;
         fs::rename(source.join("Lib/test"), dir.join("test"))?;
         fs::remove_file(&program)?;
         for d in [&source, &build, &installed, &wheels] { fs::remove_dir_all(d)?; }
@@ -163,7 +164,7 @@ pub fn python() -> Res<(Manifest, Files)> {
     for n in ["python", "python3"] { f.push((format!("/usr/bin/{n}"), applet("/usr/bin/python3.15"))); }
     Ok((Manifest {
         name: "python".into(), version: "3.15.3".into(), title: "Python".into(),
-        description: "CPython with its standard library and pip. Also contains SQLite, zlib, bzip2 and xz, the build systems that source packages use, and pytest.".into(),
+        description: "CPython with its standard library and pip. Also contains OpenSSL, SQLite, zlib, bzip2 and xz, the build systems that source packages use, and pytest.".into(),
         license: "PSF-2.0".into(), homepage: "https://www.python.org/".into(), ..Manifest::default()
     }, f))
 }

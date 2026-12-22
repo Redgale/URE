@@ -69,6 +69,8 @@ pub fn build(version: &str) -> Res<Image> {
         ("/system/share/licenses/URE.txt".into(), format!("URE is licensed under either of the following, at your choice.\n\n{}\n{}\n{}", fs::read_to_string(root().join("LICENSE-MIT"))?, "=".repeat(78), fs::read_to_string(root().join("LICENSE-APACHE"))?).into_bytes()),
         ("/system/share/licenses/THIRD_PARTY.txt".into(), licences()?.into_bytes()),
     ];
+    files.extend(crate::tls::authorities()?);
+    files.push(("/system/share/licenses/ca-certificates.txt".into(), b"/etc/ssl/cert.pem and /etc/ssl/certs/ca-certificates.crt are Mozilla's list of certificate authorities, as extracted by curl's project (https://curl.se/docs/caextract.html).\nThey are under the Mozilla Public License 2.0: https://www.mozilla.org/MPL/2.0/\n".to_vec()));
     let shortcuts = root().join("crates/web/assets/applications");
     for e in fs::read_dir(&shortcuts)? { let e = e?; files.push((format!("/system/share/applications/{}", e.file_name().to_string_lossy()), fs::read(e.path())?)); }
     files.extend(APPLETS.lines().map(|a| (format!("/system/bin/{a}"), b"#!ure-applet /system/lib/coreutils.wasm\n".to_vec())));

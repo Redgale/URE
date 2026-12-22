@@ -8,7 +8,7 @@ Phases follow the master guide (sections 60 onwards).
 | 1-4 | First vertical slice: boot, root folder, VFS, processes, desktop | [Done 2026-12-15](plans/2026-12-15-first-vertical-slice.md), with the gaps below |
 | 5 | Packages, C/C++, make, shell language, program windows, JS/TS, Rust | [Done 2026-12-16](plans/2026-12-16-phase-5-toolchains.md); Rust is experimental |
 | 5½ | Desktop from files, shortcuts, C/C++/make/JS in the HTML file, Bash | [Done 2026-12-16](plans/2026-12-16-desktop-and-bash.md) |
-| 6 | Python and pip | [Done 2026-12-17](plans/2026-12-17-python.md), from files: there is no network |
+| 6 | Python and pip | [Done 2026-12-17](plans/2026-12-17-python.md) |
 | 6½ | Threads for C, C++ and Python | [Done 2026-12-17](plans/2026-12-17-threads.md); they take turns |
 | 7 | JVM: OpenJDK 25, AWT and Swing in URE windows, Maven | [Done 2026-12-19](plans/2026-12-19-java.md) ([windows and Maven](plans/2026-12-19-java-windows.md)); interpreted, so slow; no JNI libraries of one's own yet |
 | 8 | A real Java desktop application: jEdit, then JavaFX for BlueJ | [jEdit done 2026-12-19](plans/2026-12-19-jedit.md); [JavaFX and BlueJ](plans/2026-12-19-javafx.md) done as well |

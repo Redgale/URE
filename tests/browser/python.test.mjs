@@ -49,7 +49,7 @@ for (const build of ['st', 'mt']) describe(`Python, ${build}`, { timeout: 400000
   });
   test('pip explains what cannot be installed', async () => {
     const log = await script(`pip install requests; echo $?\npip install ./${FOREIGN}\npip install --find-links . fast`, 60000);
-    assert.match(log, /URE has no connection to the internet\. Download requests and what it needs in the browser, from https:\/\/pypi\.org\/project\/requests\/#files, .*pip install --find-links FOLDER requests.*\nERROR: No matching distribution found for requests\n1\n/);
+    assert.match(log, /URE's network is off\. Turn it on in Settings, or download requests and what it needs elsewhere, from https:\/\/pypi\.org\/project\/requests\/#files, .*pip install --find-links FOLDER requests.*\nERROR: No matching distribution found for requests\n1\n/);
     assert.equal(log.match(/fast-1\.0-\S+ contains machine code for another system, which URE cannot run\. Wheels have to end in -none-any\.whl or -wasi_0_0_0_wasm32\.whl\. Source archives/g)?.length, 2, log);
   });
   test('a script runs from its menu in Files', async () => {
