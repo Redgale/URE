@@ -16,7 +16,7 @@ URE's kernel carries the connections of programs through one WebSocket to a [wis
 - **Names.** Programs ask a DNS server (`/etc/resolv.conf`) by UDP through the same connection, as on Linux.
 - **Answers to datagrams** stay in some wisp 1 servers, `wss://anura.pro/` among them, until the next message comes (measured 2026-12-22). So for seconds after a datagram, URE sends such servers messages without effect.
 - **The server** is `wss://anura.pro/` until the user chooses another in Settings or turns the network off. This default was chosen by URE's user. The connection is opened when a program first needs it, never at the start.
-- **What stays inside.** `127.0.0.0/8`, `::1` and Unix sockets never leave URE. There is no IPv6 to the outside (`ENETUNREACH`), and nobody outside can connect to a program that listens: wisp has no such thing.
+- **What stays inside.** `127.0.0.0/8`, `::1` and Unix sockets never leave URE. Between programs they behave as on Linux: `127.0.0.1` and `::1` can have the same port, a socket for IPv6 sees an IPv4 address as `::ffff:127.0.0.1`, and a connection closed with `SO_LINGER` 0 or with unread data ends with `ECONNRESET` (`tests/fixtures/linux/refusals.c`). Any program may listen at ports below 1024. There is no IPv6 to the outside (`ENETUNREACH`), and nobody outside can connect to a program that listens: wisp has no such thing.
 
 ## What this gives up
 
