@@ -23,6 +23,9 @@ impl T {
 
 t!(processes_in_proc, |t| {
     let c = t.spawn(&["/bin/cat", "an argument"], |_| {}).await.unwrap();
+    // It waits for input.
+    let mut reads = Box::pin(t.k.call(c, Req::Read { fd: 0, len: 1, at: None }));
+    assert!(blocked(&mut reads).await);
     let stat = t.whole(t.d, &format!("/proc/{c}/stat")).await.unwrap();
     let f: Vec<&str> = stat.trim_end().split(' ').collect();
     // pid (comm) state ppid pgrp session ... num_threads (20) ... starttime (22) in clock ticks since the system started.
@@ -49,7 +52,7 @@ t!(processes_in_proc, |t| {
     assert_eq!(t.kind(&format!("/proc/{c}/stat")).await, (NodeKind::File, 0));
     let top = t.names("/proc").await;
     for n in [c.to_string(), t.d.to_string(), "self".into(), "stat".into(), "uptime".into(), "mounts".into()] { assert!(top.contains(&n), "{n} in {top:?}"); }
-    assert_eq!(t.names(&format!("/proc/{c}")).await, ["cmdline", "comm", "fd", "mounts", "stat", "status"]);
+    assert_eq!(t.names(&format!("/proc/{c}")).await, ["cmdline", "comm", "environ", "fd", "mounts", "stat", "statm", "status"]);
     let fds = t.names(&format!("/proc/{c}/fd")).await;
     assert_eq!(fds[..3], ["0", "1", "2"]);
     let more = t.fd(c, "/proc/self/comm", R).await.unwrap();
@@ -65,4 +68,77 @@ t!(processes_in_proc, |t| {
     t.c(Req::Wait { pid: c }).await.unwrap();
     err!(t.fd(t.d, &format!("/proc/{c}/stat"), R), ENOENT);
     assert!(!t.names("/proc").await.contains(&c.to_string()));
+});
+
+t!(what_the_system_says_of_itself, |t| {
+    let r = async |p: &str| t.whole(t.d, p).await.unwrap();
+    let cpus = r("/proc/cpuinfo").await;
+    assert_eq!((cpus.matches("processor\t: ").count(), cpus.matches("model name\t: WebAssembly in Chrome 158\n").count()), (4, 4), "{cpus}");
+    let c = t.spawn(&["/bin/cat"], |a| a.env = Some(vec![("A".into(), "b c".into())])).await.unwrap();
+    t.k.note_memory(c, 64 << 20);
+    let memory = r("/proc/meminfo").await;
+    for line in ["MemTotal:        8388608 kB\n", "MemFree:         8323072 kB\n", "MemAvailable:    8323072 kB\n", "SwapTotal:             0 kB\n"] { assert!(memory.contains(line), "{line:?} in {memory}"); }
+    assert_eq!(r(&format!("/proc/{c}/statm")).await, "16384 16384 0 0 0 16384 0\n");
+    assert_eq!(r("/proc/sys/kernel/hostname").await, "ure\n");
+    assert_eq!(r("/proc/sys/kernel/osrelease").await, format!("{LINUX_RELEASE}\n"));
+    assert!(r("/proc/version").await.starts_with(&format!("Linux version {LINUX_RELEASE} ")));
+    assert_eq!(r("/proc/swaps").await.lines().count(), 1);
+    assert!(r("/proc/filesystems").await.contains("\ture\n"));
+    assert_eq!(r("/sys/devices/system/cpu/online").await, "0-3\n");
+    // Folders follow from what lies in them.
+    assert_eq!(t.names("/sys").await, ["devices"]);
+    assert_eq!(t.names("/proc/sys/kernel").await, ["hostname", "osrelease", "ostype", "pid_max", "version"]);
+    assert!(t.names("/sys/devices/system/cpu").await.contains(&"cpu3".to_string()));
+    assert_eq!(t.kind("/sys/devices/system/cpu/cpu0").await.0, NodeKind::Dir);
+    err!(t.fd(t.d, "/sys/devices/system/cpu/cpu4", R), ENOENT);
+    err!(t.fd(t.d, "/sys/devices/system/cpu/online/x", R), ENOENT);
+    // The environment: of the processes of one's own terminal.
+    assert!(t.whole(c, "/proc/self/environ").await.unwrap().split('\0').any(|v| v == "A=b c"));
+    let other = t.spawn(&["/bin/cat"], |_| {}).await.unwrap();
+    err!(t.whole(other, &format!("/proc/{c}/environ")), EACCES);
+    // The links of a process.
+    for (name, to) in [("exe", "/usr/bin/cat"), ("cwd", "/"), ("root", "/")] { assert_eq!(t.c(Req::ProcLink { pid: c, name: name.into() }).await.unwrap().text().unwrap(), to); }
+    err!(t.c(Req::ProcLink { pid: 4000, name: "exe".into() }), ENOENT);
+    let Val::System(s) = t.c(Req::System).await.unwrap() else { panic!() };
+    assert_eq!((s.machine.cores, s.memory, s.used, s.processes), (4, 8 << 30, 64 << 20, 3));
+    assert_eq!(t.c(Req::Space).await.unwrap().span().unwrap(), ((1000u64 << 20) as f64, (900u64 << 20) as f64));
+});
+
+t!(a_program_computes_while_it_asks_for_nothing, |t| {
+    let c = t.spawn(&["/bin/cat"], |_| {}).await.unwrap();
+    let used = async |pid: Pid| t.k.call(pid, Req::Times).await.unwrap().span().unwrap();
+    let state = async || t.whole(t.d, &format!("/proc/{c}/stat")).await.unwrap().split(' ').nth(2).unwrap().to_string();
+    tokio::time::sleep(std::time::Duration::from_millis(60)).await;
+    assert_eq!(state().await, "R");
+    let first = used(c).await.0;
+    assert!((55.0..1000.0).contains(&first), "{first}");
+    let mut reads = Box::pin(t.k.call(c, Req::Read { fd: 0, len: 1, at: None }));
+    assert!(blocked(&mut reads).await);
+    assert_eq!(state().await, "S");
+    let ticks: Vec<u64> = t.whole(t.d, &format!("/proc/{c}/stat")).await.unwrap().split(' ').skip(13).take(1).map(|n| n.parse().unwrap()).collect();
+    assert!(ticks[0] >= 5, "{ticks:?}");
+    let before = used(c).await.0;
+    tokio::time::sleep(std::time::Duration::from_millis(60)).await;
+    let waited = used(c).await.0 - before;
+    assert!(waited < 30.0, "{waited}");
+    // One program at work for a moment is a little load, and the system has worked as long as it.
+    let load: Vec<f64> = t.whole(t.d, "/proc/loadavg").await.unwrap().split(' ').take(3).map(|n| n.parse().unwrap()).collect();
+    assert!(load.iter().all(|l| (0.0..0.1).contains(l)), "{load:?}");
+    let cpu: Vec<u64> = t.whole(t.d, "/proc/stat").await.unwrap().lines().next().unwrap().split_whitespace().skip(1).map(|n| n.parse().unwrap()).collect();
+    assert!(cpu[0] >= 5 && cpu[3] > cpu[0], "{cpu:?}");
+    // What a child used goes to its parent, once that has been told of its end.
+    assert_eq!(used(t.d).await.1, 0.0);
+    t.c(Req::Kill { pid: c, signal: Signal::Term }).await.unwrap();
+    t.c(Req::Wait { pid: c }).await.unwrap();
+    assert!(used(t.d).await.1 >= first);
+    // The same with the other way to wait, and looking alone takes nothing.
+    let c = t.spawn(&["/bin/cat"], |_| {}).await.unwrap();
+    tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+    t.c(Req::Kill { pid: c, signal: Signal::Term }).await.unwrap();
+    let before = used(t.d).await.1;
+    let wait = |peek| t.c(Req::WaitFor { who: Who::Pid(c), block: true, stopped: false, continued: false, peek });
+    wait(true).await.unwrap();
+    assert_eq!(used(t.d).await.1, before);
+    wait(false).await.unwrap();
+    assert!(used(t.d).await.1 >= before + 25.0);
 });

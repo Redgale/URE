@@ -277,7 +277,23 @@ pub enum Req {
     /// A request that `Interrupt` can end with EINTR while it waits. The process chooses the numbers.
     Keyed { key: u32, req: Box<Req> },
     Interrupt { key: u32 },
+    /// What the system knows of itself: `Val::System`.
+    System,
+    /// How much the browser lets URE store, and how much of it is free, in bytes: `Val::Span`. ENOSYS where it does not tell.
+    Space,
+    /// How long the caller, and those of its children whose end it has been told, have computed, in ms: `Val::Span`.
+    Times,
+    /// Where `exe`, `cwd` or `root` of a process in `/proc` leads.
+    ProcLink { pid: Pid, name: String },
 }
+/// The release of Linux whose answers URE gives.
+pub const LINUX_RELEASE: &str = "6.18.0-ure";
+/// What the browser tells about the computer. It rounds the memory.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Machine { pub cores: u32, pub memory: Option<u64>, /** Its name and version. */ pub browser: String }
+/// `memory` is what programs may count on; `used` is that of all programs. The loads are averages of 1, 5 and 15 minutes.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct System { pub machine: Machine, pub memory: u64, pub used: u64, pub uptime_ms: f64, pub loads: [f64; 3], pub processes: u32 }
 /// What `epoll` waits for: Linux's bits, and what the program wants to be told with them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Interest { pub events: u32, pub data: u64 }
@@ -403,6 +419,7 @@ pub enum Val {
     Events(Vec<(u32, u64)>),
     /// What is left of a time, and its interval.
     Span(f64, f64),
+    System(Box<System>),
 }
 pub type Reply = Result<Val>;
 
@@ -422,5 +439,5 @@ pub const SHARED_CHUNK: u32 = (MAX_IO + (64 << 10)) as u32;
 pub fn encode<T: Serialize>(v: &T) -> Vec<u8> { postcard::to_stdvec(v).expect("USI types always encode") }
 pub fn decode<T: DeserializeOwned>(b: &[u8]) -> Result<T> { postcard::from_bytes(b).map_err(|_| Error::new(Code::EINVAL, "malformed message")) }
 
-macro_rules! accessors { ($($name:ident: $variant:ident($v:ident) -> $t:ty;)*) => { impl Val { $(pub fn $name(self) -> Result<$t> { match self { Val::$variant($v) => Ok($v), _ => Err(Error::new(Code::EIO, "unexpected reply")) } })* } } }
-accessors! { events: Events(v) -> Vec<(u32, u64)>; lock: Lock(v) -> Option<LockInfo>; num: Num(v) -> u64; data: Data(v) -> Vec<u8>; text: Text(v) -> String; fd_info: FdInfo(v) -> FdInfo; stat: Stat(v) -> Stat; entries: Entries(v) -> Vec<DirEntry>; ready: Ready(v) -> Vec<u32>; status: Status(v) -> ExitStatus; procs: Procs(v) -> Vec<ProcInfo>; window_event: WindowEvent(v) -> Option<WindowEvent>; child: Child(v) -> Option<(Pid, ExitStatus)>; change: Change(v) -> Option<(Pid, Change)>; tty_mode: TtyMode(v) -> TtyMode; }
+macro_rules! accessors { ($($name:ident: $variant:ident($v:ident) -> $t:ty;)*) => { impl Val { pub fn span(self) -> Result<(f64, f64)> { match self { Val::Span(a, b) => Ok((a, b)), _ => Err(Error::new(Code::EIO, "unexpected reply")) } } $(pub fn $name(self) -> Result<$t> { match self { Val::$variant($v) => Ok($v), _ => Err(Error::new(Code::EIO, "unexpected reply")) } })* } } }
+accessors! { system: System(v) -> Box<System>; events: Events(v) -> Vec<(u32, u64)>; lock: Lock(v) -> Option<LockInfo>; num: Num(v) -> u64; data: Data(v) -> Vec<u8>; text: Text(v) -> String; fd_info: FdInfo(v) -> FdInfo; stat: Stat(v) -> Stat; entries: Entries(v) -> Vec<DirEntry>; ready: Ready(v) -> Vec<u32>; status: Status(v) -> ExitStatus; procs: Procs(v) -> Vec<ProcInfo>; window_event: WindowEvent(v) -> Option<WindowEvent>; child: Child(v) -> Option<(Pid, ExitStatus)>; change: Change(v) -> Option<(Pid, Change)>; tty_mode: TtyMode(v) -> TtyMode; }

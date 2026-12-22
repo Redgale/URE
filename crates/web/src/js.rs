@@ -94,6 +94,13 @@ fn keyboard() -> Option<Keyboard> { let k = get(&global("navigator"), "keyboard"
 pub fn lock_keyboard() -> Option<js_sys::Promise> { keyboard().map(|k| k.lock()) }
 pub fn unlock_keyboard() { if let Some(k) = keyboard() { k.unlock(); } }
 pub fn jspi() -> bool { !get(&global("WebAssembly"), "Suspending").is_undefined() }
+/// The browser's name and version, such as "Chrome 158".
+pub fn browser() -> String {
+    let agent = get(&global("navigator"), "userAgent").as_string().unwrap_or_default();
+    // Others name Chrome and Safari as well, so theirs come first.
+    [("Edg/", "Edge"), ("OPR/", "Opera"), ("Firefox/", "Firefox"), ("Chrome/", "Chrome"), ("Version/", "Safari")].iter()
+        .find_map(|(mark, name)| Some(format!("{name} {}", agent.split_once(mark)?.1.split(['.', ' ']).next()?))).unwrap_or("a browser".into())
+}
 pub fn isolated() -> bool { global("crossOriginIsolated").is_truthy() && !global("SharedArrayBuffer").is_undefined() }
 
 /// Runs a closure once after a delay. The closure frees itself.

@@ -28,11 +28,27 @@ for (const build of ['st', 'mt']) describe(`Linux programs, ${build}`, { timeout
     put({ 'mains.c': read('mains.c'), 'all.sh': `for n in 0 2 3; do\n  ${LINUX} -Wall -Werror -DN=$n "-DFORM=\\"main$n\\"" mains.c -o m$n && GIVEN=yes ./m$n word\n  echo "code $?"\ndone\n` }, 'mains');
     assert.equal(await sh(b.page, 'cd ~/mains; sh all.sh', 60000), 'main0 0 - yes\ncode 0\nmain2 2 word yes\ncode 2\nmain3 2 word yes\ncode 2');
   });
-  for (const name of ['files', 'processes', 'events', 'threads']) test(`${name}.c does the same as on Linux`, async () => {
+  for (const name of ['files', 'processes', 'events', 'threads', 'system']) test(`${name}.c does the same as on Linux`, async () => {
     const { page } = b, want = native(name); put({ 'p.c': read(`${name}.c`) }, name); fs.mkdirSync(disk('home/user', name, 'work'));
     assert.equal(await sh(page, `cd ~/${name}; ${LINUX} -Wall -Werror p.c -o p; echo "built $?"`, 60000), 'built 0');
     assert.equal(await sh(page, 'cd work; ../p > ../log 2>&1; cd; sync; echo ran', 60000), 'ran');
     assert.equal(fs.readFileSync(disk('home/user', name, 'log'), 'utf8'), want);
+  });
+  test('fastfetch, unmodified, tells the truth about URE', async () => {
+    const program = execFileSync('cargo', ['xtask', 'fixture', 'fastfetch'], { cwd: ROOT, encoding: 'utf8' }).trim().split('\n').at(-1);
+    fs.mkdirSync(disk('home/user/ff')); fs.copyFileSync(program, disk('home/user/ff/fastfetch'));
+    assert.equal(await sh(b.page, 'cd ~/ff; ./fastfetch --pipe --logo none > out 2> err; echo "ended $?"; cd; sync', 60000), 'ended 0');
+    const out = fs.readFileSync(disk('home/user/ff/out'), 'utf8'), line = n => out.split('\n').find(l => l.startsWith(`${n}: `))?.slice(n.length + 2);
+    const page = await b.page.evaluate(() => ({ cores: navigator.hardwareConcurrency, chrome: navigator.userAgent.match(/Chrome\/(\d+)/)[1], memory: navigator.deviceMemory }));
+    assert.equal(line('OS'), `URE ${fs.readFileSync(path.join(ROOT, 'Cargo.toml'), 'utf8').match(/^version = "(.*)"/m)[1]} wasm32`, out);
+    assert.equal(line('Kernel'), 'Linux 6.18.0-ure');
+    assert.equal(line('Shell'), 'bash 5.3.20');
+    assert.equal(line('CPU'), `WebAssembly in Chrome ${page.chrome} (${page.cores})`);
+    assert.match(line('Memory'), new RegExp(`^[\\d.]+ MiB / ${page.memory}\\.00 GiB `));
+    assert.match(line('Uptime'), /^\d+ (second|min)/);
+    assert.equal(line('Swap'), 'Disabled');
+    assert.match(line('Disk (/)'), / - ure$/);
+    assert.equal(fs.readFileSync(disk('home/user/ff/err'), 'utf8'), '');
   });
   test('says which system this is', async () => {
     put({ 'u.c': '#include <stdio.h>\n#include <sys/utsname.h>\n#include <unistd.h>\nint main(void) { struct utsname u; if (uname(&u)) return 1; printf("%s %s %s %s|%d %d\\n", u.sysname, u.release, u.machine, u.nodename, getuid(), getpid() > 0); }\n' }, 'uname');

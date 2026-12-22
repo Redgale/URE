@@ -126,6 +126,18 @@ impl Host for BrowserHost {
         Ok(Rc::new(m))
     }
     fn random(&self, bytes: &mut [u8]) { if let Ok(c) = scope().unchecked_ref::<web_sys::WorkerGlobalScope>().crypto() { for b in bytes.chunks_mut(65536) { c.get_random_values_with_u8_array(b).ok(); } } }
+    fn machine(&self) -> usi::Machine {
+        let n = js::global("navigator");
+        // In units of 1 GiB, and not in every browser.
+        let memory = js::get(&n, "deviceMemory").as_f64().map(|g| (g * (1u64 << 30) as f64) as u64);
+        usi::Machine { cores: js::get(&n, "hardwareConcurrency").as_f64().map_or(1, |c| c as u32).max(1), memory, browser: js::browser() }
+    }
+    async fn space(&self) -> Option<(u64, u64)> {
+        let s: web_sys::StorageManager = js::get(&js::global("navigator"), "storage").dyn_into().ok()?;
+        let e = JsFuture::from(s.estimate().ok()?).await.ok()?;
+        let (quota, usage) = (js::get(&e, "quota").as_f64()?, js::get(&e, "usage").as_f64()?);
+        Some((quota as u64, (quota - usage).max(0.0) as u64))
+    }
     fn start(&self, init: ProcessInit, module: &Module, image: Option<Box<dyn std::any::Any>>) -> Result<Box<dyn Worker>> {
         if !self.0.can_run() { return Err(Error::new(Code::ENOTSUP, "this browser can run programs only in an isolated page or with JSPI, and has neither")); }
         let memory = match init.shared_memory {

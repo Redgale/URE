@@ -88,6 +88,25 @@ exec clang -Wno-unused-command-line-argument -B '{ld}' --ld-path='{ld}/wasm-ld' 
     fs::set_permissions(&at, fs::Permissions::from_mode(0o755))?;
     Ok(at)
 }
+const FASTFETCH: Source = Source { url: "https://github.com/fastfetch-cli/fastfetch/archive/refs/tags/2.72.0.tar.gz", sha256: "7d5964e7e91a2bc04725cf8fb7f4b0481d528e797dbf2ef60a095cc1b82123e7" };
+/// Libraries that fastfetch would load with `dlopen`, which programs for Linux cannot do yet.
+const WITHOUT: &str = "VULKAN WAYLAND XCB_RANDR XRANDR DRM VADRM VAX11 VDPAU GIO DCONF EET DBUS SQLITE3 RPM EGL GLX OPENCL FREETYPE ELF IMAGE_LOGO IMAGEMAGICK7 IMAGEMAGICK6 SIXEL CHAFA ZLIB LUA LIBZFS";
+/// fastfetch for tests, from its unmodified source: it asks for nearly everything that a system says of itself.
+pub fn fastfetch() -> Res<PathBuf> {
+    let (source, cc) = (only_entry(&fetch(&FASTFETCH)?)?, compiler()?);
+    let made = kept("fastfetch", &[FASTFETCH.sha256.as_bytes(), WITHOUT.as_bytes(), &fs::read(&cc)?], |out| {
+        let work = out.join("build");
+        let mut c = Command::new("cmake");
+        c.arg("-S").arg(&source).arg("-B").arg(&work).arg(format!("-DCMAKE_C_COMPILER={}", cc.display()));
+        c.args(["-DCMAKE_SYSTEM_NAME=Linux", "-DCMAKE_SYSTEM_PROCESSOR=wasm32", "-DCMAKE_AR=/usr/bin/llvm-ar", "-DCMAKE_RANLIB=/usr/bin/llvm-ranlib", "-DCMAKE_BUILD_TYPE=Release", "-DBUILD_FLASHFETCH=OFF", "-DBUILD_TESTS=OFF", "-DCMAKE_FIND_ROOT_PATH=/nonexistent", "-DCMAKE_FIND_ROOT_PATH_MODE_INCLUDE=ONLY"]);
+        c.args(WITHOUT.split(' ').map(|w| format!("-DENABLE_{w}=OFF")));
+        run(c.stdout(std::process::Stdio::null()))?;
+        run(make(&work).stdout(std::process::Stdio::null()))?;
+        fs::copy(work.join("fastfetch"), out.join("fastfetch"))?;
+        Ok(fs::remove_dir_all(&work)?)
+    })?;
+    Ok(made.join("fastfetch"))
+}
 /// What the package `clang` has for Linux programs. `setjmp` comes with the C library for WASI, and asks nothing of either.
 pub fn files(setjmp: &Path) -> Res<Files> {
     let (musl, linux, mut f) = (musl()?, linux_headers()?, Files::new());

@@ -16,6 +16,7 @@ pub mod root;
 mod tty;
 mod wait;
 mod watch;
+mod work;
 mod window;
 
 pub use exec::{ModuleInfo, inspect};
@@ -38,6 +39,10 @@ pub trait Host {
     fn start(&self, init: ProcessInit, module: &Module, image: Option<Box<dyn Any>>) -> Result<Box<dyn Worker>>;
     fn random(&self, bytes: &mut [u8]);
     fn threads(&self) -> bool;
+    /// What the browser tells about the computer.
+    fn machine(&self) -> usi::Machine;
+    /// How much may be stored, and how much of it is free, in bytes.
+    async fn space(&self) -> Option<(u64, u64)>;
     /// The process table changed.
     fn changed(&self);
     fn window(&self, id: u32, change: WindowChange);
@@ -73,6 +78,7 @@ struct Proc {
     worker: RefCell<Option<Box<dyn Worker>>>, /** Runs in its parent's memory (`Req::Borrow`). */ borrowing: Cell<bool>, threads: Cell<u32>, next_thread: Cell<u32>,
     group: Cell<Pid>, max_fds: Cell<u32>, terminal: RefCell<Option<Rc<Tty>>>, signals: process::Signals, /** Set while stopped. */ stopped: Cell<Option<Signal>>, /** Stopped or continued, and the parent has not been told. */ news: Cell<Option<Option<Signal>>>, /** The parent has been told how it ended. */ reaped: Cell<bool>,
     started_ms: f64, ended_ms: Cell<Option<f64>>, syscalls: Cell<u64>, memory_bytes: Cell<u64>,
+    /** The file of its program. */ exe: RefCell<String>, work: work::Work,
 }
 impl Proc {
     fn alive(&self) -> bool { self.status.borrow().is_none() }
@@ -96,18 +102,18 @@ pub struct Kernel {
     me: Weak<Kernel>, pub vfs: Vfs, host: Rc<dyn Host>, clock: Rc<dyn Clock>, /** When the system started. */ booted_ms: f64,
     procs: RefCell<BTreeMap<Pid, Rc<Proc>>>, next_pid: Cell<Pid>, modules: RefCell<HashMap<String, Compiled>>,
     locks: Rc<lock::Locks>, sockets: Rc<socket::Names>, windows: RefCell<BTreeMap<u32, Weak<Window>>>, next_window: Cell<u32>,
-    sounds: RefCell<BTreeMap<u32, Weak<Sound>>>, next_sound: Cell<u32>, /** The number of the request that runs now, if it has one (`Req::Keyed`). */ key: Cell<u32>,
+    sounds: RefCell<BTreeMap<u32, Weak<Sound>>>, next_sound: Cell<u32>, /** The number of the request that runs now, if it has one (`Req::Keyed`). */ key: Cell<u32>, load: work::Load, machine: usi::Machine,
 }
 
 impl Kernel {
     pub fn new(vfs: Vfs, host: Rc<dyn Host>, clock: Rc<dyn Clock>) -> Rc<Kernel> {
-        Rc::new_cyclic(|me| Kernel { me: me.clone(), vfs, host, booted_ms: clock.now_ms(), clock, procs: RefCell::default(), next_pid: Cell::new(1), modules: RefCell::default(), locks: Rc::default(), sockets: Rc::default(), windows: RefCell::default(), next_window: Cell::new(1), key: Cell::default(), sounds: RefCell::default(), next_sound: Cell::new(1) })
+        Rc::new_cyclic(|me| Kernel { me: me.clone(), vfs, machine: host.machine(), host, load: work::Load::new(clock.now_ms()), booted_ms: clock.now_ms(), clock, procs: RefCell::default(), next_pid: Cell::new(1), modules: RefCell::default(), locks: Rc::default(), sockets: Rc::default(), windows: RefCell::default(), next_window: Cell::new(1), key: Cell::default(), sounds: RefCell::default(), next_sound: Cell::new(1) })
     }
     fn proc(&self, pid: Pid) -> Option<Rc<Proc>> { self.procs.borrow().get(&pid).cloned() }
     fn add(&self, ppid: Pid, session: Option<Pid>, argv: Vec<String>, env: Vec<(String, String)>, cwd: String, grants: Vec<Grant>) -> Rc<Proc> {
         let pid = self.next_pid.replace(self.next_pid.get() + 1);
         let p = Rc::new(Proc { pid, ppid, session: session.unwrap_or(pid), argv: RefCell::new(argv), env: RefCell::new(env), cwd: RefCell::new(cwd), grants: RefCell::new(grants), fds: RefCell::default(), close_on_exec: RefCell::default(), program: RefCell::default(), group: Cell::new(pid), max_fds: Cell::new(calls::MAX_FDS), terminal: RefCell::default(), signals: process::Signals::default(), stopped: Cell::default(), news: Cell::default(), reaped: Cell::default(), status: RefCell::default(), changed: Waiters::default(), keys: RefCell::default(), worker: RefCell::default(), borrowing: Cell::default(), threads: Cell::new(1), next_thread: Cell::new(1),
-            started_ms: self.clock.now_ms(), ended_ms: Cell::default(), syscalls: Cell::default(), memory_bytes: Cell::default() });
+            started_ms: self.clock.now_ms(), ended_ms: Cell::default(), syscalls: Cell::default(), memory_bytes: Cell::default(), exe: RefCell::default(), work: work::Work::default() });
         self.procs.borrow_mut().insert(pid, p.clone());
         p
     }
@@ -138,6 +144,7 @@ impl Kernel {
     fn finish(&self, p: &Proc, status: ExitStatus) {
         if !p.alive() { return; }
         if let Some(w) = p.worker.take() { w.terminate(); }
+        self.waits(p);
         *p.status.borrow_mut() = Some(status);
         p.ended_ms.set(Some(self.clock.now_ms())); p.threads.set(0);
         // Closing descriptors wakes others (pipes), so nothing may be borrowed here.
@@ -179,9 +186,13 @@ impl Kernel {
     pub async fn call_with(&self, pid: Pid, req: Req, attached: Option<Box<dyn Any>>) -> Reply {
         let p = self.proc(pid).filter(|p| p.alive()).ok_or(Code::ESRCH)?;
         p.syscalls.set(p.syscalls.get() + 1);
+        p.work.calls.set(p.work.calls.get() + 1);
+        self.waits(&p);
         self.while_stopped(&p).await;
         let r = self.dispatch(&p, req, attached).await;
         self.while_stopped(&p).await;
+        p.work.calls.set(p.work.calls.get() - 1);
+        self.computes(&p);
         r
     }
 }

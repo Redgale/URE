@@ -236,7 +236,7 @@ impl Kernel {
             Req::Wait { pid } => {
                 let child = self.proc(pid).filter(|c| c.ppid == p.pid).ok_or(Code::ECHILD)?;
                 let s = self.interruptible(p, child.changed.until(|| child.status.borrow().clone())).await?;
-                child.reaped.set(true);
+                self.reap(&child);
                 Ok(Val::Status(s))
             }
             Req::Kill { pid, signal } => {
@@ -248,6 +248,15 @@ impl Kernel {
                 Ok(Val::Unit)
             }
             Req::Ps => Ok(Val::Procs(self.processes())),
+            Req::System => Ok(Val::System(Box::new(self.system()))),
+            Req::Space => { let (all, free) = self.host.space().await.ok_or(Code::ENOSYS)?; Ok(Val::Span(all as f64, free as f64)) }
+            Req::Times => Ok(Val::Span(p.work.ms(self.clock.now_ms()), p.work.children.get())),
+            Req::ProcLink { pid, name } => {
+                let q = self.proc(pid).filter(|q| !q.reaped.get()).ok_or(Code::ENOENT)?;
+                let to = match &*name { "exe" => q.exe.borrow().clone(), "cwd" => q.cwd.borrow().clone(), "root" => "/".into(), _ => return Err(Code::EINVAL.into()) };
+                if to.is_empty() { return Err(Code::ENOENT.into()); }
+                Ok(Val::Text(to))
+            }
             Req::Exit { code, error } => { self.finish(p, ExitStatus { code, signal: None, error }); Ok(Val::Unit) }
             Req::TtySize { fd } => { let (cols, rows) = self.tty(p, fd)?.size(); Ok(Val::Size { cols, rows }) }
             Req::TtyRaw { fd, raw } => { self.tty(p, fd)?.set_raw(raw); Ok(Val::Unit) }
@@ -313,7 +322,7 @@ impl Kernel {
             Req::WaitAny { pids, block } => {
                 if pids.is_empty() { return Err(Code::ECHILD.into()); }
                 let children = pids.iter().map(|q| self.proc(*q).filter(|c| c.ppid == p.pid).ok_or(Code::ECHILD)).collect::<Result<Vec<_>, _>>()?;
-                let ended = || children.iter().find_map(|c| c.status.borrow().clone().map(|s| { c.reaped.set(true); (c.pid, s) }));
+                let ended = || children.iter().find_map(|c| c.status.borrow().clone().map(|s| { self.reap(c); (c.pid, s) }));
                 if !block { return Ok(Val::Child(ended())); }
                 let wait = poll_fn(|cx| match ended() { Some(e) => Poll::Ready(e), None => { for c in &children { c.changed.add(cx.waker()); } Poll::Pending } });
                 self.interruptible(p, wait).await.map(|e| Val::Child(Some(e)))
@@ -600,13 +609,14 @@ impl Kernel {
         let p = self.add(parent.pid, session, argv.clone(), env.clone(), cwd, grants);
         if parent.ppid != 0 { p.group.set(parent.group.get()); p.max_fds.set(parent.max_fds.get()); *p.terminal.borrow_mut() = parent.terminal.borrow().clone(); }
         *p.program.borrow_mut() = Some((module.clone(), info.clone()));
+        *p.exe.borrow_mut() = path;
         {
             let mut fds = p.fds.borrow_mut();
             fds.extend(given);
             fds.extend(preopens);
         }
         match self.host.start(ProcessInit { booted_ms: self.booted_ms, pid: p.pid, argv, env, thread: None, shared_memory: info.shared_memory, fork: None }, &module, None) {
-            Ok(w) => *p.worker.borrow_mut() = Some(w),
+            Ok(w) => { *p.worker.borrow_mut() = Some(w); self.computes(&p); }
             Err(e) => { self.finish(&p, ExitStatus { code: 126, signal: None, error: Some(e.to_string()) }); return Err(e); }
         }
         self.host.changed();

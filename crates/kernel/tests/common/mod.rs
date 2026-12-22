@@ -23,6 +23,8 @@ impl Host for FakeHost {
     fn random(&self, b: &mut [u8]) { b.fill(4) }
     fn start(&self, i: ProcessInit, _: &Module, image: Option<Box<dyn Any>>) -> Result<Box<dyn Worker>> { self.images.borrow_mut().extend(image.map(|i| *i.downcast_ref::<&str>().unwrap())); let p = i.pid; self.started.borrow_mut().push(i); Ok(Box::new(FakeWorker(p, self.stopped.clone()))) }
     fn threads(&self) -> bool { self.threads }
+    fn machine(&self) -> Machine { Machine { cores: 4, memory: Some(8 << 30), browser: "Chrome 158".into() } }
+    async fn space(&self) -> Option<(u64, u64)> { Some((1000 << 20, 900 << 20)) }
     fn changed(&self) {}
     async fn choose(&self, pid: Pid, c: Choosing, owner: Option<u32>) -> Option<Vec<String>> {
         let filters = c.filters.iter().map(|(n, p)| format!("{n}: {}", p.join(" "))).collect::<Vec<_>>().join("; ");

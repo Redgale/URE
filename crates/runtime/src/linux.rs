@@ -31,7 +31,7 @@ pub async fn borrow(c: &Rc<Core>, kind: u32) -> i32 {
 fn as_child(c: &Core) -> bool { c.borrowed.borrow().get(&c.thread.get()).is_some_and(|v| !v.is_empty()) }
 
 /// Which Linux the interface is that of. Programs compare this with what they need.
-const RELEASE: &str = "6.18.0-ure";
+const RELEASE: &str = usi::LINUX_RELEASE;
 const PAGE: u32 = 4096;
 /// A number that Linux does not use, for sdk/musl/src/ure/signal.c.
 const SIGNAL_SENDER: u32 = 0x10001;
@@ -148,6 +148,8 @@ pub fn start(c: &Core, at: u32) -> Result<()> { c.memory.put(at, &stack(c, at)) 
 
 /// Milliseconds since the system started, the same clock for all programs.
 fn uptime_ms(c: &Core) -> f64 { (wasi::time_origin() + wasi::performance_now() - c.init.booted_ms).max(0.0) }
+/// Of the clocks that say how long a program has computed. The system does not know the parts of the threads.
+async fn clock_now(c: &Core, id: u32) -> Result<u64> { if matches!(id, 2 | 3) { Ok((c.sys(Req::Times).await?.span()?.0 * 1e6) as u64) } else { clock_ns(c, id) } }
 fn clock_ns(c: &Core, id: u32) -> Result<u64> {
     Ok(match id { 0 | 5 | 8 | 11 => js_sys::Date::now() * 1e6, 1 | 4 | 6 | 7 | 9 => uptime_ms(c) * 1e6, 2 | 3 => wasi::performance_now() * 1e6, _ => return Err(Code::EINVAL.into()) } as u64)
 }
@@ -173,12 +175,14 @@ async fn at(c: &Core, dir: u32, path: u32, flags: u32) -> Result<At> {
     if c.info(dir).await?.kind != FdKind::Dir { return Err(Code::ENOTDIR.into()); }
     Ok(At { dir: None, path: format!("{}/{path}", c.sys(Req::PathOf { fd: dir }).await?.text()?) })
 }
-/// Linux's second name for a process's own files, which are links.
+/// Where the links in `/proc` lead: those of any process to its program and folders, and the caller's own to its open files.
 async fn link(c: &Core, path: &str) -> Result<Option<String>> {
-    let Some(rest) = path.strip_prefix("/proc/self/").or_else(|| path.strip_prefix(&format!("/proc/{}/", c.init.pid))) else { return Ok(None) };
+    let Some((of, rest)) = path.strip_prefix("/proc/").and_then(|p| p.split_once('/')) else { return Ok(None) };
+    let me = c.init.pid;
+    let of = if of == "self" { me } else if let Ok(pid) = of.parse() { pid } else { return Ok(None) };
     Ok(match rest {
-        "cwd" => Some(c.sys(Req::Getcwd).await?.text()?),
-        "root" => Some("/".into()),
+        "exe" | "cwd" | "root" => { let pid = if of == me && as_child(c) { number(c, Req::Getpid).await? as Pid } else { of }; Some(c.sys(Req::ProcLink { pid, name: rest.into() }).await?.text()?) }
+        _ if of != me => None,
         _ => match rest.strip_prefix("fd/").and_then(|n| n.parse::<Fd>().ok()) {
             None => None,
             Some(fd) => {
@@ -540,7 +544,7 @@ async fn answer(c: &Rc<Core>, n: u32, a: [u32; 6]) -> Result<i32> {
 
         // Waiting and time
         414 => { let t = span_ms(c, a[2])?; poll(c, a[0], a[1], t).await }
-        403 => { let ns = clock_ns(c, a[0])?; put_time(c, a[1], ns).map(|_| 0) }
+        403 => { let ns = clock_now(c, a[0]).await?; put_time(c, a[1], ns).map(|_| 0) }
         406 => { clock_ns(c, a[0])?; if a[1] != 0 { put_time(c, a[1], if matches!(a[0], 0 | 5 | 8 | 11) { 1_000_000 } else { 5_000 })?; } Ok(0) }
         404 => { clock_ns(c, a[0])?; no(Code::EPERM) }
         407 => {
@@ -611,6 +615,7 @@ async fn answer(c: &Rc<Core>, n: u32, a: [u32; 6]) -> Result<i32> {
         157 => no(Code::EPERM),
         221 => {
             let path = at(c, AT_FDCWD as u32, a[0], 0).await?.path;
+            let path = link(c, &path).await?.unwrap_or(path);
             let env = list(c, a[2])?.into_iter().filter_map(|e| e.split_once('=').map(|(k, v)| (k.to_string(), v.to_string()))).collect();
             let cwd = c.sys(Req::Getcwd).await?.text()?;
             c.sys(Req::Exec { path, argv: list(c, a[1])?, env, cwd }).await?;
@@ -642,6 +647,48 @@ async fn answer(c: &Rc<Core>, n: u32, a: [u32; 6]) -> Result<i32> {
         159 => no(Code::EPERM),
 
         // The system
+        179 => {
+            let s = c.sys(Req::System).await?.system()?;
+            // Counted in units of 4 KiB, as 32 bits do not hold every number of bytes.
+            let pages = |b: u64| (b / 4096) as u32;
+            let mut o = Out::default().u32((s.uptime_ms / 1e3) as u32);
+            for l in s.loads { o = o.u32((l * 65536.0) as u32); }
+            o = o.u32(pages(s.memory)).u32(pages(s.memory - s.used)).u32(0).u32(0).u32(0).u32(0).u16(s.processes as u16).u16(0).u32(0).u32(0).u32(4096);
+            m.put(a[0], &o.0).map(|_| 0)
+        }
+        43 | 44 => {
+            let path = if n == 43 { let at = at(c, AT_FDCWD as u32, a[0], 0).await?; let path = at.path.clone(); c.sys(Req::Stat { at }).await?; path } else {
+                match c.info(a[0]).await?.kind { FdKind::File | FdKind::Dir => c.sys(Req::PathOf { fd: a[0] }).await.and_then(Val::text).unwrap_or_default(), _ => String::new() }
+            };
+            let (kind, blocks, free) = if path.starts_with("/proc") { (0x9fa0, 0, 0) } else if path.starts_with("/sys/") || path == "/sys" { (0x6265_6572, 0, 0) } else {
+                // The only number there is: how much the browser lets URE store. It does not tell the size of the disk.
+                let (all, free) = match c.sys(Req::Space).await { Err(e) if e.code == Code::ENOSYS => (0.0, 0.0), r => r?.span()? };
+                (0x0055_5245, (all / 4096.0) as u64, (free / 4096.0) as u64)
+            };
+            let o = Out::default().u32(kind).u32(4096).u64(blocks).u64(free).u64(free).u64(0).u64(0).u64(0).u32(255).u32(4096).u32(0);
+            m.put(a[2], &[&o.0[..], &[0; 20]].concat()).map(|_| 0)
+        }
+        // Which processors it may use: all. The browser chooses.
+        123 => {
+            if !a[1].is_multiple_of(4) { return no(Code::EINVAL); }
+            let cores = c.sys(Req::System).await?.system()?.machine.cores as usize;
+            let mut b = vec![0u8; cores.div_ceil(32) * 4];
+            for i in 0..cores { b[i / 8] |= 1 << (i % 8); }
+            if (a[1] as usize) < b.len() { return no(Code::EINVAL); }
+            m.put(a[2], &b).map(|_| b.len() as i32)
+        }
+        // How long it has computed. The parts spent in the system are not known apart.
+        153 => {
+            let (own, children) = c.sys(Req::Times).await?.span()?;
+            let ticks = |ms: f64| (ms / 10.0) as u32;
+            if a[0] != 0 { m.put(a[0], &Out::default().u32(ticks(own)).u32(0).u32(ticks(children)).u32(0).0)?; }
+            Ok(ticks(uptime_ms(c)) as i32)
+        }
+        165 => {
+            let (own, children) = c.sys(Req::Times).await?.span()?;
+            let ms = match a[0] as i32 { 0 | 1 => own, -1 => children, _ => return no(Code::EINVAL) };
+            m.put(a[1], &[&Out::default().u32((ms / 1e3) as u32).u32((ms % 1e3 * 1e3) as u32).0[..], &[0; 64]].concat()).map(|_| 0)
+        }
         160 => {
             let mut b = vec![];
             for s in ["Linux", "ure", RELEASE, concat!("URE ", env!("CARGO_PKG_VERSION")), "wasm32", "(none)"] { b.extend(s.as_bytes()); b.resize(b.len().next_multiple_of(65), 0); }

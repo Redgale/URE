@@ -142,7 +142,7 @@ impl Kernel {
                     for c in self.procs.borrow().values().filter(|c| c.ppid == p.pid && !c.reaped.get()) {
                         if !match who { Who::Any => true, Who::Pid(q) => c.pid == q, Who::Group(0) => c.group.get() == p.group.get(), Who::Group(g) => c.group.get() == g } { continue; }
                         any = true;
-                        if let Some(s) = c.status.borrow().clone() { c.reaped.set(!peek); return Poll::Ready(Ok(Some((c.pid, Change::Exited(s))))); }
+                        if let Some(s) = c.status.borrow().clone() { if !peek { self.reap(c); } return Poll::Ready(Ok(Some((c.pid, Change::Exited(s))))); }
                         match c.news.get() {
                             Some(Some(s)) if stopped => { if !peek { c.news.set(None); } return Poll::Ready(Ok(Some((c.pid, Change::Stopped(s))))); }
                             Some(None) if continued => { if !peek { c.news.set(None); } return Poll::Ready(Ok(Some((c.pid, Change::Continued)))); }
@@ -204,6 +204,7 @@ impl Kernel {
         *c.close_on_exec.borrow_mut() = p.close_on_exec.borrow().clone();
         *c.terminal.borrow_mut() = p.terminal.borrow().clone();
         c.group.set(p.group.get());
+        *c.exe.borrow_mut() = p.exe.borrow().clone();
         c.max_fds.set(p.max_fds.get());
         c.signals.set((p.signals.handled.get(), p.signals.ignored.get(), p.signals.blocked.get()));
         c
@@ -230,7 +231,7 @@ impl Kernel {
         p.borrowing.set(false);
         self.end_borrowers(p);
         drop(closing);
-        *p.argv.borrow_mut() = argv; *p.env.borrow_mut() = env; *p.cwd.borrow_mut() = cwd;
+        *p.exe.borrow_mut() = at; *p.argv.borrow_mut() = argv; *p.env.borrow_mut() = env; *p.cwd.borrow_mut() = cwd;
         let g = &p.signals;
         g.set((0, g.ignored.get(), g.blocked.get()));
         self.launch(p, module, info, None)
@@ -241,8 +242,8 @@ impl Kernel {
         *p.program.borrow_mut() = Some((module.clone(), info.clone()));
         let init = ProcessInit { booted_ms: self.booted_ms, pid: p.pid, argv: p.argv.borrow().clone(), env: p.env.borrow().clone(), thread: None, shared_memory: info.shared_memory, fork: stack };
         match self.host.start(init, &module, image) {
-            Ok(w) => *p.worker.borrow_mut() = Some(w),
-            Err(e) => { if stack.is_some() { p.reaped.set(true); } self.finish(p, ExitStatus { code: 126, signal: None, error: Some(e.to_string()) }); return Err(e); }
+            Ok(w) => { *p.worker.borrow_mut() = Some(w); self.computes(p); }
+            Err(e) => { if stack.is_some() { self.reap(p); } self.finish(p, ExitStatus { code: 126, signal: None, error: Some(e.to_string()) }); return Err(e); }
         }
         self.host.changed();
         Ok(())
