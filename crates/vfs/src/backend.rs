@@ -28,6 +28,8 @@ pub trait Backend {
     async fn mkdir(&self, path: &str) -> Result<()>;
     /// Removes a file or an empty directory.
     async fn remove(&self, path: &str) -> Result<()>;
+    /// Something here was changed by another hand: what was remembered of it is no longer true.
+    fn changed_outside(&self, _path: &str) {}
     /// Moves a file without copying, replacing the target. Returns false, with nothing changed, when that is not possible.
     async fn move_file(&self, from: &str, to: &str) -> Result<bool>;
 }

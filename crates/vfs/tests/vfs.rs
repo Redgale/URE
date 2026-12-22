@@ -9,7 +9,10 @@ impl Clock for TokioClock {
 }
 /// The memory backend plus the failures a real folder can produce.
 #[derive(Default)]
-struct Disk { mem: MemoryBackend, revoked: Cell<bool>, full: Cell<bool>, slow: Cell<bool>, no_move: Cell<bool>, /** What was seen a moment ago: nothing. */ outdated: Cell<bool>, writes: Cell<u32>, /** Questions asked; each is a slow round trip in a browser. */ asked: Cell<u32> }
+struct Disk { mem: MemoryBackend, /** Bytes and times that contents were read. */ reads: Rc<Cell<(u64, u32)>>, revoked: Cell<bool>, full: Cell<bool>, slow: Cell<bool>, no_move: Cell<bool>, /** What was seen a moment ago: nothing. */ outdated: Cell<bool>, writes: Cell<u32>, /** Questions asked; each is a slow round trip in a browser. */ asked: Cell<u32> }
+struct Counted(Rc<dyn Blob>, Rc<Cell<(u64, u32)>>);
+#[async_trait::async_trait(?Send)]
+impl Blob for Counted { async fn read(&self, a: u64, b: u64) -> Result<Vec<u8>> { let r = self.0.read(a, b).await?; let (n, times) = self.1.get(); self.1.set((n + r.len() as u64, times + 1)); Ok(r) } }
 impl Disk {
     fn check(&self) -> Result<()> { if self.revoked.get() { Err(Error::new(Code::EACCES, "the browser no longer has permission")) } else { Ok(()) } }
     async fn text(&self, p: &str) -> String { String::from_utf8(self.mem.open(p).await.unwrap().1.read(0, 1 << 20).await.unwrap()).unwrap() }
@@ -20,7 +23,7 @@ impl Backend for Disk {
     async fn list(&self, p: &str) -> Result<Vec<(String, NodeKind)>> { self.check()?; self.mem.list(p).await }
     async fn glance(&self, p: &str) -> Result<BackendStat> { if self.outdated.get() { return Err(Error::new(Code::ENOENT, p)); } self.stat(p).await }
     async fn glance_list(&self, p: &str) -> Result<Vec<(String, NodeKind)>> { if self.outdated.get() { return Ok(vec![]); } self.list(p).await }
-    async fn open(&self, p: &str) -> Result<(BackendStat, Rc<dyn Blob>)> { self.check()?; self.asked.set(self.asked.get() + 1); self.mem.open(p).await }
+    async fn open(&self, p: &str) -> Result<(BackendStat, Rc<dyn Blob>)> { self.check()?; self.asked.set(self.asked.get() + 1); let (s, b) = self.mem.open(p).await?; Ok((s, Rc::new(Counted(b, self.reads.clone())))) }
     async fn create_file(&self, p: &str) -> Result<BackendStat> { self.check()?; self.asked.set(self.asked.get() + 1); self.mem.create_file(p).await }
     async fn write(&self, p: &str, d: &[u8]) -> Result<BackendStat> {
         self.check()?; if self.full.get() { return Err(Code::ENOSPC.into()); }
@@ -94,6 +97,16 @@ t!(flush_racing_with_unlink_or_rename_does_not_resurrect, |d, j| { let _ = &d; f
     let l: Vec<_> = d.list("/").await.unwrap().into_iter().map(|e| e.0).collect(); assert_eq!(l, if op == "unlink" { vec![] } else { vec!["b".to_string()] }, "{op}"); } });
 t!(saving_later_does_not_make_a_file_newer, |d, j| { let (v, _) = boot(&d, &j, NEVER).await; put(&v, "/a.o", "x").await; let was = v.stat("/a.o").await.unwrap().mtime_ms; tokio::time::sleep(Duration::from_millis(20)).await; v.sync().await.unwrap(); assert_eq!(v.stat("/a.o").await.unwrap().mtime_ms, was); });
 t!(set_time_survives_commit, |d, j| { let (v, _) = boot(&d, &j, NEVER).await; put(&v, "/a", "x").await; v.set_time("/a", 5000.0).await.unwrap(); assert_eq!(v.stat("/a").await.unwrap().mtime_ms, 5000.0); v.sync().await.unwrap(); assert_eq!(v.stat("/a").await.unwrap().mtime_ms, 5000.0); put(&v, "/a", "y").await; assert_ne!(v.stat("/a").await.unwrap().mtime_ms, 5000.0); });
+t!(parts_of_large_files_are_read_once, |d, j| { let big: Vec<u8> = (0..40usize << 20).map(|i| (i / 777) as u8).collect(); d.mem.write("/big", &big).await.unwrap(); let (v, _) = boot(&d, &j, NEVER).await;
+    // As Java reads classes from its library: here and there, a little each time, and again when it is started again.
+    let places: Vec<usize> = (0..400).map(|i| (i * 7919 * 1021) % (4 << 20) + (i % 4) * (9 << 20)).collect(); let mut first = 0;
+    for round in 0..3 { let f = v.open("/big", R).await.unwrap(); for &at in &places { assert_eq!(v.read(&f, at as u64, 3000).await.unwrap(), big[at..at + 3000]); } v.release(f);
+        let (bytes, times) = d.reads.get(); if round == 0 { first = times; assert!(times <= 70 && bytes <= 20 << 20, "{bytes} bytes in {times} times"); } else { assert_eq!(times, first, "round {round}"); } }
+    // Changed by somebody else: nothing old is left.
+    let other = vec![9u8; 30 << 20]; tokio::time::sleep(Duration::from_millis(5)).await; d.mem.write("/big", &other).await.unwrap(); let f = v.open("/big", R).await.unwrap(); assert_eq!(v.read(&f, places[0] as u64, 3000).await.unwrap(), other[..3000]); v.release(f);
+    // All of a very large file goes through, a megabyte or so at a time, and little of it stays.
+    let huge = vec![5u8; 150 << 20]; d.mem.write("/huge", &huge).await.unwrap(); d.reads.set((0, 0)); let f = v.open("/huge", R).await.unwrap(); let mut at = 0; while at < huge.len() { let r = v.read(&f, at as u64, 65536).await.unwrap(); assert!(r.iter().all(|b| *b == 5)); at += r.len(); }
+    let (bytes, times) = d.reads.get(); assert!(bytes == 150 << 20 && times <= 160, "{bytes} bytes in {times} times"); assert!(v.cached() <= 80 << 20, "{}", v.cached()); v.release(f); });
 t!(large_files_are_read_in_windows, |d, j| { let big: Vec<u8> = (0..9usize << 20).map(|i| (i / 1000) as u8).collect(); d.mem.write("/big", &big).await.unwrap(); let (v, _) = boot(&d, &j, NEVER).await; let f = v.open("/big", R).await.unwrap();
     for at in [0usize, 10, (1 << 20) - 5, 5 << 20, (9 << 20) - 3] { assert_eq!(v.read(&f, at as u64, 100).await.unwrap(), big[at..(at + 100).min(big.len())]); } });
 t!(opening_asks_storage_once, |d, j| { d.mem.write("/a", b"hi").await.unwrap(); let (v, _) = boot(&d, &j, NEVER).await; d.asked.set(0);

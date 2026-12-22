@@ -23,7 +23,10 @@ const UNSAVED_MAX: u64 = 256 << 20;
 /// The time of a folder that nobody knows: the beginning of 1980, as on a FAT disk. ZIP files cannot hold earlier ones.
 const NO_TIME_MS: f64 = 315_619_200_000.0;
 const WHOLE_FILE_MAX: u64 = 8 << 20;
-const WINDOW: u64 = 1 << 20;
+/// Larger files are read and kept in parts of this size: programs like Java read a little here and there in very large ones.
+const PART: u64 = 256 << 10;
+/// How many are read at once where a program goes through a file from one end to the other.
+const PARTS_AHEAD: u64 = 4;
 const CLEAN_CACHE_MAX: usize = 64 << 20;
 const COMMITS_AT_ONCE: usize = 8;
 const OPEN_FILE_DELAY_MS: f64 = 2000.0;
@@ -48,12 +51,15 @@ struct State {
     path: Option<String>,
     data: Option<Vec<u8>>,
     /// Committed contents not loaded yet. `size` applies while `data` is None.
-    blob: Option<Rc<dyn Blob>>, size: u64, window: Option<(u64, Vec<u8>)>,
+    blob: Option<Rc<dyn Blob>>, size: u64, /** Parts of a large file by their number, with when they were last used. */ parts: HashMap<u64, (u64, Vec<u8>)>,
     mtime_ms: f64, set_time: Option<f64>, refs: u32, dirty: bool, generation: u64, journal_id: u64, /** When a program last changed it. */ changed_ms: f64,
     /// Backend state these contents started from; detects outside edits.
     base: Base,
 }
-impl State { fn size(&self) -> u64 { self.data.as_ref().map_or(self.size, |d| d.len() as u64) } }
+impl State {
+    fn size(&self) -> u64 { self.data.as_ref().map_or(self.size, |d| d.len() as u64) }
+    fn kept(&self) -> usize { self.parts.values().map(|p| p.1.len()).sum() }
+}
 impl Node {
     pub fn size(&self) -> u64 { self.st.borrow().size() }
     pub fn mtime_ms(&self) -> f64 { let s = self.st.borrow(); s.set_time.unwrap_or(s.mtime_ms) }
@@ -67,7 +73,7 @@ pub struct Inner {
     me: Weak<Inner>,
     backend: Rc<dyn Backend>, journal: Rc<dyn JournalStore>, clock: Rc<dyn Clock>, options: Options,
     nodes: RefCell<HashMap<String, NodeRef>>,
-    inos: RefCell<HashMap<String, u64>>, next_ino: Cell<u64>, next_journal: Cell<u64>,
+    inos: RefCell<HashMap<String, u64>>, next_ino: Cell<u64>, next_journal: Cell<u64>, part_uses: Cell<u64>,
     /// Times set by programs (the browser cannot store them): path -> (time, backend time it applies to).
     set_times: RefCell<HashMap<String, (f64, f64)>>,
     /// Serialises changes to the namespace and node table.
@@ -81,7 +87,7 @@ fn err<T>(code: Code, path: &str) -> Result<T> { Err(Error::new(code, path)) }
 
 impl Vfs {
     pub fn new(backend: Rc<dyn Backend>, journal: Rc<dyn JournalStore>, clock: Rc<dyn Clock>, options: Options) -> Vfs {
-        Vfs(Rc::new_cyclic(|me| Inner { me: me.clone(), backend, journal, clock, options, nodes: Default::default(), inos: Default::default(), next_ino: Cell::new(2), next_journal: Cell::new(1),
+        Vfs(Rc::new_cyclic(|me| Inner { me: me.clone(), backend, journal, clock, options, nodes: Default::default(), inos: Default::default(), next_ino: Cell::new(2), next_journal: Cell::new(1), part_uses: Cell::new(0),
             set_times: Default::default(), names: Mutex::new(()), syncing: Mutex::new(()), timer: Cell::new((0, f64::INFINITY)), blocked: RefCell::new(None) }))
     }
 }
@@ -150,7 +156,7 @@ impl Inner {
             {
                 // The file may have been written through another descriptor while we waited.
                 let mut s = node.st.borrow_mut();
-                if !s.dirty && !s.base.matches(&st) { s.base = Base::of(&st); s.data = None; s.window = None; s.blob = blob; s.size = st.size; s.mtime_ms = st.mtime_ms; }
+                if !s.dirty && !s.base.matches(&st) { s.base = Base::of(&st); s.data = None; s.parts.clear(); s.blob = blob; s.size = st.size; s.mtime_ms = st.mtime_ms; }
             }
             node
         };
@@ -162,13 +168,16 @@ impl Inner {
         let save = { let mut s = node.st.borrow_mut(); s.refs -= 1; s.dirty && s.path.is_some() };
         if save { self.schedule(self.options.flush_delay_ms) } else { self.evict() }
     }
+    /// How many bytes of unchanged files are in memory.
+    pub fn cached(&self) -> usize { self.nodes.borrow().values().map(|n| { let s = n.st.borrow(); if s.dirty { 0 } else { s.data.as_ref().map_or(0, Vec::len) + s.kept() } }).sum() }
     fn evict(&self) {
         let mut total = 0;
         self.nodes.borrow_mut().retain(|_, n| {
             let s = n.st.borrow();
             if s.refs > 0 || s.dirty || n.busy.try_lock().is_none() { return true; }
-            let Some(d) = &s.data else { return false };
-            total += d.len();
+            let kept = s.data.as_ref().map_or(0, Vec::len) + s.kept();
+            if s.data.is_none() && kept == 0 { return false; }
+            total += kept;
             total <= CLEAN_CACHE_MAX
         });
     }
@@ -176,28 +185,50 @@ impl Inner {
         let (blob, size) = { let s = node.st.borrow(); if s.data.is_some() { return Ok(()); } (s.blob.clone(), s.size) };
         let bytes = match blob { Some(b) => b.read(0, size).await?, None => vec![] };
         let mut s = node.st.borrow_mut();
-        if s.data.is_none() { s.data = Some(bytes); s.blob = None; s.window = None; }
+        if s.data.is_none() { s.data = Some(bytes); s.blob = None; s.parts.clear(); }
         Ok(())
     }
     pub async fn read(&self, node: &Node, at: u64, len: usize) -> Result<Vec<u8>> {
         let end = at.saturating_add(len as u64).min(node.size());
         if at >= end { return Ok(vec![]); }
-        let windowed = {
-            let s = node.st.borrow();
-            if let Some((start, w)) = &s.window && at >= *start && end <= start + w.len() as u64 { return Ok(w[(at - start) as usize..(end - start) as usize].to_vec()); }
-            if s.data.is_none() && s.size > WHOLE_FILE_MAX { s.blob.clone().map(|b| (b, s.size)) } else { None }
-        };
-        if let Some((blob, size)) = windowed {
-            let w = blob.read(at, end.max((at + WINDOW).min(size))).await?;
-            let out = w[..(end - at) as usize].to_vec();
-            let mut s = node.st.borrow_mut();
-            if s.data.is_none() { s.window = Some((at, w)); }
-            return Ok(out);
-        }
+        let blob = { let s = node.st.borrow(); if s.data.is_none() && s.size > WHOLE_FILE_MAX { s.blob.clone() } else { None } };
+        if let Some(blob) = blob { return self.read_parts(node, blob, at, end).await; }
         self.load(node).await?;
         let s = node.st.borrow();
         let d = s.data.as_deref().unwrap_or_default();
         Ok(d[(at as usize).min(d.len())..(end as usize).min(d.len())].to_vec())
+    }
+    async fn read_parts(&self, node: &Node, blob: Rc<dyn Blob>, at: u64, end: u64) -> Result<Vec<u8>> {
+        let now = self.part_uses.replace(self.part_uses.get() + 1);
+        let mut out = Vec::with_capacity((end - at) as usize);
+        let within = |n: u64, len: usize| (at.max(n * PART) - n * PART) as usize..((end - n * PART) as usize).min(len);
+        let (from, to, size) = {
+            let mut s = node.st.borrow_mut();
+            let (mut n, last) = (at / PART, (end - 1) / PART);
+            while n <= last && let Some((used, p)) = s.parts.get_mut(&n) { *used = now; out.extend_from_slice(&p[within(n, p.len())]); n += 1; }
+            if n > last { return Ok(out); }
+            let mut to = last;
+            if n > 0 && s.parts.contains_key(&(n - 1)) { while to + 1 < n + PARTS_AHEAD && !s.parts.contains_key(&(to + 1)) { to += 1; } }
+            (n, to, s.size)
+        };
+        let bytes = blob.read(from * PART, ((to + 1) * PART).min(size)).await?;
+        let fresh = bytes.chunks(PART as usize).zip(from..);
+        for (p, n) in fresh.clone().take_while(|(_, n)| n * PART < end) { out.extend_from_slice(&p[within(n, p.len())]); }
+        let mut s = node.st.borrow_mut();
+        // While we waited, the file may have become another one, or have been changed.
+        if s.blob.as_ref().is_some_and(|b| Rc::ptr_eq(b, &blob)) { s.parts.extend(fresh.map(|(p, n)| (n, (now, p.to_vec())))); drop(s); self.forget_parts(); }
+        Ok(out)
+    }
+    /// Lets go of the parts that nobody used for the longest time, once there are too many.
+    fn forget_parts(&self) {
+        let nodes = self.nodes.borrow();
+        let total: usize = nodes.values().map(|n| n.st.borrow().kept()).sum();
+        if total <= CLEAN_CACHE_MAX { return; }
+        let mut all: Vec<(u64, usize)> = nodes.values().flat_map(|n| n.st.borrow().parts.values().map(|(used, p)| (*used, p.len())).collect::<Vec<_>>()).collect();
+        all.sort_unstable();
+        let (mut gone, mut until) = (0, 0);
+        for (used, len) in all { if total - gone <= CLEAN_CACHE_MAX / 4 * 3 { break; } gone += len; until = used; }
+        for n in nodes.values() { n.st.borrow_mut().parts.retain(|_, (used, _)| *used > until); }
     }
     fn touch(&self, node: &Node) {
         let mut s = node.st.borrow_mut();
@@ -226,7 +257,7 @@ impl Inner {
         Ok(end)
     }
     pub async fn truncate(&self, node: &Node, size: u64) -> Result<()> {
-        if size == 0 { let mut s = node.st.borrow_mut(); s.data = Some(vec![]); s.blob = None; s.window = None; } else { self.load(node).await?; }
+        if size == 0 { let mut s = node.st.borrow_mut(); s.data = Some(vec![]); s.blob = None; s.parts.clear(); } else { self.load(node).await?; }
         resize(node.st.borrow_mut().data.get_or_insert_default(), size)?;
         self.touch(node);
         let s = node.st.borrow();
