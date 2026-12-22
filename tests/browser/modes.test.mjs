@@ -45,7 +45,8 @@ for (const build of ['st', 'mt']) describe(`programs and permissions, ${build}`,
     await terminal(page); assert.equal(await sh(page, 'echo 1 > a; cat a'), '1');
     await app(page, 'System Monitor'); await win(page, 'monitor').locator('tr:has-text("sh")').first().click(); await win(page, 'monitor').locator('button:has-text("Make read-only")').click();
     await page.locator('.detail:has-text("May change: nothing")').waitFor(); await win(page, 'monitor').locator('.close').click();
-    assert.match(await sh(page, 'echo 2 > a; cat a'), /[Pp]ermission denied[^]*\n1$/); assert.equal(fs.readFileSync(path.join(folder, 'home/user/a'), 'utf8'), '1\n');
+    assert.match(await sh(page, 'echo 2 > a; cat a'), /[Pp]ermission denied[^]*\n1$/); // Files reach the folder a moment after they are written.
+    await until(() => fs.readFileSync(path.join(folder, 'home/user/a'), 'utf8') === '1\n', 'the first contents in the folder');
   }));
   test('a folder with other files is left alone unless confirmed, and its files are kept', () => on({ build, open: async o => { fs.writeFileSync(path.join(o.folder, 'photo.jpg'), 'mine'); return launch(o); } }, async ({ page }, folder) => {
     await page.waitForSelector('.boot'); await dropFolder(page, '.boot', folder); await page.locator('dialog:has-text("not empty (1 item)") button:has-text("Cancel")').click();
