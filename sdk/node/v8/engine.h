@@ -57,6 +57,9 @@ enum UreModuleStatus { URE_UNLINKED, URE_LINKING, URE_LINKED, URE_EVALUATING, UR
 enum UreModuleStatus ure_module_status(JSModuleDef *m);
 JSValueConst ure_module_error(JSModuleDef *m);
 bool ure_module_waits(JSModuleDef *m, bool graph);
+/* The modules of the graph that wait at an await of their own, and where. */
+int ure_module_stalled(JSModuleDef *m, JSModuleDef **found, int most);
+void ure_module_waits_at(JSContext *ctx, JSModuleDef *m, const char **file, int *line, int *column);
 JSValue ure_module_value(JSContext *ctx, JSModuleDef *m);
 
 /* The value that promise reactions keep and restore (AsyncLocalStorage). */

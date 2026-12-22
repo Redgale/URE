@@ -1,0 +1,76 @@
+// Node.js and npm inside URE (ADR 0038). Needs `cargo xtask packages node`; skipped without that optional package.
+// The registry is one that the test runs, so nothing here leaves this computer.
+import assert from 'node:assert/strict';
+import { execFileSync, spawnSync } from 'node:child_process';
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import https from 'node:https';
+import os from 'node:os';
+import path from 'node:path';
+import { after, afterEach, before, describe, test } from 'node:test';
+import { BUILDS, ROOT, boot, screen, sh, tempFolder, terminal, until } from './helpers.mjs';
+import { certificate, wisp } from './wisp.mjs';
+
+const PACKAGE = path.join(ROOT, 'dist/node.urepkg'), PROGRAM = path.join(ROOT, 'tests/fixtures/node/program.mjs');
+/** Packages of the registry: `greet` needs `left` and has a command, and `made` writes a file as it is installed. */
+const PACKAGES = {
+  left: { 'package.json': { name: 'left', version: '1.2.0' }, 'index.js': 'module.exports = (s, n) => String(s).padStart(n);\n' },
+  greet: { 'package.json': { name: 'greet', version: '2.0.1', bin: { greet: 'cli.js' }, dependencies: { left: '^1.0.0' } }, 'index.js': "module.exports = n => require('left')('hello ' + n, 12);\n", 'cli.js': "#!/usr/bin/env node\nconsole.log(require('./')(process.argv[2] ?? 'you'));\n" },
+  made: { 'package.json': { name: 'made', version: '1.0.0', type: 'module', exports: './index.js', scripts: { postinstall: 'node -p "6 * 7" > made.txt' } }, 'index.js': "import fs from 'node:fs';\nexport default fs.readFileSync(new URL('made.txt', import.meta.url), 'utf8').trim();\n" },
+};
+function registry() {
+  const { ca, key, cert } = certificate('registry.test'), files = {}, dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ure-registry-'));
+  for (const [name, parts] of Object.entries(PACKAGES)) {
+    fs.mkdirSync(path.join(dir, name, 'package'), { recursive: true });
+    for (const [f, text] of Object.entries(parts)) fs.writeFileSync(path.join(dir, name, 'package', f), typeof text === 'string' ? text : JSON.stringify(text), { mode: 0o755 });
+    const tgz = execFileSync('tar', ['cz', '-C', path.join(dir, name), 'package']), about = parts['package.json'], file = `/${name}/-/${name}-${about.version}.tgz`; files[file] = tgz;
+    files[`/${name}`] = JSON.stringify({ name, 'dist-tags': { latest: about.version }, versions: { [about.version]: { ...about, ...about.scripts && { hasInstallScript: true }, dist: { tarball: `https://registry.test${file}`, integrity: `sha512-${crypto.createHash('sha512').update(tgz).digest('base64')}` } } } });
+  }
+  fs.rmSync(dir, { recursive: true });
+  const web = https.createServer({ key, cert }, (q, r) => files[q.url] ? r.writeHead(200, { 'content-type': q.url.endsWith('.tgz') ? 'application/octet-stream' : 'application/json' }).end(files[q.url]) : r.writeHead(404, { 'content-type': 'application/json' }).end('{}'));
+  web.on('tlsClientError', () => {}); return { web, ca };
+}
+
+for (const build of Object.keys(BUILDS)) describe(`Node, ${build}`, { timeout: 600000, skip: fs.existsSync(PACKAGE) ? false : 'dist/node.urepkg was not built' }, () => {
+  let b, folder, server, reg; const user = (...p) => path.join(folder, 'home/user', ...p);
+  /** Runs a script in the terminal; what it printed. */
+  const script = async (text, ms = 120000) => { fs.writeFileSync(user('run.sh'), text); await sh(b.page, 'cd; bash run.sh > said 2>&1; sync', ms); return fs.readFileSync(user('said'), 'utf8'); };
+  before(async () => {
+    reg = registry(); await new Promise(ok => reg.web.listen(0, '127.0.0.1', ok));
+    server = await wisp({ tcp: { '192.0.2.3:443': reg.web.address().port }, names: { 'registry.test': '192.0.2.3' } });
+    folder = tempFolder();
+    b = await boot({ build, folder, packages: true, online: true, viewport: { width: 1200, height: 800 } }); fs.writeFileSync(path.join(folder, 'etc/wisp.conf'), `${server.url}\n`); await terminal(b.page);
+    fs.copyFileSync(PACKAGE, user('node.urepkg')); assert.match(await sh(b.page, 'pkg install node.urepkg', 120000), /^Installed node /m);
+    fs.writeFileSync(user('ca.pem'), reg.ca); fs.writeFileSync(user('.npmrc'), 'registry=https://registry.test/\ncafile=/home/user/ca.pem\nupdate-notifier=false\nfund=false\naudit=false\n');
+  });
+  after(async () => { await b?.close(); server?.close(); reg?.web.close(); fs.rmSync(folder, { recursive: true, force: true }); });
+  afterEach(() => assert.deepEqual(b.errors.splice(0), [], 'the page reported no errors'));
+
+  test('a program prints what it prints on Linux: files, streams, crypto, processes, threads, HTTP, modules, util', async () => {
+    fs.copyFileSync(PROGRAM, user('program.mjs')); const here = spawnSync(process.execPath, [PROGRAM], { encoding: 'utf8' });
+    assert.equal(here.status, 4, here.stderr);
+    assert.equal(await script('node program.mjs; echo "[$?]"'), `${here.stdout.replace(/^v\d+/, 'v26')}[4]\n`);
+  });
+  test('errors: an exception nobody caught, a rejected promise, wrong syntax, a missing module', async () => {
+    const said = await script(`node -e 'function f() { throw new RangeError("too far") } f()'; echo "[$?]"\nnode -e 'Promise.reject(new Error("no"))'; echo "[$?]"\necho 'let a = ;' > bad.js; node bad.js; echo "[$?]"\nnode -e 'require("nowhere")'; echo "[$?]"\nnode nothere.js; echo "[$?]"\n`);
+    assert.equal(await script(`printf 'const a = 1;\\nif (a)\\n  await new Promise(() => {});\\n' > waits.mjs; node waits.mjs; echo "[$?]"\n`), 'Warning: Detected unsettled top-level await at file:///home/user/waits.mjs:3\n  await new Promise(() => {});\n  ^\n\n\n\n[13]\n');
+    assert.match(said, /RangeError: too far\n +at f [^]*\[1\][^]*Error: no\n[^]*\[1\][^]*bad\.js:1[^]*SyntaxError[^]*\[1\][^]*Cannot find module 'nowhere'[^]*code: 'MODULE_NOT_FOUND'[^]*\[1\][^]*Cannot find module '\/home\/user\/nothere\.js'[^]*\[1\]\n$/);
+  });
+  test('npm installs from a registry, runs scripts and commands, and npx fetches one', async () => {
+    const said = await script(`export NODE_EXTRA_CA_CERTS=~/ca.pem\nnpm --version; mkdir p; cd p; npm init -y > /dev/null; npm install greet; ls node_modules node_modules/.bin; node -p 'require("greet")("npm")'\nnpm pkg set scripts.hi='greet script'; npm run -s hi; npm ls\nnpm install nothere 2>&1 | grep code\ncd ..; npx -y greet npx; mkdir q; cd q; echo '{"type":"module","dependencies":{"made":"1"}}' > package.json; npm install; npm install-scripts approve made; npm rebuild; node -e 'import("made").then(m => console.log(m.default))'\nnpm install -g greet > /dev/null; greet all\n`, 240000);
+    assert.match(said, /^11\.20\.0\n\nadded 2 packages in [^\n]+\nnode_modules:\ngreet\nleft\n?[^]*\n +hello npm\nhello script\np@1\.0\.0 \/home\/user\/p\n└── greet@2\.0\.1\n\nnpm error code E404\n +hello npx\n[^]*added 1 package[^]*\n42\n +hello all\n$/);
+    assert.deepEqual(fs.readdirSync(user('p/node_modules')).filter(n => n[0] !== '.').sort(), ['greet', 'left'], 'in the folder on disk');
+  });
+  test('the prompt of node evaluates, keeps variables, completes names and ends', async () => {
+    const { page } = b; await page.keyboard.type('clear; node\n'); await until(async () => /\n> ?\s*$/.test(await screen(page)), () => screen(page), 30000);
+    await page.keyboard.type('const a = [1, 2].map(x => x * 21)\n'); await page.keyboard.type('a\n'); await until(async () => /\[ 21, 42 \]/.test(await screen(page)), () => screen(page));
+    await page.keyboard.type('process.versio'); await page.keyboard.press('Tab'); await until(async () => /process\.version/.test(await screen(page)), () => screen(page)); await page.keyboard.type('.length > 5\n'); await page.keyboard.type('await Promise.resolve(7 * 11)\n'); await until(async () => /\ntrue\n[^]*\n77\n/.test(await screen(page)), () => screen(page));
+    await page.keyboard.type('.exit\n'); await until(async () => /\n[^>\n]*\$ $/.test((await screen(page)).trimEnd() + ' '), () => screen(page));
+  });
+  test('Ctrl-C ends a program that computes, and one that waits', async () => {
+    const { page } = b;
+    for (const code of ['for(;;);', 'setInterval(() => {}, 1000)']) {
+      await page.keyboard.type(`clear; node -e '${code}'\n`); await page.waitForTimeout(1500); await page.keyboard.press('Control+c'); await page.keyboard.type('echo "ended $?"\n'); await until(async () => /^ended 130$/m.test(await screen(page)), () => screen(page));
+    }
+  });
+});

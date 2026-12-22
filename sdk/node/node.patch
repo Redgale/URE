@@ -1,0 +1,959 @@
+--- a/configure.py
++++ b/configure.py
+@@ -47,7 +47,7 @@
+ valid_os = ('win', 'mac', 'solaris', 'freebsd', 'openbsd', 'linux',
+             'android', 'aix', 'cloudabi', 'os400', 'ios', 'openharmony')
+ valid_arch = ('arm', 'arm64', 'ia32', 'mips', 'mipsel', 'mips64el',
+-              'ppc64', 'x64', 'x86', 'x86_64', 's390x', 'riscv64', 'loong64')
++              'ppc64', 'x64', 'x86', 'x86_64', 's390x', 'riscv64', 'loong64', 'wasm32')
+ valid_arm_float_abi = ('soft', 'softfp', 'hard')
+ valid_arm_fpu = ('vfp', 'vfpv3', 'vfpv3-d16', 'neon')
+ valid_mips_arch = ('loongson', 'r1', 'r2', 'r6', 'rx')
+--- a/deps/uv/src/unix/thread.c
++++ b/deps/uv/src/unix/thread.c
+@@ -135,6 +135,13 @@
+ }
+ 
+ 
++struct uv__start { uv_thread_cb entry; void* arg; };
++static void* uv__start(void* p) {
++  struct uv__start s = *(struct uv__start*) p;
++  uv__free(p);
++  s.entry(s.arg);
++  return NULL;
++}
+ int uv_thread_create_ex(uv_thread_t* tid,
+                         const uv_thread_options_t* params,
+                         void (*entry)(void *arg),
+@@ -178,7 +185,11 @@
+   }
+ 
+   f.in = entry;
+-  err = pthread_create(tid, attr, f.out, arg);
++  struct uv__start* s = uv__malloc(sizeof *s);
++  if (s == NULL) return UV_ENOMEM;
++  *s = (struct uv__start) {f.in, arg};
++  err = pthread_create(tid, attr, uv__start, s);
++  if (err) uv__free(s);
+ 
+   if (attr != NULL)
+     pthread_attr_destroy(attr);
+--- a/deps/v8/include/v8config.h
++++ b/deps/v8/include/v8config.h
+@@ -907,6 +907,9 @@
+ #else
+ #error "Cannot detect Riscv's bitwidth"
+ #endif
++#elif defined(__wasm32__)  // URE
++#define V8_HOST_ARCH_WASM32 1
++#define V8_HOST_ARCH_32_BIT 1
+ #else
+ #error "Host architecture was not detected as supported by v8"
+ #endif
+@@ -943,6 +946,8 @@
+ #elif __riscv_xlen == 32
+ #define V8_TARGET_ARCH_RISCV32 1
+ #endif
++#elif defined(__wasm32__)  // URE
++#define V8_TARGET_ARCH_WASM32 1
+ #else
+ #error Target architecture was not detected as supported by v8
+ #endif
+@@ -975,6 +980,8 @@
+ #define V8_TARGET_ARCH_64_BIT 1
+ #elif V8_TARGET_ARCH_RISCV32
+ #define V8_TARGET_ARCH_32_BIT 1
++#elif V8_TARGET_ARCH_WASM32
++#define V8_TARGET_ARCH_32_BIT 1
+ #else
+ #error Unknown target architecture pointer size
+ #endif
+--- a/deps/v8/include/v8-context.h
++++ b/deps/v8/include/v8-context.h
+@@ -475,88 +475,15 @@
+ 
+ // --- Implementation ---
+ 
+-Local<Value> Context::GetEmbedderData(int index) {
+-#ifndef V8_ENABLE_CHECKS
+-  using A = internal::Address;
+-  using I = internal::Internals;
+-  A ctx = internal::ValueHelper::ValueAsAddress(this);
+-  A embedder_data =
+-      I::ReadTaggedPointerField(ctx, I::kNativeContextEmbedderDataOffset);
+-  int value_offset =
+-      I::kEmbedderDataArrayHeaderSize + (I::kEmbedderDataSlotSize * index);
+-  A value = I::ReadRawField<A>(embedder_data, value_offset);
+-#ifdef V8_COMPRESS_POINTERS
+-  // We read the full pointer value and then decompress it in order to avoid
+-  // dealing with potential endianness issues.
+-  value = I::DecompressTaggedField(embedder_data, static_cast<uint32_t>(value));
+-#endif
+-
+-  auto* isolate = I::GetCurrentIsolate();
+-  return Local<Value>::New(isolate, value);
+-#else
+-  return SlowGetEmbedderData(index);
+-#endif
+-}
+-
+-V8_INLINE Local<Data> Context::GetEmbedderDataV2(int index) {
+-#ifndef V8_ENABLE_CHECKS
+-  using A = internal::Address;
+-  using I = internal::Internals;
+-  A ctx = internal::ValueHelper::ValueAsAddress(this);
+-  A embedder_data =
+-      I::ReadTaggedPointerField(ctx, I::kNativeContextEmbedderDataOffset);
+-  int value_offset =
+-      I::kEmbedderDataArrayHeaderSize + (I::kEmbedderDataSlotSize * index);
+-  A value = I::ReadRawField<A>(embedder_data, value_offset);
+-#ifdef V8_COMPRESS_POINTERS
+-  // We read the full pointer value and then decompress it in order to avoid
+-  // dealing with potential endianness issues.
+-  value = I::DecompressTaggedField(embedder_data, static_cast<uint32_t>(value));
+-#endif
+-
+-  auto* isolate = I::GetCurrentIsolate();
+-  return Local<Data>::New(isolate, value);
+-#else
+-  return SlowGetEmbedderDataV2(index);
+-#endif
+-}
++Local<Value> Context::GetEmbedderData(int index) { return SlowGetEmbedderData(index); }
++
++V8_INLINE Local<Data> Context::GetEmbedderDataV2(int index) { return SlowGetEmbedderDataV2(index); }
+ 
+ void* Context::GetAlignedPointerFromEmbedderData(Isolate* isolate, int index,
+-                                                 EmbedderDataTypeTag tag) {
+-#if !defined(V8_ENABLE_CHECKS)
+-  using A = internal::Address;
+-  using I = internal::Internals;
+-  A ctx = internal::ValueHelper::ValueAsAddress(this);
+-  A embedder_data =
+-      I::ReadTaggedPointerField(ctx, I::kNativeContextEmbedderDataOffset);
+-  int value_offset = I::kEmbedderDataArrayHeaderSize +
+-                     (I::kEmbedderDataSlotSize * index) +
+-                     I::kEmbedderDataSlotExternalPointerOffset;
+-  return reinterpret_cast<void*>(I::ReadExternalPointerField(
+-      isolate, embedder_data, value_offset, ToExternalPointerTag(tag)));
+-#else
+-  return SlowGetAlignedPointerFromEmbedderData(index, tag);
+-#endif
+-}
++                                                 EmbedderDataTypeTag tag) { return SlowGetAlignedPointerFromEmbedderData(index, tag); }
+ 
+ void* Context::GetAlignedPointerFromEmbedderData(int index,
+-                                                 EmbedderDataTypeTag tag) {
+-#if !defined(V8_ENABLE_CHECKS)
+-  using A = internal::Address;
+-  using I = internal::Internals;
+-  A ctx = internal::ValueHelper::ValueAsAddress(this);
+-  A embedder_data =
+-      I::ReadTaggedPointerField(ctx, I::kNativeContextEmbedderDataOffset);
+-  int value_offset = I::kEmbedderDataArrayHeaderSize +
+-                     (I::kEmbedderDataSlotSize * index) +
+-                     I::kEmbedderDataSlotExternalPointerOffset;
+-  Isolate* isolate = I::GetCurrentIsolateForSandbox();
+-  return reinterpret_cast<void*>(I::ReadExternalPointerField(
+-      isolate, embedder_data, value_offset, ToExternalPointerTag(tag)));
+-#else
+-  return SlowGetAlignedPointerFromEmbedderData(index, tag);
+-#endif
+-}
++                                                 EmbedderDataTypeTag tag) { return SlowGetAlignedPointerFromEmbedderData(index, tag); }
+ 
+ template <class T>
+ MaybeLocal<T> Context::GetDataFromSnapshotOnce(size_t index) {
+--- a/deps/v8/include/v8-function-callback.h
++++ b/deps/v8/include/v8-function-callback.h
+@@ -33,6 +33,7 @@
+ }  // namespace debug
+ 
+ namespace api_internal {
++V8_EXPORT void UreSetReturn(internal::Address* slot, internal::Address value);
+ V8_EXPORT v8::Local<v8::Value> GetFunctionTemplateData(
+     v8::Isolate* isolate, v8::Local<v8::Data> raw_target);
+ }  // namespace api_internal
+@@ -357,18 +358,7 @@
+ ReturnValue<T>::ReturnValue(internal::Address* slot) : value_(slot) {}
+ 
+ template <typename T>
+-void ReturnValue<T>::SetInternal(internal::Address value) {
+-#if V8_STATIC_ROOTS_BOOL
+-  using I = internal::Internals;
+-  // Ensure that the upper 32-bits are not modified. Compiler should be
+-  // able to optimize this to a store of a lower 32-bits of the value.
+-  // This is fine since the callback can return only JavaScript values which
+-  // are either Smis or heap objects allocated in the main cage.
+-  *value_ = I::DecompressTaggedField(*value_, I::CompressTagged(value));
+-#else
+-  *value_ = value;
+-#endif  // V8_STATIC_ROOTS_BOOL
+-}
++void ReturnValue<T>::SetInternal(internal::Address value) { api_internal::UreSetReturn(value_, value); }
+ 
+ template <typename T>
+ template <typename S>
+@@ -498,105 +488,22 @@
+ }
+ 
+ template <typename T>
+-void ReturnValue<T>::Set(bool value) {
+-  static_assert(std::is_void_v<T> || std::is_base_of_v<T, Boolean>,
+-                "type check");
+-  using I = internal::Internals;
+-#if V8_STATIC_ROOTS_BOOL
+-#ifdef V8_ENABLE_CHECKS
+-  internal::PerformCastCheck(
+-      internal::ValueHelper::SlotAsValue<Value, true>(value_));
+-#endif  // V8_ENABLE_CHECKS
+-  SetInternal(value ? I::StaticReadOnlyRoot::kTrueValue
+-                    : I::StaticReadOnlyRoot::kFalseValue);
+-#else
+-  int root_index;
+-  if (value) {
+-    root_index = I::kTrueValueRootIndex;
+-  } else {
+-    root_index = I::kFalseValueRootIndex;
+-  }
+-  *value_ = I::GetRoot(GetIsolate(), root_index);
+-#endif  // V8_STATIC_ROOTS_BOOL
+-}
++void ReturnValue<T>::Set(bool value) { static_assert(std::is_void_v<T> || std::is_base_of_v<T, Boolean>, "type check"); SetInternal(internal::Internals::GetRoot(GetIsolate(), value ? internal::Internals::kTrueValueRootIndex : internal::Internals::kFalseValueRootIndex)); }
+ 
+ template <typename T>
+-void ReturnValue<T>::SetDefaultValue() {
+-  using I = internal::Internals;
+-  if constexpr (std::is_same_v<void, T> || std::is_same_v<v8::Boolean, T>) {
+-    Set(true);
+-  } else if constexpr (std::is_same_v<v8::Integer, T>) {
+-    SetInternal(I::IntegralToSmi(0));
+-  } else {
+-    static_assert(std::is_same_v<v8::Value, T> || std::is_same_v<v8::Array, T>);
+-#if V8_STATIC_ROOTS_BOOL
+-    SetInternal(I::StaticReadOnlyRoot::kUndefinedValue);
+-#else
+-    *value_ = I::GetRoot(GetIsolate(), I::kUndefinedValueRootIndex);
+-#endif  // V8_STATIC_ROOTS_BOOL
+-  }
+-}
++void ReturnValue<T>::SetDefaultValue() { if constexpr (std::is_same_v<void, T> || std::is_same_v<v8::Boolean, T>) { Set(true); } else if constexpr (std::is_same_v<v8::Integer, T>) { SetInternal(internal::UreInt(0)); } else { SetUndefined(); } }
+ 
+ template <typename T>
+-void ReturnValue<T>::SetNull() {
+-  static_assert(std::is_base_of_v<T, Primitive>, "type check");
+-  using I = internal::Internals;
+-#if V8_STATIC_ROOTS_BOOL
+-#ifdef V8_ENABLE_CHECKS
+-  internal::PerformCastCheck(
+-      internal::ValueHelper::SlotAsValue<Value, true>(value_));
+-#endif  // V8_ENABLE_CHECKS
+-  SetInternal(I::StaticReadOnlyRoot::kNullValue);
+-#else
+-  *value_ = I::GetRoot(GetIsolate(), I::kNullValueRootIndex);
+-#endif  // V8_STATIC_ROOTS_BOOL
+-}
++void ReturnValue<T>::SetNull() { SetInternal(internal::Internals::GetRoot(GetIsolate(), internal::Internals::kNullValueRootIndex)); }
+ 
+ template <typename T>
+-void ReturnValue<T>::SetUndefined() {
+-  static_assert(std::is_base_of_v<T, Primitive>, "type check");
+-  using I = internal::Internals;
+-#if V8_STATIC_ROOTS_BOOL
+-#ifdef V8_ENABLE_CHECKS
+-  internal::PerformCastCheck(
+-      internal::ValueHelper::SlotAsValue<Value, true>(value_));
+-#endif  // V8_ENABLE_CHECKS
+-  SetInternal(I::StaticReadOnlyRoot::kUndefinedValue);
+-#else
+-  *value_ = I::GetRoot(GetIsolate(), I::kUndefinedValueRootIndex);
+-#endif  // V8_STATIC_ROOTS_BOOL
+-}
++void ReturnValue<T>::SetUndefined() { SetInternal(internal::Internals::GetRoot(GetIsolate(), internal::Internals::kUndefinedValueRootIndex)); }
+ 
+ template <typename T>
+-void ReturnValue<T>::SetFalse() {
+-  static_assert(std::is_void_v<T> || std::is_base_of_v<T, Boolean>,
+-                "type check");
+-  using I = internal::Internals;
+-#if V8_STATIC_ROOTS_BOOL
+-#ifdef V8_ENABLE_CHECKS
+-  internal::PerformCastCheck(
+-      internal::ValueHelper::SlotAsValue<Value, true>(value_));
+-#endif  // V8_ENABLE_CHECKS
+-  SetInternal(I::StaticReadOnlyRoot::kFalseValue);
+-#else
+-  *value_ = I::GetRoot(GetIsolate(), I::kFalseValueRootIndex);
+-#endif  // V8_STATIC_ROOTS_BOOL
+-}
++void ReturnValue<T>::SetFalse() { SetInternal(internal::Internals::GetRoot(GetIsolate(), internal::Internals::kFalseValueRootIndex)); }
+ 
+ template <typename T>
+-void ReturnValue<T>::SetEmptyString() {
+-  static_assert(std::is_base_of_v<T, String>, "type check");
+-  using I = internal::Internals;
+-#if V8_STATIC_ROOTS_BOOL
+-#ifdef V8_ENABLE_CHECKS
+-  internal::PerformCastCheck(
+-      internal::ValueHelper::SlotAsValue<Value, true>(value_));
+-#endif  // V8_ENABLE_CHECKS
+-  SetInternal(I::StaticReadOnlyRoot::kEmptyString);
+-#else
+-  *value_ = I::GetRoot(GetIsolate(), I::kEmptyStringRootIndex);
+-#endif  // V8_STATIC_ROOTS_BOOL
+-}
++void ReturnValue<T>::SetEmptyString() { SetInternal(internal::Internals::GetRoot(GetIsolate(), internal::Internals::kEmptyStringRootIndex)); }
+ 
+ template <typename T>
+ Isolate* ReturnValue<T>::GetIsolate() const {
+@@ -638,10 +545,7 @@
+ }
+ 
+ template <typename T>
+-Local<Value> FunctionCallbackInfo<T>::Data() const {
+-  auto target = Local<v8::Data>::FromSlot(&values_[kTargetIndex]);
+-  return api_internal::GetFunctionTemplateData(GetIsolate(), target);
+-}
++Local<Value> FunctionCallbackInfo<T>::Data() const { return Local<Value>::FromSlot(&values_[kTargetIndex]); }
+ 
+ template <typename T>
+ Isolate* FunctionCallbackInfo<T>::GetIsolate() const {
+@@ -675,12 +579,7 @@
+ }
+ 
+ template <typename T>
+-Local<Value> PropertyCallbackInfo<T>::Data() const {
+-  internal::Address callback_info = args_[kCallbackInfoIndex];
+-  internal::Address data =
+-      I::ReadTaggedPointerField(callback_info, I::kCallbackInfoDataOffset);
+-  return Local<Value>::New(GetIsolate(), data);
+-}
++Local<Value> PropertyCallbackInfo<T>::Data() const { return Local<Value>::FromSlot(&args_[kCallbackInfoIndex]); }
+ 
+ template <typename T>
+ Local<Object> PropertyCallbackInfo<T>::HolderV2() const {
+--- a/deps/v8/include/v8-internal.h
++++ b/deps/v8/include/v8-internal.h
+@@ -35,7 +35,12 @@
+ class IsolateGroup;
+ class LocalIsolate;
+ 
+-typedef uintptr_t Address;
++// URE: what a handle points to is a value of QuickJS (JSValue), as wide as that is.
++#if __SIZEOF_POINTER__ == 8
++typedef unsigned __int128 Address;
++#else
++typedef uint64_t Address;
++#endif
+ static constexpr Address kNullAddress = 0;
+ 
+ constexpr int KB = 1024;
+@@ -908,6 +913,11 @@
+  * is necessary to implement inline functions in the v8 api.  Don't
+  * depend on functions and constants defined here.
+  */
++// URE: the start of the object behind v8::Isolate*. See sdk/node/v8/isolate.h.
++constexpr int kUreRoots = 8, kUreDataSlots = 4;
++struct UreIsolateHead { Address roots[kUreRoots]; void* data[kUreDataSlots]; };
++constexpr Address UreInt(int32_t v) { return static_cast<Address>(static_cast<uint32_t>(v)); }
++
+ class Internals {
+ #ifdef V8_MAP_PACKING
+   V8_INLINE static constexpr Address UnpackMapWord(Address mapword) {
+@@ -950,7 +960,7 @@
+   // AccessorInfo::data and InterceptorInfo::data field.
+   static const int kCallbackInfoDataOffset = 1 * kApiTaggedSize;
+ 
+-  static const uint32_t kNumIsolateDataSlots = 4;
++  static constexpr uint32_t kNumIsolateDataSlots = kUreDataSlots;
+   static const int kStackGuardSize = 8 * kApiSystemPointerSize;
+   static const int kNumberOfBooleanFlags = 6;
+   static const int kErrorMessageParamSize = 1;
+@@ -1104,12 +1114,12 @@
+ 
+ #endif  // V8_STATIC_ROOTS_BOOL
+ 
+-  static const int kUndefinedValueRootIndex = 0;
++  static constexpr int kUndefinedValueRootIndex = 0;
+   static const int kTheHoleValueRootIndex = 1;
+-  static const int kNullValueRootIndex = 2;
+-  static const int kTrueValueRootIndex = 3;
+-  static const int kFalseValueRootIndex = 4;
+-  static const int kEmptyStringRootIndex = 5;
++  static constexpr int kNullValueRootIndex = 1;
++  static constexpr int kTrueValueRootIndex = 2;
++  static constexpr int kFalseValueRootIndex = 3;
++  static constexpr int kEmptyStringRootIndex = 4;
+ 
+   static const int kNodeClassIdOffset = 1 * kApiSystemPointerSize;
+   static const int kNodeFlagsOffset = 1 * kApiSystemPointerSize + 3;
+@@ -1164,14 +1174,9 @@
+     return (value & kHeapObjectTagMask) == static_cast<Address>(kHeapObjectTag);
+   }
+ 
+-  V8_INLINE static constexpr int SmiValue(Address value) {
+-    return PlatformSmiTagging::SmiToInt(value);
+-  }
++  V8_INLINE static constexpr int SmiValue(Address value) { return static_cast<int32_t>(static_cast<uint32_t>(value)); }
+ 
+-  V8_INLINE static constexpr Address AddressToSmi(Address value) {
+-    return (value << (kSmiTagSize + PlatformSmiTagging::kSmiShiftSize)) |
+-           kSmiTag;
+-  }
++  V8_INLINE static constexpr Address AddressToSmi(Address value) { return UreInt(static_cast<int32_t>(static_cast<uint32_t>(value))); }
+ 
+   V8_INLINE static constexpr Address IntToSmi(int value) {
+     return AddressToSmi(static_cast<Address>(value));
+@@ -1273,18 +1278,10 @@
+   }
+ 
+   V8_INLINE static void SetEmbedderData(v8::Isolate* isolate, uint32_t slot,
+-                                        void* data) {
+-    Address addr = reinterpret_cast<Address>(isolate) +
+-                   kIsolateEmbedderDataOffset + slot * kApiSystemPointerSize;
+-    *reinterpret_cast<void**>(addr) = data;
+-  }
++                                        void* data) { reinterpret_cast<UreIsolateHead*>(isolate)->data[slot] = data; }
+ 
+   V8_INLINE static void* GetEmbedderData(const v8::Isolate* isolate,
+-                                         uint32_t slot) {
+-    Address addr = reinterpret_cast<Address>(isolate) +
+-                   kIsolateEmbedderDataOffset + slot * kApiSystemPointerSize;
+-    return *reinterpret_cast<void* const*>(addr);
+-  }
++                                         uint32_t slot) { return reinterpret_cast<const UreIsolateHead*>(isolate)->data[slot]; }
+ 
+   V8_INLINE static HandleScopeData* GetHandleScopeData(v8::Isolate* isolate) {
+     Address addr =
+@@ -1298,29 +1295,9 @@
+     ++(*reinterpret_cast<size_t*>(addr));
+   }
+ 
+-  V8_INLINE static Address* GetRootSlot(v8::Isolate* isolate, int index) {
+-    Address addr = reinterpret_cast<Address>(isolate) + kIsolateRootsOffset +
+-                   index * kApiSystemPointerSize;
+-    return reinterpret_cast<Address*>(addr);
+-  }
++  V8_INLINE static Address* GetRootSlot(v8::Isolate* isolate, int index) { return &reinterpret_cast<UreIsolateHead*>(isolate)->roots[index]; }
+ 
+-  V8_INLINE static Address GetRoot(v8::Isolate* isolate, int index) {
+-#if V8_STATIC_ROOTS_BOOL
+-    Address base = *reinterpret_cast<Address*>(
+-        reinterpret_cast<uintptr_t>(isolate) + kIsolateCageBaseOffset);
+-    switch (index) {
+-#define DECOMPRESS_ROOT(name, ...) \
+-  case k##name##RootIndex:         \
+-    return base + StaticReadOnlyRoot::k##name;
+-      EXPORTED_STATIC_ROOTS_PTR_LIST(DECOMPRESS_ROOT)
+-#undef DECOMPRESS_ROOT
+-#undef EXPORTED_STATIC_ROOTS_PTR_LIST
+-      default:
+-        break;
+-    }
+-#endif  // V8_STATIC_ROOTS_BOOL
+-    return *GetRootSlot(isolate, index);
+-  }
++  V8_INLINE static Address GetRoot(v8::Isolate* isolate, int index) { return *GetRootSlot(isolate, index); }
+ 
+ #ifdef V8_ENABLE_SANDBOX
+   V8_INLINE static Address* GetExternalPointerTableBase(v8::Isolate* isolate) {
+--- a/deps/v8/include/v8-local-handle.h
++++ b/deps/v8/include/v8-local-handle.h
+@@ -145,10 +145,10 @@
+ 
+  private:
+   // Extend the HandleScope making room for more handles.  Not inlined.
+-  static internal::Address* Extend(Isolate* isolate);
+-  // Delete any extensions in HandleScope destructor.  Not called unless there
+-  // are extensions.  Not inlined.
+-  void DeleteExtensions(Isolate* isolate);
++  // URE: handles own a reference to their value, which the scope gives back.
++  static internal::Address* Extend(Isolate* isolate, internal::Address value);
++  void Enter();
++  void Leave();
+ 
+ #ifdef V8_ENABLE_CHECKS
+   // Non-inlined asserts on HandleScope constructor.
+@@ -187,58 +187,12 @@
+ 
+ HandleScope::HandleScope(Isolate* v8_isolate) { Initialize(v8_isolate); }
+ 
+-void HandleScope::Initialize(Isolate* v8_isolate) {
+-  using I = internal::Internals;
+-  internal::HandleScopeData* current = I::GetHandleScopeData(v8_isolate);
+-  isolate_ = v8_isolate;
+-  prev_next_ = current->next;
+-  prev_limit_ = current->limit;
+-  current->level++;
+-#ifdef V8_ENABLE_CHECKS
+-  DoInitializeAsserts(v8_isolate);
+-  scope_level_ = current->level;
+-#endif
+-}
++void HandleScope::Initialize(Isolate* v8_isolate) { isolate_ = v8_isolate; Enter(); }
+ 
+-HandleScope::~HandleScope() {
+-  if (V8_UNLIKELY(isolate_ == nullptr)) return;
+-#ifdef V8_ENABLE_CHECKS
+-  AssertScopeLevelsMatch();
+-  int handle_count_before = NumberOfHandles(isolate_);
+-#endif
+-
+-  using I = internal::Internals;
+-  internal::HandleScopeData* current = I::GetHandleScopeData(isolate_);
+-  std::swap(current->next, prev_next_);
+-  current->level--;
+-  internal::Address* limit = prev_next_;
+-  if (V8_UNLIKELY(current->limit != prev_limit_)) {
+-    current->limit = prev_limit_;
+-    limit = prev_limit_;
+-    DeleteExtensions(isolate_);
+-  }
+-#ifdef V8_ENABLE_CHECKS
+-  DoCloseScopeAsserts(handle_count_before, limit, current);
+-#else
+-  (void)limit;  // Avoid unused variable warning.
+-#endif
+-}
++HandleScope::~HandleScope() { if (isolate_ != nullptr) Leave(); }
+ 
+ internal::Address* HandleScope::CreateHandle(Isolate* v8_isolate,
+-                                             internal::Address value) {
+-  using I = internal::Internals;
+-  internal::HandleScopeData* data = I::GetHandleScopeData(v8_isolate);
+-  internal::Address* result = data->next;
+-  if (V8_UNLIKELY(result == data->limit)) {
+-    result = Extend(v8_isolate);
+-  }
+-  // Update the current next field, set the value in the created handle,
+-  // and return the result.
+-  data->next = reinterpret_cast<internal::Address*>(
+-      reinterpret_cast<internal::Address>(result) + sizeof(internal::Address));
+-  *result = value;
+-  return result;
+-}
++                                             internal::Address value) { return Extend(v8_isolate, value); }
+ 
+ /**
+  * A base class for local handles.
+--- a/deps/v8/include/v8-object.h
++++ b/deps/v8/include/v8-object.h
+@@ -910,86 +910,21 @@
+ 
+ // --- Implementation ---
+ 
+-Local<Data> Object::GetInternalField(int index) {
+-#ifndef V8_ENABLE_CHECKS
+-  using A = internal::Address;
+-  using I = internal::Internals;
+-  A obj = internal::ValueHelper::ValueAsAddress(this);
+-  // Fast path: If the object is a plain JSObject, which is the common case, we
+-  // know where to find the internal fields and can return the value directly.
+-  int instance_type = I::GetInstanceType(obj);
+-  if (I::CanHaveInternalField(instance_type)) {
+-    int offset = I::kJSAPIObjectWithEmbedderSlotsHeaderSize +
+-                 (I::kEmbedderDataSlotSize * index);
+-    A value = I::ReadRawField<A>(obj, offset);
+-#ifdef V8_COMPRESS_POINTERS
+-    // We read the full pointer value and then decompress it in order to avoid
+-    // dealing with potential endianness issues.
+-    value = I::DecompressTaggedField(obj, static_cast<uint32_t>(value));
+-#endif
+-
+-    auto* isolate = I::GetCurrentIsolate();
+-    return Local<Data>::New(isolate, value);
+-  }
+-#endif
+-  return SlowGetInternalField(index);
+-}
++Local<Data> Object::GetInternalField(int index) { return SlowGetInternalField(index); }
+ 
+ void* Object::GetAlignedPointerFromInternalField(v8::Isolate* isolate,
+                                                  int index,
+-                                                 EmbedderDataTypeTag tag) {
+-#if !defined(V8_ENABLE_CHECKS)
+-  using A = internal::Address;
+-  using I = internal::Internals;
+-  A obj = internal::ValueHelper::ValueAsAddress(this);
+-  // Fast path: If the object is a plain JSObject, which is the common case, we
+-  // know where to find the internal fields and can return the value directly.
+-  auto instance_type = I::GetInstanceType(obj);
+-  if (V8_LIKELY(I::CanHaveInternalField(instance_type))) {
+-    int offset = I::kJSAPIObjectWithEmbedderSlotsHeaderSize +
+-                 (I::kEmbedderDataSlotSize * index) +
+-                 I::kEmbedderDataSlotExternalPointerOffset;
+-    A value = I::ReadExternalPointerField(isolate, obj, offset,
+-                                          ToExternalPointerTag(tag));
+-    return reinterpret_cast<void*>(value);
+-  }
+-#endif
+-  return SlowGetAlignedPointerFromInternalField(isolate, index, tag);
+-}
++                                                 EmbedderDataTypeTag tag) { return SlowGetAlignedPointerFromInternalField(isolate, index, tag); }
+ 
+ void* Object::GetAlignedPointerFromInternalField(int index,
+-                                                 EmbedderDataTypeTag tag) {
+-#if !defined(V8_ENABLE_CHECKS)
+-  using A = internal::Address;
+-  using I = internal::Internals;
+-  A obj = internal::ValueHelper::ValueAsAddress(this);
+-  // Fast path: If the object is a plain JSObject, which is the common case, we
+-  // know where to find the internal fields and can return the value directly.
+-  auto instance_type = I::GetInstanceType(obj);
+-  if (V8_LIKELY(I::CanHaveInternalField(instance_type))) {
+-    int offset = I::kJSAPIObjectWithEmbedderSlotsHeaderSize +
+-                 (I::kEmbedderDataSlotSize * index) +
+-                 I::kEmbedderDataSlotExternalPointerOffset;
+-    Isolate* isolate = I::GetCurrentIsolateForSandbox();
+-    A value = I::ReadExternalPointerField(isolate, obj, offset,
+-                                          ToExternalPointerTag(tag));
+-    return reinterpret_cast<void*>(value);
+-  }
+-#endif
+-  return SlowGetAlignedPointerFromInternalField(index, tag);
+-}
++                                                 EmbedderDataTypeTag tag) { return SlowGetAlignedPointerFromInternalField(index, tag); }
+ 
+ // static
+ template <CppHeapPointerTag tag, typename T>
+ T* Object::Unwrap(v8::Isolate* isolate, const v8::Local<v8::Object>& wrapper) {
+   CppHeapPointerTagRange tag_range(tag, tag);
+   auto obj = internal::ValueHelper::ValueAsAddress(*wrapper);
+-#if !defined(V8_ENABLE_CHECKS)
+-  return internal::ReadCppHeapPointerField<T>(
+-      isolate, obj, internal::Internals::kJSObjectHeaderSize, tag_range);
+-#else   // defined(V8_ENABLE_CHECKS)
+   return reinterpret_cast<T*>(Unwrap(isolate, obj, tag_range));
+-#endif  // defined(V8_ENABLE_CHECKS)
+ }
+ 
+ // static
+@@ -998,12 +933,7 @@
+   CppHeapPointerTagRange tag_range(tag, tag);
+   auto obj =
+       internal::ValueHelper::ValueAsAddress(wrapper.template value<Object>());
+-#if !defined(V8_ENABLE_CHECKS)
+-  return internal::ReadCppHeapPointerField<T>(
+-      isolate, obj, internal::Internals::kJSObjectHeaderSize, tag_range);
+-#else   // defined(V8_ENABLE_CHECKS)
+   return reinterpret_cast<T*>(Unwrap(isolate, obj, tag_range));
+-#endif  // defined(V8_ENABLE_CHECKS)
+ }
+ 
+ // static
+@@ -1013,12 +943,7 @@
+   CppHeapPointerTagRange tag_range(tag, tag);
+   auto obj =
+       internal::ValueHelper::ValueAsAddress(wrapper.template value<Object>());
+-#if !defined(V8_ENABLE_CHECKS)
+-  return internal::ReadCppHeapPointerField<T>(
+-      isolate, obj, internal::Internals::kJSObjectHeaderSize, tag_range);
+-#else   // defined(V8_ENABLE_CHECKS)
+   return reinterpret_cast<T*>(Unwrap(isolate, obj, tag_range));
+-#endif  // defined(V8_ENABLE_CHECKS)
+ }
+ 
+ // static
+@@ -1026,12 +951,7 @@
+ T* Object::Unwrap(v8::Isolate* isolate, const v8::Local<v8::Object>& wrapper,
+                   CppHeapPointerTagRange tag_range) {
+   auto obj = internal::ValueHelper::ValueAsAddress(*wrapper);
+-#if !defined(V8_ENABLE_CHECKS)
+-  return internal::ReadCppHeapPointerField<T>(
+-      isolate, obj, internal::Internals::kJSObjectHeaderSize, tag_range);
+-#else   // defined(V8_ENABLE_CHECKS)
+   return reinterpret_cast<T*>(Unwrap(isolate, obj, tag_range));
+-#endif  // defined(V8_ENABLE_CHECKS)
+ }
+ 
+ // static
+@@ -1040,13 +960,7 @@
+                   CppHeapPointerTagRange tag_range) {
+   auto obj =
+       internal::ValueHelper::ValueAsAddress(wrapper.template value<Object>());
+-#if !defined(V8_ENABLE_CHECKS)
+-  return internal::ReadCppHeapPointerField<T>(
+-      isolate, obj, internal::Internals::kJSObjectHeaderSize, tag_range);
+-#else   // defined(V8_ENABLE_CHECKS)
+-
+   return reinterpret_cast<T*>(Unwrap(isolate, obj, tag_range));
+-#endif  // defined(V8_ENABLE_CHECKS)
+ }
+ 
+ // static
+@@ -1056,12 +970,7 @@
+                   CppHeapPointerTagRange tag_range) {
+   auto obj =
+       internal::ValueHelper::ValueAsAddress(wrapper.template value<Object>());
+-#if !defined(V8_ENABLE_CHECKS)
+-  return internal::ReadCppHeapPointerField<T>(
+-      isolate, obj, internal::Internals::kJSObjectHeaderSize, tag_range);
+-#else   // defined(V8_ENABLE_CHECKS)
+   return reinterpret_cast<T*>(Unwrap(isolate, obj, tag_range));
+-#endif  // defined(V8_ENABLE_CHECKS)
+ }
+ 
+ // static
+--- a/deps/v8/include/v8-persistent-handle.h
++++ b/deps/v8/include/v8-persistent-handle.h
+@@ -27,6 +27,7 @@
+ V8_EXPORT internal::Address* Eternalize(v8::Isolate* isolate, Value* handle);
+ V8_EXPORT internal::Address* CopyGlobalReference(internal::Address* from);
+ V8_EXPORT void DisposeGlobal(internal::Address* global_handle);
++V8_EXPORT bool UreIsWeak(internal::Address* location);
+ V8_EXPORT void MakeWeak(internal::Address** location_addr);
+ V8_EXPORT void* ClearWeak(internal::Address* location);
+ V8_EXPORT void AnnotateStrongRetainer(internal::Address* location,
+@@ -439,11 +440,7 @@
+ }
+ 
+ template <class T>
+-bool PersistentBase<T>::IsWeak() const {
+-  using I = internal::Internals;
+-  if (this->IsEmpty()) return false;
+-  return I::GetNodeState(this->slot()) == I::kNodeStateIsWeakValue;
+-}
++bool PersistentBase<T>::IsWeak() const { return !this->IsEmpty() && api_internal::UreIsWeak(this->slot()); }
+ 
+ template <class T>
+ void PersistentBase<T>::Reset() {
+@@ -513,20 +510,10 @@
+ }
+ 
+ template <class T>
+-void PersistentBase<T>::SetWrapperClassId(uint16_t class_id) {
+-  using I = internal::Internals;
+-  if (this->IsEmpty()) return;
+-  uint8_t* addr = reinterpret_cast<uint8_t*>(slot()) + I::kNodeClassIdOffset;
+-  *reinterpret_cast<uint16_t*>(addr) = class_id;
+-}
++void PersistentBase<T>::SetWrapperClassId(uint16_t class_id) {  }
+ 
+ template <class T>
+-uint16_t PersistentBase<T>::WrapperClassId() const {
+-  using I = internal::Internals;
+-  if (this->IsEmpty()) return 0;
+-  uint8_t* addr = reinterpret_cast<uint8_t*>(slot()) + I::kNodeClassIdOffset;
+-  return *reinterpret_cast<uint16_t*>(addr);
+-}
++uint16_t PersistentBase<T>::WrapperClassId() const { return 0; }
+ 
+ template <class T>
+ Global<T>::Global(Global&& other) : PersistentBase<T>(other.slot()) {
+--- a/deps/v8/include/v8-primitive.h
++++ b/deps/v8/include/v8-primitive.h
+@@ -948,70 +948,13 @@
+   return Local<String>::FromSlot(slot);
+ }
+ 
+-String::ExternalStringResource* String::GetExternalStringResource() const {
+-  using A = internal::Address;
+-  using I = internal::Internals;
+-  A obj = internal::ValueHelper::ValueAsAddress(this);
+-
+-  ExternalStringResource* result;
+-  if (I::IsExternalTwoByteString(I::GetInstanceType(obj))) {
+-    Isolate* isolate = I::GetCurrentIsolateForSandbox();
+-    A value = I::ReadExternalPointerField<internal::kExternalStringResourceTag>(
+-        isolate, obj, I::kStringResourceOffset);
+-    result = reinterpret_cast<String::ExternalStringResource*>(value);
+-  } else {
+-    result = GetExternalStringResourceSlow();
+-  }
+-#ifdef V8_ENABLE_CHECKS
+-  VerifyExternalStringResource(result);
+-#endif
+-  return result;
+-}
++String::ExternalStringResource* String::GetExternalStringResource() const { return nullptr; }
+ 
+ String::ExternalStringResourceBase* String::GetExternalStringResourceBase(
+-    v8::Isolate* isolate, String::Encoding* encoding_out) const {
+-  using A = internal::Address;
+-  using I = internal::Internals;
+-  A obj = internal::ValueHelper::ValueAsAddress(this);
+-  int type = I::GetInstanceType(obj) & I::kStringRepresentationAndEncodingMask;
+-  *encoding_out = static_cast<Encoding>(type & I::kStringEncodingMask);
+-  ExternalStringResourceBase* resource;
+-  if (type == I::kExternalOneByteRepresentationTag ||
+-      type == I::kExternalTwoByteRepresentationTag) {
+-    A value = I::ReadExternalPointerField<internal::kExternalStringResourceTag>(
+-        isolate, obj, I::kStringResourceOffset);
+-    resource = reinterpret_cast<ExternalStringResourceBase*>(value);
+-  } else {
+-    resource = GetExternalStringResourceBaseSlow(encoding_out);
+-  }
+-#ifdef V8_ENABLE_CHECKS
+-  VerifyExternalStringResourceBase(resource, *encoding_out);
+-#endif
+-  return resource;
+-}
++    v8::Isolate* isolate, String::Encoding* encoding_out) const { *encoding_out = IsOneByte() ? ONE_BYTE_ENCODING : TWO_BYTE_ENCODING; return nullptr; }
+ 
+ String::ExternalStringResourceBase* String::GetExternalStringResourceBase(
+-    String::Encoding* encoding_out) const {
+-  using A = internal::Address;
+-  using I = internal::Internals;
+-  A obj = internal::ValueHelper::ValueAsAddress(this);
+-  int type = I::GetInstanceType(obj) & I::kStringRepresentationAndEncodingMask;
+-  *encoding_out = static_cast<Encoding>(type & I::kStringEncodingMask);
+-  ExternalStringResourceBase* resource;
+-  if (type == I::kExternalOneByteRepresentationTag ||
+-      type == I::kExternalTwoByteRepresentationTag) {
+-    Isolate* isolate = I::GetCurrentIsolateForSandbox();
+-    A value = I::ReadExternalPointerField<internal::kExternalStringResourceTag>(
+-        isolate, obj, I::kStringResourceOffset);
+-    resource = reinterpret_cast<ExternalStringResourceBase*>(value);
+-  } else {
+-    resource = GetExternalStringResourceBaseSlow(encoding_out);
+-  }
+-#ifdef V8_ENABLE_CHECKS
+-  VerifyExternalStringResourceBase(resource, *encoding_out);
+-#endif
+-  return resource;
+-}
++    String::Encoding* encoding_out) const { *encoding_out = IsOneByte() ? ONE_BYTE_ENCODING : TWO_BYTE_ENCODING; return nullptr; }
+ 
+ // --- Statics ---
+ 
+--- a/deps/v8/include/v8-value.h
++++ b/deps/v8/include/v8-value.h
+@@ -541,77 +541,19 @@
+   return static_cast<Value*>(value);
+ }
+ 
+-bool Value::IsUndefined() const {
+-#ifdef V8_ENABLE_CHECKS
+-  return FullIsUndefined();
+-#else
+-  return QuickIsUndefined();
+-#endif
+-}
++bool Value::IsUndefined() const { return FullIsUndefined(); }
+ 
+-bool Value::QuickIsUndefined() const {
+-  using A = internal::Address;
+-  using I = internal::Internals;
+-  A obj = internal::ValueHelper::ValueAsAddress(this);
+-#if V8_STATIC_ROOTS_BOOL
+-  return I::is_identical(obj, I::StaticReadOnlyRoot::kUndefinedValue);
+-#else
+-  if (!I::HasHeapObjectTag(obj)) return false;
+-  if (I::GetInstanceType(obj) != I::kOddballType) return false;
+-  return (I::GetOddballKind(obj) == I::kUndefinedOddballKind);
+-#endif  // V8_STATIC_ROOTS_BOOL
+-}
++bool Value::QuickIsUndefined() const { return FullIsUndefined(); }
+ 
+-bool Value::IsNull() const {
+-#ifdef V8_ENABLE_CHECKS
+-  return FullIsNull();
+-#else
+-  return QuickIsNull();
+-#endif
+-}
++bool Value::IsNull() const { return FullIsNull(); }
+ 
+-bool Value::QuickIsNull() const {
+-  using A = internal::Address;
+-  using I = internal::Internals;
+-  A obj = internal::ValueHelper::ValueAsAddress(this);
+-#if V8_STATIC_ROOTS_BOOL
+-  return I::is_identical(obj, I::StaticReadOnlyRoot::kNullValue);
+-#else
+-  if (!I::HasHeapObjectTag(obj)) return false;
+-  if (I::GetInstanceType(obj) != I::kOddballType) return false;
+-  return (I::GetOddballKind(obj) == I::kNullOddballKind);
+-#endif  // V8_STATIC_ROOTS_BOOL
+-}
++bool Value::QuickIsNull() const { return FullIsNull(); }
+ 
+-bool Value::IsNullOrUndefined() const {
+-#ifdef V8_ENABLE_CHECKS
+-  return FullIsNull() || FullIsUndefined();
+-#else
+-  return QuickIsNullOrUndefined();
+-#endif
+-}
++bool Value::IsNullOrUndefined() const { return FullIsNull() || FullIsUndefined(); }
+ 
+-bool Value::QuickIsNullOrUndefined() const {
+-#if V8_STATIC_ROOTS_BOOL
+-  return QuickIsNull() || QuickIsUndefined();
+-#else
+-  using A = internal::Address;
+-  using I = internal::Internals;
+-  A obj = internal::ValueHelper::ValueAsAddress(this);
+-  if (!I::HasHeapObjectTag(obj)) return false;
+-  if (I::GetInstanceType(obj) != I::kOddballType) return false;
+-  int kind = I::GetOddballKind(obj);
+-  return kind == I::kNullOddballKind || kind == I::kUndefinedOddballKind;
+-#endif  // V8_STATIC_ROOTS_BOOL
+-}
++bool Value::QuickIsNullOrUndefined() const { return FullIsNull() || FullIsUndefined(); }
+ 
+-bool Value::IsTrue() const {
+-#if V8_STATIC_ROOTS_BOOL && !defined(V8_ENABLE_CHECKS)
+-  return QuickIsTrue();
+-#else
+-  return FullIsTrue();
+-#endif
+-}
++bool Value::IsTrue() const { return FullIsTrue(); }
+ 
+ #if V8_STATIC_ROOTS_BOOL
+ bool Value::QuickIsTrue() const {
+@@ -622,13 +564,7 @@
+ }
+ #endif  // V8_STATIC_ROOTS_BOOL
+ 
+-bool Value::IsFalse() const {
+-#if V8_STATIC_ROOTS_BOOL && !defined(V8_ENABLE_CHECKS)
+-  return QuickIsFalse();
+-#else
+-  return FullIsFalse();
+-#endif
+-}
++bool Value::IsFalse() const { return FullIsFalse(); }
+ 
+ #if V8_STATIC_ROOTS_BOOL
+ bool Value::QuickIsFalse() const {
+@@ -639,35 +575,11 @@
+ }
+ #endif  // V8_STATIC_ROOTS_BOOL
+ 
+-bool Value::IsString() const {
+-#ifdef V8_ENABLE_CHECKS
+-  return FullIsString();
+-#else
+-  return QuickIsString();
+-#endif
+-}
++bool Value::IsString() const { return FullIsString(); }
+ 
+-bool Value::QuickIsString() const {
+-  using A = internal::Address;
+-  using I = internal::Internals;
+-  A obj = internal::ValueHelper::ValueAsAddress(this);
+-  if (!I::HasHeapObjectTag(obj)) return false;
+-#if V8_STATIC_ROOTS_BOOL && !V8_MAP_PACKING
+-  return I::CheckInstanceMapRange(obj,
+-                                  I::StaticReadOnlyRoot::kStringMapLowerBound,
+-                                  I::StaticReadOnlyRoot::kStringMapUpperBound);
+-#else
+-  return (I::GetInstanceType(obj) < I::kFirstNonstringType);
+-#endif  // V8_STATIC_ROOTS_BOOL
+-}
++bool Value::QuickIsString() const { return FullIsString(); }
+ 
+-bool TypecheckWitness::Matches(Local<Value> candidate) const {
+-  internal::Address obj = internal::ValueHelper::ValueAsAddress(*candidate);
+-  internal::Address obj_map = internal::Internals::LoadMap(obj);
+-  internal::Address cached =
+-      internal::ValueHelper::ValueAsAddress(*cached_map_);
+-  return obj_map == cached;
+-}
++bool TypecheckWitness::Matches(Local<Value> candidate) const { return false; }
+ 
+ }  // namespace v8
+ 

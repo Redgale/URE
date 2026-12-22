@@ -12,6 +12,7 @@ mod bluej;
 mod jedit;
 mod maven;
 mod musl;
+mod node;
 mod packages;
 mod python;
 mod stack;
@@ -54,7 +55,7 @@ fn main() {
         Some("linux-cc") => musl::compiler_cxx().map(|p| println!("{}\n{}", p.with_file_name("linux-cc").display(), p.display())),
         Some("fixture") if args.len() == 2 && args[1] == "fastfetch" => musl::fastfetch().map(|p| println!("{}", p.display())),
         Some("fixture") if args.len() == 2 => FIXTURES.iter().find(|(n, _)| *n == args[1]).ok_or_else(|| format!("no fixture {}", args[1]).into()).and_then(|(_, s)| packages::download(s.url, s.sha256)).map(|p| println!("{}", p.display())),
-        _ => Err("usage: cargo xtask build [--testing] | packages rust|python|java|javafx|maven|jedit|bluej | fixture drjava|jgrasp|fastfetch | serve [port]".into()),
+        _ => Err("usage: cargo xtask build [--testing] | packages rust|python|java|javafx|maven|jedit|bluej|node | fixture drjava|jgrasp|fastfetch | serve [port]".into()),
     };
     if let Err(e) = r { eprintln!("error: {e}"); std::process::exit(1); }
 }

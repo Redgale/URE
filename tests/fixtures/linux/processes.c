@@ -49,6 +49,9 @@ static void *work(void *a) {
   return (void *) (long) own;
 }
 
+static void three(int n, siginfo_t *i, void *c) { (void)i; (void)c; SAY("three %d\n", n == SIGUSR2); }
+static void bare(void) { SAY("none\n"); }
+static int gives(int n) { SAY("gives %d\n", n == SIGUSR2); return n; }
 int main(int argc, char **argv) {
   if (argc > 1) return child(argv[1]);
   int s; pid_t p;
@@ -92,6 +95,9 @@ int main(int argc, char **argv) {
   FILE *f = popen("echo from the shell", "r"); char line[64] = ""; if (f) { fgets(line, sizeof line, f); SAY("popen: %s", line); SAY("pclose: %d\n", pclose(f)); }
 
   SAY("-- signals\n");
+  /* Programs often install a handler of another type, which works on every processor's own calls. */
+  struct sigaction odd = { .sa_sigaction = three }; sigaction(SIGUSR2, &odd, 0); raise(SIGUSR2);
+  signal(SIGUSR2, (void (*)(int))bare); raise(SIGUSR2); signal(SIGUSR2, (void (*)(int))gives); raise(SIGUSR2);
   struct sigaction act = { .sa_sigaction = note, .sa_flags = SA_SIGINFO }; sigaction(SIGUSR1, &act, 0); sigaction(SIGALRM, &act, 0);
   raise(SIGUSR1); SAY("raise: %d, from here %d\n", got == SIGUSR1, from);
   sigset_t set, old, pend; sigemptyset(&set); sigaddset(&set, SIGUSR1); sigprocmask(SIG_BLOCK, &set, &old);

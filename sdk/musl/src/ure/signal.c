@@ -236,12 +236,27 @@ hidden long __ure_sigaltstack(const void *set, void *old)
 	if (old) memcpy(old, &was, sizeof was);
 	return 0;
 }
+/* Programs install handlers of other types than SA_SIGINFO promises: with three arguments, with none, or giving a value. A call by the
+   processor's own convention works anyway; WebAssembly's checks the type, so this looks at what the handler is. */
+static __attribute__((__target__("gc"))) void handle(void *f, int n, siginfo_t *info, void *context)
+{
+#define IS(type) __builtin_wasm_test_function_pointer_signature((type)f)
+	typedef void plain(int), full(int, siginfo_t *, void *), none(void);
+	typedef int gives(int), full_gives(int, siginfo_t *, void *), none_gives(void);
+	if (IS(full *)) ((full *)f)(n, info, context);
+	else if (IS(none *)) ((none *)f)();
+	else if (IS(gives *)) ((gives *)f)(n);
+	else if (IS(none_gives *)) ((none_gives *)f)();
+	else if (IS(full_gives *)) ((full_gives *)f)(n, info, context);
+	else ((plain *)f)(n);
+#undef IS
+}
 /* A handler that leaves by a jump takes the old stack with it. */
 static __attribute__((__noinline__)) void call(const struct k_sigaction *a, int n, siginfo_t *info, void *context)
 {
 	char *was = stack_now();
 	if (a->flags & SA_ONSTACK && mine.alt && !on_alt()) stack_set((char *)((uintptr_t)(mine.alt + mine.alt_size) & -16));
-	if (a->flags & SA_SIGINFO) ((void (*)(int, siginfo_t *, void *))a->handler)(n, info, context); else a->handler(n);
+	handle(a->handler, n, info, context);
 	stack_set(was);
 }
 /* Runs what this thread has to handle. Returns 2 if that was nothing, or 4, and 5 if interrupted calls go on. */

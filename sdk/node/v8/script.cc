@@ -24,6 +24,14 @@ struct Mod : Thing {
 struct Frame : Thing { Frame() : Thing(Kind::StackFrame) {} std::string file, function; int line = 0, column = 0; bool eval = false, constructor = false; };
 struct Trace : Thing { Trace() : Thing(Kind::StackTrace) {} std::vector<Val> frames; void mark(JSRuntime* r, JS_MarkFunc* f) override { for (auto& x : frames) x.mark(r, f); } };
 struct Msg : Thing { Msg() : Thing(Kind::Message) {} std::string text, file, source; int line = 0, column = 0; Val trace; void mark(JSRuntime* r, JS_MarkFunc* f) override { trace.mark(r, f); } };
+/** The line of the source that a message is about. */
+static void source_line(Iso* i, JSContext* c, Msg* m) {
+  if (auto k = i->sources.find(m->file); k != i->sources.end()) {
+    std::string t = text(c, k->second.get()); size_t p = 0;
+    for (int n = 1; n < m->line && p != std::string::npos; n++) { p = t.find('\n', p); if (p != std::string::npos) p++; }
+    if (p != std::string::npos) { m->source = t.substr(p, t.find('\n', p) == std::string::npos ? std::string::npos : t.find('\n', p) - p); if (m->source.ends_with('\r')) m->source.pop_back(); }
+  }
+}
 
 // //# sourceMappingURL=... at the end of a text
 std::string magic(const std::string& s, const char* name) {
@@ -164,7 +172,17 @@ bool v8::Module::IsSourceTextModule() const { return self<Mod>(this)->source; }
 bool v8::Module::HasTopLevelAwait() const { return ure_module_waits(self<Mod>(this)->def, false); }
 bool v8::Module::IsGraphAsync() const { return ure_module_waits(self<Mod>(this)->def, true); }
 v8::Local<v8::Value> v8::Module::GetModuleNamespace() { auto* m = self<Mod>(this); return make<v8::Value>(m->ctx->iso, JS_GetModuleNamespace(m->ctx->js, m->def)); }
-std::pair<v8::LocalVector<v8::Module>, v8::LocalVector<v8::Message>> v8::Module::GetStalledTopLevelAwaitMessages(Isolate* i) { return {LocalVector<Module>(i), LocalVector<Message>(i)}; }
+std::pair<v8::LocalVector<v8::Module>, v8::LocalVector<v8::Message>> v8::Module::GetStalledTopLevelAwaitMessages(Isolate* isolate) {
+  std::pair<LocalVector<Module>, LocalVector<Message>> out{LocalVector<Module>(isolate), LocalVector<Message>(isolate)};
+  Iso* i = Iso::of(isolate); JSContext* c = i->ctx(); JSModuleDef* found[64]; int n = ure_module_stalled(self<Mod>(this)->def, found, 64);
+  for (int k = 0; k < n; k++) {
+    const char* file; auto* m = new Msg; m->trace = Val::own(c, carry(i, new Trace));
+    ure_module_waits_at(c, found[k], &file, &m->line, &m->column); m->file = file ? file : ""; JS_FreeCString(c, file); m->text = "Top-level await promise never resolved";
+    source_line(i, c, m); out.second.push_back(make<Message>(i, m));
+    if (JSValue w = JS_GetModulePrivateValue(c, found[k]); !JS_IsUndefined(w)) out.first.push_back(make<Module>(i, w));
+  }
+  return out;
+}
 // Attributes as V8 gives them: key, value, position, for each.
 static JSValue attributes(Ctx* x, JSValueConst o, bool position) {
   JSContext* c = x->js; auto* a = new Items; JSPropertyEnum* names; uint32_t n;
@@ -287,11 +305,7 @@ Local<v8::Message> ure::message(JSContext* c, JSValueConst e) {
   if (JS_IsError(e) || m->line) {
     const char* file; int line, column;
     if (ure_syntax(c, e, &file, &line, &column) && strcmp(file, "<input>")) { m->file = file; m->line = line; m->column = column; }
-    if (auto k = i->sources.find(m->file); k != i->sources.end()) {
-      std::string t = text(c, k->second.get()); size_t p = 0;
-      for (int n = 1; n < m->line && p != std::string::npos; n++) { p = t.find('\n', p); if (p != std::string::npos) p++; }
-      if (p != std::string::npos) { m->source = t.substr(p, t.find('\n', p) == std::string::npos ? std::string::npos : t.find('\n', p) - p); if (m->source.ends_with('\r')) m->source.pop_back(); }
-    }
+    source_line(i, c, m);
   }
   if (!JS_IsUninitialized(kept)) JS_Throw(c, kept);
   return out;

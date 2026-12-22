@@ -9,7 +9,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { after, afterEach, before, describe, test } from 'node:test';
 import { ROOT, app, boot, sh, tempFolder, terminal, until, win } from './helpers.mjs';
-import { wisp } from './wisp.mjs';
+import { certificate, wisp } from './wisp.mjs';
 
 const LARGE = crypto.createHash('sha512').update('ure').digest(), body = Buffer.alloc(3_000_000, LARGE);
 const head = n => `HTTP/1.0 200 OK\r\nContent-Length: ${n}\r\n\r\n`;
@@ -17,22 +17,19 @@ const sum = b => { let s = 0; for (const x of b) s = (Math.imul(s, 31) + x) >>> 
 
 /** An authority of its own, a certificate by it for packages.test, and an index like PyPI's with one package, `farewell`. */
 function index() {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ure-index-')), at = n => path.join(dir, n), openssl = (...a) => execFileSync('openssl', a, { cwd: dir, stdio: 'pipe' });
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ure-index-')), at = n => path.join(dir, n), { ca, key, cert } = certificate('packages.test');
   try {
-    openssl('req', '-x509', '-addext', 'keyUsage=critical,keyCertSign', '-newkey', 'rsa:2048', '-nodes', '-days', '2', '-subj', '/CN=Test authority', '-keyout', 'ca.key', '-out', 'ca.pem');
-    openssl('req', '-newkey', 'rsa:2048', '-nodes', '-subj', '/CN=packages.test', '-keyout', 'key.pem', '-out', 'asked.pem');
-    fs.writeFileSync(at('for'), 'subjectAltName=DNS:packages.test\nauthorityKeyIdentifier=keyid\nsubjectKeyIdentifier=hash\n'); openssl('x509', '-req', '-in', 'asked.pem', '-CA', 'ca.pem', '-CAkey', 'ca.key', '-CAcreateserial', '-days', '2', '-extfile', 'for', '-out', 'cert.pem');
     const name = 'farewell-1.0-py3-none-any.whl', info = 'farewell-1.0.dist-info/';
     execFileSync('python3', ['-I', '-c', `import sys, zipfile
 with zipfile.ZipFile(sys.argv[1], 'w') as z:
     z.writestr('farewell.py', 'print("goodbye")\\n'); z.writestr('${info}METADATA', 'Metadata-Version: 2.1\\nName: farewell\\nVersion: 1.0\\n')
     z.writestr('${info}WHEEL', 'Wheel-Version: 1.0\\nGenerator: test\\nRoot-Is-Purelib: true\\nTag: py3-none-any\\n'); z.writestr('${info}RECORD', '')`, at(name)]);
     const wheel = fs.readFileSync(at(name)), page = `<!DOCTYPE html><a href="/files/${name}#sha256=${crypto.createHash('sha256').update(wheel).digest('hex')}">${name}</a>`;
-    const web = https.createServer({ key: fs.readFileSync(at('key.pem')), cert: fs.readFileSync(at('cert.pem')) }, (q, r) => {
+    const web = https.createServer({ key, cert }, (q, r) => {
       if (q.url === '/simple/farewell/') r.writeHead(200, { 'content-type': 'text/html' }).end(page); else if (q.url === `/files/${name}`) r.writeHead(200).end(wheel); else r.writeHead(404).end();
     });
     web.on('tlsClientError', () => {});
-    return { web, ca: fs.readFileSync(at('ca.pem'), 'utf8') };
+    return { web, ca };
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 }
 

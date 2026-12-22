@@ -1,7 +1,22 @@
 // A small wisp server for the tests (version 1, https://github.com/MercuryWorkshop/wisp-protocol). It reaches nothing but what a test gives it.
+import { execFileSync } from 'node:child_process';
 import crypto from 'node:crypto';
+import fs from 'node:fs';
 import http from 'node:http';
 import net from 'node:net';
+import os from 'node:os';
+import path from 'node:path';
+
+/** An authority of its own, and a certificate by it for one name. */
+export function certificate(name) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ure-authority-')), at = n => path.join(dir, n), openssl = (...a) => execFileSync('openssl', a, { cwd: dir, stdio: 'pipe' });
+  try {
+    openssl('req', '-x509', '-addext', 'keyUsage=critical,keyCertSign', '-newkey', 'rsa:2048', '-nodes', '-days', '2', '-subj', '/CN=Test authority', '-keyout', 'ca.key', '-out', 'ca.pem');
+    openssl('req', '-newkey', 'rsa:2048', '-nodes', '-subj', `/CN=${name}`, '-keyout', 'key.pem', '-out', 'asked.pem');
+    fs.writeFileSync(at('for'), `subjectAltName=DNS:${name}\nauthorityKeyIdentifier=keyid\nsubjectKeyIdentifier=hash\n`); openssl('x509', '-req', '-in', 'asked.pem', '-CA', 'ca.pem', '-CAkey', 'ca.key', '-CAcreateserial', '-days', '2', '-extfile', 'for', '-out', 'cert.pem');
+    return { ca: fs.readFileSync(at('ca.pem'), 'utf8'), key: fs.readFileSync(at('key.pem')), cert: fs.readFileSync(at('cert.pem')) };
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+}
 
 /** The answer to a DNS question: `names` gives IPv4 addresses. */
 function dns(question, names) {

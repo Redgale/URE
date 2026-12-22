@@ -197,6 +197,24 @@ bool ure_module_waits(JSModuleDef *m, bool graph) {
   JSModuleDef *seen[4096]; int n = 0;
   return waits(m, seen, &n, 4096);
 }
+static void stalled(JSModuleDef *m, JSModuleDef **seen, int *n, JSModuleDef **found, int *k, int most) {
+  for (int i = 0; i < *n; i++) if (seen[i] == m) return;
+  if (*n == 4096 || m->status != JS_MODULE_STATUS_EVALUATING_ASYNC) return;
+  seen[(*n)++] = m;
+  if (m->has_tla && !m->pending_async_dependencies && *k < most) found[(*k)++] = m;
+  for (int i = 0; i < m->req_module_entries_count; i++) if (m->req_module_entries[i].module) stalled(m->req_module_entries[i].module, seen, n, found, k, most);
+}
+int ure_module_stalled(JSModuleDef *m, JSModuleDef **found, int most) {
+  JSModuleDef *seen[4096]; int n = 0, k = 0;
+  stalled(m, seen, &n, found, &k, most);
+  return k;
+}
+void ure_module_waits_at(JSContext *ctx, JSModuleDef *m, const char **file, int *line, int *column) {
+  *line = *column = 0; *file = JS_AtomToCString(ctx, m->module_name);
+  if (JS_VALUE_GET_TAG(m->func_obj) != JS_TAG_OBJECT) return;
+  JSFunctionBytecode *b = JS_VALUE_GET_OBJ(m->func_obj)->u.func.function_bytecode;
+  *line = find_line_num(ctx, b, b->ure_await, column);
+}
 JSValue ure_module_value(JSContext *ctx, JSModuleDef *m) { return JS_NewModuleValue(ctx, m); }
 
 JSValueConst ure_preserved(JSRuntime *rt) { return rt->ure_preserved; }

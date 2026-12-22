@@ -6,6 +6,7 @@
 #include <semaphore.h>
 #include <signal.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
 #include <sys/time.h>
@@ -81,6 +82,10 @@ static void children(void)
 		int st; for (int k = 0; k < 100 && count <= i; k++) ms(10);
 		all += waitpid(c, &st, 0) == c && WEXITSTATUS(st) == i;
 	}
+	/* libuv gives a child its environment so. The parent keeps its own, while its threads go on. */
+	extern char **environ; char **mine = environ, *theirs[] = { "ONLY=child", 0 }; setenv("ONLY", "parent", 1); mine = environ; pid_t c = fork();
+	if (!c) { environ = theirs; execl("/bin/sh", "sh", "-c", "test \"$ONLY\" = child", (char *)0); _exit(127); }
+	int left; waitpid(c, &left, 0); SAY("environment: %d %d %s\n", WEXITSTATUS(left), environ == mine, environ == mine ? getenv("ONLY") : "lost");
 	for (int i = 0; i < 4; i++) sem_post(&end);
 	for (int i = 0; i < 4; i++) pthread_join(t[i], 0);
 	SAY("children: %d, signals: %d\n", all, count);

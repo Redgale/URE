@@ -4,6 +4,7 @@
 #include "pthread_impl.h"
 #include "syscall.h"
 #include "borrow.h"
+extern char **__environ;
 #include "ure_threads.h"
 /* Begins or ends such a child; with BORROW_COPIED, the end brings the memory back as it was. Returns the child. */
 __attribute__((__import_module__("linux"), __import_name__("borrow"))) int borrow(int);
@@ -14,6 +15,7 @@ hidden int __ure_borrow_begin(struct __ure_borrow *b, int kind)
 {
 	pthread_t self = __pthread_self();
 	b->outer = INNERMOST(self);
+	b->environment = __environ;
 	__ure_signals_save(&b->signals);
 	INNERMOST(self) = b;
 	int r = borrow(kind);
@@ -70,7 +72,8 @@ pid_t __ure_vfork(int again) { return again ? back() : begin(BORROW_SHARED); }
 
 /* The child runs first, until it starts a program or ends; what it writes to memory is then undone. A child that waits for its
    parent would wait for ever, and one that returns from the function that called fork has nowhere to come back to: a program that
-   needs either must be built for a real fork. Other threads would lose what they do meanwhile, so with them nothing is undone. */
+   needs either must be built for a real fork. Other threads would lose what they do meanwhile, so with them only `environ` is undone,
+   which is how libuv gives a child its environment. */
 weak hidden void __fork_handler(int);
 pid_t __ure_fork(int again)
 {
@@ -79,6 +82,7 @@ pid_t __ure_fork(int again)
 	pid_t r;
 	if (again) {
 		self->tid = tid;
+		__environ = ended->environment;
 		r = back();
 	} else {
 		if (__fork_handler) __fork_handler(-1);

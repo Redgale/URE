@@ -1,4 +1,9 @@
 // Isolates, handles, exceptions, contexts and microtasks. See isolate.h.
+#ifdef __wasm__
+#include <sched.h>
+#include <time.h>
+#include <unistd.h>
+#endif
 #include <sstream>
 #include <thread>
 #include "isolate.h"
@@ -247,6 +252,9 @@ void v8::Isolate::TerminateExecution() { auto* i = Iso::of(this); i->terminate =
 bool v8::Isolate::IsExecutionTerminating() { return Iso::of(this)->terminate; }
 void v8::Isolate::CancelTerminateExecution() { auto* i = Iso::of(this); i->terminate = false; if (i->first && JS_HasException(i->first->js)) JS_FreeValue(i->first->js, JS_GetException(i->first->js)); }
 void v8::Isolate::RequestInterrupt(InterruptCallback f, void* data) { auto* i = Iso::of(this); std::lock_guard l(i->interrupts_lock); i->interrupts.emplace_back(f, data); i->interrupted = true; }
+#ifdef __wasm__
+static double milliseconds() { timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return t.tv_sec * 1e3 + t.tv_nsec / 1e6; }
+#endif
 static int on_interrupt(JSContext*, void* p) {
   auto* i = static_cast<Iso*>(p);
   while (i->interrupted) {
@@ -255,6 +263,11 @@ static int on_interrupt(JSContext*, void* p) {
     v8::HandleScope scope(i->api());
     x.first(i->api(), x.second);
   }
+#ifdef __wasm__
+  // Threads take turns, and signals arrive, only at system calls. A computation makes none by itself.
+  thread_local double since; double now = milliseconds();
+  if (now - since > 20) { sched_yield(); getppid(); since = milliseconds(); }
+#endif
   return i->terminate;
 }
 
