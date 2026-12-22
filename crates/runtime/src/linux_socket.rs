@@ -19,6 +19,7 @@ const STREAM: u32 = 1;
 const DATAGRAM: u32 = 2;
 const PEEK: u32 = 2;
 const TRUNC: u32 = 0x20;
+const CTRUNC: u32 = 8;
 const DONTWAIT: u32 = 0x40;
 const WAITALL: u32 = 0x100;
 const NOSIGNAL: u32 = 0x4000;
@@ -129,6 +130,48 @@ async fn send(c: &Core, fd: Fd, parts: &[(u32, u32)], flags: u32, to: (u32, u32)
     };
     Ok(Ok(n))
 }
+/// The descriptors in the extra data of a message.
+fn passed(c: &Core, at: u32, len: u32) -> Result<Vec<Fd>> {
+    let b = c.memory.get(at, len)?;
+    let n = |i: usize| u32::from_le_bytes(b[i..i + 4].try_into().expect("4 bytes"));
+    let (mut out, mut i) = (vec![], 0);
+    while i + 12 <= b.len() {
+        let l = n(i) as usize;
+        if l < 12 || i + l > b.len() { return Err(Code::EINVAL.into()); }
+        match (n(i + 4), n(i + 8)) {
+            (SOL_SOCKET, 1) => out.extend((i + 12..i + l - 3).step_by(4).map(n)),
+            // Who sends: always the user.
+            (SOL_SOCKET, 2) => {}
+            _ => return Err(Code::ENOTSUP.into()),
+        }
+        i += l.next_multiple_of(4);
+    }
+    if out.len() > 253 { return Err(Code::EINVAL.into()); }
+    Ok(out)
+}
+async fn pass(c: &Core, fd: Fd, parts: &[(u32, u32)], flags: u32, to: (u32, u32), fds: Vec<Fd>) -> Or<i32> {
+    if flags & !(DONTWAIT | NOSIGNAL | HINTS) != 0 { return Err(Code::ENOTSUP.into()); }
+    let datagram = socket(c, fd).await?;
+    if flags & DONTWAIT != 0 && would_wait(c, fd, Want::Write).await? { return Err(Code::EAGAIN.into()); }
+    let mut data = vec![];
+    for (p, n) in parts { data.extend(c.memory.get(*p, *n)?); }
+    let to = if to.0 == 0 { None } else { match name_of(c, to.0, to.1, true).await? { Ok(n) => Some(n), Err(e) => return Ok(Err(e)) } };
+    // Without a byte nothing goes through a connection.
+    if data.is_empty() && !datagram { return Ok(Ok(0)); }
+    let quiet = flags & NOSIGNAL != 0;
+    let rest = if datagram { vec![] } else { data.split_off(data.len().min(usi::MAX_IO)) };
+    let (all, first) = (data.len() + rest.len(), number(c, Req::Pass { fd, to, data: data.clone(), fds, quiet }).await? as usize);
+    let mut sent = first;
+    // A program that waits gets everything written.
+    if !datagram && sent < all && flags & DONTWAIT == 0 && !c.info(fd).await?.flags.nonblock {
+        data.extend(rest);
+        while sent < all {
+            let part = data[sent..].iter().take(usi::MAX_IO).copied().collect::<Vec<_>>();
+            match number(c, if quiet { Req::WriteQuietly { fd, data: part } } else { Req::Write { fd, data: part, at: None } }).await { Ok(n) => sent += n as usize, Err(_) => break }
+        }
+    }
+    Ok(Ok(sent as i32))
+}
 /// How much came, the flags about it, and from where.
 async fn receive(c: &Core, fd: Fd, parts: &[(u32, u32)], flags: u32) -> Result<(i32, u32, String)> {
     if flags & !(PEEK | TRUNC | DONTWAIT | WAITALL | NOSIGNAL | CMSG_CLOEXEC | HINTS) != 0 { return Err(Code::ENOTSUP.into()); }
@@ -158,13 +201,36 @@ async fn message(c: &Core, fd: Fd, at: u32, flags: u32, sending: bool) -> Or<i32
     let f = (0..7).map(|i| c.memory.u32(at + i * 4)).collect::<Result<Vec<_>>>()?;
     let parts = c.iovs(f[2], f[3])?.0;
     if sending {
-        // Descriptors cannot be sent along yet.
-        if f[5] != 0 { return Err(Code::ENOTSUP.into()); }
+        let fds = if f[4] != 0 && f[5] != 0 { passed(c, f[4], f[5])? } else { vec![] };
+        if !fds.is_empty() { return pass(c, fd, &parts, flags, (f[0], f[1]), fds).await; }
         return send(c, fd, &parts, flags, (f[0], f[1])).await;
     }
-    let (n, about, from) = receive(c, fd, &parts, flags).await?;
+    let datagram = socket(c, fd).await?;
+    let own = if flags & PEEK == 0 { c.sys(Req::SocketName { fd, peer: false }).await?.text()? } else { "-".into() };
+    // Only between programs of this computer descriptors come along.
+    let (n, about, from, fds) = if (own.is_empty() || own.starts_with(['/', '@'])) && !own.starts_with(NETLINK) {
+        if flags & !(TRUNC | DONTWAIT | WAITALL | NOSIGNAL | CMSG_CLOEXEC | HINTS) != 0 { return Err(Code::ENOTSUP.into()); }
+        if flags & DONTWAIT != 0 && would_wait(c, fd, Want::Read).await? { return Err(Code::EAGAIN.into()); }
+        let room: usize = parts.iter().map(|p| p.1 as usize).sum();
+        let most = if f[4] == 0 { 0 } else { f[5].saturating_sub(12) / 4 };
+        let Val::Passed { mut data, from, fds, lost } = c.sys(Req::ReceiveWith { fd, len: if datagram { 65536 } else { room.min(usi::MAX_IO) as u32 }, most, cloexec: flags & CMSG_CLOEXEC != 0 }).await? else { return Err(Code::EIO.into()) };
+        for fd in &fds { c.forget(*fd); c.options.borrow_mut().retain(|k, _| k.0 != *fd); }
+        let whole = data.len();
+        if flags & WAITALL != 0 && !datagram && fds.is_empty() && whole > 0 && whole < room && !c.info(fd).await?.flags.nonblock {
+            // The rest, as far as it comes without descriptors.
+            while data.len() < room { let more = c.sys(Req::Read { fd, len: (room - data.len()).min(usi::MAX_IO) as u32, at: None }).await?.data()?; if more.is_empty() { break; } data.extend(more); }
+        }
+        let cut = data.len() > room;
+        data.truncate(room);
+        let mut at = 0;
+        for (p, n) in &parts { let end = (at + *n as usize).min(data.len()); c.memory.put(*p, &data[at..end])?; at = end; }
+        (if flags & TRUNC != 0 && datagram { whole } else { data.len() } as i32, if cut { TRUNC } else { 0 } | if lost { CTRUNC } else { 0 }, from, fds)
+    } else { let (n, about, from) = receive(c, fd, &parts, flags).await?; (n, about, from, vec![]) };
     if f[0] != 0 { if from.is_empty() { c.memory.put_u32(at + 4, 0)?; } else { put_address(c, &from, f[0], at + 4)?; } }
-    c.memory.put_u32(at + 20, 0)?;
+    // `struct cmsghdr`: its length, SOL_SOCKET, SCM_RIGHTS.
+    let control = if fds.is_empty() { vec![] } else { [12 + 4 * fds.len() as u32, SOL_SOCKET, 1].iter().chain(&fds).flat_map(|n| n.to_le_bytes()).collect::<Vec<u8>>() };
+    if !control.is_empty() { c.memory.put(f[4], &control)?; }
+    c.memory.put_u32(at + 20, control.len() as u32)?;
     c.memory.put_u32(at + 24, about)?;
     Ok(Ok(n))
 }
@@ -229,11 +295,11 @@ async fn calls(c: &Core, n: u32, a: [u32; 6]) -> Result<Option<std::result::Resu
             }
             if !matches!(a[0] as u16, UNIX | INET | INET6) || a[0] > 0xffff { return Ok(Some(Err(EAFNOSUPPORT))); }
             let inet = a[0] as u16 != UNIX;
-            let fits = match kind { STREAM => a[2] == 0 || inet && a[2] == 6, DATAGRAM => n == 198 && (a[2] == 0 || inet && a[2] == 17), _ => false };
+            let fits = match kind { STREAM => a[2] == 0 || inet && a[2] == 6, DATAGRAM => a[2] == 0 || inet && a[2] == 17, _ => false };
             if !fits { return Ok(Some(Err(EPROTONOSUPPORT))); }
             if n == 199 {
                 if inet { return Err(Code::ENOTSUP.into()); }
-                let Val::Fds(x, y) = c.sys(Req::SocketPair).await? else { return Err(Code::EIO.into()) };
+                let Val::Fds(x, y) = c.sys(if kind == DATAGRAM { Req::DatagramPair } else { Req::SocketPair }).await? else { return Err(Code::EIO.into()) };
                 for (i, fd) in [x, y].into_iter().enumerate() { made(c, fd, a[1]).await?; m.put_u32(a[3] + i as u32 * 4, fd)?; }
                 return ok(0);
             }
@@ -290,6 +356,11 @@ async fn calls(c: &Core, n: u32, a: [u32; 6]) -> Result<Option<std::result::Resu
             let was = match option(c, fd, a[1], a[2]).await? { Ok(v) => v, Err(e) => return Ok(Some(Err(e))) };
             if (a[4] as usize) < was.len().min(4) { return Err(Code::EINVAL.into()); }
             if a[1] == SOL_SOCKET && matches!(a[2], 66 | 67) && (a[4] < 16 || m.u64(a[3] + 8)? >= 1_000_000) { return if a[4] < 16 { Err(Code::EINVAL.into()) } else { Ok(Some(Err(33))) }; }
+            // SO_REUSEADDR lets only sockets for datagrams share a port, SO_REUSEPORT all.
+            if a[1] == SOL_SOCKET && (a[2] == 15 || a[2] == 2 && socket(c, fd).await?) {
+                let on = m.u32(a[3])? != 0;
+                c.sys(Req::Share { fd, how: if !on { usi::Share::Never } else if a[2] == 15 { usi::Share::Turns } else { usi::Share::Latest } }).await?;
+            }
             c.options.borrow_mut().insert((fd, a[1], a[2]), m.get(a[3], a[4].min(64))?);
             ok(0)
         }

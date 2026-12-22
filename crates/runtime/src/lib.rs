@@ -116,7 +116,7 @@ impl Core {
             self.spurious.set(other);
             if other && !timed { continue; }
             let waits = matches!(usi::decode(req), Ok(Req::Open { .. } | Req::Read { .. } | Req::ReadLine { .. } | Req::Write { .. } | Req::Wait { .. } | Req::WaitAny { .. } | Req::WaitFor { .. }))
-                || self.linux.get() && matches!(usi::decode(req), Ok(Req::WriteQuietly { .. } | Req::Accept { .. } | Req::Connect { .. } | Req::SendTo { .. } | Req::ReceiveFrom { .. } | Req::Peek { .. } | Req::Lock { .. }));
+                || self.linux.get() && matches!(usi::decode(req), Ok(Req::WriteQuietly { .. } | Req::Accept { .. } | Req::Connect { .. } | Req::SendTo { .. } | Req::ReceiveFrom { .. } | Req::Pass { .. } | Req::ReceiveWith { .. } | Req::Peek { .. } | Req::Lock { .. }));
             if !(go_on && waits) { return reply; }
         }
     }

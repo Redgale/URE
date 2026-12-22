@@ -1,20 +1,46 @@
 //! Sockets between programs in URE. A connection is two pipes; a datagram goes whole to the queue of the socket of its port.
 use crate::{Pipe, wait::Waiters};
 use std::{cell::{Cell, RefCell}, collections::{BTreeMap, VecDeque}, rc::{Rc, Weak}};
-use usi::{Code, Error, Result};
+use usi::{Code, Error, Result, Share};
 
 const BUFFER: usize = 64 << 10;
 /// The ports for those who do not choose one, as on Linux.
 const ANY_PORT: std::ops::Range<u16> = 32768..61000;
 
 enum State { New, /** On its way, while the program does something else. */ Connecting, Listening { waiting: VecDeque<Rc<Socket>>, limit: usize }, Connected { from: Rc<Pipe>, to: Rc<Pipe> } }
-pub struct Socket { state: RefCell<State>, unnamed: String, /** None: not bound. */ name: RefCell<Option<String>>, peer: RefCell<String>, /** Why a connection to the outside ended, until the program is told. */ pub failed: Rc<Cell<Option<Code>>>, /** Connected without waiting, and the program has not asked again. */ news: Cell<bool>, /** Connections come and go while it listens. */ pub changed: Waiters, names: Weak<Names> }
+pub struct Socket { pub share: Cell<Share>, state: RefCell<State>, unnamed: String, /** None: not bound. */ name: RefCell<Option<String>>, peer: RefCell<String>, /** Why a connection to the outside ended, until the program is told. */ pub failed: Rc<Cell<Option<Code>>>, /** Connected without waiting, and the program has not asked again. */ news: Cell<bool>, /** Connections come and go while it listens. */ pub changed: Waiters, names: Weak<Names> }
+/// Who has which name. Several may have one if all of them agree.
+struct Table<T> { all: RefCell<BTreeMap<String, Vec<Weak<T>>>>, turn: Cell<usize> }
+impl<T> Default for Table<T> { fn default() -> Self { Table { all: RefCell::default(), turn: Cell::default() } } }
+impl<T: Shares> Table<T> {
+    fn at(&self, key: &str) -> Vec<Rc<T>> { self.all.borrow().get(key).map_or(vec![], |v| v.iter().filter_map(Weak::upgrade).collect()) }
+    fn taken(&self, key: &str) -> bool { self.all.borrow().get(key).is_some_and(|v| v.iter().any(|s| s.strong_count() > 0)) }
+    /// None: others have it, and do not share it.
+    fn add(&self, key: String, s: &Rc<T>) -> Option<()> {
+        if self.at(&key).iter().any(|o| o.share() == Share::Never || o.share() != s.share()) { return None; }
+        self.all.borrow_mut().entry(key).or_default().push(Rc::downgrade(s));
+        Some(())
+    }
+    /// Who gets what comes to it.
+    fn choose(&self, key: &str) -> Option<Rc<T>> {
+        let mut all = self.at(key);
+        if all.iter().any(|s| s.fit()) { all.retain(|s| s.fit()); }
+        if all.len() < 2 || all[0].share() != Share::Turns { return all.pop(); }
+        self.turn.set(self.turn.get().wrapping_add(1));
+        Some(all.swap_remove(self.turn.get() % all.len()))
+    }
+    /// Forgets those that are gone.
+    fn tidy(&self, key: &str) { let mut all = self.all.borrow_mut(); if let Some(v) = all.get_mut(key) { v.retain(|s| s.strong_count() > 0); if v.is_empty() { all.remove(key); } } }
+}
+trait Shares { fn share(&self) -> Share; /** Whether it can take anything. */ fn fit(&self) -> bool; }
+impl Shares for Socket { fn share(&self) -> Share { self.share.get() } fn fit(&self) -> bool { matches!(&*self.state.borrow(), State::Listening { .. }) } }
+impl Shares for Datagram { fn share(&self) -> Share { self.share.get() } fn fit(&self) -> bool { true } }
 /// Who listens where, or will. Internet addresses are known by their port.
 #[derive(Default)]
-pub struct Names { bound: RefCell<BTreeMap<String, Weak<Socket>>>, datagrams: RefCell<BTreeMap<String, Weak<Datagram>>>, next: Cell<u16> }
+pub struct Names { bound: Table<Socket>, datagrams: Table<Datagram>, next: Cell<u16> }
 
 /// A path, or a name beside the file system, which starts with `@` here (Linux's abstract names).
-fn local(name: &str) -> bool { name.starts_with(['/', '@']) }
+pub fn local(name: &str) -> bool { name.starts_with(['/', '@']) }
 /// `:port` for an internet address, and a path as it is.
 fn key(name: &str) -> Result<String> {
     if local(name) { return Ok(name.into()); }
@@ -22,19 +48,17 @@ fn key(name: &str) -> Result<String> {
     Ok(format!(":{port}"))
 }
 impl Names {
-    fn taken(&self, key: &str) -> bool { self.bound.borrow().get(key).is_some_and(|s| s.strong_count() > 0) }
-    fn datagram_taken(&self, key: &str) -> bool { self.datagrams.borrow().get(key).is_some_and(|s| s.strong_count() > 0) }
     fn free_port(&self, taken: impl Fn(&str) -> bool) -> Result<u16> {
         for _ in ANY_PORT { let p = self.next.get().clamp(ANY_PORT.start, ANY_PORT.end - 1); self.next.set(if p + 1 == ANY_PORT.end { 0 } else { p + 1 }); if !taken(&format!(":{p}")) { return Ok(p); } }
         Err(Code::EADDRINUSE.into())
     }
     fn find(&self, name: &str) -> Result<Rc<Socket>> {
         let missing = if name.starts_with('/') { Code::ENOENT } else { Code::ECONNREFUSED };
-        self.bound.borrow().get(&key(name)?).and_then(Weak::upgrade).ok_or(Error::new(missing, name))
+        self.bound.choose(&key(name)?).ok_or(Error::new(missing, name))
     }
 }
 impl Socket {
-    pub fn new(names: &Rc<Names>, unnamed: String) -> Rc<Socket> { Rc::new(Socket { state: RefCell::new(State::New), unnamed, name: RefCell::default(), peer: RefCell::default(), failed: Rc::default(), news: Cell::default(), changed: Waiters::default(), names: Rc::downgrade(names) }) }
+    pub fn new(names: &Rc<Names>, unnamed: String) -> Rc<Socket> { Rc::new(Socket { share: Cell::default(), state: RefCell::new(State::New), unnamed, name: RefCell::default(), peer: RefCell::default(), failed: Rc::default(), news: Cell::default(), changed: Waiters::default(), names: Rc::downgrade(names) }) }
     pub fn pair(names: &Rc<Names>) -> (Rc<Socket>, Rc<Socket>) { let (a, b) = (Socket::new(names, String::new()), Socket::new(names, String::new())); a.join(&b); (a, b) }
     fn join(&self, other: &Socket) {
         let (x, y) = (Pipe::new(BUFFER), Pipe::new(BUFFER));
@@ -44,10 +68,9 @@ impl Socket {
     pub fn bind(self: &Rc<Self>, name: &str) -> Result<()> {
         let names = self.names.upgrade().ok_or(Code::EINVAL)?;
         if self.name.borrow().is_some() { return Err(Error::new(Code::EINVAL, "the socket has a name already")); }
-        let name = match name.strip_suffix(":0").filter(|_| !local(name)) { Some(host) => format!("{host}:{}", names.free_port(|k| names.taken(k))?), None => name.into() };
+        let name = match name.strip_suffix(":0").filter(|_| !local(name)) { Some(host) => format!("{host}:{}", names.free_port(|k| names.bound.taken(k))?), None => name.into() };
         let key = key(&name)?;
-        if names.taken(&key) { return Err(Error::new(Code::EADDRINUSE, name)); }
-        names.bound.borrow_mut().insert(key, Rc::downgrade(self));
+        names.bound.add(key, self).ok_or_else(|| Error::new(Code::EADDRINUSE, &*name))?;
         *self.name.borrow_mut() = Some(name);
         Ok(())
     }
@@ -131,6 +154,8 @@ impl Socket {
         if !peer { return Ok(self.name.borrow().clone().unwrap_or_else(|| self.unnamed.clone())); }
         self.pipes().map(|_| self.peer.borrow().clone())
     }
+    /// Whether it is for programs of this computer alone.
+    pub fn is_local(&self) -> bool { self.unnamed.is_empty() }
     /// What arrives, and what leaves.
     pub fn pipes(&self) -> Result<(Rc<Pipe>, Rc<Pipe>)> { match &*self.state.borrow() { State::Connected { from, to } => Ok((from.clone(), to.clone())), _ => Err(Code::ENOTCONN.into()) } }
     pub fn shutdown(&self, read: bool, write: bool) -> Result<()> {
@@ -147,7 +172,7 @@ impl Drop for Socket {
         if let State::Connected { from, to } = self.state.get_mut() { from.close_reader(); to.close_writer(); }
         self.changed.wake();
         // An accepted connection has the name of the socket that listens, which keeps it.
-        if let (Some(names), Some(Ok(k))) = (self.names.upgrade(), self.name.get_mut().as_deref().map(key)) && !names.taken(&k) { names.bound.borrow_mut().remove(&k); }
+        if let (Some(names), Some(Ok(k))) = (self.names.upgrade(), self.name.get_mut().as_deref().map(key)) { names.bound.tidy(&k); }
     }
 }
 
@@ -155,16 +180,20 @@ impl Drop for Socket {
 const QUEUED: usize = 256;
 /// The most that one datagram carries, as for UDP.
 const LARGEST: usize = 65507;
-pub struct Datagram { queue: RefCell<VecDeque<(String, Vec<u8>)>>, unnamed: String, name: RefCell<Option<String>>, peer: RefCell<Option<String>>, /** What to do when it goes, if it has spoken to the outside. */ end: RefCell<Option<Box<dyn Fn()>>>, pub changed: Waiters, names: Weak<Names> }
+/// From where, what, and the descriptors that came with it.
+type Letter = (String, Vec<u8>, Vec<Rc<crate::Desc>>);
+/// Names of sockets that have none, because they were made as a pair.
+const PAIR: &str = "@\u{2}pair-";
+fn unless_pair(name: String) -> String { if name.starts_with(PAIR) { String::new() } else { name } }
+pub struct Datagram { pub share: Cell<Share>, queue: RefCell<VecDeque<Letter>>, unnamed: String, name: RefCell<Option<String>>, peer: RefCell<Option<String>>, /** What to do when it goes, if it has spoken to the outside. */ end: RefCell<Option<Box<dyn Fn()>>>, pub changed: Waiters, names: Weak<Names> }
 impl Datagram {
-    pub fn new(names: &Rc<Names>, unnamed: String) -> Rc<Datagram> { Rc::new(Datagram { queue: RefCell::default(), unnamed, name: RefCell::default(), peer: RefCell::default(), end: RefCell::default(), changed: Waiters::default(), names: Rc::downgrade(names) }) }
+    pub fn new(names: &Rc<Names>, unnamed: String) -> Rc<Datagram> { Rc::new(Datagram { share: Cell::default(), queue: RefCell::default(), unnamed, name: RefCell::default(), peer: RefCell::default(), end: RefCell::default(), changed: Waiters::default(), names: Rc::downgrade(names) }) }
     pub fn bind(self: &Rc<Self>, name: &str) -> Result<()> {
         let names = self.names.upgrade().ok_or(Code::EINVAL)?;
         if self.name.borrow().is_some() { return Err(Error::new(Code::EINVAL, "the socket has a name already")); }
-        let name = match name.strip_suffix(":0") { Some(host) => format!("{host}:{}", names.free_port(|k| names.datagram_taken(k))?), None => name.into() };
+        let name = match name.strip_suffix(":0") { Some(host) => format!("{host}:{}", names.free_port(|k| names.datagrams.taken(k))?), None => name.into() };
         let key = key(&name)?;
-        if names.datagram_taken(&key) { return Err(Error::new(Code::EADDRINUSE, name)); }
-        names.datagrams.borrow_mut().insert(key, Rc::downgrade(self));
+        names.datagrams.add(key, self).ok_or_else(|| Error::new(Code::EADDRINUSE, &*name))?;
         *self.name.borrow_mut() = Some(name);
         Ok(())
     }
@@ -178,64 +207,73 @@ impl Datagram {
     pub fn connect(self: &Rc<Self>, name: &str) -> Result<()> {
         if name.is_empty() { *self.peer.borrow_mut() = None; return Ok(()); }
         let k = key(name)?;
-        if local(name) && !self.names.upgrade().is_some_and(|n| n.datagram_taken(&k)) { return Err(Error::new(Code::ECONNREFUSED, name)); }
+        if local(name) && !self.names.upgrade().is_some_and(|n| n.datagrams.taken(&k)) { return Err(Error::new(Code::ECONNREFUSED, name)); }
         self.named()?;
         *self.peer.borrow_mut() = Some(name.into());
         Ok(())
     }
+    pub fn peer(&self) -> Option<String> { self.peer.borrow().clone() }
     pub fn at_end(&self, f: Box<dyn Fn()>) { *self.end.borrow_mut() = Some(f); }
     pub fn check(self: &Rc<Self>, data: &[u8]) -> Result<()> { if data.len() > LARGEST { return Err(Code::EMSGSIZE.into()); } self.named().map(drop) }
     /// One came from the outside.
     pub fn arrive(&self, from: &str, data: Vec<u8>) {
         if self.peer.borrow().as_deref().is_some_and(|p| p != from) || self.queue.borrow().len() >= QUEUED { return; }
-        self.queue.borrow_mut().push_back((from.into(), data));
+        self.queue.borrow_mut().push_back((from.into(), data, vec![]));
         self.changed.wake();
     }
-    pub fn send(self: &Rc<Self>, to: Option<&str>, data: &[u8]) -> Result<usize> {
+    pub fn pair(names: &Rc<Names>, number: u64) -> Result<(Rc<Datagram>, Rc<Datagram>)> {
+        let (a, b) = (Datagram::new(names, String::new()), Datagram::new(names, String::new()));
+        let (x, y) = (format!("{PAIR}{number}a"), format!("{PAIR}{number}b"));
+        a.bind(&x)?; b.bind(&y)?; a.connect(&y)?; b.connect(&x)?;
+        Ok((a, b))
+    }
+    pub fn send(self: &Rc<Self>, to: Option<&str>, data: &[u8]) -> Result<usize> { self.pass(to, data, &[]) }
+    pub fn pass(self: &Rc<Self>, to: Option<&str>, data: &[u8], fds: &[Rc<crate::Desc>]) -> Result<usize> {
         let to = match to { Some(t) => t.to_string(), None => self.peer.borrow().clone().ok_or(Code::EDESTADDRREQ)? };
         if data.len() > LARGEST { return Err(Code::EMSGSIZE.into()); }
         let names = self.names.upgrade().ok_or(Code::EINVAL)?;
         let k = key(&to)?;
         // As seen from the other end: this machine, not any of its addresses.
         let from = self.named()?.replacen("0.0.0.0:", "127.0.0.1:", 1).replacen("[::]:", "[::1]:", 1);
-        let there = names.datagrams.borrow().get(&k).and_then(Weak::upgrade);
+        let there = names.datagrams.choose(&k);
         if local(&to) {
             let Some(d) = there else { return Err(Error::new(Code::ECONNREFUSED, to)) };
             if d.peer.borrow().as_deref().is_some_and(|p| p != from) { return Err(Code::EPERM.into()); }
             if d.queue.borrow().len() >= QUEUED { return Err(Code::EAGAIN.into()); }
-            d.queue.borrow_mut().push_back((from, data.to_vec()));
+            d.queue.borrow_mut().push_back((from, data.to_vec(), fds.to_vec()));
             d.changed.wake();
             return Ok(data.len());
         }
         // Nobody there, a full queue, or one that hears only from elsewhere: lost, as on a network.
         if let Some(d) = there && d.peer.borrow().as_deref().is_none_or(|p| key(p).ok() == key(&from).ok()) && d.queue.borrow().len() < QUEUED {
-            d.queue.borrow_mut().push_back((from, data.to_vec()));
+            d.queue.borrow_mut().push_back((from, data.to_vec(), vec![]));
             d.changed.wake();
         }
         Ok(data.len())
     }
-    pub async fn receive(&self, len: usize, peek: bool, wait: bool) -> Result<(Vec<u8>, String)> {
+    pub async fn receive(&self, len: usize, peek: bool, wait: bool) -> Result<(Vec<u8>, String)> { self.receive_passed(len, peek, wait).await.map(|(data, from, _)| (data, from)) }
+    pub async fn receive_passed(&self, len: usize, peek: bool, wait: bool) -> Result<(Vec<u8>, String, Vec<Rc<crate::Desc>>)> {
         if !wait && !self.readable() { return Err(Code::EAGAIN.into()); }
-        let (from, mut data) = self.changed.until(|| if peek { self.queue.borrow().front().cloned() } else { self.queue.borrow_mut().pop_front() }).await;
+        let (from, mut data, fds) = self.changed.until(|| if peek { self.queue.borrow().front().cloned() } else { self.queue.borrow_mut().pop_front() }).await;
         if !peek { self.changed.wake(); }
         data.truncate(len);
-        Ok((data, from))
+        Ok((data, unless_pair(from), fds))
     }
     pub fn name(&self, peer: bool) -> Result<String> {
-        if peer { return self.peer.borrow().clone().ok_or(Code::ENOTCONN.into()); }
-        Ok(self.name.borrow().clone().unwrap_or_else(|| self.unnamed.clone()))
+        if peer { return self.peer.borrow().clone().map(unless_pair).ok_or(Code::ENOTCONN.into()); }
+        Ok(self.name.borrow().clone().map(unless_pair).unwrap_or_else(|| self.unnamed.clone()))
     }
     pub fn readable(&self) -> bool { !self.queue.borrow().is_empty() }
     /// Waits until there is room where this one sends. Only names of this computer make anybody wait.
     pub async fn room(&self, to: Option<&str>) {
         let to = to.map(String::from).or_else(|| self.peer.borrow().clone()).and_then(|t| key(&t).ok());
-        let Some(d) = to.and_then(|k| self.names.upgrade()?.datagrams.borrow().get(&k).and_then(Weak::upgrade)) else { return };
+        let Some(d) = to.and_then(|k| self.names.upgrade()?.datagrams.choose(&k)) else { return };
         d.changed.until(|| (d.queue.borrow().len() < QUEUED).then_some(())).await;
     }
 }
 impl Drop for Datagram {
     fn drop(&mut self) {
         if let Some(f) = self.end.take() { f(); }
-        if let (Some(names), Some(Ok(k))) = (self.names.upgrade(), self.name.get_mut().as_deref().map(key)) && !names.datagram_taken(&k) { names.datagrams.borrow_mut().remove(&k); }
+        if let (Some(names), Some(Ok(k))) = (self.names.upgrade(), self.name.get_mut().as_deref().map(key)) { names.datagrams.tidy(&k); }
     }
 }

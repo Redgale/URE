@@ -311,7 +311,19 @@ pub enum Req {
     Unwatch { fd: Fd, watch: i32 },
     /// Cuts or lengthens a file without opening it.
     TruncateAt { at: At, size: u64 },
+    /// Writes to a socket between programs of this computer, or sends a datagram, and hands over descriptors with it. Writes what fits now,
+    /// at least one byte. Without `quiet`, writing to nobody is a signal.
+    Pass { fd: Fd, to: Option<String>, #[serde(with = "serde_bytes")] data: Vec<u8>, fds: Vec<Fd>, quiet: bool },
+    /// Like `ReceiveFrom`, but takes descriptors that came with the bytes, `most` at most (`Val::Passed`).
+    ReceiveWith { fd: Fd, len: u32, most: u32, cloexec: bool },
+    /// Whether a socket, once bound, allows others at its port that allow it too.
+    Share { fd: Fd, how: Share },
+    /// Two connected sockets for datagrams.
+    DatagramPair,
 }
+/// With `Turns`, what comes is spread over the sockets; with `Latest`, the one bound last gets it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Share { #[default] Never, Latest, Turns }
 /// The release of Linux whose answers URE gives.
 pub const LINUX_RELEASE: &str = "6.18.0-ure";
 /// What the browser tells about the computer. It rounds the memory.
@@ -452,6 +464,8 @@ pub enum Val {
     /// What is there, or that nothing is, and since which change: it holds, for `Stat` and `LinkStat` alike, as long as that is the
     /// last one. None when that cannot be told, or a link is on the way.
     Looked { found: Result<Stat>, since: Option<Changes> },
+    /// `lost`: more descriptors came than were wanted.
+    Passed { #[serde(with = "serde_bytes")] data: Vec<u8>, from: String, fds: Vec<Fd>, lost: bool },
 }
 pub type Reply = Result<Val>;
 /// Counts what changes in the file system: names (what is there, and folders' times), and what is in files. Every answer to a program says it.

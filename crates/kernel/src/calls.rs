@@ -262,6 +262,47 @@ impl Kernel {
                 None if to.is_some() => Err(if p.socket(fd)?.0.pipes().is_ok() { Code::EISCONN } else { Code::ENOTCONN }.into()),
                 None => self.write(p, fd, &data, None).await,
             },
+            Req::Share { fd, how } => { if let Some((d, _)) = p.datagram(fd)? { d.share.set(how); } else { p.socket(fd)?.0.share.set(how); } Ok(Val::Unit) }
+            Req::DatagramPair => {
+                let (a, b) = Datagram::pair(&self.sockets, self.next_pair.replace(self.next_pair.get() + 1))?;
+                let new = |s| self.desc(File::Datagram(s), FdFlags { read: true, write: true, ..FdFlags::default() }, (0, 0));
+                let a = p.add_fd(new(a))?;
+                Ok(Val::Fds(a, p.add_fd(new(b))?))
+            }
+            Req::Pass { fd, to, data, fds, quiet } => {
+                let fds = fds.into_iter().map(|fd| p.fd(fd)).collect::<Result<Vec<_>>>()?;
+                if let Some((d, wait)) = p.datagram(fd)? {
+                    let name = match &to { Some(t) => t.clone(), None => d.peer().ok_or(Code::ENOTCONN)? };
+                    if !crate::socket::local(&name) { return Err(Code::EINVAL.into()); }
+                    loop { match d.pass(Some(&name), &data, &fds) { Err(e) if e.code == Code::EAGAIN && wait => self.interruptible(p, d.room(Some(&name))).await?, r => return r.map(|n| Val::Num(n as u64)) } }
+                }
+                let (s, wait) = p.socket(fd)?;
+                if to.is_some() { return Err(if s.pipes().is_ok() { Code::EISCONN } else { Code::ENOTCONN }.into()); }
+                if !s.is_local() { return Err(Code::EINVAL.into()); }
+                let (_, pipe) = s.pipes()?;
+                loop {
+                    match pipe.pass_now(&data, &fds) {
+                        Err(e) if e.code == Code::EAGAIN && wait => self.interruptible(p, pipe.room(data.len())).await?,
+                        Err(e) => { if e.code == Code::EPIPE && p.ppid != 0 && !quiet { self.signal(p, Signal::Pipe); } return Err(e); }
+                        Ok(n) => return Ok(Val::Num(n as u64)),
+                    }
+                }
+            }
+            Req::ReceiveWith { fd, len, most, cloexec } => {
+                let (data, from, mut came) = if let Some((d, wait)) = p.datagram(fd)? { self.interruptible(p, d.receive_passed(len as usize, false, wait)).await?? } else {
+                    let (s, wait) = p.socket(fd)?;
+                    let (from, _) = self.interruptible(p, s.stream(wait)).await??;
+                    if !wait && !from.readable() { return Err(Code::EAGAIN.into()); }
+                    let (data, came) = self.interruptible(p, from.read_passed((len as usize).min(usi::MAX_IO))).await?;
+                    (data, String::new(), came)
+                };
+                let mut lost = came.len() > most as usize;
+                came.truncate(most as usize);
+                let mut fds = vec![];
+                for d in came { match p.add_fd(d) { Ok(fd) => fds.push(fd), Err(_) => { lost = true; break; } } }
+                if cloexec { p.close_on_exec.borrow_mut().extend(&fds); }
+                Ok(Val::Passed { data, from, fds, lost })
+            }
             Req::ReceiveFrom { fd, len, peek } => match p.datagram(fd)? {
                 Some((d, wait)) => self.interruptible(p, d.receive(len as usize, peek, wait)).await?.map(|(data, from)| Val::Received { data, from }),
                 None => Box::pin(self.dispatch(p, if peek { Req::Peek { fd, len } } else { Req::Read { fd, len, at: None } }, None)).await.and_then(|v| Ok(Val::Received { data: v.data()?, from: String::new() })),
