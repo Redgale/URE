@@ -69,7 +69,7 @@ impl Drop for Desc {
 struct Proc {
     pid: Pid, ppid: Pid, /** The process at the top of this terminal or launch. */ session: Pid,
     argv: RefCell<Vec<String>>, env: RefCell<Vec<(String, String)>>, cwd: RefCell<String>, grants: RefCell<Vec<Grant>>,
-    fds: RefCell<BTreeMap<Fd, Rc<Desc>>>, close_on_exec: RefCell<BTreeSet<Fd>>, program: RefCell<Option<(Module, Rc<ModuleInfo>)>>, status: RefCell<Option<ExitStatus>>, changed: Waiters,
+    fds: RefCell<BTreeMap<Fd, Rc<Desc>>>, close_on_exec: RefCell<BTreeSet<Fd>>, program: RefCell<Option<(Module, Rc<ModuleInfo>)>>, status: RefCell<Option<ExitStatus>>, changed: Waiters, /** The requests that can be interrupted (`Req::Keyed`), and whether they are. */ keys: RefCell<HashMap<u32, bool>>,
     worker: RefCell<Option<Box<dyn Worker>>>, /** Runs in its parent's memory (`Req::Borrow`). */ borrowing: Cell<bool>, threads: Cell<u32>, next_thread: Cell<u32>,
     group: Cell<Pid>, max_fds: Cell<u32>, terminal: RefCell<Option<Rc<Tty>>>, signals: process::Signals, /** Set while stopped. */ stopped: Cell<Option<Signal>>, /** Stopped or continued, and the parent has not been told. */ news: Cell<Option<Option<Signal>>>, /** The parent has been told how it ended. */ reaped: Cell<bool>,
     started_ms: f64, ended_ms: Cell<Option<f64>>, syscalls: Cell<u64>, memory_bytes: Cell<u64>,
@@ -96,17 +96,17 @@ pub struct Kernel {
     me: Weak<Kernel>, pub vfs: Vfs, host: Rc<dyn Host>, clock: Rc<dyn Clock>, /** When the system started. */ booted_ms: f64,
     procs: RefCell<BTreeMap<Pid, Rc<Proc>>>, next_pid: Cell<Pid>, modules: RefCell<HashMap<String, Compiled>>,
     locks: Rc<lock::Locks>, sockets: Rc<socket::Names>, windows: RefCell<BTreeMap<u32, Weak<Window>>>, next_window: Cell<u32>,
-    sounds: RefCell<BTreeMap<u32, Weak<Sound>>>, next_sound: Cell<u32>,
+    sounds: RefCell<BTreeMap<u32, Weak<Sound>>>, next_sound: Cell<u32>, /** The number of the request that runs now, if it has one (`Req::Keyed`). */ key: Cell<u32>,
 }
 
 impl Kernel {
     pub fn new(vfs: Vfs, host: Rc<dyn Host>, clock: Rc<dyn Clock>) -> Rc<Kernel> {
-        Rc::new_cyclic(|me| Kernel { me: me.clone(), vfs, host, booted_ms: clock.now_ms(), clock, procs: RefCell::default(), next_pid: Cell::new(1), modules: RefCell::default(), locks: Rc::default(), sockets: Rc::default(), windows: RefCell::default(), next_window: Cell::new(1), sounds: RefCell::default(), next_sound: Cell::new(1) })
+        Rc::new_cyclic(|me| Kernel { me: me.clone(), vfs, host, booted_ms: clock.now_ms(), clock, procs: RefCell::default(), next_pid: Cell::new(1), modules: RefCell::default(), locks: Rc::default(), sockets: Rc::default(), windows: RefCell::default(), next_window: Cell::new(1), key: Cell::default(), sounds: RefCell::default(), next_sound: Cell::new(1) })
     }
     fn proc(&self, pid: Pid) -> Option<Rc<Proc>> { self.procs.borrow().get(&pid).cloned() }
     fn add(&self, ppid: Pid, session: Option<Pid>, argv: Vec<String>, env: Vec<(String, String)>, cwd: String, grants: Vec<Grant>) -> Rc<Proc> {
         let pid = self.next_pid.replace(self.next_pid.get() + 1);
-        let p = Rc::new(Proc { pid, ppid, session: session.unwrap_or(pid), argv: RefCell::new(argv), env: RefCell::new(env), cwd: RefCell::new(cwd), grants: RefCell::new(grants), fds: RefCell::default(), close_on_exec: RefCell::default(), program: RefCell::default(), group: Cell::new(pid), max_fds: Cell::new(calls::MAX_FDS), terminal: RefCell::default(), signals: process::Signals::default(), stopped: Cell::default(), news: Cell::default(), reaped: Cell::default(), status: RefCell::default(), changed: Waiters::default(), worker: RefCell::default(), borrowing: Cell::default(), threads: Cell::new(1), next_thread: Cell::new(1),
+        let p = Rc::new(Proc { pid, ppid, session: session.unwrap_or(pid), argv: RefCell::new(argv), env: RefCell::new(env), cwd: RefCell::new(cwd), grants: RefCell::new(grants), fds: RefCell::default(), close_on_exec: RefCell::default(), program: RefCell::default(), group: Cell::new(pid), max_fds: Cell::new(calls::MAX_FDS), terminal: RefCell::default(), signals: process::Signals::default(), stopped: Cell::default(), news: Cell::default(), reaped: Cell::default(), status: RefCell::default(), changed: Waiters::default(), keys: RefCell::default(), worker: RefCell::default(), borrowing: Cell::default(), threads: Cell::new(1), next_thread: Cell::new(1),
             started_ms: self.clock.now_ms(), ended_ms: Cell::default(), syscalls: Cell::default(), memory_bytes: Cell::default() });
         self.procs.borrow_mut().insert(pid, p.clone());
         p

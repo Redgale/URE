@@ -1,6 +1,6 @@
 //! The C library of Linux programs (ADR 0032): upstream musl with URE as its processor (sdk/musl), and Linux's headers for programs.
-use crate::{Res, packages::{Files, Source, add, download, fetch, only_entry}, root, run, unix::{contents, kept}};
-use std::{fs, path::{Path, PathBuf}, process::Command, thread::available_parallelism};
+use crate::{Res, packages::{Files, Sdk, Source, add, download, fetch, linker, only_entry}, root, run, unix::{contents, kept}};
+use std::{fs, os::unix::fs::PermissionsExt, path::{Path, PathBuf}, process::Command, thread::available_parallelism};
 
 const MUSL: Source = Source { url: "https://musl.libc.org/releases/musl-1.2.6.tar.gz", sha256: "d585fd3b613c66151fc3249e8ed44f77020cb5e6c1e635a616d3f9f82460512a" };
 const LINUX: Source = Source { url: "https://cdn.kernel.org/pub/linux/kernel/v6.x/linux-6.18.70.tar.xz", sha256: "92226180b2aebb92a50e71842f84d94d032ac5bbca38adbb9fd975ddeba4c31c" };
@@ -20,6 +20,17 @@ pid_t __ure_vfork(int);
 
 ";
 
+/// `sigsetjmp` must call `setjmp` in the function that uses it as well (sdk/musl/src/signal/wasm32/siglongjmp.c).
+const MASKS: &str = "\
+#if defined(_POSIX_SOURCE) || defined(_POSIX_C_SOURCE) || defined(_XOPEN_SOURCE) || defined(_GNU_SOURCE) || defined(_BSD_SOURCE)
+void __ure_keep_mask(sigjmp_buf, int);
+#define sigsetjmp(b, keep) (__ure_keep_mask((b), (keep)), setjmp(b))
+#define _setjmp(b) setjmp(b)
+#define _longjmp(b, value) longjmp((b), (value))
+#endif
+
+";
+
 fn make(dir: &Path) -> Command { let mut c = Command::new("make"); c.current_dir(dir).arg("--silent").arg(format!("-j{}", available_parallelism().map_or(4, |n| n.get()))); c }
 fn copy(from: &Path, to: &Path) -> Res { run(Command::new("cp").arg("-r").arg(from).arg(to)) }
 
@@ -31,10 +42,12 @@ pub fn musl() -> Res<PathBuf> {
         let work = out.join("source");
         copy(&source, &work)?;
         copy(&port.join("."), &work)?;
-        let unistd = work.join("include/unistd.h");
-        let text = fs::read_to_string(&unistd)?;
-        let end = text.rfind("#ifdef __cplusplus\n}").ok_or("the end of unistd.h")?;
-        fs::write(&unistd, format!("{}{CHILDREN}{}", &text[..end], &text[end..]))?;
+        for (name, more) in [("unistd.h", CHILDREN), ("setjmp.h", MASKS)] {
+            let at = work.join("include").join(name);
+            let text = fs::read_to_string(&at)?;
+            let end = text.rfind("#ifdef __cplusplus\n}").ok_or_else(|| format!("the end of {name}"))?;
+            fs::write(&at, format!("{}{more}{}", &text[..end], &text[end..]))?;
+        }
         fs::write(work.join("config.mak"), format!("ARCH = wasm32\nsrcdir = .\nprefix = {}\nCC = clang {TARGET} -nostdlibinc\nCFLAGS = -O2 -fno-builtin -Wno-everything -Werror=implicit-function-declaration\nCFLAGS_AUTO = -pipe\nAR = llvm-ar\nRANLIB = llvm-ranlib\n", out.display()))?;
         run(make(&work).args(["lib/libc.a", "lib/crt1.o", "install-headers"]).stdout(std::process::Stdio::null()))?;
         fs::create_dir_all(out.join("lib"))?;
@@ -61,6 +74,19 @@ pub fn linux_headers() -> Res<PathBuf> {
         for n in ["COPYING", "LICENSES/exceptions/Linux-syscall-note"] { fs::copy(work.join(n), out.join(n.rsplit('/').next().unwrap_or(n)))?; }
         Ok(fs::remove_dir_all(&work)?)
     })
+}
+/// A compiler for Linux programs on this computer, with the options of URE's `cc --target=wasm32-linux-musl`.
+pub fn compiler() -> Res<PathBuf> {
+    let (musl, linux, sdk, ld) = (musl()?, linux_headers()?, Sdk::get()?, linker()?);
+    let at = root().join("target/system/linux-cc");
+    fs::write(&at, format!(r#"#!/bin/sh
+for a; do case $a in -c|-E|-S|-M|-MM) compile=1;; esac; done
+set -- {TARGET} -O2 -nostdlibinc -isystem '{musl}/include' -idirafter '{}' "$@"
+[ "$compile" ] && exec clang "$@"
+exec clang -Wno-unused-command-line-argument -B '{ld}' --ld-path='{ld}/wasm-ld' -nostdlib -Wl,-z,stack-size=8388608 -Wl,--stack-first -Wl,--export=__stack_pointer -Wl,--export-if-defined=__tls_base '{musl}/lib/crt1.o' "$@" -x none -L'{musl}/lib' '{}/libsetjmp.a' -lc '{}'
+"#, linux.join("include").display(), sdk.libraries.display(), sdk.builtins.display(), musl = musl.display(), ld = ld.display()))?;
+    fs::set_permissions(&at, fs::Permissions::from_mode(0o755))?;
+    Ok(at)
 }
 /// What the package `clang` has for Linux programs. `setjmp` comes with the C library for WASI, and asks nothing of either.
 pub fn files(setjmp: &Path) -> Res<Files> {

@@ -17,6 +17,7 @@ public class Hello {
   record Word(String text) {}
 
   public static void main(String[] args) throws Exception {
+    java.nio.file.Files.writeString(java.nio.file.Path.of("started.txt"), "yes");
     Scanner in = new Scanner(System.in);
     System.out.print("Name? ");
     System.out.flush();
@@ -91,7 +92,10 @@ for (const build of Object.keys(BUILDS)) describe(`jGRASP, ${build}`, { timeout:
     assert.equal(fs.readFileSync(user('Hello.class')).readUInt16BE(6), 69);
   });
   test('Run runs it, and what is typed in Run I/O is its input', async () => {
-    const t = Date.now(); await click(/^Hello\.java/, 538, 38); await b.page.waitForTimeout(20000);
+    const t = Date.now();
+    // jGRASP does nothing at a click while the compiler is still ending, which is a little after the classes are there. What is typed
+    // before the program runs would go into the source.
+    await until(async () => { if (read('started.txt')) return true; await click(/^Hello\.java/, 538, 38); return until(() => read('started.txt'), 'the program', 20000).catch(() => false); }, () => `the program to start; ${read('jgrasp.out')}`, 120000);
     for (let tries = 0; read('ran.txt') !== 'by jGRASP compiled for URE: 42'; tries++) {
       assert.ok(tries < 10, `ran.txt has ${JSON.stringify(read('ran.txt'))}; ${read('jgrasp.out')}`);
       await click(/^Hello\.java/, 785, 546); await b.page.keyboard.type('URE\n');

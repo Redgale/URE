@@ -4,6 +4,7 @@
 #include "pthread_impl.h"
 #include "syscall.h"
 #include "borrow.h"
+#include "ure_threads.h"
 /* Begins or ends such a child; with BORROW_COPIED, the end brings the memory back as it was. Returns the child. */
 __attribute__((__import_module__("linux"), __import_name__("borrow"))) int borrow(int);
 
@@ -16,7 +17,7 @@ hidden int __ure_borrow_begin(struct __ure_borrow *b, int kind)
 	__ure_signals_save(&b->signals);
 	INNERMOST(self) = b;
 	int r = borrow(kind);
-	if (r < 0) INNERMOST(self) = b->outer;
+	if (r < 0) INNERMOST(self) = b->outer, __ure_signals_restore(&b->signals); else __ure_signals_child();
 	return r;
 }
 static struct __ure_borrow *ended;

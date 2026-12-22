@@ -274,6 +274,9 @@ pub enum Req {
     SignalFd { fd: Option<Fd>, set: u64 },
     /// Like `Write`, but nobody at the other end is only an error, and sends no signal.
     WriteQuietly { fd: Fd, #[serde(with = "serde_bytes")] data: Vec<u8> },
+    /// A request that `Interrupt` can end with EINTR while it waits. The process chooses the numbers.
+    Keyed { key: u32, req: Box<Req> },
+    Interrupt { key: u32 },
 }
 /// What `epoll` waits for: Linux's bits, and what the program wants to be told with them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

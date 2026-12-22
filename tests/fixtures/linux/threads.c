@@ -1,0 +1,98 @@
+/* What threads do with signals, cancellation and locks. Prints the same as on Linux. */
+#define _GNU_SOURCE
+#include <errno.h>
+#include <pthread.h>
+#include <semaphore.h>
+#include <signal.h>
+#include <stdio.h>
+#include <string.h>
+#include <sys/wait.h>
+#include <time.h>
+#include <unistd.h>
+
+#define SAY(...) (printf(__VA_ARGS__), fflush(stdout))
+static pthread_t seen;
+static volatile int count;
+static sem_t started, never;
+static int pipes[2];
+static void note(int n) { (void)n; seen = pthread_self(); count++; }
+static void on(int n, int flags) { struct sigaction a = { .sa_handler = note, .sa_flags = flags }; sigaction(n, &a, 0); }
+static void ms(int n) { nanosleep(&(struct timespec){ n / 1000, n % 1000 * 1000000 }, 0); }
+static int blocks(int n) { sigset_t s; pthread_sigmask(SIG_BLOCK, 0, &s); return sigismember(&s, n); }
+static void block(int how, int n) { sigset_t s; sigemptyset(&s); sigaddset(&s, n); pthread_sigmask(how, &s, 0); }
+
+static void *nothing(void *p) { return p; }
+static void *masks(void *p) { int was = blocks(SIGUSR2); block(SIG_BLOCK, SIGTERM); *(int *)p = was * 10 + blocks(SIGTERM); return 0; }
+
+static void *in_read(void *p) { char c; sem_post(&started); errno = 0; long r = read(pipes[0], &c, 1); SAY("read %ld %s\n", r, r < 0 && errno == EINTR ? "EINTR" : "-"); return p; }
+static void *in_sleep(void *p) { struct timespec left = {0}; sem_post(&started); int r = nanosleep(&(struct timespec){ 20, 0 }, &left); SAY("sleep %d, much is left: %d\n", r, left.tv_sec >= 15); return p; }
+static void *in_sem(void *p) { sem_post(&started); int r = sem_wait(&never); SAY("sem %d %s\n", r, errno == EINTR ? "EINTR" : "-"); return p; }
+static void at_thread(void *(*f)(void *), const char *name)
+{
+	pthread_t t; int before = count;
+	pthread_create(&t, 0, f, 0); sem_wait(&started); ms(30);
+	pthread_kill(t, SIGUSR1); pthread_join(t, 0);
+	SAY("%s: ran %d, on it %d\n", name, count - before, !!pthread_equal(seen, t));
+}
+
+static void clean(void *p) { SAY("clean %s\n", (char *)p); }
+static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER; static pthread_cond_t cond = PTHREAD_COND_INITIALIZER;
+static void unlock(void *p) { SAY("unlock %d\n", pthread_mutex_unlock(p)); }
+static void *cancelled(void *p)
+{
+	static char *const names[] = { "read", "sleep", "sem", "cond", "test" };
+	int kind = *(int *)p; char c;
+	pthread_cleanup_push(clean, names[kind]);
+	sem_post(&started);
+	if (kind == 0 && read(pipes[0], &c, 1)) SAY("?\n");
+	if (kind == 1) sleep(20);
+	if (kind == 2) sem_wait(&never);
+	if (kind == 3) { pthread_mutex_lock(&lock); pthread_cleanup_push(unlock, &lock); for (;;) pthread_cond_wait(&cond, &lock); pthread_cleanup_pop(1); }
+	if (kind == 4) { pthread_setcancelstate(PTHREAD_CANCEL_DISABLE, 0); ms(60); SAY("still here\n"); pthread_setcancelstate(PTHREAD_CANCEL_ENABLE, 0); pthread_testcancel(); }
+	SAY("not cancelled\n");
+	pthread_cleanup_pop(0);
+	return 0;
+}
+static void *waits_for(void *p) { sigset_t s; int n = 0; sigemptyset(&s); sigaddset(&s, SIGHUP); sem_post(&started); sigwait(&s, &n); *(int *)p = n; return 0; }
+static void *takes(void *p) { block(SIG_UNBLOCK, SIGUSR2); sem_post(&started); sem_wait(&never); return p; }
+static void *dies(void *p) { pthread_mutex_lock(p); return 0; }
+
+int main(int argc, char **argv)
+{
+	pthread_t t; int n = 0; void *r;
+	if (argc > 1) { pthread_create(&t, 0, nothing, 0); pthread_join(t, 0); pause(); return 1; }
+	sem_init(&started, 0, 0); sem_init(&never, 0, 0); if (pipe(pipes)) return 1;
+	/* What a thread blocks is its own affair. */
+	pthread_create(&t, 0, nothing, 0); pthread_join(t, 0);
+	SAY("after a thread: %d %d\n", blocks(SIGTERM), blocks(SIGUSR1));
+	block(SIG_BLOCK, SIGUSR2); pthread_create(&t, 0, masks, &n); pthread_join(t, 0); block(SIG_UNBLOCK, SIGUSR2);
+	SAY("inherited, own: %d; ours: %d\n", n, blocks(SIGTERM));
+	on(SIGUSR1, 0); raise(SIGUSR1); SAY("raise: %d %d\n", count, !!pthread_equal(seen, pthread_self()));
+
+	at_thread(in_read, "in read"); at_thread(in_sleep, "in sleep"); at_thread(in_sem, "in sem");
+	/* A call that goes on. */
+	on(SIGUSR1, SA_RESTART); pthread_create(&t, 0, in_read, 0); sem_wait(&started); ms(30); pthread_kill(t, SIGUSR1); ms(30); if (write(pipes[1], "x", 1) != 1) return 1; pthread_join(t, 0);
+	SAY("kill nobody: %d, no signal: %d, bad: %d\n", pthread_kill(pthread_self(), 0), kill(getpid(), 0), pthread_kill(pthread_self(), 999) == EINVAL);
+
+	for (n = 0; n < 5; n++) { pthread_create(&t, 0, cancelled, &n); sem_wait(&started); ms(30); int c = pthread_cancel(t); pthread_join(t, &r); SAY("cancel %d: %d\n", c, r == PTHREAD_CANCELED); }
+
+	/* A signal for the process: one thread waits for it, or the only one that does not block it gets it. */
+	block(SIG_BLOCK, SIGHUP); n = 0; pthread_create(&t, 0, waits_for, &n); sem_wait(&started); ms(30); kill(getpid(), SIGHUP); pthread_join(t, 0); SAY("waited for: %d\n", n);
+	on(SIGUSR2, 0); block(SIG_BLOCK, SIGUSR2); count = 0; pthread_create(&t, 0, takes, 0); sem_wait(&started); ms(30); kill(getpid(), SIGUSR2); pthread_join(t, 0); SAY("the other takes it: %d %d\n", count, !!pthread_equal(seen, t));
+	pthread_kill(pthread_self(), SIGUSR2); sigset_t s; sigpending(&s); SAY("pending: %d, ran %d\n", sigismember(&s, SIGUSR2), count); block(SIG_UNBLOCK, SIGUSR2); SAY("then ran %d\n", count);
+	SAY("everyone: %d\n", setgid(getgid()));
+
+	pthread_mutexattr_t a; pthread_mutex_t m;
+	for (int pi = 0; pi < 2; pi++) {
+		pthread_mutexattr_init(&a); SAY("robust %d", pthread_mutexattr_setrobust(&a, PTHREAD_MUTEX_ROBUST)); SAY(" protocol %d\n", pthread_mutexattr_setprotocol(&a, pi ? PTHREAD_PRIO_INHERIT : PTHREAD_PRIO_NONE)); pthread_mutex_init(&m, &a);
+		pthread_create(&t, 0, dies, &m); pthread_join(t, 0);
+		int e = pthread_mutex_lock(&m); SAY("owner died: %d", e == EOWNERDEAD); if (e != EOWNERDEAD) return 1;
+		int k = pthread_mutex_consistent(&m), u = pthread_mutex_unlock(&m), l = pthread_mutex_lock(&m); SAY(", mended %d %d %d", k, u, l); SAY(", unlock %d\n", pthread_mutex_unlock(&m)); pthread_mutex_destroy(&m);
+	}
+	/* A program whose thread has come and gone can be ended from outside. */
+	fflush(stdout);
+	pid_t c = fork();
+	if (!c) { execl(argv[0], argv[0], "idle", (char *)0); _exit(127); }
+	ms(500); kill(c, SIGTERM); int st; waitpid(c, &st, 0); SAY("child: %d %d\n", WIFSIGNALED(st), WTERMSIG(st));
+	return 0;
+}

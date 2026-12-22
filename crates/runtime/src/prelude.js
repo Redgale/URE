@@ -47,7 +47,7 @@ onmessage = async e => {
       if (name !== 'eglSwapBuffers') return f;
       return pausing((...args) => { const r = f(...args); return r instanceof Promise && own?.several() ? own.during(r, 10) : r; });
     }
-    if (module === 'ure_v0' && name in lone) { const f = (own?.calls ?? lone)[name]; return name === 'thread_start' || name === 'thread_wake' ? f : pausing(f); }
+    if (module === 'ure_v0' && name in lone) { const f = (own?.calls ?? lone)[name]; return name === 'thread_start' || name === 'thread_wake' || name === 'thread_interrupt' ? f : pausing(f); }
     const id = proc.import_id(module, name), patience = PATIENCE[name], waits = module === 'linux' && name === 'syscall' ? n => LINUX_WAITS.has(n) ? 0 : 10 : () => patience;
     if (id < 0) return null;
     if (name === 'fork') return fork;

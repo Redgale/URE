@@ -11,7 +11,7 @@ mod wasi;
 use futures::{channel::oneshot, task::noop_waker_ref};
 use js_sys::{Array, BigInt, Uint8Array, WebAssembly};
 use memory::Memory;
-use std::{cell::{Cell, RefCell}, collections::HashMap, future::Future, pin::Pin, rc::Rc, task::{Context, Poll}};
+use std::{cell::{Cell, RefCell}, collections::{HashMap, HashSet}, future::Future, pin::Pin, rc::Rc, task::{Context, Poll}};
 use usi::{Fd, ProcessInit, Reply, Req, Val};
 use wasm_bindgen::{JsCast, prelude::*};
 use wasm_bindgen_futures::future_to_promise;
@@ -35,6 +35,14 @@ pub(crate) struct Core {
     pub last_thread: Cell<u32>,
     /// The children that each thread speaks for, because they run in this memory (`linux::borrow`). The last is the innermost.
     pub borrowed: RefCell<HashMap<u32, Vec<linux::Borrowed>>>,
+    /// A Linux program, whose handlers say more (sdk/musl/src/ure/signal.c).
+    pub linux: Cell<bool>,
+    /// The request that each of its threads waits for, and the threads that have to handle a signal.
+    active: RefCell<HashMap<u32, u32>>,
+    next_key: Cell<u32>,
+    nudged: RefCell<HashSet<u32>>,
+    /// The last call ended with EINTR although its thread handled no signal.
+    spurious: Cell<bool>,
     /// This process is over; nothing more may be reported about it.
     ended: Cell<bool>,
     /// Runs the program's signal handlers (sdk/libc/signal.c). Returns 1 if interrupted calls may go on.
@@ -69,21 +77,44 @@ impl Core {
         // What this process's handlers are for waits until it speaks for itself again.
         if !child.is_empty() { return self.exchange(&[&child[..], req].concat(), attached).await.0; }
         loop {
-            let (reply, signals) = self.exchange(req, attached.take()).await;
-            self.last_call.set(wasi::performance_now());
             let thread = self.thread.get();
-            let handlers = if signals { self.handlers.borrow().clone() } else { None };
+            let (reply, signals) = self.exchange_for(thread, req, attached.take()).await;
+            self.last_call.set(wasi::performance_now());
+            self.spurious.set(false);
+            let nudged = self.nudged.borrow_mut().remove(&thread);
+            let handlers = if signals || nudged { self.handlers.borrow().clone() } else { None };
             let Some(f) = handlers else { return reply };
             let done = match f.call1(&JsValue::NULL, &thread.into()) { Ok(p) if p.is_instance_of::<js_sys::Promise>() => wasm_bindgen_futures::JsFuture::from(p.unchecked_into::<js_sys::Promise>()).await, r => r };
-            let go_on = match done { Ok(v) => v == 1, Err(e) => { *self.thrown.borrow_mut() = Some(e); false } };
+            let failed = done.is_err();
+            let done = done.map_or_else(|e| { *self.thrown.borrow_mut() = Some(e); 0 }, |v| v.as_f64().unwrap_or_default() as u32);
+            // Whether what was interrupted may go on, and whether this thread had nothing to do with the signal.
+            let (go_on, other) = if self.linux.get() { (done != 4 && !failed, done == 2) } else { (done == 1, thread != 0) };
             let interrupted = || matches!(usi::decode::<Reply>(&reply), Ok(Err(e)) if e.code == usi::Code::EINTR);
-            // A signal interrupts the first thread. What others wait for goes on (and `wasi::poll` knows how much longer).
-            if thread != 0 && interrupted() && !matches!(usi::decode(req), Ok(Req::Poll { .. })) { continue; }
-            if !(go_on && interrupted() && matches!(usi::decode(req), Ok(Req::Open { .. } | Req::Read { .. } | Req::ReadLine { .. } | Req::Write { .. } | Req::Wait { .. } | Req::WaitAny { .. } | Req::WaitFor { .. }))) { return reply; }
+            if !interrupted() { return reply; }
+            // What other threads wait for goes on. Those who wait for a time know how much is left (`wasi::poll`).
+            let timed = matches!(usi::decode(req), Ok(Req::Poll { .. } | Req::EpollWait { .. } | Req::WaitSignal { .. }));
+            self.spurious.set(other);
+            if other && !timed { continue; }
+            let waits = matches!(usi::decode(req), Ok(Req::Open { .. } | Req::Read { .. } | Req::ReadLine { .. } | Req::Write { .. } | Req::Wait { .. } | Req::WaitAny { .. } | Req::WaitFor { .. }))
+                || self.linux.get() && matches!(usi::decode(req), Ok(Req::WriteQuietly { .. } | Req::Accept { .. } | Req::Connect { .. } | Req::SendTo { .. } | Req::ReceiveFrom { .. } | Req::Peek { .. } | Req::Lock { .. }));
+            if !(go_on && waits) { return reply; }
         }
     }
-    /// Whether the running call is not the first thread's, which signals do not interrupt.
-    pub fn in_thread(&self) -> bool { self.thread.get() != 0 }
+    /// Whether the last call was interrupted by a signal that is not this thread's affair.
+    pub fn spurious(&self) -> bool { self.spurious.get() }
+    /// The threads of a Linux program can be interrupted one by one.
+    async fn exchange_for(&self, thread: u32, req: &[u8], attached: Option<JsValue>) -> (Vec<u8>, bool) {
+        // The host has to see the end of a program as such.
+        if self.last_thread.get() == 0 || matches!(usi::decode(req), Ok(Req::Exit { .. } | Req::Exec { .. })) { return self.exchange(req, attached).await; }
+        let key = self.next_key.replace(self.next_key.get().wrapping_add(1).max(1));
+        self.active.borrow_mut().insert(thread, key);
+        let mut whole = usi::encode(&Req::Keyed { key, req: Box::new(Req::Getpid) });
+        whole.truncate(whole.len() - usi::encode(&Req::Getpid).len());
+        whole.extend(req);
+        let r = self.exchange(&whole, attached).await;
+        self.active.borrow_mut().remove(&thread);
+        r
+    }
     /// What precedes the requests of a child that runs in this memory (`Req::As`).
     fn child(&self) -> Vec<u8> {
         let nothing = usi::encode(&Req::Getpid).len();
@@ -157,7 +188,7 @@ impl Process {
     pub fn new(init: &[u8], port: MessagePort, shared: JsValue) -> Result<Process, JsError> {
         #[cfg(not(feature = "threads"))]
         let _ = shared;
-        let core = Rc::new(Core { init: usi::decode(init).map_err(|e| JsError::new(&e.to_string()))?, memory: Memory::default(), reply: RefCell::default(), listings: RefCell::default(), synced: RefCell::default(), places: RefCell::default(), borrowed: RefCell::default(), last_thread: Cell::default(), options: RefCell::default(), umask: Cell::new(0o22), ended: Cell::default(), handlers: RefCell::default(), thrown: RefCell::default(), thread: Cell::default(), last_call: Cell::default(), sizes: RefCell::default(), port,
+        let core = Rc::new(Core { init: usi::decode(init).map_err(|e| JsError::new(&e.to_string()))?, memory: Memory::default(), reply: RefCell::default(), listings: RefCell::default(), synced: RefCell::default(), places: RefCell::default(), borrowed: RefCell::default(), last_thread: Cell::default(), linux: Cell::default(), active: RefCell::default(), next_key: Cell::new(1), nudged: RefCell::default(), spurious: Cell::default(), options: RefCell::default(), umask: Cell::new(0o22), ended: Cell::default(), handlers: RefCell::default(), thrown: RefCell::default(), thread: Cell::default(), last_call: Cell::default(), sizes: RefCell::default(), port,
             #[cfg(feature = "threads")] shared: RefCell::new(shared.dyn_into().ok()), next_id: Cell::new(1), waiting: RefCell::default() });
         let c = core.clone();
         let on_message = Closure::<dyn Fn(MessageEvent)>::new(move |e: MessageEvent| {
@@ -177,6 +208,11 @@ impl Process {
     pub fn by_message(&self) {
         #[cfg(feature = "threads")]
         self.core.shared.take();
+    }
+    /// Ends what a thread of a Linux program waits for, because it has to handle a signal.
+    pub fn interrupt(&self, thread: u32) {
+        let key = self.core.active.borrow().get(&thread).copied();
+        if let Some(key) = key { self.core.nudged.borrow_mut().insert(thread); self.core.post(0, Some(&usi::encode(&Req::Interrupt { key })), None); }
     }
     pub fn set_memory(&self, m: WebAssembly::Memory) { self.core.memory.set(m); }
     pub fn thread(&self) -> Option<Vec<i32>> { self.core.init.thread.map(|(tid, arg)| vec![tid as i32, arg]) }

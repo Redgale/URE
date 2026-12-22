@@ -26,7 +26,7 @@ const threads = (x, proc, tls = []) => {
     try { await proc.call(proc.import_id('ure_v0', 'pause'), 0, []); } catch (e) { main.thrown = [e]; }
     listening = false;
     // Other waits go on with the same deadline, as on Linux, unless a handler has been left by a jump.
-    for (const w of [...waiting.values()].flat()) if (w.thread === main) { if (w.signals || main.thrown) woken(w, 2); else listen(); }
+    for (const w of [...waiting.values()].flat()) if (w.thread === main || !all.has(0)) { if (w.signals || main.thrown) woken(w, 2); else listen(); }
   };
   return {
     several: () => all.size > 1,
@@ -57,12 +57,14 @@ const threads = (x, proc, tls = []) => {
           const w = { at, thread, done, signals }, list = waiting.get(at);
           if (ms >= 0) w.timer = setTimeout(() => woken(w, 1), Math.ceil(ms));
           if (list) list.push(w); else waiting.set(at, [w]);
-          if (thread === main) listen();
+          if (thread === main || !all.has(0)) listen();
         }), 0);
         if (thread.thrown) { const [e] = thread.thrown; thread.thrown = null; throw e; }
         return r;
       },
       thread_wake: (at, n) => { const list = (waiting.get(at) ?? []).slice(0, n); for (const w of list) woken(w, 0); return overdue() ? 1 : 0; },
+      // A signal for that thread of a Linux program, whatever it waits for.
+      thread_interrupt: id => { for (const w of [...waiting.values()].flat()) if (w.thread === (id ? all.get(id) : main) && w.signals) { woken(w, 2); return; } proc.interrupt(id); },
       // Also lets the browser deliver messages and timers.
       thread_yield: () => all.size > 1 ? during(new Promise(r => { const c = new MessageChannel(); c.port1.onmessage = () => { c.port1.close(); r(); }; c.port2.postMessage(0); }), 0) : undefined,
     },
@@ -74,6 +76,7 @@ const alone = proc => ({
   thread_start: () => -1,
   thread_wait: (at, ms) => { if (ms >= 0) { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms); return 1; } proc.call(proc.import_id('ure_v0', 'pause'), 0, []); return 2; },
   thread_wake: () => 0,
+  thread_interrupt: () => {},
   thread_yield: () => {},
   thread_exit: () => {},
 });

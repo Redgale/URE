@@ -10,6 +10,7 @@
 #include "syscall.h"
 #include "borrow.h"
 #include "ure.h"
+#include "ure_threads.h"
 #define FROM_URE(n) __attribute__((__import_module__("ure_v0"), __import_name__(n)))
 /* Tells the kernel, if `set`, and returns which signals the process ignores. */
 FROM_URE("signals") int tell_kernel(int set, unsigned handled, unsigned ignored, unsigned blocked);
@@ -20,14 +21,19 @@ FROM_URE("pause") int wait_for_signal(void);
 
 /* Those above are the C library's own, between threads. */
 enum { URE_SIGNAL_SENDER = 0x10001 /* crates/runtime/src/linux.rs */, LAST = 31, NOTHING = -1 };
+extern hidden const char __cp_begin[1], __cp_cancel[1];
 static struct k_sigaction actions[_NSIG];
-static unsigned handled, ignored, blocked[2];
-/* The signals whose handlers run, which wait meanwhile. */
-static unsigned held;
+static unsigned handled, ignored;
+hidden _Thread_local struct __ure_thread __ure_mine;
+#define mine __ure_mine
+static struct __ure_thread *all;
+/* The mask that the kernel has: what no thread wants now. */
+static unsigned told;
 static long interval[2];
 static int known;
 
-static unsigned bit(int n) { return 1u << (n - 1); }
+static unsigned bit(int n) { return 1u << ((n - 1) & 31); }
+static int word(int n) { return n > 32; }
 /* Which signals a program ignores comes from the one that started it. */
 static void learn(void)
 {
@@ -36,7 +42,13 @@ static void learn(void)
 	ignored = tell_kernel(0, 0, 0, 0);
 	for (int n = 1; n <= LAST; n++) if (ignored & bit(n)) actions[n].handler = SIG_IGN;
 }
-static void tell(void) { learn(); tell_kernel(1, handled, ignored, blocked[0]); }
+static unsigned blocked_by_all(void)
+{
+	unsigned b = mine.blocked[0];
+	if (!__ure_is_child()) for (struct __ure_thread *t = all; t; t = t->next) b &= t->blocked[0];
+	return b;
+}
+static void tell(void) { learn(); tell_kernel(1, handled, ignored, told = blocked_by_all()); }
 
 hidden long __ure_sigaction(int n, const void *set, void *old)
 {
@@ -55,32 +67,91 @@ hidden long __ure_sigaction(int n, const void *set, void *old)
 	return 0;
 }
 /* A child that runs in this memory has a table of its own; the kernel keeps the two apart by itself. */
-struct table { struct k_sigaction actions[_NSIG]; unsigned handled, ignored, blocked[2], held; long interval[2]; int known; };
+struct table { struct k_sigaction actions[_NSIG]; unsigned handled, ignored, told; struct __ure_thread mine; long interval[2]; int known; };
 _Static_assert(sizeof(struct table) <= sizeof(struct __ure_signals), "room for the table");
 hidden void __ure_signals_save(struct __ure_signals *to)
 {
 	struct table *t = (void *)to;
 	memcpy(t->actions, actions, sizeof actions);
-	t->handled = handled; t->ignored = ignored; t->blocked[0] = blocked[0]; t->blocked[1] = blocked[1]; t->held = held;
+	t->handled = handled; t->ignored = ignored; t->told = told; t->mine = mine;
 	t->interval[0] = interval[0]; t->interval[1] = interval[1]; t->known = known;
-	held = 0; interval[0] = interval[1] = 0;
+	memset(mine.held, 0, sizeof mine.held); interval[0] = interval[1] = 0;
 }
 hidden void __ure_signals_restore(const struct __ure_signals *from)
 {
 	const struct table *t = (const void *)from;
+	struct __ure_thread *next = mine.next;
+	unsigned held[2] = { mine.held[0], mine.held[1] };
 	memcpy(actions, t->actions, sizeof actions);
-	handled = t->handled; ignored = t->ignored; blocked[0] = t->blocked[0]; blocked[1] = t->blocked[1]; held = t->held;
+	handled = t->handled; ignored = t->ignored; told = t->told;
+	/* Other threads may have ended, or sent this one a signal, meanwhile. */
+	mine = t->mine; mine.next = next; mine.held[0] |= held[0]; mine.held[1] |= held[1];
 	interval[0] = t->interval[0]; interval[1] = t->interval[1]; known = t->known;
+}
+/* A child has only the thread that made it. */
+hidden void __ure_signals_child(void) { if (told != mine.blocked[0]) tell(); }
+
+/* A new thread blocks what the one that makes it blocks. */
+hidden void __ure_thread_added(pthread_t of)
+{
+	struct __ure_thread *t = (void *)((char *)of->dtv + ((char *)&mine - (char *)__pthread_self()->dtv));
+	if (!all) { mine.of = __pthread_self(); all = &mine; }
+	*t = (struct __ure_thread){ .blocked = { mine.blocked[0], mine.blocked[1] }, .of = of };
+	struct __ure_thread **last = &all;
+	while (*last) last = &(*last)->next;
+	*last = t;
+}
+static long kill_self(int n) { return __ure_ask(SYS_kill, __ure_ask(SYS_getpid, 0, 0, 0, 0, 0, 0), n, 0, 0, 0, 0); }
+static void hold(struct __ure_thread *t, int n, int directed)
+{
+	t->held[word(n)] |= bit(n);
+	if (directed) t->directed[word(n)] |= bit(n);
+	if (t != &mine && __ure_interrupt && ((~t->blocked[word(n)] | t->waits[word(n)]) & bit(n))) __ure_interrupt(t->of);
+}
+/* A signal for the process goes to a thread that does not block it, rather the first one. */
+static void route(int n)
+{
+	struct __ure_thread *t = all ? all : &mine;
+	while (t && t->blocked[word(n)] & bit(n)) t = t->next;
+	if (t) hold(t, n, 0); else if (n <= LAST) kill_self(n); else hold(all ? all : &mine, n, 0);
+}
+hidden void __ure_thread_gone(void)
+{
+	struct __ure_thread **p = &all;
+	while (*p && *p != &mine) p = &(*p)->next;
+	if (!*p) return;
+	*p = mine.next;
+	for (int n = 1; n < _NSIG; n++) if (mine.held[word(n)] & ~mine.directed[word(n)] & bit(n)) route(n);
+	mine.held[0] = mine.held[1] = 0;
+}
+hidden long __ure_signal_self(int n) { learn(); if (actions[n].handler != SIG_IGN) route(n); return 0; }
+hidden long __ure_tkill(int tid, int n)
+{
+	if (n < 0 || n >= _NSIG) return -EINVAL;
+	if (__ure_is_child()) return kill_self(n);
+	struct __ure_thread *t = all;
+	while (t && t->of->tid != tid) t = t->next;
+	if (!all && tid == __pthread_self()->tid) t = &mine;
+	if (!t) return -ESRCH;
+	if (!n) return 0;
+	if (n == SIGKILL || n == SIGSTOP || n == SIGCONT) return kill_self(n);
+	learn();
+	if (!(t->blocked[word(n)] & bit(n))) {
+		if (actions[n].handler == SIG_IGN) return 0;
+		if (actions[n].handler == SIG_DFL && n <= LAST) return kill_self(n);
+	/* When all threads block it, it waits in the kernel, where it can be seen from outside, and signalfd finds it. */
+	} else if (n <= LAST && blocked_by_all() & bit(n)) return kill_self(n);
+	hold(t, n, 1);
+	return 0;
 }
 static void block(unsigned a, unsigned b)
 {
-	unsigned was = blocked[0];
-	blocked[0] = a & ~(bit(SIGKILL) | bit(SIGSTOP)); blocked[1] = b;
-	if (was != blocked[0]) tell();
+	mine.blocked[0] = a & ~(bit(SIGKILL) | bit(SIGSTOP)); mine.blocked[1] = b;
+	if (blocked_by_all() != told) tell();
 }
 hidden long __ure_sigprocmask(int how, const unsigned *set, unsigned *old)
 {
-	unsigned was[2] = { blocked[0], blocked[1] };
+	unsigned was[2] = { mine.blocked[0], mine.blocked[1] };
 	if (set) switch (how) {
 		case SIG_BLOCK: block(was[0] | set[0], was[1] | set[1]); break;
 		case SIG_UNBLOCK: block(was[0] & ~set[0], was[1] & ~set[1]); break;
@@ -90,16 +161,47 @@ hidden long __ure_sigprocmask(int how, const unsigned *set, unsigned *old)
 	if (old) memcpy(old, was, sizeof was);
 	return 0;
 }
-hidden long __ure_sigsuspend(const unsigned *set)
+/* Waits with another mask. Signals that this one lets through and that came before end the wait at once. */
+static long with_mask(const unsigned *set, long (*wait)(const long *), const long *args)
 {
-	unsigned was[2] = { blocked[0], blocked[1] };
+	unsigned was[2] = { mine.blocked[0], mine.blocked[1] }, ran = mine.ran;
 	block(set[0], set[1]);
-	wait_for_signal();
+	if (!__ure_is_child()) __ure_run_handlers();
+	long r = ran == mine.ran ? wait(args) : -EINTR;
 	block(was[0], was[1]);
-	return -EINTR;
+	return r;
 }
-static siginfo_t about(int n)
+static long until_handled(const long *none) { unsigned ran = mine.ran; do wait_for_signal(); while (ran == mine.ran && !__ure_is_child()); return -EINTR; }
+hidden long __ure_sigsuspend(const unsigned *set) { return with_mask(set, until_handled, 0); }
+static long ask_all(const long *a) { return __ure_ask(a[0], a[1], a[2], a[3], a[4], a[5], a[6]); }
+hidden long __ure_masked(const unsigned *mask, long n, long a, long b, long c, long d, long e, long f) { return with_mask(mask, ask_all, (long[]){ n, a, b, c, d, e, f }); }
+hidden long __ure_sigpending(unsigned *set, unsigned long size)
 {
+	long r = __ure_ask(SYS_rt_sigpending, (long)set, size, 0, 0, 0, 0);
+	if (!r && size == _NSIG / 8) set[0] |= mine.held[0], set[1] |= mine.held[1];
+	return r;
+}
+static int take(const unsigned *set, siginfo_t *info)
+{
+	for (int n = 1; n < _NSIG; n++) if (mine.held[word(n)] & set[word(n)] & bit(n)) {
+		mine.held[word(n)] &= ~bit(n);
+		if (info) { memset(info, 0, sizeof *info); info->si_signo = n; info->si_code = SI_TKILL; info->si_pid = __ure_ask(SYS_getpid, 0, 0, 0, 0, 0, 0); info->si_uid = __ure_ask(SYS_getuid, 0, 0, 0, 0, 0, 0); }
+		return n;
+	}
+	return 0;
+}
+hidden long __ure_sigtimedwait(const unsigned *set, void *info, const void *time, unsigned long size)
+{
+	int n = take(set, info);
+	if (n) return n;
+	mine.waits[0] = set[0]; mine.waits[1] = set[1];
+	long r = __ure_ask(SYS_rt_sigtimedwait_time64, (long)set, (long)info, (long)time, size, 0, 0);
+	mine.waits[0] = mine.waits[1] = 0;
+	return r == -EINTR && (n = take(set, info)) ? n : r;
+}
+static siginfo_t about(int n, int directed)
+{
+	if (n > LAST || directed) return (siginfo_t){ .si_signo = n, .si_code = directed ? SI_TKILL : SI_USER, .si_pid = __syscall(SYS_getpid), .si_uid = __syscall(SYS_getuid) };
 	siginfo_t i = { .si_signo = n, .si_code = SI_KERNEL };
 	int s, child = n == SIGCHLD ? wait_for(-1, WNOHANG | WUNTRACED | WCONTINUED | WNOWAIT, &s) : 0;
 	i.si_pid = child > 0 ? child : __syscall(URE_SIGNAL_SENDER, n);
@@ -109,28 +211,42 @@ static siginfo_t about(int n)
 	i.si_status = WIFEXITED(s) ? WEXITSTATUS(s) : WIFCONTINUED(s) ? SIGCONT : WIFSTOPPED(s) ? WSTOPSIG(s) : WTERMSIG(s);
 	return i;
 }
-/* Returns whether interrupted calls go on. */
+/* Runs what this thread has to handle. Returns 2 if that was nothing, or 4, and 5 if interrupted calls go on. */
 __attribute__((__export_name__("ure_signals"))) int __ure_run_handlers(void)
 {
-	int restart = 1, error = errno;
-	for (unsigned due; (held |= take_signals(), due = held & ~blocked[0]);) {
-		int n = __builtin_ctz(due) + 1;
-		held &= ~bit(n);
+	int restart = 1, any = 0, error = errno;
+	for (;;) {
+		for (unsigned came = take_signals(); came; came &= came - 1) route(__builtin_ctz(came) + 1);
+		unsigned low = mine.held[0] & ~mine.blocked[0], high = mine.held[1] & ~mine.blocked[1];
+		if (!low && !high) break;
+		int n = low ? __builtin_ctz(low) + 1 : __builtin_ctz(high) + 33, directed = !!(mine.directed[word(n)] & bit(n));
+		mine.held[word(n)] &= ~bit(n); mine.directed[word(n)] &= ~bit(n);
 		struct k_sigaction a = actions[n];
+		if (a.handler == SIG_IGN) continue;
+		if (a.handler == SIG_DFL) { if (n <= LAST) kill_self(n); else __syscall(SYS_exit_group, 128 + n); continue; }
+		any = 1;
 		if (a.flags & SA_RESETHAND) __ure_sigaction(n, &(struct k_sigaction){0}, 0);
 		if (!(a.flags & SA_RESTART)) restart = 0;
-		if (n == SIGALRM && (interval[0] || interval[1])) set_alarm(interval[0] * 1000 + (interval[1] + 999) / 1000);
+		if (n == SIGALRM && !directed && (interval[0] || interval[1])) set_alarm(interval[0] * 1000 + (interval[1] + 999) / 1000);
 		ucontext_t context = {0};
-		siginfo_t info = about(n);
+		siginfo_t info = about(n, directed);
+		/* musl's handler for pthread_cancel looks where the thread is, and sends it elsewhere to end the call. */
+		int cancellable = mine.cancellable;
+		if (cancellable) context.uc_mcontext.MC_PC = (unsigned long)__cp_begin;
+		mine.cancellable = 0;
 		unsigned mask[2] = { a.mask[0], a.mask[1] };
-		if (!(a.flags & SA_NODEFER)) mask[0] |= bit(n);
+		if (!(a.flags & SA_NODEFER)) mask[word(n)] |= bit(n);
 		__ure_sigprocmask(SIG_BLOCK, mask, (void *)&context.uc_sigmask);
 		if (a.flags & SA_SIGINFO) ((void (*)(int, siginfo_t *, void *))a.handler)(n, &info, &context);
-		else if (a.handler != SIG_DFL && a.handler != SIG_IGN) a.handler(n);
+		else a.handler(n);
 		__ure_sigprocmask(SIG_SETMASK, (void *)&context.uc_sigmask, 0);
+		mine.cancellable = cancellable;
+		if (cancellable && context.uc_mcontext.MC_PC == (unsigned long)__cp_cancel) restart = 0;
 	}
 	errno = error;
-	return restart;
+	if (!any) return 2;
+	mine.ran++; mine.restart = restart;
+	return 4 | restart;
 }
 /* Four numbers: the seconds and microseconds of the interval, and of the time left. */
 hidden long __ure_itimer(int which, const long *set, long *old)

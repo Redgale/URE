@@ -291,11 +291,10 @@ async fn poll(c: &Core, ptr: u32, n: u32, timeout_ms: Option<f64>) -> Result<i32
         if r || !w { subs.push((i, *fd as Fd, Want::Read)); }
         if w { subs.push((i, *fd as Fd, Want::Write)); }
     }
-    let first = c.thread.get() == 0;
     let ready = loop {
         let left = end.map(|e| (e - wasi::performance_now()).max(0.0));
         match c.sys(Req::Poll { subs: subs.iter().map(|(_, fd, w)| (*fd, *w)).collect(), timeout_ms: left }).await {
-            Err(e) if e.code == Code::EINTR && !first => {}
+            Err(e) if e.code == Code::EINTR && c.spurious() => {}
             Err(e) if e.code == Code::EBADF => {
                 for (i, fd, _) in &subs { if c.info(*fd).await.is_err() { got[*i] = POLLNVAL; } }
                 if got.iter().all(|g| *g == 0) { return Err(e); }
@@ -420,7 +419,7 @@ fn list(c: &Core, mut ptr: u32) -> Result<Vec<String>> {
     loop { let p = c.memory.u32(ptr)?; if p == 0 { return Ok(v); } v.push(c.memory.c_text(p)?); ptr += 4; }
 }
 
-pub async fn call(c: &Rc<Core>, n: u32, a: [u32; 6]) -> i32 { answer(c, n, a).await.unwrap_or_else(|e| -errno(e.code)) }
+pub async fn call(c: &Rc<Core>, n: u32, a: [u32; 6]) -> i32 { c.linux.set(true); answer(c, n, a).await.unwrap_or_else(|e| -errno(e.code)) }
 async fn answer(c: &Rc<Core>, n: u32, a: [u32; 6]) -> Result<i32> {
     let (m, fd) = (&c.memory, a[0]);
     let one = [(a[1], a[2])];
@@ -546,7 +545,7 @@ async fn answer(c: &Rc<Core>, n: u32, a: [u32; 6]) -> Result<i32> {
             let end = wasi::performance_now() + ms;
             while ms > 0.0 {
                 match c.sys(Req::Poll { subs: vec![], timeout_ms: Some(ms) }).await {
-                    Err(e) if e.code == Code::EINTR && c.thread.get() != 0 => {}
+                    Err(e) if e.code == Code::EINTR && c.spurious() => {}
                     Err(e) => { if a[1] & 1 == 0 && a[3] != 0 { put_time(c, a[3], ((end - wasi::performance_now()).max(0.0) * 1e6) as u64)?; } return Err(e); }
                     Ok(_) => {}
                 }

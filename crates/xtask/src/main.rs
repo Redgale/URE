@@ -48,6 +48,8 @@ fn main() {
         Some("javafx-tree") if args.len() == 2 => javafx::work_tree(Path::new(&args[1])),
         Some("serve") => serve::serve(args.get(1).and_then(|p| p.parse().ok()).unwrap_or(8787)),
         // A program that tests run as its makers publish it: its path, downloaded once.
+        // Prints the path of a compiler for Linux programs, which tests/musl uses.
+        Some("linux-cc") => musl::compiler().map(|p| println!("{}", p.display())),
         Some("fixture") if args.len() == 2 => FIXTURES.iter().find(|(n, _)| *n == args[1]).ok_or_else(|| format!("no fixture {}", args[1]).into()).and_then(|(_, s)| packages::download(s.url, s.sha256)).map(|p| println!("{}", p.display())),
         _ => Err("usage: cargo xtask build [--testing] | packages rust|python|java|javafx|maven|jedit|bluej | fixture drjava|jgrasp | serve [port]".into()),
     };

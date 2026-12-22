@@ -265,7 +265,7 @@ async fn calls(c: &Core, n: u32, a: [u32; 6]) -> Result<Option<std::result::Resu
             let end = timeout_ms.map(|t| wasi::performance_now() + t);
             let events = loop {
                 let left = end.map(|e| (e - wasi::performance_now()).max(0.0));
-                match c.sys(Req::EpollWait { fd, most: a[2].min(4096), timeout_ms: left }).await { Err(e) if e.code == Code::EINTR && c.in_thread() => {} r => break r?.events()? }
+                match c.sys(Req::EpollWait { fd, most: a[2].min(4096), timeout_ms: left }).await { Err(e) if e.code == Code::EINTR && c.spurious() => {} r => break r?.events()? }
             };
             for (i, (events, data)) in events.iter().enumerate() { let at = a[1] + i as u32 * 16; m.put_u32(at, *events)?; m.put_u64(at + 8, *data)?; }
             ok(events.len() as i32)

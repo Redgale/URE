@@ -66,6 +66,14 @@ impl Kernel {
                 let c = self.proc(child).filter(|c| c.ppid == p.pid && c.borrowing.get() && c.alive()).ok_or(Code::ESRCH)?;
                 Box::pin(self.call_with(c.pid, *req, attached)).await
             }
+            Req::Keyed { key, req } => {
+                p.keys.borrow_mut().insert(key, false);
+                let mut f = Box::pin(self.call_with(p.pid, *req, attached));
+                let r = std::future::poll_fn(|cx| { let was = self.key.replace(key); let r = f.as_mut().poll(cx); self.key.set(was); r }).await;
+                p.keys.borrow_mut().remove(&key);
+                r
+            }
+            Req::Interrupt { key } => { if let Some(k) = p.keys.borrow_mut().get_mut(&key) { *k = true; } p.changed.wake(); Ok(Val::Unit) }
             Req::Exec { path, argv, env, cwd } => self.exec(p, path, argv, env, cwd).await.map(|_| Val::Unit),
             Req::CloseOnExec { fd, to } => {
                 p.fd(fd)?;
