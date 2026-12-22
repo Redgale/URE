@@ -73,10 +73,15 @@ export const screen = page => win(page, 'terminal').locator('.term-screen').inne
 export const app = async (page, name) => { await page.click('.launcher'); await page.click(`.menu button:has-text("${name}")`); };
 /** Opens a build on a folder, up to the desktop. */
 export async function boot(o) {
-  const b = await launch(o); await b.page.waitForSelector('.boot, .taskbar');
-  // A folder that is remembered from the last time opens by itself.
-  try { await dropFolder(b.page, '.boot', o.folder); } catch (e) { if (!o.profile) throw e; }
-  await b.page.waitForSelector('.taskbar'); return b;
+  const b = await launch(o);
+  try {
+    await b.page.waitForSelector('.boot, .taskbar');
+    // A folder that is remembered from the last time opens by itself.
+    try { await dropFolder(b.page, '.boot', o.folder); } catch (e) { if (!o.profile) throw e; }
+    // The built-in programs are thousands of files, which take a while when other tests write to the same disk.
+    await b.page.waitForSelector('.taskbar', { timeout: o.packages ? 120000 : 30000 }); return b;
+    // An open browser would keep the tests from ever ending.
+  } catch (e) { await b.close(); throw e; }
 }
 export async function terminal(page) { await app(page, 'Terminal'); await until(async () => /\$ $/.test((await screen(page)).trimEnd() + ' '), 'a prompt'); }
 /** Types a command and waits until the prompt is back. Returns only this command's output. */
