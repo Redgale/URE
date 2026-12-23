@@ -48,6 +48,9 @@ enum { URE_SET_POSITION = 1, /* a, b: x, y */
 int ure_window_set(int window, uint32_t what, int32_t a, int32_t b) URE_IMPORT(window_set);
 /* The pointer's shape over the window, as a CSS keyword: "default", "text", "pointer", "crosshair", "wait", "ew-resize", "none"... */
 int ure_window_cursor_n(int window, const char *name, uint32_t name_length) URE_IMPORT(window_cursor);
+/* A pointer of the program's own: width * height pixels as for ure_window_present, but whose fourth byte says how much they cover. At most
+   128 wide and high. The one at x, y is what points. */
+int ure_window_pointer(int window, uint32_t width, uint32_t height, uint32_t x, uint32_t y, const void *pixels) URE_IMPORT(window_pointer);
 int ure_window_title_n(int window, const char *title, uint32_t title_length) URE_IMPORT(window_title);
 /* Shows width * height pixels, four bytes each: red, green, blue, 255. Another size than the window's is stretched.
    Returns when the screen is ready for the next picture. */

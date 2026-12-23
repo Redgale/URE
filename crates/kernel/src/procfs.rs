@@ -58,7 +58,7 @@ impl Kernel {
     fn system_list(&self, folder: &str) -> Vec<DirEntry> {
         if folder == "/dev" {
             let of = |names: &[&str], kind| names.iter().map(|n| DirEntry { name: n.to_string(), kind, ino: 0 }).collect::<Vec<_>>();
-            return [of(&["clipboard"], NodeKind::Device), of(&["fd"], NodeKind::Link), of(&["full", "null", "random"], NodeKind::Device), of(&["stderr", "stdin", "stdout"], NodeKind::Link), of(&["shm"], NodeKind::Dir), of(&["tty", "urandom", "zero"], NodeKind::Device)].concat();
+            return [of(&["clipboard", "dsp"], NodeKind::Device), of(&["fd"], NodeKind::Link), of(&["full", "null", "random"], NodeKind::Device), of(&["stderr", "stdin", "stdout"], NodeKind::Link), of(&["shm"], NodeKind::Dir), of(&["tty", "urandom", "zero"], NodeKind::Device)].concat();
         }
         let mut all: Vec<DirEntry> = vec![];
         for rest in SYSTEM.iter().filter_map(|n| n.strip_prefix(folder)?.strip_prefix('/')) {

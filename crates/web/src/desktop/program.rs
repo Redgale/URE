@@ -68,6 +68,16 @@ fn modifiers(shift: bool, ctrl: bool, alt: bool, meta: bool) -> u32 { [(shift, u
 /// The browser's button masks have right before middle.
 fn buttons(b: u16) -> u32 { (b as u32 & 1) | (b as u32 & 2) << 1 | (b as u32 & 4) >> 1 }
 
+/// The address of a picture that CSS can show.
+fn picture(w: u32, h: u32, rgba: &[u8]) -> Option<String> {
+    let c: HtmlCanvasElement = el("canvas", "").unchecked_into();
+    c.set_width(w);
+    c.set_height(h);
+    let ctx: CanvasRenderingContext2d = c.get_context("2d").ok()??.unchecked_into();
+    let data = js::Pixels::new(&Uint8ClampedArray::from(rgba), w, h).ok()?;
+    ctx.put_image_data(data.unchecked_ref(), 0.0, 0.0).ok()?;
+    c.to_data_url().ok()
+}
 impl Program {
     #[allow(clippy::too_many_arguments)]
     fn open(desk: &Rc<Desktop>, id: u32, pid: Pid, title: &str, (w, h): (u32, u32), owner: Option<&Rc<Program>>, popup: bool, transparent: bool, at: Option<(i32, i32)>) -> Rc<Program> {
@@ -145,6 +155,7 @@ impl Program {
             (WindowSetting::Resizable(_), None) => {}
             (WindowSetting::Grab(on), _) => self.grab.set(on),
             (WindowSetting::Cursor(c), _) => style(&self.canvas, "cursor", &c),
+            (WindowSetting::Pointer { width, height, x, y, pixels }, _) => if let Some(url) = picture(width, height, &pixels) { style(&self.canvas, "cursor", &format!("url({url}) {x} {y}, default")) },
         }
     }
     /// Off the screen, with what it owns. Its descriptor may still be open.

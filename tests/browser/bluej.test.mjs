@@ -4,6 +4,7 @@
 import assert from 'node:assert/strict';
 import { after, afterEach, before, describe, test } from 'node:test';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { BUILDS, ROOT, app, boot, pixels, sh, tempFolder, terminal, until } from './helpers.mjs';
 
@@ -86,7 +87,7 @@ for (const build of Object.keys(BUILDS)) describe(`BlueJ, ${build}`, { timeout: 
     for (const [i, line] of SOURCE.entries()) { if (i) await page.keyboard.press('Enter'); await page.keyboard.type(line, { delay: 20 }); }
     // Compile saves the class and compiles it, once BlueJ has taken in what was typed. The editor indents lines 2 and 3.
     await page.waitForTimeout(40000); await click(EDITOR, 42, 83); const t0 = Date.now();
-    await until(() => fs.existsSync(user('shapes/Counter.class')), 'Counter.class', 180000);
+    await until(() => fs.existsSync(user('shapes/Counter.class')), async () => { const shot = path.join(os.tmpdir(), `bluej-${build}-${Date.now()}.png`); await page.screenshot({ path: shot }); return `Counter.class; there are ${fs.readdirSync(user('shapes'))}; the screen is in ${shot}`; }, 180000);
     console.log(`Counter.class after ${Math.round((Date.now() - t0) / 1000)} s`);
     assert.equal(read('shapes/Counter.java').replace(/\n\s+/g, '\n').trimEnd(), SOURCE.join('\n'));
   });

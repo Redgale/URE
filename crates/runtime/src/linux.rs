@@ -2,7 +2,7 @@
 //! the generic table and 64-bit time, as 32-bit RISC-V has. Results are Linux's too: a number, or a negative error number.
 use crate::{Core, unit, wasi::{self, Dirent}};
 use std::{collections::HashMap, rc::Rc};
-use usi::{Signal, At, Change, Code, Error, Fd, FdInfo, FdKind, LockKind, NodeKind, OpenFlags, Pid, Req, Result, Stat, TtyMode, Val, Want, Whence, Who};
+use usi::{Signal, At, Change, Code, DspAsk, DspState, Error, Fd, FdInfo, FdKind, LockKind, NodeKind, OpenFlags, Pid, Req, Result, Stat, TtyMode, Val, Want, Whence, Who};
 
 /// A child that runs in this process's memory until it starts a program or ends (sdk/musl/src/ure/borrow.c), and what this process
 /// gets back then.
@@ -75,7 +75,7 @@ impl Out {
 /// What a file is, for `statx`.
 struct Node { mode: u32, size: u64, mtime_ms: f64, atime_ms: f64, ino: u64, links: u32, device: (u32, u32) }
 /// The numbers that Linux gives to these devices.
-fn numbers(path: &str) -> (u32, u32) { match path { "/dev/null" => (1, 3), "/dev/zero" => (1, 5), "/dev/full" => (1, 7), "/dev/random" => (1, 8), "/dev/urandom" => (1, 9), "/dev/tty" => (5, 0), _ => (0, 0) } }
+fn numbers(path: &str) -> (u32, u32) { match path { "/dev/null" => (1, 3), "/dev/zero" => (1, 5), "/dev/full" => (1, 7), "/dev/random" => (1, 8), "/dev/urandom" => (1, 9), "/dev/tty" => (5, 0), "/dev/dsp" => (14, 3), _ => (0, 0) } }
 impl Node {
     fn of(s: &Stat, path: &str) -> Node {
         let (kind, usual) = match s.kind { NodeKind::File => (0o100000, 0o644), NodeKind::Dir => (0o40000, 0o755), NodeKind::Device => (0o20000, 0o666), NodeKind::Link => (0o120000, 0o777), NodeKind::Pipe => (0o10000, 0o644), NodeKind::Socket => (0o140000, 0o777) };
@@ -366,8 +366,49 @@ async fn ioctl(c: &Core, fd: Fd, request: u32, arg: u32) -> Result<i32> {
             }
             match crate::interfaces::ask(request, m.get(arg, 32)?[..].try_into().expect("32 bytes")) { Some(Ok(b)) => m.put(arg, &b).map(|_| 0), Some(Err(e)) => Ok(-e), None => no(Code::ENOTTY) }
         }
+        // OSS: `'P'` and a number.
+        _ if request >> 8 & 0xff == 0x50 => dsp(c, fd, request, arg).await,
         _ => { c.info(fd).await?; no(Code::ENOTTY) }
     }
+}
+/// What programs ask of `/dev/dsp` (Linux's `linux/soundcard.h`).
+async fn dsp(c: &Core, fd: Fd, request: u32, arg: u32) -> Result<i32> {
+    let m = &c.memory;
+    let ask = |ask| async move { match c.sys(Req::Dsp { fd, ask }).await? { Val::Dsp(s) => Ok(s), _ => Err(Error::from(Code::EIO)) } };
+    const U8: u32 = 8;
+    const S16: u32 = 16;
+    let format = |s: DspState| if s.wide { S16 } else { U8 };
+    let state = ask(DspAsk::State).await?;
+    let answer = match request {
+        0x5000 => { ask(DspAsk::Drop).await?; return Ok(0); }
+        0x5001 => { ask(DspAsk::Drain).await?; return Ok(0); }
+        // What was written begins at once anyway, and parts are not divided further.
+        0x5008 | 0xc004_5009 => return Ok(0),
+        0x500e => { let i = c.info(fd).await?; return done(c, Req::SetFdFlags { fd, append: i.flags.append, nonblock: true }).await; }
+        0xc004_5002 => ask(DspAsk::Rate(m.u32(arg)?)).await?.rate,
+        0x8004_5002 => state.rate,
+        0xc004_5003 => ask(DspAsk::Channels(if m.u32(arg)? != 0 { 2 } else { 1 })).await?.channels - 1,
+        0xc004_5004 => state.part,
+        // 0 only asks. Any other format becomes 16 bits.
+        0xc004_5005 => match m.u32(arg)? { 0 => format(state), wish => format(ask(DspAsk::Wide(wish != U8)).await?) },
+        0x8004_5005 => format(state),
+        // 0 only asks here too.
+        0xc004_5006 => match m.u32(arg)? { 0 => state.channels, wish => ask(DspAsk::Channels(wish)).await?.channels },
+        0x8004_5006 => state.channels,
+        0xc004_500a => { let v = m.u32(arg)?; let s = ask(DspAsk::Parts { count: v >> 16, size: 1 << (v & 0xffff).clamp(8, 16) }).await?; s.parts << 16 | s.part.ilog2() }
+        0x8004_500b => U8 | S16,
+        // `audio_buf_info`: free parts, all parts, a part's bytes, free bytes.
+        0x8010_500c => { let free = (state.part * state.parts).saturating_sub(state.queued); return m.put(arg, &Out::default().u32(free / state.part).u32(state.parts).u32(state.part).u32(free).0).map(|_| 0); }
+        // No microphone, no memory shared with the card, both of which this would tell.
+        0x8004_500f => 0,
+        0x8004_5010 => 2,
+        0x4004_5010 => { ask(DspAsk::Pause(m.u32(arg)? & 2 == 0)).await?; return Ok(0); }
+        // `count_info`: bytes heard, parts heard, where in the buffer that is.
+        0x800c_5012 => { let whole = (state.part * state.parts) as u64; return m.put(arg, &Out::default().u32(state.heard as u32).u32((state.heard / state.part as u64) as u32).u32((state.heard % whole) as u32).0).map(|_| 0); }
+        0x8004_5017 => state.queued,
+        _ => return no(Code::EINVAL),
+    };
+    m.put_u32(arg, answer).map(|_| 0)
 }
 async fn fcntl(c: &Core, fd: Fd, what: u32, arg: u32) -> Result<i32> {
     match what {

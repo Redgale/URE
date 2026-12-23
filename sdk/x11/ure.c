@@ -51,7 +51,10 @@ typedef struct Frame {
     uint8_t *rgba;           /* the last picture shown */
     int pw, ph;
     struct Frame *owner;
+    /* The pointer that the window shows: a name, or the number of a picture. */
+    Bool shaped;
     const char *cursor;
+    CARD32 picture;
 } Frame;
 
 static Frame *frames, *active, *entered;
@@ -793,6 +796,7 @@ static int glyph_cursor(ClientPtr client)
             if (shapes[i].glyph == stuff->sourceChar && stuff->maskChar == stuff->sourceChar + 1) c->name = MakeAtom(shapes[i].name, strlen(shapes[i].name), TRUE);
     return result;
 }
+/* A CSS name, or NULL for a picture of the program's own. */
 static const char *shape(CursorPtr c)
 {
     if (!c) return "none";
@@ -804,13 +808,41 @@ static const char *shape(CursorPtr c)
     int bytes = BitmapBytePad(c->bits->width) * c->bits->height;
     for (int i = 0; i < bytes; i++) any |= c->bits->mask[i];
     if (c->bits->argb) { any = 0; for (int i = 0; i < c->bits->width * c->bits->height; i++) any |= c->bits->argb[i] >> 24; }
-    return any ? "default" : "none";
+    return any ? NULL : "none";
+}
+static Bool own_pointer(Frame *f, CursorPtr c)
+{
+    static uint8_t to[128 * 128 * 4];
+    CursorBitsPtr b = c->bits;
+    int w = b->width, h = b->height, line = BitmapBytePad(w);
+    if (w < 1 || h < 1 || w > 128 || h > 128) return FALSE;
+    for (int y = 0; y < h; y++)
+        for (int x = 0; x < w; x++) {
+            uint8_t *p = to + (y * w + x) * 4;
+            if (b->argb) {
+                /* X's colours have their alpha in them already. */
+                CARD32 v = b->argb[y * w + x], a = v >> 24;
+                for (int i = 0; i < 3; i++) { CARD32 part = v >> (16 - 8 * i) & 255; p[i] = a ? min(255, (part * 255 + a / 2) / a) : 0; }
+                p[3] = a;
+            } else {
+                int at = y * line + x / 8, bit = 1 << (x & 7);
+                Bool fore = (b->source[at] & bit) != 0;
+                p[0] = (fore ? c->foreRed : c->backRed) >> 8, p[1] = (fore ? c->foreGreen : c->backGreen) >> 8, p[2] = (fore ? c->foreBlue : c->backBlue) >> 8;
+                p[3] = b->mask[at] & bit ? 255 : 0;
+            }
+        }
+    return ure_window_pointer(f->fd, w, h, min(b->xhot, w - 1), min(b->yhot, h - 1), to) == 0;
 }
 static Bool realize_cursor(DeviceIntPtr d, ScreenPtr s, CursorPtr c) { return TRUE; }
 static void set_cursor(DeviceIntPtr d, ScreenPtr s, CursorPtr c, int x, int y)
 {
+    Frame *f = entered;
+    if (!f) return;
     const char *now = shape(c);
-    for (Frame *f = entered; f; f = NULL) if (!f->cursor || strcmp(f->cursor, now)) ure_window_cursor_n(f->fd, f->cursor = now, strlen(now));
+    CARD32 serial = now ? 0 : c->serialNumber;
+    if (f->shaped && f->cursor == now && f->picture == serial) return;
+    f->shaped = TRUE, f->cursor = now, f->picture = serial;
+    if (now || !own_pointer(f, c)) ure_window_cursor(f->fd, now ? now : "default");
 }
 static void move_cursor(DeviceIntPtr d, ScreenPtr s, int x, int y) { }
 static Bool init_cursor(DeviceIntPtr d, ScreenPtr s) { return TRUE; }

@@ -18,6 +18,7 @@ impl Window {
         match &change {
             WindowSetting::Size { width, height } => check((*width, *height))?,
             WindowSetting::Cursor(c) if !usi::CURSORS.contains(&c.as_str()) => return Err(Error::new(Code::EINVAL, format!("{c} is not a pointer shape"))),
+            WindowSetting::Pointer { width: w, height: h, x, y, pixels } if !(1..=usi::POINTER_MOST).contains(w) || !(1..=usi::POINTER_MOST).contains(h) || x >= w || y >= h || pixels.len() != (w * h * 4) as usize => return Err(Error::new(Code::EINVAL, "not a picture for a pointer")),
             _ => {}
         }
         self.host.window(self.id, WindowChange::Set(change));

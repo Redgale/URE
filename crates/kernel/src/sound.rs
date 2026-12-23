@@ -4,19 +4,20 @@ use std::{cell::{Cell, RefCell}, rc::Rc};
 use usi::{Code, Error, Pid, Result, SoundControl, SoundFormat};
 
 pub struct Sound {
-    pub id: u32, pub pid: Pid, frame: usize, /** Frames that may wait to be heard: a quarter of a second. */ ahead: u64,
+    pub id: u32, pub pid: Pid, frame: usize, /** Frames that may wait to be heard: a quarter of a second, if nothing else was asked for. */ ahead: u64,
     sent: Cell<u64>, played: Cell<u64>, /** The start of a frame whose end has not come yet. */ carry: RefCell<Vec<u8>>,
     /** Counts start again at each drop; the page's reports name the count they belong to. */ generation: Cell<u32>,
     pub changed: Waiters, host: Rc<dyn Host>,
 }
 impl Sound {
-    pub fn open(id: u32, pid: Pid, rate: u32, channels: u32, format: SoundFormat, host: Rc<dyn Host>) -> Result<Rc<Sound>> {
+    pub fn open(id: u32, pid: Pid, rate: u32, channels: u32, format: SoundFormat, ahead: Option<u32>, host: Rc<dyn Host>) -> Result<Rc<Sound>> {
         if !usi::SOUND_RATES.contains(&rate) { return Err(Error::new(Code::EINVAL, format!("a sound cannot have {rate} frames a second"))); }
         if !(1..=usi::MAX_SOUND_CHANNELS).contains(&channels) { return Err(Error::new(Code::EINVAL, format!("a sound cannot have {channels} channels"))); }
         host.sound(id, SoundChange::Open { pid, rate, channels, format });
-        Ok(Rc::new(Sound { id, pid, frame: (channels * format.bytes()) as usize, ahead: (rate / 4) as u64, sent: Cell::default(), played: Cell::default(), carry: RefCell::default(), generation: Cell::default(), changed: Waiters::default(), host }))
+        Ok(Rc::new(Sound { id, pid, frame: (channels * format.bytes()) as usize, ahead: ahead.unwrap_or(rate / 4) as u64, sent: Cell::default(), played: Cell::default(), carry: RefCell::default(), generation: Cell::default(), changed: Waiters::default(), host }))
     }
-    fn queued(&self) -> u64 { self.sent.get() - self.played.get() }
+    pub fn heard(&self) -> u64 { self.played.get() }
+    pub fn queued(&self) -> u64 { self.sent.get() - self.played.get() }
     fn room(&self) -> u64 { self.ahead.saturating_sub(self.queued()) }
     pub fn writable(&self) -> bool { self.room() > 0 }
     /// Sends what fits and says how many of `data`'s bytes that was. Waits for room unless `now`.

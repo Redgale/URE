@@ -127,3 +127,15 @@ export function pixels(png) {
   }
   return { width, height, at: (x, y) => [...out.subarray(y * row + x * n, y * row + x * n + 3)] };
 }
+// What the page gives the browser's sound: every buffer started.
+export const HEAR = () => {
+  const heard = window.heardByTest = [], start = AudioBufferSourceNode.prototype.start;
+  AudioBufferSourceNode.prototype.start = function (...a) { const b = this.buffer; if (b) heard.push({ rate: b.sampleRate, channels: b.numberOfChannels, left: Array.from(b.getChannelData(0)), right: Array.from(b.getChannelData(b.numberOfChannels - 1)) }); return start.apply(this, a); };
+};
+// Its rates and channels, how much was not silence, the tone's frequency from the commonest distance between upward crossings of zero, and how loud each side was.
+export const heard = page => page.evaluate(() => {
+  const h = window.heardByTest.splice(0), left = h.flatMap(b => b.left), right = h.flatMap(b => b.right), rate = h[0]?.rate ?? 0, periods = new Map();
+  let last = -1; for (let i = 1; i < left.length; i++) if (left[i - 1] < 0 && left[i] >= 0) { if (last >= 0) periods.set(i - last, (periods.get(i - last) ?? 0) + 1); last = i; }
+  const period = [...periods].sort((a, b) => b[1] - a[1])[0]?.[0] ?? 0, peak = a => Math.round(a.reduce((m, v) => Math.max(m, Math.abs(v)), 0) * 100) / 100;
+  return { rates: [...new Set(h.map(b => b.rate))], channels: [...new Set(h.map(b => b.channels))], sounding: left.filter(v => v !== 0).length, hz: period && Math.round(rate / period / 10) * 10, left: peak(left), right: peak(right) };
+});

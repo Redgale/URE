@@ -351,6 +351,8 @@ pub enum Req {
     /// The priority of a process, a group or a user (`which` as in Linux), after setting it if asked: from -20, the first, to 19. It is told
     /// as 20 less that number. Those whom this process starts have the same. It changes nothing: the browser decides who runs when.
     Priority { which: u32, who: Pid, to: Option<i32> },
+    /// Asks an open `/dev/dsp` for something, and how it is then: `Val::Dsp`. ENOTTY for anything else.
+    Dsp { fd: Fd, ask: DspAsk },
 }
 /// With `Turns`, what comes is spread over the sockets; with `Latest`, the one bound last gets it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -397,6 +399,11 @@ pub enum SoundFormat { S16, F32 }
 impl SoundFormat { pub fn bytes(self) -> u32 { match self { SoundFormat::S16 => 2, SoundFormat::F32 => 4 } } }
 pub const SOUND_RATES: std::ops::RangeInclusive<u32> = 8000..=192_000;
 pub const MAX_SOUND_CHANNELS: u32 = 8;
+/// What programs ask of `/dev/dsp`. A wish that cannot be had gives the nearest that can.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum DspAsk { State, Rate(u32), Channels(u32), /** 16 bits with a sign, or else 8 without. */ Wide(bool), /** The buffer: how many parts, and their bytes. */ Parts { count: u32, size: u32 }, Drain, Drop, Pause(bool) }
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DspState { pub rate: u32, pub channels: u32, pub wide: bool, /** Bytes in a part of the buffer, and how many parts there are. */ pub part: u32, pub parts: u32, /** Bytes that wait to be heard. */ pub queued: u32, /** Bytes heard since it was opened or last changed. */ pub heard: u64 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum SoundControl {
     /// How many frames were written and are not yet heard.
@@ -417,6 +424,8 @@ pub enum WindowSetting {
     Grab(bool),
     /// One of `CURSORS`.
     Cursor(String),
+    /// A pointer of the program's own: straight RGBA, at most `POINTER_MOST` wide and high. `x` and `y` say which dot of it points.
+    Pointer { width: u32, height: u32, x: u32, y: u32, #[serde(with = "serde_bytes")] pixels: Vec<u8> },
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ChooseKind { Open, OpenMany, Save, Folder }
@@ -433,6 +442,8 @@ pub struct Choosing {
     /// The window it belongs to.
     pub owner: Option<Fd>,
 }
+/// Browsers show no larger ones.
+pub const POINTER_MOST: u32 = 128;
 /// The pointer's shapes: CSS's keywords.
 pub const CURSORS: [&str; 36] = ["default", "none", "context-menu", "help", "pointer", "progress", "wait", "cell", "crosshair", "text", "vertical-text", "alias", "copy", "move", "no-drop", "not-allowed", "grab", "grabbing", "all-scroll", "col-resize", "row-resize", "n-resize", "e-resize", "s-resize", "w-resize", "ne-resize", "nw-resize", "se-resize", "sw-resize", "ew-resize", "ns-resize", "nesw-resize", "nwse-resize", "zoom-in", "zoom-out", "auto"];
 
@@ -499,6 +510,7 @@ pub enum Val {
     Passed { #[serde(with = "serde_bytes")] data: Vec<u8>, from: String, fds: Vec<Fd>, lost: bool },
     /// A limit now, and the most it may be.
     Limits(u64, u64),
+    Dsp(DspState),
 }
 pub type Reply = Result<Val>;
 /// Counts what changes in the file system: names (what is there, and folders' times), and what is in files. Every answer to a program says it.

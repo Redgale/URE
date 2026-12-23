@@ -152,6 +152,13 @@ t!(frames_wait_until_the_screen_has_shown_the_previous_one, |t| {
     assert_eq!(told().await.unwrap().events().unwrap(), vec![(usi::epoll::OUT, 7)]);
     err!(show(0, "none"), EINVAL); err!(show(20000, "huge"), EINVAL); err!(t.k.call(a, Req::WindowPresent { fd, width: 2, height: 2 }), EINVAL);
 });
+t!(a_pointer_of_the_programs_own_must_be_a_picture, |t| {
+    let a = t.spawn(&["/bin/cat"], |_| {}).await.unwrap(); let fd = t.k.call(a, Req::WindowOpen { title: "w".into(), width: 9, height: 9, options: Default::default() }).await.unwrap().num().unwrap() as Fd; t.h.windows.borrow_mut().clear();
+    let set = |width, height, x, y, n: usize| t.k.call(a, Req::WindowSet { fd, change: usi::WindowSetting::Pointer { width, height, x, y, pixels: vec![9; n] } });
+    set(16, 8, 15, 7, 512).await.unwrap(); set(128, 128, 0, 0, 65536).await.unwrap();
+    for (w, h, x, y, n) in [(0, 8, 0, 0, 0), (129, 1, 0, 0, 516), (16, 8, 16, 0, 512), (16, 8, 0, 8, 512), (16, 8, 0, 0, 511)] { err!(set(w, h, x, y, n), EINVAL); }
+    assert_eq!(t.h.windows.borrow().iter().map(|w| w.1.as_str()).collect::<Vec<_>>(), ["pointer 16x8 at 15,7, 512 bytes", "pointer 128x128 at 0,0, 65536 bytes"]);
+});
 t!(sound_keeps_the_pace_of_what_is_heard, |t| {
     let a = t.spawn(&["/bin/cat"], |_| {}).await.unwrap();
     let open = |rate, channels| t.k.call(a, Req::SoundOpen { rate, channels, format: SoundFormat::S16 });
@@ -179,6 +186,39 @@ t!(sound_keeps_the_pace_of_what_is_heard, |t| {
     t.k.call(a, Req::Close { fd }).await.unwrap(); assert_eq!(sounds(), [(id, "close".into())]);
     err!(t.k.call(a, Req::SoundControl { fd: 1, what: SoundControl::Queued }), EINVAL);
     for _ in 0..16 { open(48000, 1).await.unwrap(); } err!(open(48000, 1), EMFILE);
+});
+
+t!(dev_dsp_is_a_sound_with_settings, |t| {
+    use usi::{DspAsk, DspState};
+    let a = t.spawn(&["/bin/cat"], |_| {}).await.unwrap(); let sounds = || std::mem::take(&mut *t.h.sounds.borrow_mut());
+    let open = |f: OpenFlags| t.k.call(a, Req::Open { at: "/dev/dsp".into(), flags: f }); let write = OpenFlags { write: true, ..OpenFlags::default() };
+    // There is no microphone.
+    err!(open(OpenFlags { read: true, ..OpenFlags::default() }), ENXIO);
+    let fd = open(write).await.unwrap().num().unwrap() as Fd;
+    let ask = |ask| { let r = t.k.call(a, Req::Dsp { fd, ask }); async { match r.await { Ok(Val::Dsp(s)) => s, other => panic!("{other:?}") } } };
+    let w = |data: Vec<u8>| t.k.call(a, Req::Write { fd, data, at: None });
+    // As Linux has it at first. Nothing is played until something is written.
+    let s = ask(DspAsk::State).await; assert_eq!((s.rate, s.channels, s.wide, s.queued, s.heard), (8000, 1, false, 0, 0)); assert!(sounds().is_empty());
+    assert_eq!(t.k.call(a, Req::Poll { subs: vec![(fd, Want::Write)], timeout_ms: Some(0.0) }).await, Ok(Val::Ready(vec![0])));
+    // 8 bits without a sign become 16 with one.
+    assert_eq!(w(vec![128, 255, 0]).await, Ok(Val::Num(3))); let id = sounds()[0].0; assert_eq!(*t.h.pcm.borrow(), [0, 0, 0, 127, 0, 128]); let s = ask(DspAsk::State).await; assert_eq!((s.queued, s.heard), (3, 0));
+    t.k.sound_played(id, 0, 2); let s = ask(DspAsk::State).await; assert_eq!((s.queued, s.heard), (1, 2));
+    // Wishes: the nearest that can be had. A change ends the sound, and the next write begins another.
+    assert_eq!(ask(DspAsk::Rate(1)).await.rate, 8000); assert_eq!(ask(DspAsk::Rate(1_000_000)).await.rate, 192_000); assert_eq!(ask(DspAsk::Rate(48000)).await.rate, 48000);
+    assert_eq!(ask(DspAsk::Channels(0)).await.channels, 1); assert_eq!(ask(DspAsk::Channels(99)).await.channels, 8); assert_eq!(ask(DspAsk::Channels(2)).await.channels, 2); assert!(ask(DspAsk::Wide(true)).await.wide);
+    assert_eq!(sounds(), [(id, "close".into())]);
+    // The parts are as asked for, and as many as a tenth of a second needs at least: 19,200 bytes.
+    let s = ask(DspAsk::Parts { count: 2, size: 4096 }).await; assert_eq!((s.part, s.parts, s.queued, s.heard), (4096, 5, 0, 0));
+    assert_eq!(w(vec![1; 30000]).await, Ok(Val::Num(20480))); let id = sounds()[0].0; assert_eq!(ask(DspAsk::State).await.queued, 20480);
+    assert_eq!(t.k.call(a, Req::Poll { subs: vec![(fd, Want::Write)], timeout_ms: Some(0.0) }).await, Ok(Val::Ready(vec![])));
+    // The same wish again changes nothing.
+    ask(DspAsk::Rate(48000)).await; assert!(sounds().is_empty());
+    let mut more = Box::pin(w(vec![1; 8])); assert!(blocked(&mut more).await); t.k.sound_played(id, 0, 5120); assert_eq!(more.await, Ok(Val::Num(8)));
+    let mut drain = Box::pin(ask(DspAsk::Drain)); assert!(blocked(&mut drain).await); t.k.sound_played(id, 0, 2); assert_eq!(drain.await, DspState { rate: 48000, channels: 2, wide: true, part: 4096, parts: 5, queued: 0, heard: 20488 });
+    sounds(); w(vec![1; 8]).await.unwrap(); assert_eq!(ask(DspAsk::Drop).await.queued, 0); ask(DspAsk::Pause(true)).await; assert_eq!(sounds(), [(id, "play 0, 8 bytes".into()), (id, "drop 1".into()), (id, "pause true".into())]);
+    t.k.call(a, Req::Close { fd }).await.unwrap(); assert_eq!(sounds(), [(id, "close".into())]);
+    err!(t.k.call(a, Req::Dsp { fd: 1, ask: DspAsk::State }), ENOTTY);
+    assert!(t.k.call(a, Req::Stat { at: "/dev/dsp".into() }).await.unwrap().stat().unwrap().kind == usi::NodeKind::Device);
 });
 
 // ---- What a shell needs ----

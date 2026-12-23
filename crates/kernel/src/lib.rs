@@ -2,6 +2,7 @@
 
 mod calls;
 mod clipboard;
+mod dsp;
 mod demand;
 mod event;
 use event::Event;
@@ -76,7 +77,7 @@ const UNASKED_KEPT: usize = 10_000;
 
 /// What an open descriptor refers to. Shared by every descriptor inherited or duplicated from it.
 struct Desc { file: File, pos: Cell<u64>, flags: Cell<FdFlags>, rights: Cell<(u64, u64)>, vfs: Vfs, locks: Rc<lock::Locks>, watchers: Rc<inotify::Watchers> }
-enum File { Node(NodeRef), Dir { path: String, preopen: Option<String> }, PipeRead(Rc<Pipe>), PipeWrite(Rc<Pipe>), /** One with a name, opened for both. */ PipeBoth(Rc<Pipe>), Tty(Rc<Tty>), Null, Zero, /** Reads like `Zero` and has no room. */ Full, Random, Clipboard(clipboard::Clip), Window(Rc<Window>), Sound(Rc<Sound>), Socket(Rc<socket::Socket>), Datagram(Rc<socket::Datagram>), Event(Rc<event::Event>), Epoll(Rc<watch::Epoll>), Timer { timer: Rc<watch::Timer>, since_start: bool }, Signals(watch::SignalFd), Watcher(Rc<inotify::Watcher>), /** Text made when it was opened, like the files in `/proc`. */ Made(Rc<Vec<u8>>) }
+enum File { Node(NodeRef), Dir { path: String, preopen: Option<String> }, PipeRead(Rc<Pipe>), PipeWrite(Rc<Pipe>), /** One with a name, opened for both. */ PipeBoth(Rc<Pipe>), Tty(Rc<Tty>), Null, Zero, /** Reads like `Zero` and has no room. */ Full, Random, Clipboard(clipboard::Clip), Dsp(dsp::Dsp), Window(Rc<Window>), Sound(Rc<Sound>), Socket(Rc<socket::Socket>), Datagram(Rc<socket::Datagram>), Event(Rc<event::Event>), Epoll(Rc<watch::Epoll>), Timer { timer: Rc<watch::Timer>, since_start: bool }, Signals(watch::SignalFd), Watcher(Rc<inotify::Watcher>), /** Text made when it was opened, like the files in `/proc`. */ Made(Rc<Vec<u8>>) }
 impl Drop for Desc {
     fn drop(&mut self) {
         self.locks.desc_gone(self);

@@ -37,7 +37,7 @@ imports! {
     93 ure "socket" 94 ure "bind" 95 ure "listen" 96 ure "connect" 97 ure "accept" 98 ure "socket_name" 99 ure "eventfd"
     100 ure "window_create" 101 ure "window_set" 102 ure "window_cursor" 103 ure "choose" 104 ure "sound_open" 105 ure "sound_control"
     106 ure "datagram" 107 ure "send_to" 108 ure "receive_from" 109 ure "socket_error"
-    110 linux "start_size" 111 linux "start" 112 linux "syscall" 113 linux "borrow" 114 ure "limit" 115 ure "chmod" 116 ure "umask" 117 ure "mkfifo" 118 ure "next_mode" 119 ure "priority" 120 ure "cuts"
+    110 linux "start_size" 111 linux "start" 112 linux "syscall" 113 linux "borrow" 114 ure "limit" 115 ure "chmod" 116 ure "umask" 117 ure "mkfifo" 118 ure "next_mode" 119 ure "priority" 120 ure "cuts" 121 ure "window_pointer"
 }
 
 #[wasm_bindgen]
@@ -68,7 +68,7 @@ pub fn dispatch(c: Rc<Core>, id: u32, a: Vec<i64>) -> Pin<Box<dyn Future<Output 
             111 => return crate::linux::start(&c, u(&a, 0)).map_or(-1, |_| 0),
             113 => return crate::linux::borrow(&c, u(&a, 0)).await,
             112 => return crate::linux::call(&c, u(&a, 0), std::array::from_fn(|i| u(&a, i + 1))).await,
-            106..=109 | 114..=120 => return process(&c, id, &a).await.unwrap_or_else(|e| -(e.code as i32)),
+            106..=109 | 114..=121 => return process(&c, id, &a).await.unwrap_or_else(|e| -(e.code as i32)),
             _ => {}
         }
         wasi(&c, id, &a).await.map_or_else(|e| e.code as i32, |_| 0)
@@ -232,6 +232,13 @@ async fn process(c: &Core, id: u32, a: &[i64]) -> Result<i32> {
         }
         116 => number(c, Req::Umask { to: option(0).map(|m| m as u16) }).await,
         119 => number(c, Req::Priority { which: u(a, 0), who: u(a, 1), to: (u(a, 2) != 0).then_some(u(a, 3) as i32) }).await,
+        // window, width, height, x, y, pixels
+        121 => {
+            let (width, height) = (u(a, 1), u(a, 2));
+            if width > usi::POINTER_MOST || height > usi::POINTER_MOST { return Err(Code::EINVAL.into()); }
+            let pixels = c.memory.get(u(a, 5), width * height * 4)?;
+            c.sys(Req::WindowSet { fd: u(a, 0), change: WindowSetting::Pointer { width, height, x: u(a, 3), y: u(a, 4), pixels } }).await.map(|_| 0)
+        }
         120 => c.sys(Req::Cuts { fd: u(a, 0), on: u(a, 1) != 0 }).await.map(|_| 0),
         118 => { c.next_mode.set(Some(u(a, 0) as u16 & 0o7777)); Ok(0) }
         89 => number(c, Req::MaxFds { to: option(0) }).await,

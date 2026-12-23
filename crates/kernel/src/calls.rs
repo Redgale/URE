@@ -28,7 +28,7 @@ pub(super) const SHM: &str = "/var/state/shm";
 pub(super) fn usr(path: String) -> String { if let Some(rest) = path.strip_prefix("/dev/shm").filter(|r| r.is_empty() || r.starts_with('/')) { format!("{SHM}{rest}") } else if path == "/bin" || path.starts_with("/bin/") { format!("/usr{path}") } else { path } }
 pub(super) fn absolute(cwd: &str, path: &str) -> String { if path.starts_with('/') { path.into() } else { format!("{cwd}/{path}") } }
 fn device(path: &str) -> Option<File> { match path { "/dev/null" => Some(File::Null), "/dev/zero" => Some(File::Zero), "/dev/full" => Some(File::Full), "/dev/random" | "/dev/urandom" => Some(File::Random), _ => None } }
-fn is_device(path: &str) -> bool { path == clipboard::PATH || device(path).is_some() }
+fn is_device(path: &str) -> bool { path == clipboard::PATH || path == dsp::PATH || device(path).is_some() }
 
 /// Links in `/dev`, as Linux has them.
 fn device_link(path: &str) -> Option<&'static str> { Some(match path { "/dev/fd" => "/proc/self/fd", "/dev/stdin" => "/proc/self/fd/0", "/dev/stdout" => "/proc/self/fd/1", "/dev/stderr" => "/proc/self/fd/2", _ => return None }) }
@@ -464,17 +464,10 @@ impl Kernel {
             Req::WindowPresent { fd, width, height } => { let w = window(p, fd)?; let pixels = attached.ok_or(Code::EINVAL)?; self.interruptible(p, w.present((width, height), pixels)).await?.map(|_| Val::Unit) }
             Req::WindowEvent { fd } => Ok(Val::WindowEvent(window(p, fd)?.next())),
             Req::SoundOpen { rate, channels, format } => {
-                let s = {
-                    let mut all = self.sounds.borrow_mut();
-                    all.retain(|_, s| s.strong_count() > 0);
-                    if all.values().filter_map(Weak::upgrade).filter(|s| s.pid == p.pid).count() >= MAX_WINDOWS { return Err(Error::new(Code::EMFILE, "too many sounds")); }
-                    let id = self.next_sound.replace(self.next_sound.get() + 1);
-                    let s = Sound::open(id, p.pid, rate, channels, format, self.host.clone())?;
-                    all.insert(id, Rc::downgrade(&s));
-                    s
-                };
+                let s = self.new_sound(p.pid, rate, channels, format, None)?;
                 Ok(Val::Num(p.add_fd(self.desc(File::Sound(s), FdFlags { write: true, ..FdFlags::default() }, (0, 0)))? as u64))
             }
+            Req::Dsp { fd, ask } => { let d = p.fd(fd)?; let File::Dsp(s) = &d.file else { return Err(Code::ENOTTY.into()) }; self.interruptible(p, s.ask(ask)).await?.map(Val::Dsp) }
             Req::SoundControl { fd, what } => { let s = sound(p, fd)?; self.interruptible(p, s.control(what)).await?.map(|n| if what == usi::SoundControl::Queued { Val::Num(n) } else { Val::Unit }) }
             Req::Dup { fd, to } => {
                 let d = p.fd(fd)?;
@@ -526,6 +519,11 @@ impl Kernel {
         let w = if f.write || f.create || f.truncate { p.resolve(&self.vfs, &at, last)? } else { self.existing(p, &at, last).await? };
         let flags = FdFlags { read: f.read, write: f.write, append: f.append, nonblock: f.nonblock };
         if w.path == clipboard::PATH { return Ok(Val::Num(p.add_fd(self.desc(File::Clipboard(self.clipboard.open(p.ppid == 0, &f)), flags, f.rights))? as u64)); }
+        if w.path == dsp::PATH {
+            // There is no microphone. Who asks for both only gets the one, as from a card that has no other.
+            if !f.write { return Err(Error::new(Code::ENXIO, "no microphone")); }
+            return Ok(Val::Num(p.add_fd(self.desc(File::Dsp(dsp::Dsp::new(p.pid)), flags, f.rights))? as u64));
+        }
         if let Some(file) = device(&w.path) { return Ok(Val::Num(p.add_fd(self.desc(file, flags, f.rights))? as u64)); }
         if w.path == "/dev/tty" { let t = p.terminal.borrow().clone().ok_or(Code::ENXIO)?; return Ok(Val::Num(p.add_fd(self.desc(File::Tty(t), flags, f.rights))? as u64)); }
         if let Some(fd) = p.descriptor(&w.path) {
@@ -678,7 +676,7 @@ impl Kernel {
             File::Clipboard(c) => { let part = c.read(at.unwrap_or(d.pos.get()), len); if at.is_none() { d.pos.set(d.pos.get() + part.len() as u64); } Ok(part) }
             File::Random => { let mut b = vec![0; len]; self.host.random(&mut b); Ok(b) }
             File::Window(_) => Err(Code::EINVAL.into()),
-            File::PipeWrite(_) | File::Sound(_) => Err(Code::EBADF.into()),
+            File::PipeWrite(_) | File::Sound(_) | File::Dsp(_) => Err(Code::EBADF.into()),
             File::Event(e) => self.interruptible(p, e.take()).await.map(|v| v.to_le_bytes().to_vec()),
             File::Timer { timer, .. } => self.interruptible(p, timer.changed.until(|| Some(timer.take(&self.clock)).filter(|n| *n > 0))).await.map(|n| n.to_le_bytes().to_vec()),
             File::Signals(s) => {
@@ -722,6 +720,7 @@ impl Kernel {
             }
             File::Tty(t) => self.interruptible(p, t.write(data)).await??,
             File::Datagram(s) => return self.interruptible(p, self.send_datagram(p, s, None, data, !d.flags.get().nonblock)).await?.map(|n| Val::Num(n as u64)),
+            File::Dsp(s) => return Ok(Val::Num((if d.flags.get().nonblock { s.write(self, data, true).await } else { self.interruptible(p, s.write(self, data, false)).await? })? as u64)),
             File::Sound(s) => return Ok(Val::Num((if d.flags.get().nonblock { s.write(data, true).await } else { self.interruptible(p, s.write(data, false)).await? })? as u64)),
             File::Null | File::Zero | File::Random => {}
             File::Full => return Err(Code::ENOSPC.into()),
@@ -737,6 +736,15 @@ impl Kernel {
         Ok(Val::Num(data.len() as u64))
     }
     fn socket(&self, s: Rc<Socket>) -> Rc<Desc> { self.desc(File::Socket(s), FdFlags { read: true, write: true, ..FdFlags::default() }, (0, 0)) }
+    pub(super) fn new_sound(&self, pid: Pid, rate: u32, channels: u32, format: usi::SoundFormat, ahead: Option<u32>) -> Result<Rc<Sound>> {
+        let mut all = self.sounds.borrow_mut();
+        all.retain(|_, s| s.strong_count() > 0);
+        if all.values().filter_map(Weak::upgrade).filter(|s| s.pid == pid).count() >= MAX_WINDOWS { return Err(Error::new(Code::EMFILE, "too many sounds")); }
+        let id = self.next_sound.replace(self.next_sound.get() + 1);
+        let s = Sound::open(id, pid, rate, channels, format, ahead, self.host.clone())?;
+        all.insert(id, Rc::downgrade(&s));
+        Ok(s)
+    }
     async fn look(&self, p: &Proc, w: Place, follow: bool) -> Result<usi::Stat> {
         if !follow && !w.must_be_dir && device_link(&w.path).is_some() { return Ok(usi::Stat { kind: NodeKind::Link, size: 0, mtime_ms: self.booted_ms, atime_ms: self.booted_ms, ino: u64::MAX, mode: None, links: 1 }); }
         if w.path == "/dev/tty" || is_device(&w.path) { return Ok(usi::Stat { kind: NodeKind::Device, size: 0, mtime_ms: 0.0, atime_ms: 0.0, ino: u64::MAX, mode: None, links: 1 }); }
@@ -768,13 +776,13 @@ impl Kernel {
             File::Timer { .. } | File::Signals(_) | File::Epoll(_) => i.kind = FdKind::Event,
             File::Watcher(w) => { i.kind = FdKind::Watcher; i.size = w.len() as u64; }
             File::Made(_) => i.kind = FdKind::File,
-            File::Null | File::Zero | File::Full | File::Random | File::Clipboard(_) => {}
+            File::Null | File::Zero | File::Full | File::Random | File::Clipboard(_) | File::Dsp(_) => {}
         }
         Ok(Val::FdInfo(i))
     }
 
     pub(super) fn ready(&self, d: &Desc, want: Want) -> bool {
-        match (&d.file, want) { (File::PipeRead(p), Want::Read) => !p.is_empty() || p.writer_gone(), (File::PipeBoth(p), Want::Read) => !p.is_empty(), (File::PipeBoth(p), Want::Write) => p.writable(), (File::PipeWrite(p), Want::Write) => p.writable(), (File::PipeWrite(p), Want::Read) => p.reader_gone(), (File::PipeRead(_), Want::Write) => false, (File::Tty(t), Want::Read) => t.readable(), (File::Tty(t), Want::Write) => t.writable(), (File::Window(w), Want::Read) => w.readable(), (File::Window(w), Want::Write) => w.writable(), (File::Watcher(w), Want::Read) => w.readable(), (File::Clipboard(c), Want::Read) => c.readable(), (File::Watcher(_), Want::Write) => false, (File::Sound(s), Want::Write) => s.writable(), (File::Sound(_), Want::Read) => false, (File::Socket(s), Want::Read) => s.readable(), (File::Socket(s), Want::Write) => s.writable(), (File::Datagram(s), Want::Read) => s.readable(), (File::Event(e), Want::Read) => e.readable(), (File::Timer { timer, .. }, Want::Read) => timer.expired(self.clock.now_ms()) > 0, (File::Signals(s), Want::Read) => s.of.upgrade().is_some_and(|p| p.signals.pending() & s.set.get() != 0), (File::Epoll(e), Want::Read) => !e.events(self, 1, false).is_empty(), (File::Timer { .. } | File::Signals(_) | File::Epoll(_), Want::Write) => false, (File::Event(e), Want::Write) => e.writable(), _ => true }
+        match (&d.file, want) { (File::PipeRead(p), Want::Read) => !p.is_empty() || p.writer_gone(), (File::PipeBoth(p), Want::Read) => !p.is_empty(), (File::PipeBoth(p), Want::Write) => p.writable(), (File::PipeWrite(p), Want::Write) => p.writable(), (File::PipeWrite(p), Want::Read) => p.reader_gone(), (File::PipeRead(_), Want::Write) => false, (File::Tty(t), Want::Read) => t.readable(), (File::Tty(t), Want::Write) => t.writable(), (File::Window(w), Want::Read) => w.readable(), (File::Window(w), Want::Write) => w.writable(), (File::Watcher(w), Want::Read) => w.readable(), (File::Clipboard(c), Want::Read) => c.readable(), (File::Watcher(_), Want::Write) => false, (File::Sound(s), Want::Write) => s.writable(), (File::Dsp(s), Want::Write) => s.writable(), (File::Sound(_) | File::Dsp(_), Want::Read) => false, (File::Socket(s), Want::Read) => s.readable(), (File::Socket(s), Want::Write) => s.writable(), (File::Datagram(s), Want::Read) => s.readable(), (File::Event(e), Want::Read) => e.readable(), (File::Timer { timer, .. }, Want::Read) => timer.expired(self.clock.now_ms()) > 0, (File::Signals(s), Want::Read) => s.of.upgrade().is_some_and(|p| p.signals.pending() & s.set.get() != 0), (File::Epoll(e), Want::Read) => !e.events(self, 1, false).is_empty(), (File::Timer { .. } | File::Signals(_) | File::Epoll(_), Want::Write) => false, (File::Event(e), Want::Write) => e.writable(), _ => true }
     }
     /// Whether the other end of a pipe has gone. Someone who wants to read from the end for writing waits for just that.
     fn gone(d: &Desc) -> bool { match &d.file { File::PipeRead(p) => p.writer_gone(), File::PipeWrite(p) => p.reader_gone(), _ => false } }

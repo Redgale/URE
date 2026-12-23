@@ -98,6 +98,7 @@ impl Desc {
             File::Epoll(e) => f(&e.changed),
             File::Watcher(w) => f(&w.changed),
             File::Clipboard(c) => f(c.changed()),
+            File::Dsp(s) => s.changed(f),
             File::Node(_) | File::Dir { .. } | File::Null | File::Zero | File::Full | File::Random | File::Made(_) => {}
         }
     }

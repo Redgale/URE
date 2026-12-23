@@ -286,7 +286,7 @@ fn toolkit_files(out: &Path) -> Res<Files> {
 /// Games and other programs draw and play with it.
 pub fn sdl() -> Res<(Manifest, Files)> {
     let off = ["SDL_SHARED", "SDL_X11_SHARED", "SDL_DEPS_SHARED", "SDL_X11_XSHM", "SDL_OPENGL", "SDL_OPENGLES", "SDL_VULKAN", "SDL_GPU", "SDL_CAMERA", "SDL_WAYLAND", "SDL_KMSDRM", "SDL_TESTS", "SDL_EXAMPLES", "SDL_TEST_LIBRARY"].map(|o| format!("-D{o}=OFF"));
-    let out = toolkit("sdl", &SDL, &off.iter().map(String::as_str).chain(["-DSDL_STATIC=ON"]).collect::<Vec<_>>(), "SDL3", "Xcursor Xi Xfixes Xrandr Xss Xtst Xext Xrender X11 xcb Xau Xdmcp")?;
+    let out = toolkit("sdl", &SDL, &off.iter().map(String::as_str).chain(["-DSDL_STATIC=ON", "-DSDL_OSS=ON"]).collect::<Vec<_>>(), "SDL3", "Xcursor Xi Xfixes Xrandr Xss Xtst Xext Xrender X11 xcb Xau Xdmcp")?;
     Ok((Manifest { name: "sdl".into(), version: "3.4.22".into(), title: "SDL 3".into(), description: "The library with which many games draw, hear the keyboard and the pointer. For C and C++ programs built for Linux: cc --target=wasm32-linux-musl game.c -lSDL3. Its windows need the package x11.".into(), license: "Zlib".into(), homepage: "https://www.libsdl.org".into(), ..Manifest::default() }, toolkit_files(&out)?))
 }
 /// A small toolkit in C++: windows, buttons, menus.

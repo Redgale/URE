@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { after, afterEach, before, describe, test } from 'node:test';
-import { BUILDS, ROOT, boot, sh, tempFolder, terminal, until, win } from './helpers.mjs';
+import { BUILDS, HEAR, ROOT, boot, heard, sh, tempFolder, terminal, until, win } from './helpers.mjs';
 
 const PACKAGE = path.join(ROOT, 'dist/x11.urepkg'), missing = n => fs.existsSync(path.join(ROOT, `dist/${n}.urepkg`)) ? false : `dist/${n}.urepkg was not built`;
 for (const build of Object.keys(BUILDS)) describe(`X11, ${build}`, { timeout: 300000, skip: fs.existsSync(PACKAGE) ? false : 'dist/x11.urepkg was not built' }, () => {
@@ -14,9 +14,9 @@ for (const build of Object.keys(BUILDS)) describe(`X11, ${build}`, { timeout: 30
   const type = async text => { await win(b.page, 'terminal').locator('.term-screen').click(); await b.page.keyboard.type(text); };
   // What programs write is read from the disk here, which has it after all that came before.
   const saved = () => until(async () => await b.page.locator('.saving').innerText() === 'Saved', 'everything on the disk', 90000);
-  const install = async (name, source) => { await win(b.page, 'terminal').locator('.term-screen').click(); fs.copyFileSync(path.join(ROOT, `dist/${name}.urepkg`), user(`${name}.urepkg`)); fs.copyFileSync(path.join(ROOT, 'tests/fixtures/x11', source), user(source)); assert.match(await sh(b.page, `pkg install ${name}.urepkg`, 120000), /^Installed /m); await saved(); };
+  const there = new Set(), install = async (name, source) => { await win(b.page, 'terminal').locator('.term-screen').click(); if (source) fs.copyFileSync(path.join(ROOT, 'tests/fixtures/x11', source), user(source)); if (there.has(name)) return; there.add(name); fs.copyFileSync(path.join(ROOT, `dist/${name}.urepkg`), user(`${name}.urepkg`)); assert.match(await sh(b.page, `pkg install ${name}.urepkg`, 120000), /^Installed /m); await saved(); };
   before(async () => {
-    folder = tempFolder(); b = await boot({ build, folder, packages: true, viewport: { width: 1200, height: 800 } }); await terminal(b.page);
+    folder = tempFolder(); b = await boot({ build, folder, packages: true, init: HEAR, viewport: { width: 1200, height: 800 } }); await terminal(b.page);
     fs.copyFileSync(PACKAGE, user('x11.urepkg')); assert.match(await sh(b.page, 'pkg install x11.urepkg', 120000), /^Installed x11 /m); await saved();
     fs.copyFileSync(path.join(ROOT, 'tests/fixtures/x11/window.c'), user('window.c'));
     assert.equal(await sh(b.page, 'cc --target=wasm32-linux-musl window.c -o window -lX11; echo "built $?"', 60000), 'built 0');
@@ -88,5 +88,31 @@ for (const build of Object.keys(BUILDS)) describe(`X11, ${build}`, { timeout: 30
     await canvas(w).click({ position: { x: 50, y: 60 } }); await hears('button 1 at 50,60'); await page.keyboard.press('ArrowRight'); await hears('key Right'); await until(async () => String(await pixel(w, 30, 30)) === '20,40,80,255', 'the rectangle elsewhere');
     await page.keyboard.press('a'); await hears('text a');
     await w.locator('.close').click(); await hears('quit'); await hears('ended 0');
+  });
+  test('pointers of a program\'s own: two colours, with transparency, none, and a usual one again', async () => {
+    const { page } = b; fs.rmSync(user('said'), { force: true }); fs.copyFileSync(path.join(ROOT, 'tests/fixtures/x11/pointer.c'), user('pointer.c'));
+    await win(page, 'terminal').locator('.term-screen').click(); assert.equal(await sh(page, 'cc --target=wasm32-linux-musl pointer.c -o pointer -lXcursor; echo $?', 60000), '0');
+    await type('./pointer > said\n'); const w = titled('Pointers'); await canvas(w).waitFor({ timeout: 30000 }); await hears('drawn'); await canvas(w).click({ position: { x: 100, y: 50 } });
+    // Where it points, its size, and its dots.
+    const shown = () => canvas(w).evaluate(async c => {
+      const css = getComputedStyle(c).cursor, m = /^url\("(.*)"\) (\d+) (\d+), default$/.exec(css); if (!m) return css;
+      const i = new Image(); i.src = m[1]; await i.decode(); const o = document.createElement('canvas'); [o.width, o.height] = [i.width, i.height]; const g = o.getContext('2d'); g.drawImage(i, 0, 0);
+      const d = g.getImageData(0, 0, i.width, i.height).data, rows = []; for (let y = 0; y < i.height; y++) rows.push(Array.from({ length: i.width }, (_, x) => d[(y * i.width + x) * 4 + 3] ? [...d.slice((y * i.width + x) * 4, (y * i.width + x) * 4 + 4)].map(v => v.toString(16).padStart(2, '0')).join('') : '-')); return { at: [+m[2], +m[3]], rows };
+    });
+    const row = [...Array(8).fill('ff0000ff'), ...Array(4).fill('0000ffff'), ...Array(4).fill('-')];
+    await until(async () => typeof await shown() === 'object', 'a picture'); assert.deepEqual(await shown(), { at: [5, 1], rows: [row, row] });
+    await page.keyboard.press('a'); await hears('pointer 1'); await until(async () => (await shown()).at?.[0] === 2, 'the next picture'); assert.deepEqual(await shown(), { at: [2, 1], rows: [Array(3).fill('00ff00ff'), Array(3).fill('ff000080'), Array(3).fill('-')] });
+    await page.keyboard.press('a'); await until(async () => await shown() === 'none', 'no pointer'); await page.keyboard.press('a'); await until(async () => await shown() === 'pointer', 'the hand');
+    await w.locator('.close').click();
+  });
+  test('/dev/dsp: a program for OSS sets its sound, plays it, and is told how much was heard', async () => {
+    const { page } = b; await win(page, 'terminal').locator('.term-screen').click(); await heard(page); fs.copyFileSync(path.join(ROOT, 'tests/fixtures/x11/dsp.c'), user('dsp.c'));
+    assert.equal(await sh(page, 'cc --target=wasm32-linux-musl dsp.c -o dsp -lm && ./dsp', 60000), 'device 1, listening: No such device or address\n8 and 16 bits 1, format 16, 2 channels, 44100 a second, parts of 4096, room for all 1\nsome waited 1, heard 88200 of 88200\nnonsense: Invalid argument; not a sound: Not a tty');
+    const h = await heard(page); assert.ok(h.sounding > 21000 && h.sounding <= 22050, `${h.sounding}`); assert.deepEqual({ ...h, sounding: 0 }, { rates: [44100], channels: [2], sounding: 0, hz: 440, left: 0.49, right: 0.49 });
+  });
+  test('SDL 3 plays sound', { skip: missing('sdl') }, async () => {
+    const { page } = b; await install('sdl', 'sdlsound.c'); await heard(page);
+    assert.equal(await sh(page, 'cc --target=wasm32-linux-musl -O2 sdlsound.c -o sdlsound -lSDL3 -lm && ./sdlsound', 90000), 'dsp, all played 1');
+    const h = await heard(page); assert.equal(h.hz, 440); assert.ok(h.left > 0.48 && h.left < 0.52, `${h.left}`); assert.ok(h.sounding > h.rates[0] * 0.49 && h.sounding < h.rates[0] * 0.52, `${h.sounding} of ${h.rates}`);
   });
 });

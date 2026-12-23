@@ -13,7 +13,7 @@ impl Clock for TokioClock {
 }
 /// Starts nothing: tests act as the process by calling the kernel with its pid.
 #[derive(Default)]
-pub struct FakeHost { pub started: RefCell<Vec<ProcessInit>>, pub stopped: Rc<RefCell<Vec<Pid>>>, pub threads: bool, pub images: RefCell<Vec<&'static str>>, pub windows: RefCell<Vec<(u32, String)>>, pub copied: RefCell<Vec<String>>, pub sounds: RefCell<Vec<(u32, String)>>,
+pub struct FakeHost { pub started: RefCell<Vec<ProcessInit>>, pub stopped: Rc<RefCell<Vec<Pid>>>, pub threads: bool, pub images: RefCell<Vec<&'static str>>, pub windows: RefCell<Vec<(u32, String)>>, pub copied: RefCell<Vec<String>>, pub sounds: RefCell<Vec<(u32, String)>>, /** What was played last. */ pub pcm: RefCell<Vec<u8>>,
     /** What the user chooses, what was asked, and whether the user never answers. */ pub chosen: RefCell<Option<Vec<String>>>, pub asked: RefCell<Vec<(Pid, String)>>, pub waits: std::cell::Cell<bool>,
     /** Connections to a wisp server: where, what was offered, and how to speak as the server. */ pub links: RefCell<Vec<(String, Vec<String>, Rc<dyn Fn(Network)>)>>, pub sent: Rc<RefCell<Vec<Vec<u8>>>> }
 struct FakeLink(Rc<RefCell<Vec<Vec<u8>>>>);
@@ -37,11 +37,11 @@ impl Host for FakeHost {
         if self.waits.get() { futures::future::pending::<()>().await; }
         self.chosen.borrow().clone()
     }
-    fn sound(&self, id: u32, c: SoundChange) { self.sounds.borrow_mut().push((id, match c {
+    fn sound(&self, id: u32, c: SoundChange) { if let SoundChange::Play { pcm, .. } = &c { *self.pcm.borrow_mut() = pcm.clone(); } self.sounds.borrow_mut().push((id, match c {
         SoundChange::Open { pid, rate, channels, format } => format!("open {pid} {rate}x{channels} {format:?}"), SoundChange::Play { generation, pcm } => format!("play {generation}, {} bytes", pcm.len()),
         SoundChange::Pause(p) => format!("pause {p}"), SoundChange::Drop { generation } => format!("drop {generation}"), SoundChange::Close => "close".into() })); }
     fn window(&self, id: u32, c: WindowChange) { self.windows.borrow_mut().push((id, match c { WindowChange::Open { pid, title, width, height, owner, popup, transparent, at } => format!("open {pid} {title} {width}x{height}{}{}{}{}", if popup { " popup" } else { "" }, if transparent { " transparent" } else { "" }, owner.map_or(String::new(), |o| format!(" of {o}")), at.map_or(String::new(), |(x, y)| format!(" at {x},{y}"))), WindowChange::Title(t) => format!("title {t}"),
-        WindowChange::Set(s) => match s { WindowSetting::Position { x, y } => format!("position {x},{y}"), WindowSetting::Size { width, height } => format!("size {width}x{height}"), WindowSetting::Resizable(r) => format!("resizable {r}"), WindowSetting::Grab(g) => format!("grab {g}"), WindowSetting::Cursor(c) => format!("cursor {c}") }, WindowChange::Frame { width, height, pixels } => format!("frame {width}x{height} {}", pixels.downcast_ref::<&str>().unwrap()), WindowChange::Close => "close".into() })); }
+        WindowChange::Set(s) => match s { WindowSetting::Position { x, y } => format!("position {x},{y}"), WindowSetting::Size { width, height } => format!("size {width}x{height}"), WindowSetting::Resizable(r) => format!("resizable {r}"), WindowSetting::Grab(g) => format!("grab {g}"), WindowSetting::Cursor(c) => format!("cursor {c}"), WindowSetting::Pointer { width, height, x, y, pixels } => format!("pointer {width}x{height} at {x},{y}, {} bytes", pixels.len()) }, WindowChange::Frame { width, height, pixels } => format!("frame {width}x{height} {}", pixels.downcast_ref::<&str>().unwrap()), WindowChange::Close => "close".into() })); }
 }
 pub struct T { pub b: Rc<MemoryBackend>, pub k: Rc<Kernel>, pub h: Rc<FakeHost>, pub d: Pid }
 impl T {
