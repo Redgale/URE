@@ -134,7 +134,7 @@ pub fn builtin() -> Res<(String, Vec<u8>)> {
 }
 
 /// Rust is only made on request: nobody here has rebuilt its compiler from source (ADR 0012).
-pub fn build(name: Option<&str>) -> Res { match name { Some("rust") => save(rust()?), Some("python") => save(crate::python::python()?), Some("java") => save(crate::java::java()?), Some("javafx") => save(crate::javafx::javafx()?), Some("maven") => save(crate::maven::maven()?), Some("jedit") => save(crate::jedit::jedit()?), Some("bluej") => save(crate::bluej::bluej()?), Some("node") => save(crate::node::node()?), Some("x11") => save(crate::x11::x11()?), _ => Err("which package: rust, python, java, javafx, maven, jedit, bluej, node or x11?".into()) } }
+pub fn build(name: Option<&str>) -> Res { match name { Some("rust") => save(rust()?), Some("python") => save(crate::python::python()?), Some("java") => save(crate::java::java()?), Some("javafx") => save(crate::javafx::javafx()?), Some("maven") => save(crate::maven::maven()?), Some("jedit") => save(crate::jedit::jedit()?), Some("bluej") => save(crate::bluej::bluej()?), Some("node") => save(crate::node::node()?), Some("x11") => save(crate::x11::x11()?), Some("sdl") => save(crate::x11::sdl()?), Some("fltk") => save(crate::x11::fltk()?), _ => Err("which package: rust, python, java, javafx, maven, jedit, bluej, node, x11, sdl or fltk?".into()) } }
 fn save((m, files): (Manifest, Files)) -> Res {
     let out = root().join("dist").join(format!("{}.urepkg", m.name));
     let b = pkg::pack(m, files)?;

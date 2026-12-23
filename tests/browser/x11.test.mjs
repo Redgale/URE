@@ -5,16 +5,19 @@ import path from 'node:path';
 import { after, afterEach, before, describe, test } from 'node:test';
 import { BUILDS, ROOT, boot, sh, tempFolder, terminal, until, win } from './helpers.mjs';
 
-const PACKAGE = path.join(ROOT, 'dist/x11.urepkg');
+const PACKAGE = path.join(ROOT, 'dist/x11.urepkg'), missing = n => fs.existsSync(path.join(ROOT, `dist/${n}.urepkg`)) ? false : `dist/${n}.urepkg was not built`;
 for (const build of Object.keys(BUILDS)) describe(`X11, ${build}`, { timeout: 300000, skip: fs.existsSync(PACKAGE) ? false : 'dist/x11.urepkg was not built' }, () => {
   let b, folder; const user = (...p) => path.join(folder, 'home/user', ...p), said = () => fs.existsSync(user('said')) ? fs.readFileSync(user('said'), 'utf8') : '';
   const titled = t => b.page.locator(`.window[data-app=program][aria-label="${t}"]`), canvas = w => w.locator('canvas');
   const pixel = (w, x, y) => canvas(w).evaluate((c, [x, y]) => [...c.getContext('2d').getImageData(x, y, 1, 1).data], [x, y]);
   const hears = async text => { await until(() => said().includes(text), () => `"${text}" in:\n${said()}`); };
   const type = async text => { await win(b.page, 'terminal').locator('.term-screen').click(); await b.page.keyboard.type(text); };
+  // What programs write is read from the disk here, which has it after all that came before.
+  const saved = () => until(async () => await b.page.locator('.saving').innerText() === 'Saved', 'everything on the disk', 90000);
+  const install = async (name, source) => { await win(b.page, 'terminal').locator('.term-screen').click(); fs.copyFileSync(path.join(ROOT, `dist/${name}.urepkg`), user(`${name}.urepkg`)); fs.copyFileSync(path.join(ROOT, 'tests/fixtures/x11', source), user(source)); assert.match(await sh(b.page, `pkg install ${name}.urepkg`, 120000), /^Installed /m); await saved(); };
   before(async () => {
     folder = tempFolder(); b = await boot({ build, folder, packages: true, viewport: { width: 1200, height: 800 } }); await terminal(b.page);
-    fs.copyFileSync(PACKAGE, user('x11.urepkg')); assert.match(await sh(b.page, 'pkg install x11.urepkg', 120000), /^Installed x11 /m);
+    fs.copyFileSync(PACKAGE, user('x11.urepkg')); assert.match(await sh(b.page, 'pkg install x11.urepkg', 120000), /^Installed x11 /m); await saved();
     fs.copyFileSync(path.join(ROOT, 'tests/fixtures/x11/window.c'), user('window.c'));
     assert.equal(await sh(b.page, 'cc --target=wasm32-linux-musl window.c -o window -lX11; echo "built $?"', 60000), 'built 0');
   });
@@ -56,7 +59,7 @@ for (const build of Object.keys(BUILDS)) describe(`X11, ${build}`, { timeout: 30
   test('X.Org\'s own programs, unmodified: xdpyinfo, xeyes, xclock and xcalc', async () => {
     const { page } = b, info = await sh(page, 'xdpyinfo > info; echo "ended $?"; sync', 30000); assert.equal(info, 'ended 0');
     assert.match(fs.readFileSync(user('info'), 'utf8'), /name of display:\s+:0\n[^]*vendor string:\s+The X\.Org Foundation[^]*Composite[^]*RANDR[^]*RENDER[^]*XKEYBOARD/);
-    await sh(page, 'xeyes & xclock & xcalc & sleep 1');
+    await sh(page, '(xeyes & xclock & xcalc &); sleep 1');
     for (const name of ['xeyes', 'xclock']) await titled(name).waitFor({ timeout: 30000 });
     const calc = titled('Calculator'); await calc.waitFor({ timeout: 30000 });
     await titled('Calculator').locator('.titlebar').click({ position: { x: 40, y: 10 } });
@@ -64,5 +67,26 @@ for (const build of Object.keys(BUILDS)) describe(`X11, ${build}`, { timeout: 30
     await canvas(calc).hover();
     const picture = () => canvas(calc).evaluate(c => c.toDataURL()), before = await picture(); await page.keyboard.type('6*7='); await until(async () => await picture() !== before, 'the result on the display');
     for (const name of ['xeyes', 'xclock', 'Calculator']) { await titled(name).locator('.close').click(); await titled(name).waitFor({ state: 'detached' }); }
+  });
+  test('smooth text with fontconfig, FreeType and Xft: FLTK\'s window, menu and message', { skip: missing('fltk') }, async () => {
+    const { page } = b; fs.rmSync(user('said'), { force: true }); await install('fltk', 'fltk.cc');
+    assert.match(await sh(page, 'fc-match sans; fc-match monospace', 30000), /^DejaVuSans\.ttf: .*\nDejaVuSansMono\.ttf: /);
+    assert.equal(await sh(page, 'c++ --target=wasm32-linux-musl fltk.cc -o fltk -lfltk; echo "built $?"', 120000), 'built 0');
+    await type('./fltk > said; echo "ended $?" >> said\n'); const w = titled('FLTK window'); await canvas(w).waitFor({ timeout: 30000 }); const at = await canvas(w).boundingBox(); assert.deepEqual([at.width, at.height], [360, 200]);
+    // Smooth letters have greys between their black and the button's own colour.
+    await until(() => canvas(w).evaluate(c => { const d = c.getContext('2d').getImageData(90, 105, 100, 26).data, s = new Set(); for (let i = 0; i < d.length; i += 4) s.add(d[i]); return s.size > 12; }), 'smooth letters');
+    await page.mouse.click(at.x + 270, at.y + 64); await page.keyboard.press('End'); await page.keyboard.type(' x'); await page.mouse.click(at.x + 140, at.y + 118); await hears('pressed Ångström x');
+    await page.mouse.click(at.x + 20, at.y + 14); const popup = page.locator('.popup canvas').last(); await until(async () => await page.locator('.popup canvas').count() === 2, 'the menu and its title'); const m = await popup.boundingBox(); await page.mouse.click(m.x + 30, m.y + m.height / 2); await hears('menu');
+    await until(async () => await page.locator('.window[data-app=program]').count() === 2, 'the message'); await page.keyboard.press('Enter'); await hears('closed');
+    await w.locator('.close').click(); await hears('ended 0');
+  });
+  test('a program for SDL 3 draws, hears keys, text and the pointer, and quits', { skip: missing('sdl') }, async () => {
+    const { page } = b; fs.rmSync(user('said'), { force: true }); await install('sdl', 'sdl.c');
+    assert.equal(await sh(page, 'cc --target=wasm32-linux-musl -O2 sdl.c -o sdl -lSDL3; echo "built $?"', 60000), 'built 0');
+    await type('./sdl > said; echo "ended $?" >> said\n'); const w = titled('SDL window'); await canvas(w).waitFor({ timeout: 30000 }); await hears('x11, software');
+    await until(async () => String(await pixel(w, 30, 30)) === '255,200,0,255', 'the rectangle'); assert.deepEqual(await pixel(w, 5, 5), [20, 40, 80, 255]);
+    await canvas(w).click({ position: { x: 50, y: 60 } }); await hears('button 1 at 50,60'); await page.keyboard.press('ArrowRight'); await hears('key Right'); await until(async () => String(await pixel(w, 30, 30)) === '20,40,80,255', 'the rectangle elsewhere');
+    await page.keyboard.press('a'); await hears('text a');
+    await w.locator('.close').click(); await hears('quit'); await hears('ended 0');
   });
 });

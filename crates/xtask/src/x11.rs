@@ -3,8 +3,8 @@ use crate::{Res, packages::{Files, Source, add, download}, python::quiet, root, 
 use pkg::Manifest;
 use std::{fs, path::{Path, PathBuf}, process::Command};
 
-/// In the order in which they need each other: the folder on x.org, name and version, hash, options.
-const PARTS: [(&str, &str, &str, &[&str]); 34] = [
+/// In the order in which they need each other: the folder on x.org or the whole address, name and version, hash, options.
+const PARTS: [(&str, &str, &str, &[&str]); 39] = [
     ("proto", "xorgproto-2026.1", "f9bfe4a9ed8c8ab9d2a3b0d49797f046052dadd06b7a8b45dbffaffb137e8290", &[]),
     ("lib", "xtrans-1.6.0", "faafea166bf2451a173d9d593352940ec6404145c5d1da5c213423ce4d359e92", &[]),
     ("lib", "libXau-1.0.12", "74d0e4dfa3d39ad8939e99bda37f5967aba528211076828464d2777d477fc0fb", &[]),
@@ -33,6 +33,13 @@ const PARTS: [(&str, &str, &str, &[&str]); 34] = [
     ("lib", "libXmu-1.3.1", "81a99e94c4501e81c427cbaa4a11748b584933e94b7a156830c3621256857bc4", &[]),
     ("lib", "libXpm-3.5.20", "c064ead03e4dde78afdeb121fe0b644d25c550444cf903fbdc537f1a78f3ef74", &[]),
     ("lib", "libXaw-1.0.16", "731d572b54c708f81e197a6afa8016918e2e06dfd3025e066ca642a5b8c39c8f", &["--disable-xaw6"]),
+    // Smooth text, as newer programs draw it.
+    ("https://github.com/libexpat/libexpat/releases/download/R_2_11_0/expat-2.11.0.tar.xz", "expat-2.11.0", "61e7614b602201c28a189dafee78f5bceaee192bbde46a930752ff09cf5542fa", &["--without-docbook", "--without-examples", "--without-tests", "--without-xmlwf"]),
+    ("https://github.com/pnggroup/libpng/archive/refs/tags/v1.6.59.tar.gz", "libpng-1.6.59", "2540302a1844ad2b2b501977abecfa850f265f97b78f065a712ab4074a89f5b5", &["--disable-tools", "--disable-tests"]),
+    ("https://download.savannah.gnu.org/releases/freetype/freetype-2.15.0.tar.xz", "freetype-2.15.0", "93cd47eb719c325107f2d3cf087d06299e944c3b48a40b55537302304dea1dd5", &["--with-zlib=yes", "--with-png=yes", "--with-bzip2=no", "--with-brotli=no", "--with-harfbuzz=no"]),
+    // Packages cannot write in /etc.
+    ("https://www.freedesktop.org/software/fontconfig/release/fontconfig-2.16.0.tar.xz", "fontconfig-2.16.0", "6a33dc555cc9ba8b10caf7695878ef134eeb36d0af366041f639b1da9b6ed220", &["--with-baseconfigdir=/usr/share/fontconfig", "--localstatedir=/var", "--with-default-fonts=/usr/share/fonts", "--with-add-fonts=/home/user/.fonts", "--disable-cache-build", "--with-cache-dir=/var/cache/fontconfig"]),
+    ("lib", "libXft-2.3.9", "60a25b78945ed6932635b3bb1899a517d31df7456e69867ffba27f89ff3976f5", &[]),
     ("app", "xkbcomp-1.5.0", "2ac31f26600776db6d9cd79b3fcd272263faebac7eb85fb2f33c7141b8486060", &[]),
     ("app", "xeyes-1.3.1", "5608d76b7b1aac5ed7f22f1b6b5ad74ef98c8693220f32b4b87dccee4a956eaa", &[]),
     ("app", "xclock-1.2.1", "e326cac20f7ad2af5412b9c4b70b1c3d392e08cd3cc6246e0a77b7c3935a4851", &["--without-xft", "--with-appdefaultdir=/usr/share/X11/app-defaults"]),
@@ -41,12 +48,17 @@ const PARTS: [(&str, &str, &str, &[&str]); 34] = [
     ("app", "xdpyinfo-1.4.0", "dc1de6e6e091ed46c4837b0ae9811e8182f7be0d2af638cab3e530ff081a48b6", &[]),
 ];
 /// What each library needs besides Linux's own ones.
-const NEEDS: [(&str, &str); 17] = [("xcb", "Xau Xdmcp"), ("X11", "xcb Xau Xdmcp"), ("Xext", "X11 xcb Xau Xdmcp"), ("Xrender", "X11 xcb Xau Xdmcp"), ("Xfixes", "X11 xcb Xau Xdmcp"), ("Xi", "Xext X11 xcb Xau Xdmcp"), ("Xrandr", "Xext Xrender X11 xcb Xau Xdmcp"),
+const NEEDS: [(&str, &str); 21] = [("png16", "z"), ("freetype", "png16 z"), ("fontconfig", "freetype expat png16 z"), ("Xft", "fontconfig freetype expat png16 z Xrender X11 xcb Xau Xdmcp"),
+    ("xcb", "Xau Xdmcp"), ("X11", "xcb Xau Xdmcp"), ("Xext", "X11 xcb Xau Xdmcp"), ("Xrender", "X11 xcb Xau Xdmcp"), ("Xfixes", "X11 xcb Xau Xdmcp"), ("Xi", "Xext X11 xcb Xau Xdmcp"), ("Xrandr", "Xext Xrender X11 xcb Xau Xdmcp"),
     ("Xcursor", "Xrender Xfixes X11 xcb Xau Xdmcp"), ("Xinerama", "Xext X11 xcb Xau Xdmcp"), ("Xdamage", "Xfixes X11 xcb Xau Xdmcp"), ("Xtst", "Xi Xext X11 xcb Xau Xdmcp"), ("Xss", "Xext X11 xcb Xau Xdmcp"), ("SM", "ICE"), ("Xpm", "X11 xcb Xau Xdmcp"),
     ("Xt", "SM ICE X11 xcb Xau Xdmcp"), ("Xmu", "Xt SM ICE Xext X11 xcb Xau Xdmcp"), ("Xaw7", "Xmu Xt Xpm SM ICE Xext X11 xcb Xau Xdmcp")];
 const SERVER: (&str, &str) = ("xorg-server-26.1.0", "c6733ccc95bef576112c8df23ad76284352e339fefbdf60758376522db835f1c");
 const KEYBOARDS: (&str, &str) = ("xkeyboard-config-2.48", "b77041324f0109f77161ee43743fe04baa485866af8460d31e476ad3f7648fd5");
 const MESON: Source = Source { url: "https://github.com/mesonbuild/meson/releases/download/1.13.1/meson-1.13.1.tar.gz", sha256: "5d9174368bcbd90902a8283311ac28f8d8a4aca7e0a01a8da4d547917add3cf2" };
+/// DejaVu's fonts, which programs get for "sans", "serif" and "monospace".
+const DEJAVU: Source = Source { url: "https://github.com/dejavu-fonts/dejavu-fonts/releases/download/version_2_37/dejavu-fonts-ttf-2.37.tar.bz2", sha256: "fa9ca4d13871dd122f61258a80d01751d603b4d3ee14095d65453b4e846e17d7" };
+const SDL: Source = Source { url: "https://github.com/libsdl-org/SDL/releases/download/release-3.4.22/SDL3-3.4.22.tar.gz", sha256: "60311d7eb782ba4db8dcf29c01c25e04071973a464a31dd96016dcdbe3ec9427" };
+const FLTK: Source = Source { url: "https://github.com/fltk/fltk/archive/refs/tags/release-1.4.5.tar.gz", sha256: "7715e69ce081fa9ce6da48bb0dd3b07a4cf2cf937813814c04272f36fff593ea" };
 const SITE: &str = "https://www.x.org/releases/individual";
 const INCLUDE: &str = "/usr/include/wasm32-linux-musl";
 const LIB: &str = "/usr/lib/wasm32-linux-musl";
@@ -60,7 +72,7 @@ fn unpack(url: &str, sha256: &str, to: &Path) -> Res<PathBuf> {
 }
 /// Some have a file for each protocol.
 fn licence(from: &Path, to: &Path) -> Res {
-    let mut files: Vec<_> = fs::read_dir(from)?.collect::<Result<Vec<_>, _>>()?.into_iter().map(|f| f.path()).filter(|f| f.file_name().is_some_and(|n| ["COPYING", "LICENSE"].iter().any(|l| n.to_string_lossy().starts_with(l)))).collect();
+    let mut files: Vec<_> = fs::read_dir(from)?.collect::<Result<Vec<_>, _>>()?.into_iter().map(|f| f.path()).filter(|f| f.is_file() && f.file_name().is_some_and(|n| ["COPYING", "LICENSE"].iter().any(|l| n.to_string_lossy().starts_with(l)))).collect();
     if files.is_empty() { return Err(format!("{} has no licence", from.display()).into()); }
     files.sort();
     Ok(fs::write(to, files.iter().map(fs::read).collect::<Result<Vec<_>, _>>()?.join(&b"\n"[..]))?)
@@ -90,28 +102,50 @@ impl Builder {
         Ok(build)
     }
     fn part(&self, (folder, name, sha256, options): &(&str, &str, &str, &[&str])) -> Res {
-        let from = unpack(&format!("{SITE}/{folder}/{name}.tar.xz"), sha256, &self.src(name))?;
+        let from = unpack(&if folder.starts_with("https:") { folder.to_string() } else { format!("{SITE}/{folder}/{name}.tar.xz") }, sha256, &self.src(name))?;
         self.licence(name, &from)?;
         if !from.join("configure").exists() { self.meson(&from, options, &[])?; return Ok(()); }
         let build = from.join("building");
         fs::create_dir(&build)?;
+        // fontconfig needs gperf.
+        let path = format!("{}:{}", crate::host::gperf()?.display(), std::env::var("PATH")?);
         let keysyms = self.at(INCLUDE).join("X11").display().to_string();
         quiet(Command::new(from.join("configure")).args(["--host=wasm32-unknown-linux-musl", "--build=x86_64-pc-linux-gnu", "--prefix=/usr", "--enable-static", "--disable-shared", "--disable-specs", "--disable-docs", "--disable-devel-docs", "--disable-unit-tests", "--without-xmlto", "--without-fop", "--disable-malloc0returnsnull"])
             .args([format!("--libdir={LIB}"), format!("--includedir={INCLUDE}")]).args(options.iter().map(|o| o.replace("KEYSYMS", &keysyms)))
             .env("CC", &self.cc).env("AR", "llvm-ar").env("RANLIB", "llvm-ranlib").env("NM", "llvm-nm").env("STRIP", "llvm-strip").env("CC_FOR_BUILD", "gcc")
             .env("PKG_CONFIG", "pkg-config --static").env("PKG_CONFIG_LIBDIR", self.modules()).env("PKG_CONFIG_SYSROOT_DIR", &self.out).env_remove("PKG_CONFIG_PATH")
-            .env("CFLAGS", format!("-O2 -I{}", self.at(INCLUDE).display())).env("LDFLAGS", format!("-L{}", self.at(LIB).display())), &build)?;
-        quiet(Command::new("make").arg(format!("-j{}", std::thread::available_parallelism()?)), &build)?;
-        quiet(Command::new("make").args(["install", &format!("DESTDIR={}", self.out.display())]), &build)?;
+            .env("PATH", &path)
+            .env("CFLAGS", format!("-O2 -I{}", self.at(INCLUDE).display())).env("CPPFLAGS", format!("-I{}", self.at(INCLUDE).display())).env("LDFLAGS", format!("-L{}", self.at(LIB).display())), &build)?;
+        quiet(Command::new("make").arg(format!("-j{}", std::thread::available_parallelism()?)).env("PATH", &path), &build)?;
+        quiet(Command::new("make").args(["install", &format!("DESTDIR={}", self.out.display())]).env("PATH", &path), &build)?;
         // Libtool's notes name folders of this computer.
         for f in fs::read_dir(self.at(LIB))? { let f = f?.path(); if f.extension().is_some_and(|e| e == "la") { fs::remove_file(f)?; } }
         Ok(())
+    }
+    /// Puts a library and those that it needs into one beside it.
+    fn join(&self, whole: &Path, needs: &str, extension: &str) -> Res {
+        let (joined, file) = (whole.with_extension(extension), self.dir.join("join.mri"));
+        let libraries: String = [whole.to_path_buf()].into_iter().chain(needs.split(' ').map(|n| self.at(LIB).join(format!("lib{n}.a")))).map(|p| format!("addlib {}\n", p.display())).collect();
+        fs::write(&file, format!("create {}\n{libraries}save\nend\n", joined.display()))?;
+        run(Command::new("llvm-ar").arg("-M").stdin(fs::File::open(&file)?))
+    }
+    /// Builds with CMake, and collects the result below `to`.
+    fn cmake(&self, from: &Path, options: &[&str], to: &Path) -> Res {
+        let (build, tools) = (from.join("building"), self.dir.join("tools.cmake"));
+        let (root, include, lib) = (self.at("/usr"), self.at(INCLUDE), self.at(LIB));
+        fs::write(&tools, format!("set(CMAKE_SYSTEM_NAME Linux)\nset(CMAKE_SYSTEM_PROCESSOR wasm32)\nset(CMAKE_C_COMPILER {})\nset(CMAKE_CXX_COMPILER {})\nset(CMAKE_LIBRARY_ARCHITECTURE wasm32-linux-musl)\nset(CMAKE_FIND_ROOT_PATH {})\nset(CMAKE_FIND_ROOT_PATH_MODE_PROGRAM NEVER)\n\
+            set(CMAKE_FIND_ROOT_PATH_MODE_LIBRARY ONLY)\nset(CMAKE_FIND_ROOT_PATH_MODE_INCLUDE ONLY)\nset(CMAKE_FIND_ROOT_PATH_MODE_PACKAGE ONLY)\nset(CMAKE_C_FLAGS_INIT -I{})\nset(CMAKE_CXX_FLAGS_INIT -I{})\nset(CMAKE_EXE_LINKER_FLAGS_INIT -L{})\n\
+            find_program(CMAKE_AR llvm-ar)\nfind_program(CMAKE_RANLIB llvm-ranlib)\n", self.cc.display(), crate::musl::compiler_cxx()?.display(), root.display(), include.display(), include.display(), lib.display()))?;
+        quiet(Command::new("cmake").args(["-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release", "-DCMAKE_INSTALL_PREFIX=/usr"]).args([format!("-DCMAKE_TOOLCHAIN_FILE={}", tools.display()), format!("-DCMAKE_INSTALL_LIBDIR={LIB}"), format!("-DCMAKE_INSTALL_INCLUDEDIR={INCLUDE}")]).args(options)
+            .env("PKG_CONFIG_LIBDIR", self.modules()).env("PKG_CONFIG_SYSROOT_DIR", &self.out).env_remove("PKG_CONFIG_PATH").arg("-S").arg(from).arg("-B").arg(&build), from)?;
+        quiet(Command::new("ninja").arg("-C").arg(&build), from)?;
+        quiet(Command::new("ninja").arg("-C").arg(&build).arg("install").env("DESTDIR", to), from)
     }
 }
 /// The libraries. Building takes about four minutes.
 fn libraries() -> Res<PathBuf> {
     let parts: String = PARTS.iter().filter(|p| p.0 != "app").map(|p| format!("{p:?}")).collect();
-    kept("x11-libraries", &[parts.as_bytes(), format!("{NEEDS:?} 1").as_bytes(), &fs::read(crate::musl::compiler()?)?], |dir| {
+    kept("x11-libraries", &[parts.as_bytes(), format!("{NEEDS:?} 2").as_bytes(), &fs::read(crate::musl::compiler()?)?], |dir| {
         let b = Builder::new(dir)?;
         // For compressed fonts.
         let zlib = unpack(crate::python::ZLIB.url, crate::python::ZLIB.sha256, &b.src("zlib"))?;
@@ -121,15 +155,11 @@ fn libraries() -> Res<PathBuf> {
         b.licence("zlib", &zlib)?;
         for p in PARTS.iter().filter(|p| p.0 != "app") { b.part(p)?; }
         // On Linux a shared library brings those that it needs. Here each contains them; the linker takes every function once.
-        let all: Vec<_> = NEEDS.iter().map(|(name, needs)| (b.at(LIB).join(format!("lib{name}.a")), needs.split(' ').map(|n| b.at(LIB).join(format!("lib{n}.a"))).collect::<Vec<_>>())).collect();
-        for (whole, parts) in &all {
-            let (joined, file) = (dir.join("joined.a"), dir.join("join.mri"));
-            let libraries: String = [whole].into_iter().chain(parts).map(|p| format!("addlib {}\n", p.display())).collect();
-            fs::write(&file, format!("create {}\n{libraries}save\nend\n", joined.display()))?;
-            run(Command::new("llvm-ar").arg("-M").stdin(fs::File::open(&file)?))?;
-            fs::rename(&joined, whole.with_extension("whole"))?;
-        }
-        for (whole, _) in &all { fs::rename(whole.with_extension("whole"), whole)?; }
+        for (name, needs) in NEEDS { b.join(&b.at(LIB).join(format!("lib{name}.a")), needs, "whole")?; }
+        for (name, _) in NEEDS { let whole = b.at(LIB).join(format!("lib{name}.a")); fs::rename(whole.with_extension("whole"), whole)?; }
+        // The settings that are on are links to the available ones.
+        let on = b.at("/usr/share/fontconfig/conf.d");
+        for f in fs::read_dir(&on)? { let f = f?; if f.file_type()?.is_symlink() { let from = b.at("/usr/share/fontconfig/conf.avail").join(f.file_name()); fs::remove_file(f.path())?; fs::copy(from, f.path())?; } }
         Ok(fs::remove_dir_all(dir.join("src"))?)
     })
 }
@@ -216,17 +246,53 @@ fn latin(font: &str) -> Option<String> {
 pub fn x11() -> Res<(Manifest, Files)> {
     let out = built()?.join("out");
     let mut f = fonts()?;
-    let unwanted = |p: &str| p.contains(".so") || ["usr/share/man/", "usr/share/doc/", "usr/share/aclocal/", "usr/share/xcb/", "usr/lib/python"].iter().any(|u| p.starts_with(u)) || p.starts_with("usr/bin/") && !["Xure", "xkbcomp", "xeyes", "xclock", "xcalc", "xev", "xdpyinfo"].contains(&&p[8..]);
+    let unwanted = |p: &str| p.contains(".so") || ["usr/share/man/", "usr/share/doc/", "usr/share/aclocal/", "usr/share/xcb/", "usr/lib/python"].iter().any(|u| p.starts_with(u)) || p.starts_with("usr/bin/") && !["Xure", "xkbcomp", "xeyes", "xclock", "xcalc", "xev", "xdpyinfo", "fc-list", "fc-match"].contains(&&p[8..]);
     add(&mut f, &out, "", &|p| !unwanted(p))?;
     f.push((format!("{LIB}/libXaw.a"), fs::read(out.join(LIB.trim_start_matches('/')).join("libXaw7.a"))?));
+    let dejavu = crate::packages::only_entry(&crate::packages::fetch(&DEJAVU)?)?;
+    for font in ["Sans", "Sans-Bold", "Sans-Oblique", "SansMono", "SansMono-Bold", "Serif", "Serif-Bold"] { f.push((format!("/usr/share/fonts/dejavu/DejaVu{font}.ttf"), fs::read(dejavu.join(format!("ttf/DejaVu{font}.ttf")))?)); }
+    f.push(("/usr/share/licenses/x11/dejavu.txt".into(), fs::read(dejavu.join("LICENSE"))?));
     for (name, title, comment) in [("xeyes", "Eyes", "Eyes that follow the pointer"), ("xclock", "X clock", "The time, by X.Org"), ("xcalc", "X calculator", "A calculator, by X.Org")] {
         f.push((format!("/usr/share/applications/{name}.desktop"), format!("[Desktop Entry]\nType=Application\nName={title}\nComment={comment}\nExec=/usr/bin/{name}\nCategories=Utility;\n").into_bytes()));
     }
     Ok((Manifest {
         name: "x11".into(), version: "26.1.0".into(), title: "X11 windows for Linux programs".into(),
-        description: "X.Org's display server with URE's desktop as its screen, and the libraries with which Linux programs open windows: xcb, Xlib and its extensions, Xt, Xaw, pixman. Starts by itself when a program needs it. With xeyes, xclock, xcalc, xev and xdpyinfo.".into(),
-        license: "MIT AND ICU AND X11 AND HPND AND BSD-3-Clause AND Zlib".into(), homepage: "https://www.x.org".into(), ..Manifest::default()
+        description: "X.Org's display server with URE's desktop as its screen, and the libraries with which Linux programs open windows: xcb, Xlib and its extensions, Xt, Xaw, Xft, FreeType, fontconfig, pixman. Starts by itself when a program needs it. With xeyes, xclock, xcalc, xev and xdpyinfo.".into(),
+        license: "MIT AND ICU AND X11 AND HPND AND BSD-3-Clause AND Zlib AND FTL AND libpng-2.0 AND Bitstream-Vera".into(), homepage: "https://www.x.org".into(), ..Manifest::default()
     }, f))
+}
+/// A library for windows from one CMake project, with what it needs of X11 inside: what lies in URE, below `out/`.
+fn toolkit(name: &str, source: &Source, options: &[&str], whole: &str, needs: &str) -> Res<PathBuf> {
+    let libraries = libraries()?;
+    let made = kept(name, &[libraries.as_os_str().as_encoded_bytes(), format!("{}{options:?}{whole}{needs} 1", source.sha256).as_bytes(), &fs::read(crate::musl::compiler_cxx()?)?], |dir| {
+        let b = Builder { cc: crate::musl::compiler()?, dir: dir.into(), out: libraries.join("out") };
+        let (from, to) = (unpack(source.url, source.sha256, &b.src(name))?, dir.join("out"));
+        b.cmake(&from, options, &to)?;
+        let library = to.join(LIB.trim_start_matches('/')).join(format!("lib{whole}.a"));
+        b.join(&library, needs, "whole")?;
+        fs::rename(library.with_extension("whole"), &library)?;
+        let licences = to.join("usr/share/licenses").join(name);
+        fs::create_dir_all(&licences)?;
+        licence(&from, &licences.join("LICENSE"))?;
+        Ok(fs::remove_dir_all(dir.join("src"))?)
+    })?;
+    Ok(made.join("out"))
+}
+fn toolkit_files(out: &Path) -> Res<Files> {
+    let mut f = Files::new();
+    add(&mut f, out, "", &|p| !["usr/bin/", "usr/share/man/", "usr/share/doc/"].iter().any(|u| p.starts_with(u)) && !p.ends_with("_test.a"))?;
+    Ok(f)
+}
+/// Games and other programs draw and play with it.
+pub fn sdl() -> Res<(Manifest, Files)> {
+    let off = ["SDL_SHARED", "SDL_X11_SHARED", "SDL_DEPS_SHARED", "SDL_X11_XSHM", "SDL_OPENGL", "SDL_OPENGLES", "SDL_VULKAN", "SDL_GPU", "SDL_CAMERA", "SDL_WAYLAND", "SDL_KMSDRM", "SDL_TESTS", "SDL_EXAMPLES", "SDL_TEST_LIBRARY"].map(|o| format!("-D{o}=OFF"));
+    let out = toolkit("sdl", &SDL, &off.iter().map(String::as_str).chain(["-DSDL_STATIC=ON"]).collect::<Vec<_>>(), "SDL3", "Xcursor Xi Xfixes Xrandr Xss Xtst Xext Xrender X11 xcb Xau Xdmcp")?;
+    Ok((Manifest { name: "sdl".into(), version: "3.4.22".into(), title: "SDL 3".into(), description: "The library with which many games draw, hear the keyboard and the pointer. For C and C++ programs built for Linux: cc --target=wasm32-linux-musl game.c -lSDL3. Its windows need the package x11.".into(), license: "Zlib".into(), homepage: "https://www.libsdl.org".into(), ..Manifest::default() }, toolkit_files(&out)?))
+}
+/// A small toolkit in C++: windows, buttons, menus.
+pub fn fltk() -> Res<(Manifest, Files)> {
+    let out = toolkit("fltk", &FLTK, &["-DFLTK_BUILD_TEST=OFF", "-DFLTK_BUILD_FLUID=OFF", "-DFLTK_BUILD_FLTK_OPTIONS=OFF", "-DFLTK_BUILD_GL=OFF", "-DFLTK_BACKEND_WAYLAND=OFF", "-DFLTK_USE_XFT=ON", "-DFLTK_BUILD_SHARED_LIBS=OFF", "-DFLTK_BUILD_FORMS=OFF"], "fltk", "Xft Xinerama Xcursor Xfixes Xrender Xext fontconfig freetype expat png16 z X11 xcb Xau Xdmcp")?;
+    Ok((Manifest { name: "fltk".into(), version: "1.4.5".into(), title: "FLTK".into(), description: "A toolkit for windows with buttons, menus and text, in C++. For programs built for Linux: c++ --target=wasm32-linux-musl program.cc -lfltk. Its windows need the package x11.".into(), license: "LGPL-2.0-only WITH FLTK-exception".into(), homepage: "https://www.fltk.org".into(), ..Manifest::default() }, toolkit_files(&out)?))
 }
 
 #[cfg(test)]
