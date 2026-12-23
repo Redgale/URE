@@ -97,6 +97,7 @@ impl Desc {
             File::Signals(s) => if let Some(p) = s.of.upgrade() { f(&p.changed) },
             File::Epoll(e) => f(&e.changed),
             File::Watcher(w) => f(&w.changed),
+            File::Clipboard(c) => f(c.changed()),
             File::Node(_) | File::Dir { .. } | File::Null | File::Zero | File::Full | File::Random | File::Made(_) => {}
         }
     }

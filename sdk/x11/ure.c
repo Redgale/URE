@@ -2,6 +2,7 @@
    As in Xwayland, Composite gives each of them a picture of its own, and what was drawn is shown from there. No window manager
    runs next to it, so this also does what programs expect of one: titles, closing, dialogs, the keyboard's focus. */
 #include <dix-config.h>
+#include <fcntl.h>
 #include <poll.h>
 #include <stdlib.h>
 #include <string.h>
@@ -28,6 +29,7 @@
 #include "propertyst.h"
 #include "randrstr.h"
 #include "scrnintstr.h"
+#include "selection.h"
 #include "servermd.h"
 #include "windowstr.h"
 #include "xkbsrv.h"
@@ -67,11 +69,12 @@ static CreateScreenResourcesProcPtr create_resources;
 enum { UTF8_STRING, WM_PROTOCOLS, WM_DELETE_WINDOW, WM_TAKE_FOCUS, WM_STATE, NET_WM_NAME, NET_SUPPORTED, NET_SUPPORTING_WM_CHECK,
        NET_ACTIVE_WINDOW, NET_CLOSE_WINDOW, NET_WM_STATE, NET_WM_STATE_FULLSCREEN, NET_WM_STATE_FOCUSED, NET_FRAME_EXTENTS,
        NET_REQUEST_FRAME_EXTENTS, NET_WM_WINDOW_TYPE, NET_CLIENT_LIST, NET_WORKAREA, NET_NUMBER_OF_DESKTOPS, NET_CURRENT_DESKTOP,
-       NET_DESKTOP_GEOMETRY, ATOMS };
+       NET_DESKTOP_GEOMETRY, CLIPBOARD, URE_CLIPBOARD, INCR, TARGETS, TIMESTAMP, TEXT, PLAIN, PLAIN_UTF8, ATOMS };
 static const char *const names[ATOMS] = { "UTF8_STRING", "WM_PROTOCOLS", "WM_DELETE_WINDOW", "WM_TAKE_FOCUS", "WM_STATE", "_NET_WM_NAME",
     "_NET_SUPPORTED", "_NET_SUPPORTING_WM_CHECK", "_NET_ACTIVE_WINDOW", "_NET_CLOSE_WINDOW", "_NET_WM_STATE", "_NET_WM_STATE_FULLSCREEN",
     "_NET_WM_STATE_FOCUSED", "_NET_FRAME_EXTENTS", "_NET_REQUEST_FRAME_EXTENTS", "_NET_WM_WINDOW_TYPE", "_NET_CLIENT_LIST",
-    "_NET_WORKAREA", "_NET_NUMBER_OF_DESKTOPS", "_NET_CURRENT_DESKTOP", "_NET_DESKTOP_GEOMETRY" };
+    "_NET_WORKAREA", "_NET_NUMBER_OF_DESKTOPS", "_NET_CURRENT_DESKTOP", "_NET_DESKTOP_GEOMETRY",
+    "CLIPBOARD", "_URE_CLIPBOARD", "INCR", "TARGETS", "TIMESTAMP", "TEXT", "text/plain", "text/plain;charset=utf-8" };
 static Atom atoms[ATOMS];
 
 static void hear(int fd, int ready, void *data);
@@ -302,8 +305,177 @@ static void grabs(void)
         ure_window_set(f->fd, URE_SET_GRAB, f->grabs = want, 0);
     }
 }
+
+/* ---- The clipboard ---- */
+/* X's programs hand text to each other: who copies owns the selection CLIPBOARD, and gives its text to those who ask. URE has a
+   file, /dev/clipboard (ADR 0045). When that has a new text, the server owns the selection; when a program owns it, the server
+   asks for the text at once, so that it stays when the program ends. */
+static struct { char *text; size_t size; } clip, coming;     /* what both have; what a program is giving in pieces */
+static int clip_fd = -1;
+static Bool in_pieces, piece, orphan;
+static Atom asked_for;
+
+static void set_text(const char *text, size_t n)
+{
+    char *new = malloc(n + 1);
+    if (!new) return;
+    memcpy(new, text, n);
+    free(clip.text);
+    clip.text = new, clip.size = n;
+}
+static void own_clipboard(void)
+{
+    UpdateCurrentTime();
+    dixSetSelectionOwner(serverClient, atoms[CLIPBOARD], check->drawable.id, currentTime);
+}
+static void look_at_clipboard(void)
+{
+    struct pollfd p = { clip_fd, POLLIN };
+    char *text = NULL;
+    size_t n = 0;
+    if (clip_fd < 0 || !check || poll(&p, 1, 0) != 1 || lseek(clip_fd, 0, SEEK_SET)) return;
+    for (ssize_t got = 1; got > 0; n += got) {
+        char *more = realloc(text, n + 65536);
+        if (!more) break;
+        text = more;
+        if ((got = read(clip_fd, text + n, 65536)) <= 0) break;
+    }
+    if (n && (n != clip.size || memcmp(text, clip.text, n))) {
+        set_text(text, n);
+        own_clipboard();
+    }
+    free(text);
+}
+static void clipboard_changed(int fd, int ready, void *data) { look_at_clipboard(); }
+static void ask_owner(Selection *s, Atom target)
+{
+    xEvent e = { .u.u.type = SelectionRequest };
+    asked_for = target;
+    in_pieces = piece = FALSE;
+    e.u.selectionRequest.time = s->lastTimeChanged.milliseconds;
+    e.u.selectionRequest.owner = s->window;
+    e.u.selectionRequest.requestor = check->drawable.id;
+    e.u.selectionRequest.selection = s->selection;
+    e.u.selectionRequest.target = target;
+    e.u.selectionRequest.property = atoms[URE_CLIPBOARD];
+    WriteEventsToClient(s->client, 1, &e);
+}
+static void owner_changed(CallbackListPtr *list, void *closure, void *data)
+{
+    SelectionInfoRec *i = data;
+    if (!check || i->selection->selection != atoms[CLIPBOARD] || i->client == serverClient) return;
+    /* Nothing can be changed here while the server is about to forget the owner. */
+    if (i->kind != SelectionSetOwner || !i->selection->client) orphan = TRUE;
+    else ask_owner(i->selection, atoms[UTF8_STRING]);
+}
+/* A program gave its text. */
+static void copied(const char *text, size_t n, Atom type)
+{
+    char *wide = NULL;
+    if (type == XA_STRING && (wide = malloc(2 * n + 1))) {
+        size_t m = 0;
+        for (size_t i = 0; i < n; i++) {
+            unsigned char c = text[i];
+            if (c < 0x80) wide[m++] = c;
+            else wide[m++] = 0xc0 | c >> 6, wide[m++] = 0x80 | (c & 0x3f);
+        }
+        text = wide, n = m;
+    }
+    if (n && (n != clip.size || memcmp(text, clip.text, n))) {
+        int fd = open("/dev/clipboard", O_WRONLY | O_TRUNC | O_CLOEXEC);
+        set_text(text, n);
+        for (size_t at = 0; fd >= 0 && at < n;) {
+            ssize_t put = write(fd, text + at, n - at);
+            if (put <= 0) break;
+            at += put;
+        }
+        if (fd >= 0) close(fd);
+    }
+    free(wide);
+}
+/* The owner answered: the text is in a property of the server's own window, or comes there in pieces. */
+static void answered(Atom where)
+{
+    PropertyPtr p = where ? property(check, atoms[URE_CLIPBOARD], 8) : NULL;
+    Selection *s;
+    if (p) copied(p->data, p->size, p->type);
+    else if (where && (p = property(check, atoms[URE_CLIPBOARD], 32)) && p->type == atoms[INCR]) in_pieces = TRUE, coming.size = 0;
+    else if (asked_for == atoms[UTF8_STRING] && dixLookupSelection(&s, atoms[CLIPBOARD], serverClient, DixGetAttrAccess) == Success && s->client && s->client != serverClient) ask_owner(s, XA_STRING);
+    if (p) DeleteProperty(serverClient, check, atoms[URE_CLIPBOARD]);
+}
+static void next_piece(void)
+{
+    PropertyPtr p = property(check, atoms[URE_CLIPBOARD], 8);
+    piece = FALSE;
+    if (!p) return;
+    if (p->size) {
+        char *more = realloc(coming.text, coming.size + p->size);
+        if (more) {
+            memcpy(more + coming.size, p->data, p->size);
+            coming.text = more, coming.size += p->size;
+        }
+    } else {
+        in_pieces = FALSE;
+        copied(coming.text, coming.size, p->type);
+        free(coming.text);
+        coming.text = NULL, coming.size = 0;
+    }
+    DeleteProperty(serverClient, check, atoms[URE_CLIPBOARD]);
+}
+/* A program pastes what the server owns. */
+static void pasted(CallbackListPtr *list, void *closure, void *data)
+{
+    SelectionBridgeInfoRec *r = data;
+    Atom where = r->property ? r->property : r->target, t = r->target;
+    WindowPtr w;
+    Selection *s;
+    int error = BadAtom;
+    if (r->selection != atoms[CLIPBOARD]) return;
+    if (dixLookupWindow(&w, r->requestor, serverClient, DixSetPropAccess) != Success) return;
+    if (t == atoms[TARGETS]) {
+        CARD32 all[] = { atoms[TARGETS], atoms[TIMESTAMP], atoms[UTF8_STRING], atoms[PLAIN_UTF8], atoms[TEXT], XA_STRING, atoms[PLAIN] };
+        error = dixChangeWindowProperty(serverClient, w, where, XA_ATOM, 32, PropModeReplace, ARRAY_SIZE(all), all, TRUE);
+    } else if (t == atoms[TIMESTAMP] && dixLookupSelection(&s, r->selection, serverClient, DixGetAttrAccess) == Success) {
+        error = dixChangeWindowProperty(serverClient, w, where, XA_INTEGER, 32, PropModeReplace, 1, &(CARD32) { s->lastTimeChanged.milliseconds }, TRUE);
+    } else if (t == atoms[UTF8_STRING] || t == atoms[PLAIN_UTF8] || t == atoms[PLAIN] || t == atoms[TEXT]) {
+        error = dixChangeWindowProperty(serverClient, w, where, t == atoms[TEXT] ? atoms[UTF8_STRING] : t, 8, PropModeReplace, clip.size, clip.text, TRUE);
+    } else if (t == XA_STRING) {
+        /* Latin-1, with a question mark for each other character. */
+        char *narrow = malloc(clip.size + 1);
+        size_t n = 0;
+        for (size_t i = 0; narrow && i < clip.size; i++) {
+            unsigned char c = clip.text[i];
+            if (c < 0x80) narrow[n++] = c;
+            else if ((c == 0xc2 || c == 0xc3) && i + 1 < clip.size) narrow[n++] = c << 6 | (clip.text[++i] & 0x3f);
+            else if (c >= 0xc0) narrow[n++] = '?';
+        }
+        if (narrow) error = dixChangeWindowProperty(serverClient, w, where, t, 8, PropModeReplace, n, narrow, TRUE);
+        free(narrow);
+    }
+    xEvent e = { .u.u.type = SelectionNotify };
+    e.u.selectionNotify.time = r->time.milliseconds;
+    e.u.selectionNotify.requestor = r->requestor;
+    e.u.selectionNotify.selection = r->selection;
+    e.u.selectionNotify.target = t;
+    e.u.selectionNotify.property = error == Success ? where : None;
+    WriteEventsToClient(r->client, 1, &e);
+}
+static void start_clipboard(void)
+{
+    AddCallback(&SelectionCallback, owner_changed, NULL);
+    AddCallback(&SelectionBridgeCallback, pasted, NULL);
+    if (clip_fd < 0) clip_fd = open("/dev/clipboard", O_RDONLY | O_CLOEXEC);
+    if (clip_fd >= 0) SetNotifyFd(clip_fd, clipboard_changed, X_NOTIFY_READ, NULL);
+    look_at_clipboard();
+}
+
 static void before_waiting(void *data, void *timeout)
 {
+    if (piece && check) next_piece();
+    if (orphan && check) {
+        orphan = FALSE;
+        if (clip.size) own_clipboard();
+    }
     for (Frame *f = frames; f; f = f->next) {
         follow(f);
         if (!RegionNotEmpty(DamageRegion(f->damage)) && f->pw == f->w && f->ph == f->h) continue;
@@ -505,6 +677,8 @@ static void event(Frame *f, const ure_event *e)
         /* The server repeats keys itself. */
         int code = e->key < sizeof keycodes && keycodes[e->key] ? keycodes[e->key] + 8 : 0;
         if (!code || e->repeat) break;
+        /* It may paste what the user copied just now. */
+        if (e->type == URE_KEY_DOWN) look_at_clipboard();
         if (e->type == URE_KEY_DOWN) learn(code, e->symbol, e->modifiers);
         press(code, e->type == URE_KEY_DOWN);
         break;
@@ -555,6 +729,7 @@ static void hear(int fd, int ready, void *data)
 static void property_changed(CallbackListPtr *list, void *closure, void *data)
 {
     PropertyStateRec *r = data;
+    if (in_pieces && r->win == check && r->state == PropertyNewValue && r->prop->propertyName == atoms[URE_CLIPBOARD]) piece = TRUE;
     if (r->win->parent != (screen ? screen->root : NULL) || !r->win->parent) return;
     for (Frame *f = frames; f; f = f->next) {
         if (f->win != r->win || f->popup) continue;
@@ -569,6 +744,7 @@ static int from_program(ClientPtr client)
     REQUEST_SIZE_MATCH(xSendEventReq);
     xEvent *e = &stuff->event;
     WindowPtr w;
+    if (check && stuff->destination == check->drawable.id && (e->u.u.type & 0x7f) == SelectionNotify && e->u.selectionNotify.selection == atoms[CLIPBOARD]) answered(e->u.selectionNotify.property);
     if (screen && stuff->destination == screen->root->drawable.id && e->u.u.type == ClientMessage
         && dixLookupWindow(&w, e->u.clientMessage.window, client, DixGetAttrAccess) == Success) {
         Atom type = e->u.clientMessage.u.l.type;
@@ -736,10 +912,11 @@ static void manage(void)
     set32(check, NET_SUPPORTING_WM_CHECK, XA_WINDOW, 1, &id);
     dixChangeWindowProperty(serverClient, check, atoms[NET_WM_NAME], atoms[UTF8_STRING], 8, PropModeReplace, 3, "URE", TRUE);
     set32(screen->root, NET_SUPPORTING_WM_CHECK, XA_WINDOW, 1, &id);
-    set32(screen->root, NET_SUPPORTED, XA_ATOM, ATOMS - NET_WM_NAME, supported + NET_WM_NAME);
+    set32(screen->root, NET_SUPPORTED, XA_ATOM, CLIPBOARD - NET_WM_NAME, supported + NET_WM_NAME);
     set32(screen->root, NET_NUMBER_OF_DESKTOPS, XA_CARDINAL, 1, (CARD32[]) { 1 });
     set32(screen->root, NET_CURRENT_DESKTOP, XA_CARDINAL, 1, (CARD32[]) { 0 });
     root_properties();
+    start_clipboard();
 }
 void InitInput(int argc, char **argv)
 {

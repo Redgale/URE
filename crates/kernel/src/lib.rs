@@ -1,6 +1,7 @@
 //! The URE kernel. It knows nothing about browsers: storage, workers and time come in through traits.
 
 mod calls;
+mod clipboard;
 mod demand;
 mod event;
 use event::Event;
@@ -54,6 +55,8 @@ pub trait Host {
     fn changed(&self);
     fn window(&self, id: u32, change: WindowChange);
     fn sound(&self, id: u32, change: SoundChange);
+    /// A program put this on the clipboard.
+    fn copied(&self, text: String);
     /// Asks the user for files (ADR 0024). `owner` is a window's id. None when the user cancels.
     async fn choose(&self, pid: Pid, ask: Choosing, owner: Option<u32>) -> Option<Vec<String>>;
 }
@@ -73,7 +76,7 @@ const UNASKED_KEPT: usize = 10_000;
 
 /// What an open descriptor refers to. Shared by every descriptor inherited or duplicated from it.
 struct Desc { file: File, pos: Cell<u64>, flags: Cell<FdFlags>, rights: Cell<(u64, u64)>, vfs: Vfs, locks: Rc<lock::Locks>, watchers: Rc<inotify::Watchers> }
-enum File { Node(NodeRef), Dir { path: String, preopen: Option<String> }, PipeRead(Rc<Pipe>), PipeWrite(Rc<Pipe>), /** One with a name, opened for both. */ PipeBoth(Rc<Pipe>), Tty(Rc<Tty>), Null, Zero, /** Reads like `Zero` and has no room. */ Full, Random, Window(Rc<Window>), Sound(Rc<Sound>), Socket(Rc<socket::Socket>), Datagram(Rc<socket::Datagram>), Event(Rc<event::Event>), Epoll(Rc<watch::Epoll>), Timer { timer: Rc<watch::Timer>, since_start: bool }, Signals(watch::SignalFd), Watcher(Rc<inotify::Watcher>), /** Text made when it was opened, like the files in `/proc`. */ Made(Rc<Vec<u8>>) }
+enum File { Node(NodeRef), Dir { path: String, preopen: Option<String> }, PipeRead(Rc<Pipe>), PipeWrite(Rc<Pipe>), /** One with a name, opened for both. */ PipeBoth(Rc<Pipe>), Tty(Rc<Tty>), Null, Zero, /** Reads like `Zero` and has no room. */ Full, Random, Clipboard(clipboard::Clip), Window(Rc<Window>), Sound(Rc<Sound>), Socket(Rc<socket::Socket>), Datagram(Rc<socket::Datagram>), Event(Rc<event::Event>), Epoll(Rc<watch::Epoll>), Timer { timer: Rc<watch::Timer>, since_start: bool }, Signals(watch::SignalFd), Watcher(Rc<inotify::Watcher>), /** Text made when it was opened, like the files in `/proc`. */ Made(Rc<Vec<u8>>) }
 impl Drop for Desc {
     fn drop(&mut self) {
         self.locks.desc_gone(self);
@@ -117,14 +120,14 @@ pub struct Kernel {
     regrants: Cell<u32>,
     me: Weak<Kernel>, pub vfs: Vfs, host: Rc<dyn Host>, clock: Rc<dyn Clock>, /** When the system started. */ booted_ms: f64,
     procs: RefCell<BTreeMap<Pid, Rc<Proc>>>, next_pid: Cell<Pid>, modules: RefCell<HashMap<String, Compiled>>,
-    locks: Rc<lock::Locks>, watchers: Rc<inotify::Watchers>, next_pair: Cell<u64>, /** Those with a name that somebody has open, by their number. */ pipes: RefCell<HashMap<u64, Weak<Pipe>>>, sockets: Rc<socket::Names>, demand: demand::Demand, windows: RefCell<BTreeMap<u32, Weak<Window>>>, next_window: Cell<u32>,
+    locks: Rc<lock::Locks>, watchers: Rc<inotify::Watchers>, next_pair: Cell<u64>, /** Those with a name that somebody has open, by their number. */ pipes: RefCell<HashMap<u64, Weak<Pipe>>>, sockets: Rc<socket::Names>, clipboard: Rc<clipboard::Clipboard>, demand: demand::Demand, windows: RefCell<BTreeMap<u32, Weak<Window>>>, next_window: Cell<u32>,
     sounds: RefCell<BTreeMap<u32, Weak<Sound>>>, next_sound: Cell<u32>, /** The number of the request that runs now, if it has one (`Req::Keyed`). */ key: Cell<u32>, load: work::Load, net: Rc<net::Net>, machine: usi::Machine,
 }
 
 impl Kernel {
     pub fn new(vfs: Vfs, host: Rc<dyn Host>, clock: Rc<dyn Clock>) -> Rc<Kernel> {
         let (also, later) = (clock.clone(), clock.clone());
-        let k = Rc::new_cyclic(|me| Kernel { regrants: Cell::new(0), me: me.clone(), vfs, machine: host.machine(), net: net::Net::new(host.clone()), host, load: work::Load::new(clock.now_ms()), booted_ms: clock.now_ms(), clock, procs: RefCell::default(), next_pid: Cell::new(1), modules: RefCell::default(), locks: Rc::default(), watchers: inotify::Watchers::new(also), next_pair: Cell::default(), pipes: RefCell::default(), sockets: Rc::default(), demand: demand::Demand::default(), windows: RefCell::default(), next_window: Cell::new(1), key: Cell::default(), sounds: RefCell::default(), next_sound: Cell::new(1) });
+        let k = Rc::new_cyclic(|me| Kernel { regrants: Cell::new(0), me: me.clone(), vfs, machine: host.machine(), net: net::Net::new(host.clone()), clipboard: clipboard::Clipboard::new(host.clone()), host, load: work::Load::new(clock.now_ms()), booted_ms: clock.now_ms(), clock, procs: RefCell::default(), next_pid: Cell::new(1), modules: RefCell::default(), locks: Rc::default(), watchers: inotify::Watchers::new(also), next_pair: Cell::default(), pipes: RefCell::default(), sockets: Rc::default(), demand: demand::Demand::default(), windows: RefCell::default(), next_window: Cell::new(1), key: Cell::default(), sounds: RefCell::default(), next_sound: Cell::new(1) });
         let me = Rc::downgrade(&k);
         k.vfs.on_outside(Box::new(move |path, what| if let Some(k) = me.upgrade().filter(|k| k.watchers.any()) && k.watchers.report(path, what) { later.after(0.0, async move { while let Some((path, what)) = k.watchers.reported() { k.outside(path, what).await; } }.boxed_local()); }));
         k

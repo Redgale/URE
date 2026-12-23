@@ -251,10 +251,10 @@ pub async fn export(d: &Desktop, paths: Vec<String>) {
 pub struct Clip { pub paths: RefCell<Vec<String>>, pub cut: Cell<bool> }
 impl Desktop {
     pub fn is_cut(&self, path: &str) -> bool { self.clip.cut.get() && self.clip.paths.borrow().iter().any(|p| p == path) }
-    pub fn clip(&self, paths: Vec<String>, cut: bool) {
+    pub fn clip(self: &Rc<Self>, paths: Vec<String>, cut: bool) {
         if paths.is_empty() { return; }
         // Also as text, for pasting into a terminal or an editor.
-        dom::copy_text(&paths.join("\n"));
+        self.copy(&paths.join("\n"));
         *self.clip.paths.borrow_mut() = paths; self.clip.cut.set(cut);
         self.files_changed();
     }

@@ -13,7 +13,7 @@ impl Clock for TokioClock {
 }
 /// Starts nothing: tests act as the process by calling the kernel with its pid.
 #[derive(Default)]
-pub struct FakeHost { pub started: RefCell<Vec<ProcessInit>>, pub stopped: Rc<RefCell<Vec<Pid>>>, pub threads: bool, pub images: RefCell<Vec<&'static str>>, pub windows: RefCell<Vec<(u32, String)>>, pub sounds: RefCell<Vec<(u32, String)>>,
+pub struct FakeHost { pub started: RefCell<Vec<ProcessInit>>, pub stopped: Rc<RefCell<Vec<Pid>>>, pub threads: bool, pub images: RefCell<Vec<&'static str>>, pub windows: RefCell<Vec<(u32, String)>>, pub copied: RefCell<Vec<String>>, pub sounds: RefCell<Vec<(u32, String)>>,
     /** What the user chooses, what was asked, and whether the user never answers. */ pub chosen: RefCell<Option<Vec<String>>>, pub asked: RefCell<Vec<(Pid, String)>>, pub waits: std::cell::Cell<bool>,
     /** Connections to a wisp server: where, what was offered, and how to speak as the server. */ pub links: RefCell<Vec<(String, Vec<String>, Rc<dyn Fn(Network)>)>>, pub sent: Rc<RefCell<Vec<Vec<u8>>>> }
 struct FakeLink(Rc<RefCell<Vec<Vec<u8>>>>);
@@ -30,6 +30,7 @@ impl Host for FakeHost {
     fn machine(&self) -> Machine { Machine { cores: 4, memory: Some(8 << 30), browser: "Chrome 158".into() } }
     async fn space(&self) -> Option<(u64, u64)> { Some((1000 << 20, 900 << 20)) }
     fn changed(&self) {}
+    fn copied(&self, text: String) { self.copied.borrow_mut().push(text); }
     async fn choose(&self, pid: Pid, c: Choosing, owner: Option<u32>) -> Option<Vec<String>> {
         let filters = c.filters.iter().map(|(n, p)| format!("{n}: {}", p.join(" "))).collect::<Vec<_>>().join("; ");
         self.asked.borrow_mut().push((pid, format!("{:?} {} in {} as {}, {filters}, of {}", c.kind, c.title, c.folder, c.name, owner.map_or("none".into(), |o| o.to_string()))));

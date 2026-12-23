@@ -1039,6 +1039,68 @@
          final String display = System.getenv("DISPLAY");
          boolean noDisplay = (display == null || display.trim().isEmpty());
  
+--- a/src/java.desktop/unix/classes/sun/awt/ure/UreClipboard.java
++++ b/src/java.desktop/unix/classes/sun/awt/ure/UreClipboard.java
+@@ -0,0 +1,59 @@
++/*
++ * AWT's clipboard for URE (URE's ADR 0045): text goes through /dev/clipboard, which all programs share with the desktop.
++ * GPL version 2 with the Classpath Exception, as the rest of OpenJDK.
++ */
++package sun.awt.ure;
++
++import java.awt.datatransfer.Clipboard;
++import java.awt.datatransfer.ClipboardOwner;
++import java.awt.datatransfer.DataFlavor;
++import java.awt.datatransfer.StringSelection;
++import java.awt.datatransfer.Transferable;
++import java.awt.datatransfer.UnsupportedFlavorException;
++import java.io.IOException;
++import java.nio.file.Files;
++import java.nio.file.Path;
++
++final class UreClipboard extends Clipboard {
++    private static final Path DEVICE = Path.of("/dev/clipboard");
++    /** The device's text when the contents were set: another one is newer than they are. */
++    private String known;
++
++    UreClipboard() {
++        super("System");
++    }
++
++    @Override
++    public synchronized void setContents(Transferable contents, ClipboardOwner owner) {
++        super.setContents(contents, owner);
++        if (contents != null && contents.isDataFlavorSupported(DataFlavor.stringFlavor)) {
++            try {
++                if (contents.getTransferData(DataFlavor.stringFlavor) instanceof String text) {
++                    Files.writeString(DEVICE, text);
++                }
++            } catch (IOException | UnsupportedFlavorException e) {
++                // Then it stays this program's own, as other kinds of data do.
++            }
++        }
++        known = read();
++    }
++
++    /** What is there now: this program's own, unless somebody copied a text since. */
++    @Override
++    public synchronized Transferable getContents(Object requestor) {
++        String text = read();
++        if (text != null && !text.isEmpty() && !text.equals(known)) {
++            super.setContents(new StringSelection(text), null);
++            known = text;
++        }
++        return super.getContents(requestor);
++    }
++
++    private static String read() {
++        try {
++            return new String(Files.readAllBytes(DEVICE), java.nio.charset.StandardCharsets.UTF_8);
++        } catch (IOException e) {
++            return null;
++        }
++    }
++}
 --- a/src/java.desktop/unix/classes/sun/awt/ure/UreCursorManager.java
 +++ b/src/java.desktop/unix/classes/sun/awt/ure/UreCursorManager.java
 @@ -0,0 +1,54 @@
@@ -2319,8 +2381,8 @@
 +
 +    @Override
 +    public Clipboard createPlatformClipboard() {
-+        // URE has no clipboard for programs yet: this one is the program's own.
-+        return new Clipboard("System");
++        // All programs share its text (URE's ADR 0045).
++        return new UreClipboard();
 +    }
 +
 +    @Override

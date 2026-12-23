@@ -1,5 +1,6 @@
 //! The desktop: boot screen, window manager, taskbar and built-in apps. Everything it does goes through the kernel.
 mod boot;
+mod clipboard;
 mod desk;
 mod drop;
 mod editor;
@@ -68,7 +69,7 @@ struct Config {
 /// Where this session's files live.
 pub enum Root { Folder(js::DirHandle), /** The browser's private storage for this site. */ Private, Memory }
 pub struct Desktop { pub client: Rc<Client>, pub wm: Rc<Wm>, pub root: Root, config: RefCell<Config>, toasts: HtmlElement, banner: HtmlElement, scope: Scope,
-    desk: OnceCell<Rc<desk::Desk>>, known: info::Cache, clip: ops::Clip, dragging: RefCell<Option<drop::Drag>>, on_files: RefCell<Vec<Weak<dyn Fn()>>>,
+    desk: OnceCell<Rc<desk::Desk>>, known: info::Cache, clip: ops::Clip, text: clipboard::Text, dragging: RefCell<Option<drop::Drag>>, on_files: RefCell<Vec<Weak<dyn Fn()>>>,
 }
 /// A repeating timer. Stops when dropped.
 pub struct Timer(JsValue, #[allow(dead_code)] Closure<dyn FnMut()>);
@@ -84,7 +85,7 @@ impl Desktop {
         let (saving, clock) = (el("span", "saving").attr("role", "status"), el("span", "clock"));
         let wm = Wm::new(area.clone(), tasks.clone());
         *wm.positions.borrow_mut() = config.windows.clone();
-        let d = Rc::new(Desktop { client, wm, root, config: RefCell::new(config), toasts, banner, scope: Scope::default(), desk: OnceCell::new(), known: Default::default(), clip: Default::default(), dragging: Default::default(), on_files: Default::default() });
+        let d = Rc::new(Desktop { client, wm, root, config: RefCell::new(config), toasts, banner, scope: Scope::default(), desk: OnceCell::new(), known: Default::default(), clip: Default::default(), text: Default::default(), dragging: Default::default(), on_files: Default::default() });
         d.set_theme(d.config.borrow().theme, false);
         let (launcher, menu) = start::new(&d);
         let bar = el("nav", "taskbar").attr("aria-label", "Taskbar").with(&[&launcher, &fullscreen::button(&d), &tasks, &saving, &clock]);
@@ -108,6 +109,7 @@ impl Desktop {
         std::mem::forget(d.every(5000.0, tick));
         { let d2 = d.clone(); let s = saving; let f = move || d2.show_saving(&s); f(); std::mem::forget(d.client.subscribe(f)); }
         { let d2 = Rc::downgrade(&d); d.client.on_problem(move |p| if let Some(d) = d2.upgrade() { d.notify(&p, true) }); }
+        clipboard::listen(&d);
         program::listen(&d);
         sound::listen(&d);
         d.greet(opened);

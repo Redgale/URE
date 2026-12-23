@@ -23,11 +23,12 @@ pub(super) fn working_directory(env: &mut Vec<(String, String)>, cwd: &str, info
     if info.hides_cwd { env.push(("URE_CWD".into(), cwd.into())); }
 }
 /// Where Linux keeps memory that programs share by name.
-pub(super) const SHM: &str = "/tmp/.shm";
-/// As on Linux today, `/bin` is another name for `/usr/bin`. `/dev/shm` is a folder among the temporary ones.
+pub(super) const SHM: &str = "/var/state/shm";
+/// As on Linux today, `/bin` is another name for `/usr/bin`. `/dev/shm` is a folder in `/var/state`.
 pub(super) fn usr(path: String) -> String { if let Some(rest) = path.strip_prefix("/dev/shm").filter(|r| r.is_empty() || r.starts_with('/')) { format!("{SHM}{rest}") } else if path == "/bin" || path.starts_with("/bin/") { format!("/usr{path}") } else { path } }
 pub(super) fn absolute(cwd: &str, path: &str) -> String { if path.starts_with('/') { path.into() } else { format!("{cwd}/{path}") } }
 fn device(path: &str) -> Option<File> { match path { "/dev/null" => Some(File::Null), "/dev/zero" => Some(File::Zero), "/dev/full" => Some(File::Full), "/dev/random" | "/dev/urandom" => Some(File::Random), _ => None } }
+fn is_device(path: &str) -> bool { path == clipboard::PATH || device(path).is_some() }
 
 /// Links in `/dev`, as Linux has them.
 fn device_link(path: &str) -> Option<&'static str> { Some(match path { "/dev/fd" => "/proc/self/fd", "/dev/stdin" => "/proc/self/fd/0", "/dev/stdout" => "/proc/self/fd/1", "/dev/stderr" => "/proc/self/fd/2", _ => return None }) }
@@ -117,7 +118,7 @@ impl Kernel {
         if self.vfs.look(&path).await.is_err() && self.vfs.look(&ours).await.is_ok() { ours } else { path }
     }
     /// Resolves a path to something that is only looked at.
-    async fn existing(&self, p: &Proc, at: &At, last: Last) -> Result<Place> { let mut w = p.resolve(&self.vfs, at, last)?; if w.path.match_indices('/').any(|(i, _)| device(&w.path[..i]).is_some()) { return Err(Error::new(Code::ENOTDIR, w.path)); } w.path = self.program(w.path).await; Ok(w) }
+    async fn existing(&self, p: &Proc, at: &At, last: Last) -> Result<Place> { let mut w = p.resolve(&self.vfs, at, last)?; if w.path.match_indices('/').any(|(i, _)| is_device(&w.path[..i])) { return Err(Error::new(Code::ENOTDIR, w.path)); } w.path = self.program(w.path).await; Ok(w) }
     pub(super) async fn interruptible<T>(&self, p: &Proc, f: impl Future<Output = T>) -> Result<T> {
         let f = f.fuse();
         let dead = p.changed.until(|| (!p.alive()).then_some(())).fuse();
@@ -159,7 +160,7 @@ impl Kernel {
                 let d = p.fd(fd)?;
                 if matches!(d.file, File::Null | File::Zero | File::Full) { return Ok(Val::Num(0)); }
                 let base = match (&d.file, whence) {
-                    (File::Node(_) | File::Made(_), Whence::Set) => 0,
+                    (File::Node(_) | File::Made(_) | File::Clipboard(_), Whence::Set) => 0,
                     (File::Node(_) | File::Made(_), Whence::Cur) => d.pos.get(),
                     (File::Node(n), Whence::End) => n.size(),
                     // Linux cannot tell where the end of a made file is either.
@@ -185,7 +186,7 @@ impl Kernel {
                 let since = v.lasting().map(|c| self.seen(c));
                 let w = self.existing(p, &at, if follow { Last::Follow } else { Last::Look }).await?;
                 // A link may lead elsewhere for others, and what `/dev` and `/proc` show changes by itself.
-                let plain = p.plainly(&at).is_some_and(|path| path == w.path) && v.link(&w.path).is_none() && device(&w.path).is_none() && !["/dev", "/proc"].iter().any(|d| vfs::path::within(&w.path, d));
+                let plain = p.plainly(&at).is_some_and(|path| path == w.path) && v.link(&w.path).is_none() && !is_device(&w.path) && !["/dev", "/proc"].iter().any(|d| vfs::path::within(&w.path, d));
                 let found = self.look(p, w, follow).await;
                 if let Err(e) = &found && e.code != Code::ENOENT { return Err(e.clone()); }
                 Ok(Val::Looked { found, since: since.filter(|_| plain) })
@@ -200,7 +201,7 @@ impl Kernel {
             Req::Name { from, to, follow } => {
                 let a = self.existing(p, &from, if follow { Last::Follow } else { Last::Look }).await?;
                 let a = match p.descriptor(&a.path) { Some(fd) => match &p.fd(fd?)?.file { File::Node(n) => n.path().ok_or(Code::ENOENT)?, _ => return Err(Code::EXDEV.into()) }, None => { if self.look(p, a.clone(), false).await?.kind == NodeKind::Dir { return Err(Error::new(Code::EPERM, a.path)); } a.path } };
-                if device(&a).is_some() || self.proc_node(p, &a).is_some() { return Err(Error::new(Code::EXDEV, a)); }
+                if is_device(&a) || self.proc_node(p, &a).is_some() { return Err(Error::new(Code::EXDEV, a)); }
                 p.check(&a, true)?;
                 let b = self.new_file(p, &to).await?;
                 if v.look(&b).await.is_ok() { return Err(Error::new(Code::EEXIST, b)); }
@@ -209,7 +210,7 @@ impl Kernel {
             Req::Umask { to } => { let was = p.umask.get(); if let Some(m) = to { p.umask.set(m & 0o777); } Ok(Val::Num(was as u64)) }
             Req::Chmod { at, mode } => {
                 let w = p.resolve(v, &at, Last::Follow)?;
-                if device(&w.path).is_some() || w.path == "/dev/tty" { return Err(Error::new(Code::EPERM, w.path)); }
+                if is_device(&w.path) || w.path == "/dev/tty" { return Err(Error::new(Code::EPERM, w.path)); }
                 p.check(&w.path, true)?;
                 if w.must_be_dir && v.stat(&w.path).await?.kind != NodeKind::Dir { return Err(Error::new(Code::ENOTDIR, w.path)); }
                 v.set_mode(&w.path, mode).await?; self.watchers.tell(&w.path, inotify::ATTRIB); Ok(Val::Unit)
@@ -231,7 +232,7 @@ impl Kernel {
             Req::LinkRead { at } => {
                 let w = self.existing(p, &at, Last::Look).await?;
                 if let Some(to) = device_link(&w.path) { return Ok(Val::Text(to.into())); }
-                if device(&w.path).is_some() || self.proc_node(p, &w.path).is_some() || p.descriptor(&w.path).is_some() { return Err(Error::new(Code::EINVAL, w.path)); }
+                if is_device(&w.path) || self.proc_node(p, &w.path).is_some() || p.descriptor(&w.path).is_some() { return Err(Error::new(Code::EINVAL, w.path)); }
                 p.check(&w.path, false)?;
                 match v.link(&w.path) { Some(to) => Ok(Val::Text(to)), None => { v.look(&w.path).await?; Err(Error::new(Code::EINVAL, w.path)) } }
             }
@@ -524,6 +525,7 @@ impl Kernel {
         let last = if f.create && f.exclusive { Last::Itself } else { last };
         let w = if f.write || f.create || f.truncate { p.resolve(&self.vfs, &at, last)? } else { self.existing(p, &at, last).await? };
         let flags = FdFlags { read: f.read, write: f.write, append: f.append, nonblock: f.nonblock };
+        if w.path == clipboard::PATH { return Ok(Val::Num(p.add_fd(self.desc(File::Clipboard(self.clipboard.open(p.ppid == 0, &f)), flags, f.rights))? as u64)); }
         if let Some(file) = device(&w.path) { return Ok(Val::Num(p.add_fd(self.desc(file, flags, f.rights))? as u64)); }
         if w.path == "/dev/tty" { let t = p.terminal.borrow().clone().ok_or(Code::ENXIO)?; return Ok(Val::Num(p.add_fd(self.desc(File::Tty(t), flags, f.rights))? as u64)); }
         if let Some(fd) = p.descriptor(&w.path) {
@@ -673,6 +675,7 @@ impl Kernel {
             File::Tty(t) => self.read_tty(p, t, len).await,
             File::Null => Ok(vec![]),
             File::Zero | File::Full => Ok(vec![0; len]),
+            File::Clipboard(c) => { let part = c.read(at.unwrap_or(d.pos.get()), len); if at.is_none() { d.pos.set(d.pos.get() + part.len() as u64); } Ok(part) }
             File::Random => { let mut b = vec![0; len]; self.host.random(&mut b); Ok(b) }
             File::Window(_) => Err(Code::EINVAL.into()),
             File::PipeWrite(_) | File::Sound(_) => Err(Code::EBADF.into()),
@@ -722,6 +725,7 @@ impl Kernel {
             File::Sound(s) => return Ok(Val::Num((if d.flags.get().nonblock { s.write(data, true).await } else { self.interruptible(p, s.write(data, false)).await? })? as u64)),
             File::Null | File::Zero | File::Random => {}
             File::Full => return Err(Code::ENOSPC.into()),
+            File::Clipboard(c) => c.write(data)?,
             File::Event(e) => {
                 let v = u64::from_le_bytes(data.get(..8).ok_or(Code::EINVAL)?.try_into().expect("8 bytes"));
                 if d.flags.get().nonblock { e.add_now(v)?; } else { self.interruptible(p, e.add(v)).await??; }
@@ -735,7 +739,7 @@ impl Kernel {
     fn socket(&self, s: Rc<Socket>) -> Rc<Desc> { self.desc(File::Socket(s), FdFlags { read: true, write: true, ..FdFlags::default() }, (0, 0)) }
     async fn look(&self, p: &Proc, w: Place, follow: bool) -> Result<usi::Stat> {
         if !follow && !w.must_be_dir && device_link(&w.path).is_some() { return Ok(usi::Stat { kind: NodeKind::Link, size: 0, mtime_ms: self.booted_ms, atime_ms: self.booted_ms, ino: u64::MAX, mode: None, links: 1 }); }
-        if w.path == "/dev/tty" || device(&w.path).is_some() { return Ok(usi::Stat { kind: NodeKind::Device, size: 0, mtime_ms: 0.0, atime_ms: 0.0, ino: u64::MAX, mode: None, links: 1 }); }
+        if w.path == "/dev/tty" || is_device(&w.path) { return Ok(usi::Stat { kind: NodeKind::Device, size: 0, mtime_ms: 0.0, atime_ms: 0.0, ino: u64::MAX, mode: None, links: 1 }); }
         if let Some(d) = p.descriptor(&w.path) { let i = self.fd_info(p, d?).await?.fd_info()?; return Ok(usi::Stat { kind: match i.kind { FdKind::Dir => NodeKind::Dir, FdKind::File => NodeKind::File, _ => NodeKind::Device }, size: i.size, mtime_ms: i.mtime_ms, atime_ms: i.atime_ms, ino: i.ino, mode: None, links: 1 }); }
         if let Some(n) = self.proc_node(p, &w.path) {
             let n = n?;
@@ -764,13 +768,13 @@ impl Kernel {
             File::Timer { .. } | File::Signals(_) | File::Epoll(_) => i.kind = FdKind::Event,
             File::Watcher(w) => { i.kind = FdKind::Watcher; i.size = w.len() as u64; }
             File::Made(_) => i.kind = FdKind::File,
-            File::Null | File::Zero | File::Full | File::Random => {}
+            File::Null | File::Zero | File::Full | File::Random | File::Clipboard(_) => {}
         }
         Ok(Val::FdInfo(i))
     }
 
     pub(super) fn ready(&self, d: &Desc, want: Want) -> bool {
-        match (&d.file, want) { (File::PipeRead(p), Want::Read) => !p.is_empty() || p.writer_gone(), (File::PipeBoth(p), Want::Read) => !p.is_empty(), (File::PipeBoth(p), Want::Write) => p.writable(), (File::PipeWrite(p), Want::Write) => p.writable(), (File::PipeWrite(p), Want::Read) => p.reader_gone(), (File::PipeRead(_), Want::Write) => false, (File::Tty(t), Want::Read) => t.readable(), (File::Tty(t), Want::Write) => t.writable(), (File::Window(w), Want::Read) => w.readable(), (File::Window(w), Want::Write) => w.writable(), (File::Watcher(w), Want::Read) => w.readable(), (File::Watcher(_), Want::Write) => false, (File::Sound(s), Want::Write) => s.writable(), (File::Sound(_), Want::Read) => false, (File::Socket(s), Want::Read) => s.readable(), (File::Socket(s), Want::Write) => s.writable(), (File::Datagram(s), Want::Read) => s.readable(), (File::Event(e), Want::Read) => e.readable(), (File::Timer { timer, .. }, Want::Read) => timer.expired(self.clock.now_ms()) > 0, (File::Signals(s), Want::Read) => s.of.upgrade().is_some_and(|p| p.signals.pending() & s.set.get() != 0), (File::Epoll(e), Want::Read) => !e.events(self, 1, false).is_empty(), (File::Timer { .. } | File::Signals(_) | File::Epoll(_), Want::Write) => false, (File::Event(e), Want::Write) => e.writable(), _ => true }
+        match (&d.file, want) { (File::PipeRead(p), Want::Read) => !p.is_empty() || p.writer_gone(), (File::PipeBoth(p), Want::Read) => !p.is_empty(), (File::PipeBoth(p), Want::Write) => p.writable(), (File::PipeWrite(p), Want::Write) => p.writable(), (File::PipeWrite(p), Want::Read) => p.reader_gone(), (File::PipeRead(_), Want::Write) => false, (File::Tty(t), Want::Read) => t.readable(), (File::Tty(t), Want::Write) => t.writable(), (File::Window(w), Want::Read) => w.readable(), (File::Window(w), Want::Write) => w.writable(), (File::Watcher(w), Want::Read) => w.readable(), (File::Clipboard(c), Want::Read) => c.readable(), (File::Watcher(_), Want::Write) => false, (File::Sound(s), Want::Write) => s.writable(), (File::Sound(_), Want::Read) => false, (File::Socket(s), Want::Read) => s.readable(), (File::Socket(s), Want::Write) => s.writable(), (File::Datagram(s), Want::Read) => s.readable(), (File::Event(e), Want::Read) => e.readable(), (File::Timer { timer, .. }, Want::Read) => timer.expired(self.clock.now_ms()) > 0, (File::Signals(s), Want::Read) => s.of.upgrade().is_some_and(|p| p.signals.pending() & s.set.get() != 0), (File::Epoll(e), Want::Read) => !e.events(self, 1, false).is_empty(), (File::Timer { .. } | File::Signals(_) | File::Epoll(_), Want::Write) => false, (File::Event(e), Want::Write) => e.writable(), _ => true }
     }
     /// Whether the other end of a pipe has gone. Someone who wants to read from the end for writing waits for just that.
     fn gone(d: &Desc) -> bool { match &d.file { File::PipeRead(p) => p.writer_gone(), File::PipeWrite(p) => p.reader_gone(), _ => false } }

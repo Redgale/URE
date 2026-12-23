@@ -118,6 +118,6 @@ pub fn download(name: &str, data: &[u8]) {
 }
 /// `YYYY-MM-DDThh:mm:ss` in the user's time zone.
 pub fn local_time(ms: f64) -> String { let d = js_sys::Date::new(&ms.into()); format!("{:04}-{:02}-{:02}T{:02}:{:02}:{:02}", d.get_full_year(), d.get_month() + 1, d.get_date(), d.get_hours(), d.get_minutes(), d.get_seconds()) }
-/// Puts text on the computer's clipboard. Pages opened from a file are not always allowed to; nothing depends on it.
-pub fn copy_text(text: &str) { let c = js::get(&js::global("navigator"), "clipboard"); if !c.is_undefined() { let p = c.unchecked_into::<web_sys::Clipboard>().write_text(text); wasm_bindgen_futures::spawn_local(async move { wasm_bindgen_futures::JsFuture::from(p).await.ok(); }); } }
+/// Puts text on the computer's clipboard. Browsers do not always allow that; tells whether this one did.
+pub async fn copy_text(text: &str) -> bool { let c = js::get(&js::global("navigator"), "clipboard"); if c.is_undefined() { return false; } wasm_bindgen_futures::JsFuture::from(c.unchecked_into::<web_sys::Clipboard>().write_text(text)).await.is_ok() }
 pub async fn paste_text() -> Option<String> { let c = js::get(&js::global("navigator"), "clipboard"); if c.is_undefined() { return None; } wasm_bindgen_futures::JsFuture::from(c.unchecked_into::<web_sys::Clipboard>().read_text()).await.ok()?.as_string() }

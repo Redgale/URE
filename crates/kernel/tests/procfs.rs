@@ -181,7 +181,8 @@ t!(sockets_in_proc, |t| {
 });
 
 t!(shared_memory_is_a_folder, |t| {
-    t.c(Req::Mkdir { at: "/dev/shm".into() }).await.unwrap();
+    for d in ["/var", "/var/state", "/dev/shm"] { t.c(Req::Mkdir { at: d.into() }).await.unwrap(); }
+    assert!(t.names("/tmp").await.is_empty(), "nobody finds something in /tmp that they did not put there");
     assert!(t.names("/dev").await.contains(&"shm".to_string()));
     let fd = t.fd(t.d, "/dev/shm/a", OpenFlags { write: true, create: true, ..R }).await.unwrap();
     t.c(Req::Write { fd, data: b"x".to_vec(), at: None }).await.unwrap();

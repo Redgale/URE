@@ -25,6 +25,8 @@ pub enum ToKernel {
     WindowShown { window: u32 },
     /// This many frames of a sound have been played since the drop that began `generation` (ADR 0026).
     SoundPlayed { sound: u32, generation: u32, frames: u64 },
+    /// The user copied text, here or outside URE and pasted it here.
+    Copied(String),
     /// The user's answer to `FromKernel::Choose`: None when cancelled.
     Chosen { choice: u32, paths: Option<Vec<String>> },
 }
@@ -56,6 +58,8 @@ pub enum FromKernel {
     Unsaved(UnsavedInfo),
     Window { window: u32, change: WindowMsg },
     Sound { sound: u32, change: SoundMsg },
+    /// A program copied this.
+    Copied(String),
     /// Something went wrong that no call is waiting for.
     Problem(String),
     /// A program asks the user for files (ADR 0024). `owner` is a window's id. Answered with `ToKernel::Chosen`.

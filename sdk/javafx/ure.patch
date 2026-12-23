@@ -669,7 +669,7 @@
 +}
 --- a/modules/javafx.graphics/src/main/java/com/sun/glass/ui/ure/UrePlatformFactory.java
 +++ b/modules/javafx.graphics/src/main/java/com/sun/glass/ui/ure/UrePlatformFactory.java
-@@ -0,0 +1,94 @@
+@@ -0,0 +1,143 @@
 +/*
 + * Glass for URE (URE's ADR 0022), chosen when os.name is "wasi".
 + * GPL version 2 with the Classpath Exception, as the rest of OpenJFX.
@@ -687,6 +687,10 @@
 +import com.sun.glass.ui.delegate.MenuBarDelegate;
 +import com.sun.glass.ui.delegate.MenuDelegate;
 +import com.sun.glass.ui.delegate.MenuItemDelegate;
++import java.io.IOException;
++import java.nio.charset.StandardCharsets;
++import java.nio.file.Files;
++import java.nio.file.Path;
 +import java.util.HashMap;
 +
 +public final class UrePlatformFactory extends PlatformFactory {
@@ -715,7 +719,7 @@
 +    public ClipboardDelegate createClipboardDelegate() {
 +        return name -> {
 +            if (Clipboard.SYSTEM.equals(name)) {
-+                return new OwnClipboard(name);
++                return new SharedClipboard(name);
 +            }
 +            if (Clipboard.DND.equals(name)) {
 +                return new OwnClipboard(name);
@@ -724,8 +728,8 @@
 +        };
 +    }
 +
-+    /** URE has no clipboard for programs yet, as AWT's says: this one is the program's own, so copying and pasting work inside it. */
-+    private static final class OwnClipboard extends SystemClipboard {
++    /** Data that stays in the program: what is dragged, and what is not text. */
++    private static class OwnClipboard extends SystemClipboard {
 +        private HashMap<String, Object> data = new HashMap<>();
 +        private int actions = Clipboard.ACTION_NONE;
 +
@@ -761,6 +765,51 @@
 +        @Override
 +        protected String[] mimesFromSystem() {
 +            return data.keySet().toArray(new String[0]);
++        }
++    }
++
++    /** All programs share its text, through /dev/clipboard (URE's ADR 0045). */
++    private static final class SharedClipboard extends OwnClipboard {
++        private static final Path DEVICE = Path.of("/dev/clipboard");
++        /** The device's text when the data were set: another one is newer than they are. */
++        private String known;
++
++        SharedClipboard(String name) {
++            super(name);
++        }
++
++        /** Whether the data are still what was copied last. */
++        @Override
++        protected boolean isOwner() {
++            String text = read();
++            if (text == null || text.isEmpty() || text.equals(known)) {
++                return true;
++            }
++            HashMap<String, Object> now = new HashMap<>();
++            now.put(Clipboard.TEXT_TYPE, text);
++            super.pushToSystem(now, Clipboard.ACTION_COPY);
++            return false;
++        }
++
++        @Override
++        protected void pushToSystem(HashMap<String, Object> cacheData, int supportedActions) {
++            super.pushToSystem(cacheData, supportedActions);
++            if (cacheData.get(Clipboard.TEXT_TYPE) instanceof String text) {
++                try {
++                    Files.writeString(DEVICE, text);
++                } catch (IOException e) {
++                    // Then it stays this program's own.
++                }
++            }
++            known = read();
++        }
++
++        private static String read() {
++            try {
++                return new String(Files.readAllBytes(DEVICE), StandardCharsets.UTF_8);
++            } catch (IOException e) {
++                return null;
++            }
 +        }
 +    }
 +}

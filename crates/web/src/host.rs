@@ -208,6 +208,7 @@ impl Host for BrowserHost {
         };
         send(&FromKernel::Sound { sound, change });
     }
+    fn copied(&self, text: String) { send(&FromKernel::Copied(text)); }
     async fn choose(&self, pid: Pid, ask: usi::Choosing, owner: Option<u32>) -> Option<Vec<String>> {
         let (choice, (tx, rx)) = (self.0.next_choice.replace(self.0.next_choice.get() + 1), futures::channel::oneshot::channel());
         self.0.choosing.borrow_mut().insert(choice, tx);
@@ -301,6 +302,7 @@ async fn handle(s: Shared, id: u32, m: ToKernel, attached: JsValue) {
         ToKernel::WindowEvent { window, event } => if let Ok(k) = s.kernel() { k.window_event(window, event) },
         ToKernel::WindowShown { window } => if let Ok(k) = s.kernel() { k.window_shown(window) },
         ToKernel::SoundPlayed { sound, generation, frames } => if let Ok(k) = s.kernel() { k.sound_played(sound, generation, frames) },
+        ToKernel::Copied(text) => if let Ok(k) = s.kernel() { k.copied_outside(text) },
         ToKernel::Chosen { choice, paths } => { let tx = s.choosing.borrow_mut().remove(&choice); if let Some(tx) = tx { tx.send(paths).ok(); } }
         ToKernel::TermClose { term: t } => { let t = s.terms.borrow_mut().remove(&t); if let Some(t) = t { t.close() } }
     }

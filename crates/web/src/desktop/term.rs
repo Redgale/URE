@@ -140,8 +140,8 @@ impl Term {
             let text = dom::window().get_selection().ok().flatten().map(|s| String::from(s.to_string())).unwrap_or_default();
             let (a, b) = (t.clone(), t.clone());
             menu::open((e.client_x() as f64, e.client_y() as f64), vec![
-                item("copy", "Copy", "Ctrl+Shift+C", { let t = text.clone(); move || dom::copy_text(&t) }).off(text.is_empty()),
-                item("paste", "Paste", "Ctrl+Shift+V", move || { let t = a.clone(); wasm_bindgen_futures::spawn_local(async move { match dom::paste_text().await { Some(x) => t.paste(&x), None => t.desk.notify("The browser did not allow reading the clipboard. Ctrl+Shift+V works without its permission.", true) } dom::focus(&t.input); }) }),
+                item("copy", "Copy", "Ctrl+Shift+C", { let (d, t) = (t.desk.clone(), text.clone()); move || d.copy(&t) }).off(text.is_empty()),
+                item("paste", "Paste", "Ctrl+Shift+V", move || { let t = a.clone(); wasm_bindgen_futures::spawn_local(async move { match dom::paste_text().await { Some(x) => { t.desk.pasted(x.clone()); t.paste(&x) } None => t.desk.notify("The browser did not allow reading the clipboard. Ctrl+Shift+V works without its permission.", true) } dom::focus(&t.input); }) }),
                 line(),
                 item("files", "Open Files", "", move || files::open(&b.desk, files::HOME)),
             ]);

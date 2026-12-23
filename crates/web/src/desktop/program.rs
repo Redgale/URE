@@ -10,6 +10,8 @@ use web_sys::{CanvasRenderingContext2d, Event, HtmlCanvasElement, HtmlElement, H
 
 /// A program may take this long to react to the close button before the user is offered to stop it.
 const PATIENCE_MS: f64 = 2000.0;
+/// How long a key that pastes waits for the browser to say what.
+const PASTE_MS: f64 = 100.0;
 /// Longer typed text is split, because an event in C has room for 39 bytes.
 const TEXT_BYTES: usize = 36;
 
@@ -22,6 +24,8 @@ struct Program {
     /// A popup's place, from its owner's inside.
     offset: Cell<(f64, f64)>,
     grab: Cell<bool>, /** The last `Move` sent. */ told: Cell<Option<(i32, i32, u32, u32)>>,
+    /// The user is pasting: the key, and what came after it, wait until the browser has said what is pasted.
+    waiting: RefCell<Option<Vec<WindowEvent>>>,
     observer: RefCell<Option<(web_sys::ResizeObserver, Closure<dyn FnMut()>)>>,
 }
 type All = Rc<RefCell<HashMap<u32, Rc<Program>>>>;
@@ -84,7 +88,7 @@ impl Program {
             (Some(win.clone()), win.body.clone(), Some(input))
         };
         let p = Rc::new(Program { id, client: desk.client.clone(), wm: desk.wm.clone(), frame, inside, canvas, input, scope: Scope::default(), size: Cell::default(), asked: Cell::default(),
-            owner: owner.map(Rc::downgrade), owned: RefCell::default(), offset: Cell::default(), grab: Cell::default(), told: Cell::default(), observer: RefCell::default() });
+            owner: owner.map(Rc::downgrade), owned: RefCell::default(), offset: Cell::default(), grab: Cell::default(), told: Cell::default(), waiting: RefCell::default(), observer: RefCell::default() });
         if let Some(o) = owner { o.owned.borrow_mut().push(Rc::downgrade(&p)); }
         match (&p.frame, at, owner) {
             (None, at, _) => { let ((ox, oy), (x, y)) = (owner.map_or((0.0, 0.0), |o| o.position()), at.unwrap_or_default()); p.offset.set((x as f64 - ox, y as f64 - oy)); p.follow(); }
@@ -150,7 +154,9 @@ impl Program {
         match &self.frame { Some(f) => f.close_now(), None => self.inside.remove() }
         for p in self.owned.take().iter().filter_map(Weak::upgrade) { p.close(); }
     }
-    fn send(&self, event: WindowEvent) { self.client.tell(ToKernel::WindowEvent { window: self.id, event }); }
+    fn send(&self, event: WindowEvent) { if let Some(w) = &mut *self.waiting.borrow_mut() { w.push(event); return; } self.client.tell(ToKernel::WindowEvent { window: self.id, event }); }
+    /// Goes on after a key that pastes.
+    fn resume(&self) { for e in self.waiting.take().into_iter().flatten() { self.send(e); } }
     fn ask_to_close(&self, pid: Pid) {
         self.send(WindowEvent::Close);
         let now = js::performance_now();
@@ -227,12 +233,22 @@ impl Program {
                 let mut one = key.chars();
                 let symbol = match (one.next(), one.next()) { (Some(c), None) => c as u32, _ => 0 };
                 let m = modifiers(e.shift_key(), e.ctrl_key(), e.alt_key(), e.meta_key());
+                let pastes = down && !e.alt_key() && if e.code() == "Insert" { e.shift_key() && !e.ctrl_key() } else { (symbol == 'v' as u32 || symbol == 'V' as u32) && (e.ctrl_key() || e.meta_key()) };
+                if pastes && p.waiting.borrow().is_none() {
+                    *p.waiting.borrow_mut() = Some(vec![]);
+                    // The browser's paste event comes at once, unless it has nothing to paste or does not take this key for it.
+                    let p = Rc::downgrade(&p);
+                    js::after(PASTE_MS, move || if let Some(p) = p.upgrade() { p.resume(); });
+                }
                 p.send(WindowEvent::Key { down, repeat: e.repeat(), key: hid(&e.code()), symbol, modifiers: m });
+                if pastes { return; }
                 // Characters go on to become text. AltGr reports Ctrl+Alt on Windows but still types.
                 let types = (symbol != 0 && (m & (usi::MOD_CTRL | usi::MOD_META) == 0 || e.get_modifier_state("AltGraph"))) || key == "Dead" || key == "Process";
                 if !types { e.prevent_default(); }
             });
         }
+        // The text is on URE's clipboard by now (clipboard.rs), where the program gets it.
+        { let p = Rc::downgrade(self); s.on(input, "paste", move |e: Event| { e.prevent_default(); if let Some(p) = p.upgrade() { p.resume(); } }); }
         for name in ["input", "compositionend"] {
             let p = Rc::downgrade(self);
             let i = input.clone();
