@@ -11,28 +11,30 @@ onmessage = async e => {
   const threaded = needs.some(i => i.module === 'ure_v0' && (shared && linux ? i.name === 'thread_start' : i.name.startsWith('thread_'))), suspend = !shared || (threaded && !!WebAssembly.Suspending);
   // Libraries whose thread-local variables each thread has its own copy of (dl.js, threads.js).
   const tls = [], own = threaded && suspend ? threads(() => x, proc, tls) : null, lone = alone(proc);
-  let x, dl, ffi, gpu, modules, forking = 0, forked = 0, handling = 0;
+  let x, dl, ffi, gpu, modules, deeper = 0, forking = 0, forked = 0, handling = 0;
   // Fork: the program's calls return one by one, which Asyncify records at `at`. Then both processes call everything again.
   // Where the program was not built for this (no Asyncify), or a signal handler asks, there is no way back to the same point.
   const fork = at => {
-    if (!x.asyncify_start_unwind || !x.__stack_pointer || handling) return -52;
+    if (!x.asyncify_start_unwind || !x.__stack_pointer || handling || deeper) return -52;
     if (x.asyncify_get_state() === 2) { x.asyncify_stop_rewind(); return forked; }
     new Uint32Array(x.memory.buffer, at, 2).set([at + 8, x.__stack_pointer.value]);
     x.asyncify_start_unwind(forking = at);
     return 0;
   };
-  // Memory without the unused part of the stack, after its size and the length of the first part.
+  // Memory without the unused part of the stack, and what the runtime knows. Before them: the memory's size, the lengths of the first part and
+  // of what the runtime knows, and where the calls are.
   const pack = (at, stack) => {
-    const all = new Uint8Array(x.memory.buffer), used = new Uint32Array(all.buffer, at, 1)[0], b = new Uint8Array(12 + used + all.length - stack);
-    new Uint32Array(b.buffer, 0, 3).set([all.length, used, at]);
-    b.set(all.subarray(0, used), 12); b.set(all.subarray(stack), 12 + used);
+    const all = new Uint8Array(x.memory.buffer), used = new Uint32Array(all.buffer, at, 1)[0], known = proc.known(), b = new Uint8Array(16 + known.length + used + all.length - stack);
+    new Uint32Array(b.buffer, 0, 4).set([all.length, used, at, known.length]);
+    b.set(known, 16); b.set(all.subarray(0, used), 16 + known.length); b.set(all.subarray(stack), 16 + known.length + used);
     return b;
   };
   const unpack = (b, stack) => {
-    const [size, used, at] = new Uint32Array(b.buffer, 0, 3);
+    const [size, used, at, known] = new Uint32Array(b.buffer, 0, 4), from = 16 + known;
+    proc.learn(b.subarray(16, from));
     x.memory.grow((size - x.memory.buffer.byteLength) / 65536);
     const all = new Uint8Array(x.memory.buffer);
-    all.set(b.subarray(12, 12 + used)); all.set(b.subarray(12 + used), stack);
+    all.set(b.subarray(from, from + used)); all.set(b.subarray(from + used), stack);
     x.__stack_pointer.value = stack;
     x.asyncify_start_rewind(at);
   };
@@ -50,7 +52,7 @@ onmessage = async e => {
     if (module === 'ure_v0' && name in lone) { const f = (own?.calls ?? lone)[name]; return name === 'thread_start' || name === 'thread_wake' || name === 'thread_interrupt' ? f : pausing(f); }
     if (module === 'linux' && name.startsWith('embed_')) return (modules ??= embedded(() => x, suspend))[name];
     // A new stack, while the one that asks for it waits (sdk/musl/src/ure/stack.c). Not from handlers that the browser cannot suspend.
-    if (module === 'linux' && name === 'deeper') return WebAssembly.promising && WebAssembly.Suspending ? new WebAssembly.Suspending((f, arg) => handling && !suspend ? -1 : WebAssembly.promising(x.__ure_run)(f, arg).then(() => 0)) : () => -1;
+    if (module === 'linux' && name === 'deeper') return WebAssembly.promising && WebAssembly.Suspending ? new WebAssembly.Suspending((f, arg) => handling && !suspend ? -1 : (deeper++, WebAssembly.promising(x.__ure_run)(f, arg).then(() => 0).finally(() => deeper--))) : () => -1;
     const id = proc.import_id(module, name), patience = PATIENCE[name], waits = module === 'linux' && name === 'syscall' ? n => LINUX_WAITS.has(n) ? 0 : 10 : () => patience;
     if (id < 0) return null;
     if (name === 'fork') return fork;

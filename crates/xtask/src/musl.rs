@@ -42,10 +42,13 @@ fn make(dir: &Path) -> Command { let mut c = Command::new("make"); c.current_dir
 fn copy(from: &Path, to: &Path) -> Res { run(Command::new("cp").arg("-r").arg(from).arg(to)) }
 
 /// `include/` and `lib/`.
-pub fn musl() -> Res<PathBuf> {
+pub fn musl() -> Res<PathBuf> { build("musl", TARGET) }
+/// The form of WebAssembly's exceptions that Asyncify knows (`compiler_forks`). One program cannot have both.
+fn older(target: &str) -> String { target.replace("-wasm-use-legacy-eh=false", "-wasm-use-legacy-eh=true") }
+fn build(name: &str, target: &str) -> Res<PathBuf> {
     let (source, port) = (only_entry(&fetch(&MUSL)?)?, root().join("sdk/musl"));
     let version = Command::new("clang").arg("--version").output()?.stdout;
-    kept("musl", &[MUSL.sha256.as_bytes(), TARGET.as_bytes(), &version, &contents(&port)?, ASKING.map(|(a, b)| [a, b].concat()).concat().as_bytes()], |out| {
+    kept(name, &[MUSL.sha256.as_bytes(), target.as_bytes(), &version, &contents(&port)?, ASKING.map(|(a, b)| [a, b].concat()).concat().as_bytes()], |out| {
         let work = out.join("source");
         copy(&source, &work)?;
         copy(&port.join("."), &work)?;
@@ -59,7 +62,7 @@ pub fn musl() -> Res<PathBuf> {
         let mut text = fs::read_to_string(&at)?;
         for (from, to) in ASKING { if text.matches(from).count() != 1 { return Err(format!("musl's res_msend.c has changed: {from}").into()); } text = text.replace(from, to); }
         fs::write(&at, text)?;
-        fs::write(work.join("config.mak"), format!("ARCH = wasm32\nsrcdir = .\nprefix = {}\nCC = clang {TARGET} -nostdlibinc\nCFLAGS = -O2 -fno-builtin -Wno-everything -Werror=implicit-function-declaration\nCFLAGS_AUTO = -pipe\nAR = llvm-ar\nRANLIB = llvm-ranlib\n", out.display()))?;
+        fs::write(work.join("config.mak"), format!("ARCH = wasm32\nsrcdir = .\nprefix = {}\nCC = clang {target} -nostdlibinc\nCFLAGS = -O2 -fno-builtin -Wno-everything -Werror=implicit-function-declaration\nCFLAGS_AUTO = -pipe\nAR = llvm-ar\nRANLIB = llvm-ranlib\n", out.display()))?;
         run(make(&work).args(["lib/libc.a", "lib/crt1.o", "lib/crtn.o", "install-headers"]).stdout(std::process::Stdio::null()))?;
         fs::create_dir_all(out.join("lib"))?;
         for f in ["libc.a", "crt1.o", "crtn.o"] { fs::copy(work.join("lib").join(f), out.join("lib").join(f))?; }
@@ -102,6 +105,22 @@ clang -Wno-unused-command-line-argument -B '{ld}' --ld-path='{ld}/wasm-ld' -nost
 case " $* " in *" -shared "*|*" -r "*) exit;; esac
 [ "$STRICT_CALLS" ] || exec '{xtask}' finish-program "${{out:-a.out}}"
 "#, linux.join("include").display(), sdk.libraries.display(), sdk.builtins.display(), musl = musl.display(), ld = ld.display(), xtask = std::env::current_exe()?.display()))?;
+    fs::set_permissions(&at, fs::Permissions::from_mode(0o755))?;
+    Ok(at)
+}
+/// The same for programs whose children go on beside them after `fork` (sdk/musl/src/ure/fork.c, ADR 0047). They are larger and slower.
+pub fn compiler_forks() -> Res<PathBuf> {
+    let (cc, musl, libc) = (compiler()?, musl()?.display().to_string(), build("musl-forks", &older(TARGET))?);
+    let text = older(&fs::read_to_string(&cc)?).replace(&musl, &libc.display().to_string());
+    let xtask = std::env::current_exe()?.display().to_string();
+    let (link, last) = ("-Wl,--stack-first ", format!("exec '{xtask}' finish-program \"${{out:-a.out}}\""));
+    if text.matches(link).count() != 1 || text.matches(&last).count() != 1 { return Err("the compiler for Linux has changed".into()); }
+    // Garbage collectors that search the stack for whatever looks like a pointer ask for POINTERS_ON_STACK: WebAssembly keeps variables elsewhere.
+    // Asyncify goes first. It does not know all that crates/casts writes, and need not: those functions only pass a call on, so to leave
+    // them and to call them again is the same as with the call that they stand for.
+    let text = text.replace("\n[ \"$STRICT_CALLS\" ]", &format!("\n'{xtask}' forkable \"${{out:-a.out}}\" ${{POINTERS_ON_STACK:+--spill-pointers}} || exit\n[ \"$STRICT_CALLS\" ]"));
+    let at = cc.with_file_name("linux-cc-forks");
+    fs::write(&at, text.replace(link, &format!("{link}-Wl,-u,__ure_true_fork ")))?;
     fs::set_permissions(&at, fs::Permissions::from_mode(0o755))?;
     Ok(at)
 }

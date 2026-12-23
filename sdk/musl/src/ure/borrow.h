@@ -7,5 +7,7 @@ enum { BORROW_END, BORROW_SHARED, BORROW_COPIED };
 hidden int __ure_borrow_begin(struct __ure_borrow *, int kind);
 /* Weak elsewhere: only programs that make children have it. */
 hidden _Noreturn void __ure_borrow_end(struct __ure_borrow *);
+/* In a child with a memory of its own: what the parent waits for is not its. */
+hidden void __ure_signals_forked(void);
 hidden void __ure_signals_save(struct __ure_signals *);
 hidden void __ure_signals_restore(const struct __ure_signals *);

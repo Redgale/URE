@@ -13,6 +13,8 @@ static int known(int r, struct stat *s) {
   /* The device number carries a mode that somebody set. */
   unsigned set = s->device >> 16;
   s->device &= 0xffff;
+  /* Devices look like files to programs that only know WASI, and have a number of their own. */
+  if (s->device == 2) { s->mode = 0020666; return r; }
   if (!(s->mode & 0170000)) s->mode |= 0010000;
   s->mode |= set ? set & 07777 : (s->mode & 0170000) == 0040000 ? 0755 : (s->mode & 0170000) == 0120000 ? 0777 : 0644;
   return r;

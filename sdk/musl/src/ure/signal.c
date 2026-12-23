@@ -97,6 +97,7 @@ hidden void __ure_signals_restore(const struct __ure_signals *from)
 	if (blocked_by_all() != told) tell();
 }
 /* A child has only the thread that made it. */
+hidden void __ure_signals_forked(void) { interval[0] = interval[1] = 0; memset(mine.held, 0, sizeof mine.held); }
 hidden void __ure_signals_child(void) { if (told != mine.blocked[0]) tell(); }
 
 /* A new thread blocks what the one that makes it blocks. */

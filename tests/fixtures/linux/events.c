@@ -13,6 +13,8 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/epoll.h>
+#include <sys/select.h>
+#include <sys/time.h>
 #include <sys/ioctl.h>
 #include <sys/signalfd.h>
 #include <sys/socket.h>
@@ -46,7 +48,19 @@ static void time_limit(void)
 	errno = 0; int r = recv(p[0], &c, 1, 0), e = errno; int r2 = read(p[0], &c, 1), e2 = errno;
 	printf(" %d ms; %d %d, %d %d\n", (int)(got.tv_usec / 1000), r, e == EAGAIN, r2, e2 == EAGAIN); close(p[0]); close(p[1]);
 }
-int main(void) {
+static void on_alarm(int n) { (void) n; }
+static void sel(const char *what, int n, fd_set r, fd_set w, int ms) {
+  struct timeval t = { ms / 1000, ms % 1000 * 1000 }; int k = select(n, &r, &w, 0, ms < 0 ? 0 : &t); SAY("%s: %d%s", what, k, k < 0 ? strerror(errno) : "");
+  if (k >= 0) for (int i = 0; i < n; i++) { if (FD_ISSET(i, &r)) SAY(" r%d", i); if (FD_ISSET(i, &w)) SAY(" w%d", i); } SAY("\n");
+}
+static void selects(void) {
+  SAY("-- select\n"); int v[2]; pipe(v); dup2(v[0], 40); dup2(v[1], 71); close(v[0]); close(v[1]); fd_set r, w, none; FD_ZERO(&r); FD_ZERO(&w); FD_ZERO(&none); FD_SET(40, &r); FD_SET(71, &w);
+  sel("empty", 72, r, none, 20); sel("room", 72, r, w, -1); sel("only the first", 41, r, w, 0); write(71, "x", 1); sel("both", 72, r, w, 1000); sel("nothing asked", 0, r, w, 10);
+  struct timeval from, to; gettimeofday(&from, 0); select(0, 0, 0, 0, &(struct timeval){ 0, 60000 }); gettimeofday(&to, 0); SAY("it waits: %d\n", (to.tv_sec - from.tv_sec) * 1000 + (to.tv_usec - from.tv_usec) / 1000 >= 55);
+  signal(SIGALRM, on_alarm); struct itimerval soon = { { 0, 0 }, { 0, 50000 } }; setitimer(ITIMER_REAL, &soon, 0); sel("a signal", 0, none, none, 5000); signal(SIGALRM, SIG_DFL);
+  char b; read(40, &b, 1); close(71); sel("the writer gone", 72, r, none, 1000); close(40); sel("closed", 72, r, none, 0); TRY(select(-1, 0, 0, 0, 0));
+}
+int main(void) { selects();
 	time_limit();
   char b[64]; int v[2], on = 1; socklen_t n; signal(SIGPIPE, SIG_IGN);
 

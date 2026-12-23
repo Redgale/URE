@@ -31,6 +31,10 @@ IMPORT("chmod") int ure_change_mode(int dir, const char *path, size_t n, mode_t)
 IMPORT("mkfifo") int ure_make_pipe(int dir, const char *path, size_t n, mode_t);
 IMPORT("umask") int ure_umask(int to);
 IMPORT("priority") int ure_priority(int which, int who, int set, int value);
+/* How many bytes the browser lets URE store, and how many of them are free. */
+IMPORT("space") int ure_space(unsigned long long sizes[2]);
+/* Says where the program works now, for those who look at it. */
+IMPORT("chdir") int ure_tell_folder(const char *path, size_t n);
 IMPORT("cuts") int ure_cuts(int fd, int on);
 /* For the next file or directory that is made, because WASI's own calls have no place for it. */
 IMPORT("next_mode") int ure_next_mode(mode_t);

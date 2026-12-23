@@ -41,6 +41,10 @@ t!(processes_in_proc, |t| {
     assert_eq!(t.whole(c, "/proc/self/cmdline").await.unwrap(), "/bin/cat\0an argument\0");
     // The system's.
     assert!(t.whole(t.d, "/proc/stat").await.unwrap().contains("\nbtime 1700000000\n"));
+    // Links to its program and folders, also as part of a path.
+    let link = |path: String| t.k.call(t.d, Req::LinkRead { at: path.as_str().into() });
+    for (name, to) in [("exe", "/usr/bin/cat"), ("cwd", "/"), ("root", "/")] { assert_eq!(link(format!("/proc/{c}/{name}")).await, Ok(Val::Text(to.into()))); }
+    assert_eq!((t.kind(&format!("/proc/{c}/cwd/bin")).await.0, t.kind(&format!("/proc/{c}/exe")).await.0), (NodeKind::Dir, NodeKind::File)); assert!(t.names(&format!("/proc/{c}")).await.contains(&"exe".into()));
     // One file system, the user's folder, as the JDK's file stores look it up.
     assert_eq!(t.whole(t.d, "/proc/mounts").await.unwrap(), "ure / ure rw,noatime 0 0\n");
     assert_eq!(t.whole(c, "/proc/self/mounts").await.unwrap(), "ure / ure rw,noatime 0 0\n");
@@ -52,7 +56,7 @@ t!(processes_in_proc, |t| {
     assert_eq!(t.kind(&format!("/proc/{c}/stat")).await, (NodeKind::File, 0));
     let top = t.names("/proc").await;
     for n in [c.to_string(), t.d.to_string(), "self".into(), "stat".into(), "uptime".into(), "mounts".into()] { assert!(top.contains(&n), "{n} in {top:?}"); }
-    assert_eq!(t.names(&format!("/proc/{c}")).await, ["cmdline", "comm", "environ", "fd", "maps", "mounts", "net", "stat", "statm", "status"]);
+    assert_eq!(t.names(&format!("/proc/{c}")).await, ["cmdline", "comm", "environ", "fd", "maps", "mounts", "net", "stat", "statm", "status", "cwd", "exe", "root"]);
     let fds = t.names(&format!("/proc/{c}/fd")).await;
     assert_eq!(fds[..3], ["0", "1", "2"]);
     let more = t.fd(c, "/proc/self/comm", R).await.unwrap();

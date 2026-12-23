@@ -31,6 +31,8 @@ The package `toybox` contains [Toybox](https://landley.net/toybox/) 0.8.15, 0BSD
 
 The package `lua` contains [Lua](https://www.lua.org) 5.5.1, Copyright (C) 1994-2026 Lua.org, PUC-Rio, MIT, linked with musl. It is not changed. The licence is in `/usr/share/licenses/lua`.
 
+The package `perl` contains [Perl](https://www.perl.org) 5.44.0 with its modules, Copyright (C) 1987-2026 Larry Wall and others, **GPL-1.0-or-later OR Artistic-1.0-Perl**, linked with musl. The licences are in `/usr/share/licenses/perl`. [perl-cross](https://github.com/arsv/perl-cross) 1.6.5, under the same terms, configures its build and is not part of URE.
+
 [Binaryen](https://github.com/WebAssembly/binaryen) 133, Apache-2.0, prepares Bash and Toybox for `fork` while building, and optimises Python. It is not part of URE.
 
 The package `js` contains [QuickJS-ng](https://github.com/quickjs-ng/quickjs) through [rquickjs](https://github.com/DelSkayn/rquickjs) 0.15.0 (MIT), [oxc](https://github.com/oxc-project/oxc) 0.163.0 with oxc_resolver and oxc_sourcemap (MIT), [url](https://github.com/servo/rust-url) (MIT OR Apache-2.0), and their dependencies. `util.inspect` follows the layout rules of Node.js (MIT). It installs all licence texts in `/usr/share/licenses/js`.

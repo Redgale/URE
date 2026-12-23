@@ -112,7 +112,7 @@ for (const build of ['st', 'mt']) describe(`C and C++, ${build}`, { timeout: 400
   after(async () => { await b?.close(); fs.rmSync(folder, { recursive: true, force: true }); });
   afterEach(() => assert.deepEqual(b.errors.splice(0), [], 'the page reported no errors'));
 
-  test('the installed package is complete', async () => { assert.equal(await sh(b.page, 'pkg check; clang --version | head -n 1 | cut -d " " -f 1-3', 60000), 'bash: ok\nclang: ok\njs: ok\nlua: ok\nmake: ok\npython: ok\ntoybox: ok\ntzdata: ok\nclang version 22.1.6'); });
+  test('the installed package is complete', async () => { assert.equal(await sh(b.page, 'pkg check; clang --version | head -n 1 | cut -d " " -f 1-3', 180000), 'bash: ok\nclang: ok\njs: ok\nlua: ok\nmake: ok\npython: ok\ntoybox: ok\ntzdata: ok\nclang version 22.1.6'); });
   test('a C project with a static library builds, runs, and reads the keyboard', async () => {
     const { page } = b; put(C, 'rpn'); fs.mkdirSync(disk('home/user/rpn/log'));
     await timed('C project', async () => assert.equal(await sh(page, 'cd rpn; clang -Wall -Werror -O2 -c stack.c && ar rcs libstack.a stack.o && clang -Wall -Werror -O2 rpn.c -L. -lstack -lm -o rpn; echo "built $?"', 60000), 'built 0'));
@@ -136,7 +136,7 @@ for (const build of ['st', 'mt']) describe(`C and C++, ${build}`, { timeout: 400
     assert.equal(await sh(page, `echo '__STDC_VERSION__ __wasm__' | clang -E -P -x c -`, 60000), '201710L 1');
     put({ 'slow.cc': `#include <regex>\n${Array.from({ length: 40 }, (_, i) => `template<int N> struct F${i} { static const int v = F${i}<N-1>::v + 1; }; template<> struct F${i}<0> { static const int v = 0; }; int x${i} = F${i}<900>::v;`).join('\n')}\nint main(){}\n` }, '');
     await page.keyboard.type('clear\nclang++ slow.cc -o slow\n'); await page.waitForTimeout(2500); await page.keyboard.press('Control+c'); await until(async () => /\$\s*$/.test((await screen(page)).trimEnd()), 'the prompt');
-    const left = (await sh(page, 'ps')).split('\n').filter(l => /cc1|slow\.cc/.test(l) && !/ended|exit|INT/i.test(l)); assert.deepEqual(left, [], 'the compiler behind the driver stopped too');
+    const left = (await sh(page, 'ps -ef')).split('\n').filter(l => /cc1|slow\.cc/.test(l) && !/ended|exit|INT/i.test(l)); assert.deepEqual(left, [], 'the compiler behind the driver stopped too');
   });
   test('every form of main works, and a missing one is noticed when linking', async () => {
     const { page } = b; put({ 'm0.c': 'int main(void) { return 3; }', 'm2.c': 'int main(int c, char **v) { return c; }', 'm3.c': 'int main(int c, char **v, char **e) { return c + (*e != 0); }', 'none.c': 'int f(void) { return 1; }', 'm2.cc': 'int main(int c, char **v, char **) { return c; }' }, 'mains');

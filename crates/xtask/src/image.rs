@@ -89,7 +89,6 @@ pub fn build(version: &str) -> Res<Image> {
     let mut files = vec![
         ("/system/bin/sh".into(), guest("sh")?),
         ("/system/bin/pkg".into(), guest("pkg")?),
-        ("/system/bin/ps".into(), b"#!ure-applet /system/bin/sh\n".to_vec()),
         ("/system/bin/confine".into(), b"#!ure-applet /system/bin/sh\n".to_vec()),
         ("/system/lib/coreutils.wasm".into(), fs::read(coreutils)?),
         ("/etc/passwd".into(), b"root:x:0:0:root:/:/bin/bash\nuser:x:1000:1000:user:/home/user:/bin/bash\n".to_vec()),

@@ -18,6 +18,13 @@ impl T {
     fn ended_by(s: Signal) -> Change { Change::Exited(ExitStatus { code: 128 + s.number(), signal: Some(s), error: None }) }
 }
 
+t!(an_orphan_belongs_to_the_first_process_and_names_can_be_changed, |t| {
+    let p = t.spawn(&["/bin/cat"], |_| ()).await.unwrap(); let c = t.fork(p).await.unwrap(); let parent = |pid| t.k.processes().iter().find(|i| i.pid == pid).unwrap().ppid; assert_eq!(parent(c), p);
+    let name = |pid, to: Option<&str>| t.k.call(pid, Req::Comm { to: to.map(String::from), argv: None }); assert_eq!(name(c, None).await, Ok(Val::Text("cat".into()))); assert_eq!(name(c, Some("somebody with a long name")).await, Ok(Val::Text("somebody with a ".chars().take(15).collect()))); assert_eq!(name(p, None).await, Ok(Val::Text("cat".into())));
+    t.p(c, Req::Comm { to: None, argv: Some(strs(&["I am somebody"])) }).await.unwrap(); assert_eq!(t.k.processes().iter().find(|i| i.pid == c).unwrap().argv, ["I am somebody"]);
+    t.p(p, Req::Exit { code: 0, error: None }).await.unwrap(); assert_eq!(parent(c), t.d); assert_eq!(name(c, None).await, Ok(Val::Text("somebody with a".into())));
+    let stat = format!("/proc/{c}/stat"); t.fd(t.d, &stat, R).await.unwrap(); t.p(c, Req::Exit { code: 0, error: None }).await.unwrap(); err!(t.fd(t.d, &stat, R), ENOENT);
+});
 t!(fork_copies_the_process_and_shares_its_open_files, |t| { t.file("/tmp/f", b"abcdef").await; let p = t.spawn(&["/bin/cat", "x"], |_| ()).await.unwrap(); let f = t.fd(p, "/tmp/f", R).await.unwrap(); t.p(p, Req::Read { fd: f, len: 2, at: None }).await.unwrap();
     let c = t.fork(p).await.unwrap(); let i = t.h.started.borrow()[1].clone(); assert_eq!((i.pid, i.fork, i.argv), (c, Some(77), strs(&["/bin/cat", "x"]))); assert_eq!(*t.h.images.borrow(), ["memory"]);
     assert_eq!(t.p(c, Req::Read { fd: f, len: 2, at: None }).await.unwrap().data().unwrap(), b"cd"); assert_eq!(t.p(p, Req::Read { fd: f, len: 2, at: None }).await.unwrap().data().unwrap(), b"ef", "one position for both"); t.p(c, Req::Close { fd: f }).await.unwrap(); t.p(p, Req::FdInfo { fd: f }).await.unwrap();
@@ -65,6 +72,7 @@ t!(the_terminal_belongs_to_one_group, |t| { let out = Rc::new(RefCell::new(vec![
     let mut r = Box::pin(t.p(b, Req::Read { fd: 0, len: 9, at: None })); assert!(blocked(&mut r).await); assert_eq!(t.wait(p, Who::Pid(b), true).await.unwrap(), Some((b, Change::Stopped(Signal::Ttin))), "a background process may not read"); t.p(p, Req::TtyGroup { fd: 0, to: Some(b) }).await.unwrap(); t.kill(b, Signal::Cont).await; term.tty.input(b"hi\r"); assert_eq!(r.await.unwrap().data().unwrap(), b"hi\n");
     t.p(p, Req::TtyGroup { fd: 0, to: Some(p) }).await.unwrap(); term.tty.input(b"\x03"); assert_eq!(t.taken(p).await & bit(Signal::Int), bit(Signal::Int)); });
 t!(terminal_modes, |t| { let out = Rc::new(RefCell::new(vec![])); let o = out.clone(); let term: Terminal = t.k.open_terminal((80, 24), Box::new(move |b| o.borrow_mut().extend_from_slice(b))); let p = term.spawn(SpawnArgs { argv: strs(&["/bin/cat"]), ..Default::default() }).await.unwrap(); let read = async || t.p(p, Req::Read { fd: 0, len: 9, at: None }).await.unwrap().data().unwrap();
+    let fd = t.fd(p, "/proc/self/stat", R).await.unwrap(); let stat = String::from_utf8(t.p(p, Req::Read { fd, len: 999, at: None }).await.unwrap().data().unwrap()).unwrap(); assert_eq!(stat.split(' ').collect::<Vec<_>>()[4..8], [&*p.to_string(), &p.to_string(), "1280", &p.to_string()], "the terminal and who has it");
     let cooked = t.p(p, Req::TtyMode { fd: 0, to: None }).await.unwrap().tty_mode().unwrap(); assert_eq!(cooked, TtyMode::COOKED); t.p(p, Req::TtyMode { fd: 0, to: Some(TtyMode { echo: false, ..cooked }) }).await.unwrap(); term.tty.input(b"secret\r"); assert_eq!(read().await, b"secret\n"); assert_eq!(*out.borrow(), b"\r\n"[..0]);
     t.handle(p, bit(Signal::Int), 0, 0).await; t.p(p, Req::TtyMode { fd: 0, to: Some(TtyMode { echo: false, canonical: false, cr_to_nl: false, ..cooked }) }).await.unwrap(); term.tty.input(b"a"); assert_eq!(read().await, b"a"); term.tty.input(b"\r"); assert_eq!(read().await, b"\r"); term.tty.input(b"\x03"); assert_eq!(t.taken(p).await, bit(Signal::Int), "keys still make signals"); });
 t!(limits_are_passed_on, |t| {

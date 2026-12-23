@@ -118,7 +118,18 @@ impl Kernel {
         if self.vfs.look(&path).await.is_err() && self.vfs.look(&ours).await.is_ok() { ours } else { path }
     }
     /// Resolves a path to something that is only looked at.
-    async fn existing(&self, p: &Proc, at: &At, last: Last) -> Result<Place> { let mut w = p.resolve(&self.vfs, at, last)?; if w.path.match_indices('/').any(|(i, _)| is_device(&w.path[..i])) { return Err(Error::new(Code::ENOTDIR, w.path)); } w.path = self.program(w.path).await; Ok(w) }
+    /// Where `/proc/PID/exe`, `cwd` or `root` leads, and what comes behind it in the path.
+    fn proc_link<'a>(&self, me: &Proc, path: &'a str) -> Option<(String, &'a str)> {
+        let mut parts = path.strip_prefix("/proc/")?.splitn(3, '/');
+        let (of, name, rest) = (parts.next()?, parts.next()?, parts.next().unwrap_or(""));
+        let q = self.proc(if of == "self" { me.pid } else { of.parse().ok()? }).filter(|q| self.listed(q))?;
+        let to = match name { "exe" => q.exe.borrow().clone(), "cwd" => q.cwd.borrow().clone(), "root" => "/".into(), _ => return None };
+        (!to.is_empty()).then_some((to, rest))
+    }
+    async fn existing(&self, p: &Proc, at: &At, last: Last) -> Result<Place> {
+        let mut w = p.resolve(&self.vfs, at, last)?;
+        if let Some((to, rest)) = self.proc_link(p, &w.path) && (last == Last::Follow || w.must_be_dir || !rest.is_empty()) { w.path = self.vfs.follow(&format!("{to}/{rest}"), last == Last::Follow, usr)?; }
+        if w.path.match_indices('/').any(|(i, _)| is_device(&w.path[..i])) { return Err(Error::new(Code::ENOTDIR, w.path)); } w.path = self.program(w.path).await; Ok(w) }
     pub(super) async fn interruptible<T>(&self, p: &Proc, f: impl Future<Output = T>) -> Result<T> {
         let f = f.fuse();
         let dead = p.changed.until(|| (!p.alive()).then_some(())).fuse();
@@ -155,6 +166,9 @@ impl Kernel {
             }
             Req::Close { fd } => { p.close_on_exec.borrow_mut().remove(&fd); let d = p.fds.borrow_mut().remove(&fd).ok_or(Code::EBADF)?; self.closed(p, &d); Ok(Val::Unit) }
             Req::Read { fd, len, at } => self.read(p, fd, (len as usize).min(usi::MAX_IO), at).await.map(Val::Data),
+            Req::Comm { to, argv } => {
+                if let Some(a) = argv { *p.argv.borrow_mut() = a; }
+                if let Some(n) = to { *p.name.borrow_mut() = Some(n.chars().take(15).collect()); } Ok(Val::Text(procfs::comm(p))) }
             Req::ReadOn { fd, len, more } => {
                 let d = p.fd(fd)?;
                 let len = (len as usize).min(usi::MAX_IO);
@@ -243,7 +257,7 @@ impl Kernel {
             Req::LinkMake { target, at } => { let at = self.new_file(p, &at).await?; v.symlink(&target, &at).await?; self.watchers.tell(&at, inotify::CREATE); Ok(Val::Unit) }
             Req::LinkRead { at } => {
                 let w = self.existing(p, &at, Last::Look).await?;
-                if let Some(to) = device_link(&w.path) { return Ok(Val::Text(to.into())); }
+                if let Some(to) = device_link(&w.path).map(String::from).or_else(|| self.proc_link(p, &w.path).map(|l| l.0)) { return Ok(Val::Text(to)); }
                 if is_device(&w.path) || self.proc_node(p, &w.path).is_some() || p.descriptor(&w.path).is_some() { return Err(Error::new(Code::EINVAL, w.path)); }
                 p.check(&w.path, false)?;
                 match v.link(&w.path) { Some(to) => Ok(Val::Text(to)), None => { v.look(&w.path).await?; Err(Error::new(Code::EINVAL, w.path)) } }
@@ -430,7 +444,7 @@ impl Kernel {
             Req::Space => { let (all, free) = self.host.space().await.ok_or(Code::ENOSYS)?; Ok(Val::Span(all as f64, free as f64)) }
             Req::Times => Ok(Val::Span(p.work.ms(self.clock.now_ms()), p.work.children.get())),
             Req::ProcLink { pid, name } => {
-                let q = self.proc(pid).filter(|q| !q.reaped.get()).ok_or(Code::ENOENT)?;
+                let q = self.proc(pid).filter(|q| self.listed(q)).ok_or(Code::ENOENT)?;
                 let to = match &*name { "exe" => q.exe.borrow().clone(), "cwd" => q.cwd.borrow().clone(), "root" => "/".into(), _ => return Err(Code::EINVAL.into()) };
                 if to.is_empty() { return Err(Code::ENOENT.into()); }
                 Ok(Val::Text(to))
@@ -758,7 +772,7 @@ impl Kernel {
         Ok(s)
     }
     async fn look(&self, p: &Proc, w: Place, follow: bool) -> Result<usi::Stat> {
-        if !follow && !w.must_be_dir && device_link(&w.path).is_some() { return Ok(usi::Stat { kind: NodeKind::Link, size: 0, mtime_ms: self.booted_ms, atime_ms: self.booted_ms, ino: u64::MAX, mode: None, links: 1 }); }
+        if !follow && !w.must_be_dir && (device_link(&w.path).is_some() || self.proc_link(p, &w.path).is_some()) { return Ok(usi::Stat { kind: NodeKind::Link, size: 0, mtime_ms: self.booted_ms, atime_ms: self.booted_ms, ino: u64::MAX, mode: None, links: 1 }); }
         if w.path == "/dev/tty" || is_device(&w.path) { return Ok(usi::Stat { kind: NodeKind::Device, size: 0, mtime_ms: 0.0, atime_ms: 0.0, ino: u64::MAX, mode: None, links: 1 }); }
         if let Some(d) = p.descriptor(&w.path) { let i = self.fd_info(p, d?).await?.fd_info()?; return Ok(usi::Stat { kind: match i.kind { FdKind::Dir => NodeKind::Dir, FdKind::File => NodeKind::File, _ => NodeKind::Device }, size: i.size, mtime_ms: i.mtime_ms, atime_ms: i.atime_ms, ino: i.ino, mode: None, links: 1 }); }
         if let Some(n) = self.proc_node(p, &w.path) {

@@ -14,6 +14,7 @@ mod maven;
 mod musl;
 mod node;
 mod packages;
+mod perl;
 mod python;
 mod stack;
 mod tls;
@@ -36,6 +37,8 @@ pub fn cargo() -> Command { let mut c = Command::new(env::var("CARGO").unwrap_or
 /// Programs that tests run unchanged.
 const FIXTURES: &[(&str, packages::Source)] = &[
     ("drjava", packages::Source { url: "https://sourceforge.net/projects/drjava/files/1.%20DrJava%20Stable%20Releases/drjava-stable-20120818-r5686/drjava-stable-20120818-r5686.jar/download", sha256: "c0d6506b201bd8af1b327fbf9bccc4c7da73e61b30c382b2584f0653fe5d4fc0" }),
+    // For tests/perl.
+    ("perl", perl::PERL),
     // Its licence allows no redistribution: only tests fetch it, from Auburn University's own site, and URE never ships it.
     ("jgrasp", packages::Source { url: "https://www.jgrasp.org/dl4g/jgrasp/jgrasp210_02.zip", sha256: "fc4235af609e50ad3c1539e6de4ae85a2c306df7542f84717687fd4a9208f72a" }),
 ];
@@ -50,16 +53,19 @@ fn main() {
         Some("finish-library") if args.len() == 2 => fs::read(&args[1]).map_err(Into::into).and_then(|b| casts::library(&b)).and_then(|mut b| { usi::module::own_variables(&mut b); Ok(fs::write(&args[1], b)?) }),
         // The same for programs for Linux (musl.rs).
         Some("finish-program") if args.len() == 2 => fs::read(&args[1]).map_err(Into::into).and_then(|b| casts::program(&b)).and_then(|b| Ok(fs::write(&args[1], b)?)),
+        // The last step of `linux-cc-forks`.
+        Some("forkable") if args.len() >= 2 => unix::forkable(Path::new(&args[1]), Path::new(&args[1]), &args[2..].iter().map(String::as_str).collect::<Vec<_>>()),
         Some("javafx-tree") if args.len() == 2 => javafx::work_tree(Path::new(&args[1])),
         Some("serve") => serve::serve(args.get(1).and_then(|p| p.parse().ok()).unwrap_or(8787)),
         // A program that tests run as its makers publish it: its path, downloaded once.
         // Prints the path of a compiler for Linux programs, which tests/musl uses.
         Some("linux-openssl") => musl::compiler().and_then(|cc| { let of = std::fs::read(&cc)?; tls::openssl(&(cc, of)) }).map(|p| println!("{}", p.display())),
         Some("linux-cc") => musl::compiler_cxx().map(|p| println!("{}\n{}", p.with_file_name("linux-cc").display(), p.display())),
+        Some("linux-cc-forks") => musl::compiler_forks().map(|p| println!("{}", p.display())),
         Some("fixture") if args.len() == 2 && args[1] == "lua" => lua_tests().map(|p| println!("{}", p.display())),
         Some("fixture") if args.len() == 2 && args[1] == "fastfetch" => musl::fastfetch().map(|p| println!("{}", p.display())),
         Some("fixture") if args.len() == 2 => FIXTURES.iter().find(|(n, _)| *n == args[1]).ok_or_else(|| format!("no fixture {}", args[1]).into()).and_then(|(_, s)| packages::download(s.url, s.sha256)).map(|p| println!("{}", p.display())),
-        _ => Err("usage: cargo xtask build [--testing] | packages rust|python|java|javafx|maven|jedit|bluej|node | fixture drjava|jgrasp|fastfetch|lua | serve [port]".into()),
+        _ => Err("usage: cargo xtask build [--testing] | packages rust|python|java|javafx|maven|jedit|bluej|node|x11|sdl|fltk|perl | fixture drjava|jgrasp|fastfetch|lua|perl | serve [port]".into()),
     };
     if let Err(e) = r { eprintln!("error: {e}"); std::process::exit(1); }
 }

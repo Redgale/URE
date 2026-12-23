@@ -37,7 +37,7 @@ imports! {
     93 ure "socket" 94 ure "bind" 95 ure "listen" 96 ure "connect" 97 ure "accept" 98 ure "socket_name" 99 ure "eventfd"
     100 ure "window_create" 101 ure "window_set" 102 ure "window_cursor" 103 ure "choose" 104 ure "sound_open" 105 ure "sound_control"
     106 ure "datagram" 107 ure "send_to" 108 ure "receive_from" 109 ure "socket_error"
-    110 linux "start_size" 111 linux "start" 112 linux "syscall" 113 linux "borrow" 114 ure "limit" 115 ure "chmod" 116 ure "umask" 117 ure "mkfifo" 118 ure "next_mode" 119 ure "priority" 120 ure "cuts" 121 ure "window_pointer"
+    110 linux "start_size" 111 linux "start" 112 linux "syscall" 113 linux "borrow" 114 ure "limit" 115 ure "chmod" 116 ure "umask" 117 ure "mkfifo" 118 ure "next_mode" 119 ure "priority" 120 ure "cuts" 121 ure "window_pointer" 122 ure "space" 123 ure "chdir"
 }
 
 #[wasm_bindgen]
@@ -68,7 +68,7 @@ pub fn dispatch(c: Rc<Core>, id: u32, a: Vec<i64>) -> Pin<Box<dyn Future<Output 
             111 => return crate::linux::start(&c, u(&a, 0)).map_or(-1, |_| 0),
             113 => return crate::linux::borrow(&c, u(&a, 0)).await,
             112 => return crate::linux::call(&c, u(&a, 0), std::array::from_fn(|i| u(&a, i + 1))).await,
-            106..=109 | 114..=121 => return process(&c, id, &a).await.unwrap_or_else(|e| -(e.code as i32)),
+            106..=109 | 114..=123 => return process(&c, id, &a).await.unwrap_or_else(|e| -(e.code as i32)),
             _ => {}
         }
         wasi(&c, id, &a).await.map_or_else(|e| e.code as i32, |_| 0)
@@ -240,6 +240,11 @@ async fn process(c: &Core, id: u32, a: &[i64]) -> Result<i32> {
             c.sys(Req::WindowSet { fd: u(a, 0), change: WindowSetting::Pointer { width, height, x: u(a, 3), y: u(a, 4), pixels } }).await.map(|_| 0)
         }
         120 => c.sys(Req::Cuts { fd: u(a, 0), on: u(a, 1) != 0 }).await.map(|_| 0),
+        123 => c.sys(Req::Chdir { path: c.memory.text(u(a, 0), u(a, 1))? }).await.map(|_| 0),
+        122 => {
+            let (all, free) = c.sys(Req::Space).await?.span()?;
+            c.memory.put(u(a, 0), &[(all as u64).to_le_bytes(), (free as u64).to_le_bytes()].concat()).map(|_| 0)
+        }
         118 => { c.next_mode.set(Some(u(a, 0) as u16 & 0o7777)); Ok(0) }
         89 => number(c, Req::MaxFds { to: option(0) }).await,
         90 | 91 => {

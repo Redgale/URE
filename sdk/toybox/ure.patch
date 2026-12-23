@@ -1,15 +1,15 @@
 --- a/lib/portability.c
 +++ b/lib/portability.c
-@@ -166,6 +166,8 @@
- 
+@@ -93,7 +93,7 @@
    return mtlist;
  }
-+#elif defined(__wasi__)
-+struct mtab_list *xgetmountlist(char *path) { return 0; }
- #else
- #error
- #endif
-@@ -261,6 +263,10 @@
+ 
+-#elif defined(__linux__)
++#elif defined(__linux__) || defined(__wasi__)
+ 
+ #include <mntent.h>
+ 
+@@ -261,6 +261,10 @@
      }
    }
  }
@@ -252,3 +252,283 @@
        from+=2;
        continue;
      } else if (*from == '\\') {
+--- a/toys/posix/ps.c
++++ b/toys/posix/ps.c
+@@ -45,7 +45,7 @@
+  * TODO: pgrep -f only searches the amount of cmdline that fits in toybuf.
+  * TODO: pgrep qemu-system-i386 never matches because one char too long
+ 
+-USE_PS(NEWTOY(ps, "k(sort)*P(ppid)*aAdeflMno*O*p(pid)*s*t*Tu*U*g*G*wZ[!ol][+Ae][!oO]", TOYFLAG_BIN))
++USE_PS(NEWTOY(ps, "(no-headers)k(sort)*P(ppid)*aAdeflMno*O*p(pid)*s*t*Tu*U*g*G*wZ[!ol][+Ae][!oO]", TOYFLAG_BIN))
+ // stayroot because iotop needs root to read other process' proc/$$/io
+ // TOP and IOTOP have a large common option block used for common processing,
+ // the default values are different but the flags are in the same order.
+@@ -58,7 +58,7 @@
+   bool "ps"
+   default y
+   help
+-    usage: ps [-AadefLlnwZ] [-gG GROUP,] [-k FIELD,] [-o FIELD,] [-p PID,] [-t TTY,] [-uU USER,]
++    usage: ps [-AadefLlnwZ] [auxhcw] [-gG GROUP,] [-k FIELD,] [-o FIELD,] [-p PID,] [-t TTY,] [-uU USER,]
+ 
+     List processes.
+ 
+@@ -331,6 +331,7 @@
+   {"SZ", "4k pages to swap out", 5, SLOT_vsize},
+   {"RSS", "Resident Set Size (DRAM pages)", 6, SLOT_rss},
+   {"PGID", "Process Group ID", 5, SLOT_pgrp},
++  {"SID", "Session ID", 5, SLOT_sid},
+   {"VSZ", "Virtual memory size (1k units)", 7, SLOT_vsize},
+   {"MAJFL", "Major page faults", 6, SLOT_majflt},
+   {"MINFL", "Minor page faults", 6, SLOT_minflt},
+@@ -488,6 +489,21 @@
+ }
+ 
+ // process match filter for ps: Return 0 to discard, nonzero to keep
++// `x` without `a`: also without a terminal.
++static int bsd_own;
++static long own_session(void)
++{
++  static long sid = -1;
++
++  if (sid<0 && readfile("/proc/self/stat", toybuf+2048, 1024)) {
++    char *s = strrchr(toybuf+2048, ')');
++
++    if (!s || sscanf(s+1, " %*c %*d %*d %ld", &sid)!=1) sid = 0;
++  }
++
++  return sid;
++}
++
+ static int ps_match_process(long long *slot)
+ {
+   int i = shared_match_process(slot);
+@@ -499,8 +515,9 @@
+   // Filter implicit categories for other display types
+   if ((FLAG(a)||FLAG(d)) && slot[SLOT_sid]==*slot) return 0;
+   if (FLAG(a) && !slot[SLOT_ttynr]) return 0;
+-  if (!(FLAG(a)||FLAG(d)||FLAG(A)||FLAG(e)) && TT.tty!=slot[SLOT_ttynr])
+-    return 0;
++  if (bsd_own) return 1;
++  if (!(FLAG(a)||FLAG(d)||FLAG(A)||FLAG(e))
++    && (TT.tty!=slot[SLOT_ttynr] || slot[SLOT_sid]!=own_session())) return 0;
+ 
+   return 1;
+ }
+@@ -564,7 +581,7 @@
+     if (which!=PS_TIME_) unit *= 60*24;
+     else pad = 0;
+     // top adjusts slot[SLOT_upticks], we want original meaning.
+-    if (which==PS_ELAPSED) ll = (slot[SLOT_uptime]*j)-slot[SLOT_starttime];
++    if (which==PS_ELAPSED) ll = maxof(slot[SLOT_upticks], 0);
+     seconds = ll/j;
+ 
+     // Output days-hours:mins:secs, skipping non-required fields with zero
+@@ -620,7 +637,7 @@
+       else if (slot[SLOT_nice]>0) *s++ = 'N';
+       if (slot[SLOT_sid]==*slot) *s++ = 's';
+       if (slot[SLOT_vmlck]) *s++ = 'L';
+-      if (slot[SLOT_ttypgrp]==*slot) *s++ = '+';
++      if (slot[SLOT_ttypgrp]==slot[SLOT_pgrp]) *s++ = '+';
+     }
+     *s = 0;
+   } else if (which==PS_STIME) {
+@@ -631,8 +648,14 @@
+     // so move start address so yyyy-mm-dd hh:mm revealed on left at :16,
+     // then add :ss on right for :19.
+     strftime(out, 260, "%F %T", localtime(&t));
+-    out = out+strlen(out)-3-abs(field->len);
+-    if (out<buf) out = buf;
++    if (abs(field->len)>8) {
++      out = out+strlen(out)-3-abs(field->len);
++      if (out<buf) out = buf;
++    } else {
++      time_t now = time(0);
++
++      strftime(out, 260, now-t<24*60*60 ? "%H:%M" : "%b%d", localtime(&t));
++    }
+ 
+   } else if (which==PS_PCY) sprintf(out, "%.2s", tb->pcy);
+   else if (CFG_TOYBOX_DEBUG) error_exit("bad which %d", which);
+@@ -828,8 +851,15 @@
+   // systems (or ps | more) we re-fetch uptime as we fetch each /proc line.
+   sysinfo(&si);
+   slot[SLOT_uptime] = si.uptime;
+-  slot[SLOT_totalram] = si.totalram;
++  slot[SLOT_totalram] = si.totalram*(long long)si.mem_unit;
+   slot[SLOT_upticks] = slot[SLOT_uptime]*TT.ticks - slot[SLOT_starttime];
++  // Whole seconds would make a new process start in the future
++  {
++    char up[32];
++
++    if (readfile("/proc/uptime", up, sizeof(up)))
++      slot[SLOT_upticks] = maxof(atof(up)*TT.ticks - slot[SLOT_starttime], 1);
++  }
+ 
+   // Do we need to read "statm"?
+   if (TT.bits&(_PS_VIRT|_PS_SHR)) {
+@@ -938,7 +968,8 @@
+ 
+       // Call no tty "?" rather than "0:0".
+       strcpy(buf, "?");
+-      if (rdev) {
++      if (rdev == 0x500) strcpy(buf, "/dev/tty");
++      else if (rdev) {
+         // Can we readlink() our way to a name?
+         for (i = 0; i<3; i++) {
+           sprintf(buf, "%lld/fd/%i", slot[SLOT_tid], i);
+@@ -969,7 +1000,10 @@
+           if (!tty_major) len = sprintf(buf, "%d:%d", maj, min);
+         }
+ 
++      }
++      if (rdev) {
+         s = buf;
++        len = strlen(buf);
+         if (strstart(&s, "/dev/")) memmove(buf, s, len -= 4);
+       }
+ 
+@@ -1117,6 +1151,34 @@
+     end = --width;
+   }
+ 
++  // Names as in procps, which most scripts are written for
++  {
++    static char *names[][3] = {
++      {"ARGS", "ARGS", "COMMAND"}, {"COMMAND", "ARGS", "COMMAND"},
++      {"CMD", "ARGS", "CMD"}, {"COMM", "CMD", "COMMAND"},
++      {"UCMD", "CMD", "CMD"}, {"UCOMM", "CMD", "COMMAND"}, {"TT", "TTY", "TT"},
++      {"TNAME", "TTY", "TTY"}, {"EUSER", "USER", "EUSER"},
++      {"EUID", "UID", "EUID"}, {"EGID", "GID", "EGID"},
++      {"EGROUP", "GROUP", "EGROUP"}, {"PMEM", "%MEM", "%MEM"},
++      {"RSSIZE", "RSS", "RSS"}, {"RSZ", "RSS", "RSZ"}, {"VSZ", "VSZ", "VSZ"},
++      {"SESS", "SID", "SESS"}, {"SESSION", "SID", "SESS"},
++      {"NLWP", "TCNT", "NLWP"}, {"THCOUNT", "TCNT", "THCNT"},
++      {"START", "STIME", "STARTED"}, {"CPUTIME", "TIME", "TIME"},
++      {"STATE", "S", "S"}, {"PGRP", "PGID", "PGRP"},
++    };
++    int sign = *type=='-' || *type=='+';
++
++    for (i = 0; i<ARRAY_LEN(names); i++) {
++      if (strncasecmp(type+sign, names[i][0], end-type-sign)
++        || strlen(names[i][0])!=end-type-sign) continue;
++      if (!field->title) field->title = names[i][2];
++      s = xmprintf("%.*s%s", sign, type, names[i][1]);
++      type = s;
++      end = s+strlen(s);
++      break;
++    }
++  }
++
+   // Find type
+   field->reverse = 1;
+   if (*type == '-') field->reverse = -1;
+@@ -1321,7 +1383,8 @@
+   if (-1 != (i = tty_fd())) {
+     struct stat st;
+ 
+-    if (!fstat(i, &st)) TT.tty = st.st_rdev;
++    // In URE every terminal is /dev/tty, and the session tells them apart.
++    if (!fstat(i, &st)) TT.tty = 0x500;
+   }
+ 
+   if (readfile("/proc/sys/kernel/pid_max", buf, 128))
+@@ -1331,7 +1394,7 @@
+ 
+ void ps_main(void)
+ {
+-  char **arg;
++  char **arg, *bsd = 0, *bsd_name = "ARGS=COMMAND";
+   struct dirtree *dt;
+   char *not_o;
+   int i;
+@@ -1355,20 +1418,43 @@
+   comma_args(TT.ps.k, &TT.kfields, "bad -k", parse_ko);
+   dlist_terminate(TT.kfields);
+ 
++  // Options as in BSD: ps aux, ps h 1
++  arg = toys.optargs;
++  if (*arg && **arg && !isdigit(**arg)) {
++    char *s, *all = "";
++
++    for (s = *arg; *s; s++) {
++      if (*s=='a') all = strcmp(all, "x") ? "a" : "ax";
++      else if (*s=='x') all = strcmp(all, "a") ? "x" : "ax";
++      else if (*s=='u') bsd = "USER,PID,%CPU,%MEM,VSZ,RSS,TTY,STAT,STIME=START,TIME,";
++      else if (*s=='h') toys.optflags |= FLAG_no_headers;
++      else if (*s=='c') bsd_name = "COMM=COMMAND";
++      else if (*s=='w') toys.optflags |= FLAG_w;
++      else if (*s!='e' && *s!='f') error_exit("unknown option '%c'", *s);
++    }
++    if (FLAG(w)) TT.width = 99999;
++    if (!strcmp(all, "ax")) toys.optflags |= FLAG_A;
++    else if (*all=='a') toys.optflags |= FLAG_a;
++    else if (*all=='x') bsd_own = 1;
++    if (!bsd) bsd = "PID,TTY,STAT,TIME,";
++    arg++;
++  }
++
+   // It's undocumented, but traditionally extra arguments are extra -p args
+-  for (arg = toys.optargs; *arg; arg++)
++  for (; *arg; arg++)
+     if (parse_rest(&TT.pp, *arg, strlen(*arg))) error_exit("bad %s", *arg);
+ 
+   // Figure out which fields to display
+-  not_o = "%sTTY,TIME,CMD";
++  not_o = "%sTTY,TIME,COMM=CMD";
+   if (FLAG(f))
+     sprintf(not_o = toybuf+128,
+       "USER:12=UID,%%sPPID,%s,STIME,TTY,TIME,ARGS=CMD", FLAG(T) ? "TCNT" :"C");
+   else if (FLAG(l))
+-    not_o = "F,S,UID,%sPPID,C,PRI,NI,BIT,SZ,WCHAN,TTY,TIME,CMD";
++    not_o = "F,S,UID,%sPPID,C,PRI,NI,BIT,SZ,WCHAN,TTY,TIME,COMM=CMD";
+   else if (CFG_IS_ANDROID) sprintf(not_o = toybuf+128,
+     "USER,%%sPPID,VSIZE:10,RSS,WCHAN:10,ADDR:10,S,%s",FLAG(T) ? "CMD" : "NAME");
+   sprintf(toybuf, not_o, FLAG(T) ? "PID,TID," : "PID,");
++  if (bsd) sprintf(toybuf, "%s%s", bsd, bsd_name);
+ 
+   // Init TT.fields. This only uses toybuf if TT.ps.o is NULL
+   if (FLAG(Z)) default_ko("LABEL", &TT.fields, 0, 0);
+@@ -1395,7 +1481,7 @@
+   // Calculate seen fields bit array, and if we aren't deferring printing
+   // print headers now (for low memory/nommu systems).
+   TT.bits = get_headers(TT.fields, toybuf, sizeof(toybuf));
+-  if (!FLAG(M) && toybuf[strspn(toybuf, " ")])
++  if (!FLAG(M) && !FLAG(no_headers) && toybuf[strspn(toybuf, " ")])
+     printf("%.*s\n", TT.width, toybuf);
+   if (!(FLAG(k)||FLAG(M))) TT.show_process = show_ps;
+   TT.match_process = ps_match_process;
+--- a/toys/posix/grep.c
++++ b/toys/posix/grep.c
+@@ -305,7 +305,7 @@
+ 
+     if (matched) {
+       // Finish off pending line color fragment.
+-      if (FLAG(color) && !FLAG(o)) {
++      if (FLAG(color) && !FLAG(o) && !FLAG(c)) {
+         xputsn(TT.grey);
+         if (ulen > start-line) xputsl(start, ulen-(start-line));
+         xputc(TT.delim);
+--- a/toys/other/stat.c
++++ b/toys/other/stat.c
+@@ -92,8 +92,8 @@
+   else if (type == 'D') out('x', stat->st_dev);
+   else if (type == 'f') out('x', stat->st_mode);
+   else if (type == 'F') {
+-    char *t = "character device\0directory\0block device\0" \
+-              "regular file\0symbolic link\0socket\0FIFO (named pipe)";
++    char *t = "character special file\0directory\0block special file\0" \
++              "regular file\0symbolic link\0socket\0fifo";
+     int i, filetype = stat->st_mode & S_IFMT;
+ 
+     for (i = 1; filetype != (i*8192) && i < 7; i++) t += strlen(t)+1;
+--- a/toys/pending/man.c
++++ b/toys/pending/man.c
+@@ -200,7 +200,7 @@
+   if (toys.optc == 1) {
+     if (strchr(*toys.optargs, '/')) fd = zopen(*toys.optargs);
+     else while ((fd == -1) && !manpath()) fd = tryfile(*toys.optargs);
+-    if (fd == -1) error_exit("no %s", *toys.optargs);
++    if (fd == -1) error_exit("No manual entry for %s", *toys.optargs);
+ 
+   // If they specified a section, look for file in that section
+   } else {

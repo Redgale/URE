@@ -35,7 +35,7 @@ for (const build of Object.keys(BUILDS)) describe(`jEdit, ${build}`, { timeout: 
   const ask = async (name, script) => {
     fs.rmSync(user(`${name}.txt`), { force: true }); fs.writeFileSync(user(`${name}.bsh`), `out = new StringBuilder();\n${script}\nw = new java.io.FileWriter("/home/user/${name}.txt"); w.write(out.toString()); w.close();\n`);
     await front('Terminal'); assert.equal(await sh(b.page, `jedit -run=/home/user/${name}.bsh; echo "[$?]"`, 60000), '[0]');
-    await until(() => fs.existsSync(user(`${name}.txt`)), `${name}.txt`, 60000); await b.page.waitForTimeout(500); return read(`${name}.txt`);
+    await until(() => fs.existsSync(user(`${name}.txt`)) && fs.statSync(user(`${name}.txt`)).size, `${name}.txt`, 60000); await b.page.waitForTimeout(500); return read(`${name}.txt`);
   };
   const consoleShown = () => ask('shown', 'out.append(jEdit.getActiveView().getDockableWindowManager().isDockableWindowVisible("console"));');
   const said = () => ask('said', 'out.append(jEdit.getActiveView().getDockableWindowManager().getDockable("console").getOutputPane().getText());');

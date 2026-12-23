@@ -227,7 +227,7 @@ impl Kernel {
         *c.close_on_exec.borrow_mut() = p.close_on_exec.borrow().clone();
         *c.terminal.borrow_mut() = p.terminal.borrow().clone();
         c.group.set(p.group.get());
-        *c.exe.borrow_mut() = p.exe.borrow().clone();
+        *c.exe.borrow_mut() = p.exe.borrow().clone(); *c.name.borrow_mut() = p.name.borrow().clone();
         c.umask.set(p.umask.get()); c.nice.set(p.nice.get()); c.max_fds.set(p.max_fds.get()); *c.limits.borrow_mut() = p.limits.borrow().clone();
         c.signals.set((p.signals.handled.get(), p.signals.ignored.get(), p.signals.blocked.get()));
         c
@@ -255,7 +255,7 @@ impl Kernel {
         p.borrowing.set(false);
         self.end_borrowers(p);
         drop(closing);
-        *p.exe.borrow_mut() = at; *p.argv.borrow_mut() = argv; *p.env.borrow_mut() = env; *p.cwd.borrow_mut() = cwd;
+        *p.exe.borrow_mut() = at; *p.name.borrow_mut() = None; *p.argv.borrow_mut() = argv; *p.env.borrow_mut() = env; *p.cwd.borrow_mut() = cwd;
         let g = &p.signals;
         g.set((0, g.ignored.get(), g.blocked.get()));
         self.launch(p, module, info, None)

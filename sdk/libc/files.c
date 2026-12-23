@@ -25,6 +25,14 @@ int dup2(int fd, int to) { if (to < 0) { errno = EBADF; return -1; } return resu
 int dup3(int fd, int to, int flags) { if (fd == to) { errno = EINVAL; return -1; } return keep_private(dup2(fd, to), flags); }
 int getdtablesize(void) { return ure_max_fds(UNCHANGED); }
 void sync(void) { ure_sync(); }
+/* The C library for WASI keeps the folder to itself. */
+int in_library(const char *path) __asm__("chdir");
+int chdir(const char *path) {
+  char now[4096];
+  if (in_library(path) < 0) return -1;
+  if (getcwd(now, sizeof now)) ure_tell_folder(now, strlen(now));
+  return 0;
+}
 int fchdir(int fd) { char path[4096]; int n = result(ure_fd_path(fd, path, sizeof path - 1)); if (n < 0) return -1; path[n] = 0; return chdir(path); }
 /* what: 0 asks, 1 locks, 2 waits and locks */
 static int record_lock(int fd, int what, int whose, struct flock *l) {
