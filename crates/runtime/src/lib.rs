@@ -34,6 +34,10 @@ pub(crate) struct Core {
     pub next_mode: Cell<Option<u16>>,
     /// What a Linux program has set about its sockets: descriptor, level, option.
     pub options: RefCell<HashMap<(Fd, u32, u32), Vec<u8>>>,
+    /// Where a Linux program's arguments are, how long they are, and the environment behind them.
+    pub arguments: Cell<(u32, u32, u32)>,
+    /// The names that threads other than the first gave themselves.
+    pub names: RefCell<HashMap<u32, String>>,
     /// How many threads a Linux program has made.
     pub last_thread: Cell<u32>,
     /// The children that each thread speaks for, because they run in this memory (`linux::borrow`). The last is the innermost.
@@ -227,7 +231,7 @@ impl Process {
     pub fn new(init: &[u8], port: MessagePort, shared: JsValue) -> Result<Process, JsError> {
         #[cfg(not(feature = "threads"))]
         let _ = shared;
-        let core = Rc::new(Core { ahead: RefCell::default(), init: usi::decode(init).map_err(|e| JsError::new(&e.to_string()))?, memory: Memory::default(), reply: RefCell::default(), listings: RefCell::default(), synced: RefCell::default(), places: RefCell::default(), borrowed: RefCell::default(), last_thread: Cell::default(), linux: Cell::default(), active: RefCell::default(), next_key: Cell::new(1), nudged: RefCell::default(), spurious: Cell::default(), options: RefCell::default(), next_mode: Cell::new(None), ended: Cell::default(), handlers: RefCell::default(), thrown: RefCell::default(), thread: Cell::default(), last_call: Cell::default(), sizes: RefCell::default(), port,
+        let core = Rc::new(Core { ahead: RefCell::default(), init: usi::decode(init).map_err(|e| JsError::new(&e.to_string()))?, memory: Memory::default(), reply: RefCell::default(), listings: RefCell::default(), synced: RefCell::default(), places: RefCell::default(), borrowed: RefCell::default(), last_thread: Cell::default(), names: RefCell::default(), arguments: Cell::default(), linux: Cell::default(), active: RefCell::default(), next_key: Cell::new(1), nudged: RefCell::default(), spurious: Cell::default(), options: RefCell::default(), next_mode: Cell::new(None), ended: Cell::default(), handlers: RefCell::default(), thrown: RefCell::default(), thread: Cell::default(), last_call: Cell::default(), sizes: RefCell::default(), port,
             #[cfg(feature = "threads")] shared: RefCell::new(shared.dyn_into().ok()), next_id: Cell::new(1), waiting: RefCell::default() });
         {
             let mut a = core.ahead.borrow_mut();
@@ -272,6 +276,13 @@ impl Process {
             let reply = core.raw_with(&usi::encode(&Req::WindowPresent { fd, width, height }), Some(bitmap)).await;
             match usi::decode::<Reply>(&reply).and_then(|r| r) { Ok(_) => 0, Err(e) => -(e.code as i32) }
         }))
+    }
+    /// What a copy of this process has to know, besides its memory: how far a Linux program has read its folders, and what it set about its sockets.
+    pub fn known(&self) -> Vec<u8> { usi::encode(&(self.core.linux.get(), self.core.arguments.get(), &*self.core.places.borrow(), &*self.core.options.borrow(), &*self.core.synced.borrow())) }
+    pub fn learn(&self, known: &[u8]) {
+        let Ok((linux, arguments, places, options, synced)) = usi::decode(known) else { return };
+        self.core.linux.set(linux); self.core.arguments.set(arguments);
+        (*self.core.places.borrow_mut(), *self.core.options.borrow_mut(), *self.core.synced.borrow_mut()) = (places, options, synced);
     }
     /// Starts a copy of this process. `image` is its memory as prelude.js packs it. Returns the copy's number, or a negative error code.
     pub fn fork(&self, stack: u32, image: Uint8Array) -> JsValue {

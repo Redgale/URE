@@ -8,6 +8,8 @@ use usi::{Code, DirEntry, Error, NodeKind, Pid, Result};
 /// Clock ticks in a second, which `sysconf(_SC_CLK_TCK)` gives too.
 const TICKS: f64 = 100.0;
 const PER_PROCESS: [&str; 10] = ["cmdline", "comm", "environ", "fd", "maps", "mounts", "net", "stat", "statm", "status"];
+/// Links to its folder, its program and `/` (`Kernel::proc_link`).
+const LINKS: [&str; 3] = ["cwd", "exe", "root"];
 /// The files of the system. The folders follow from them.
 const SYSTEM: [&str; 27] = ["/proc/cpuinfo", "/proc/filesystems", "/proc/loadavg", "/proc/meminfo", "/proc/mounts",
     "/proc/net/dev", "/proc/net/route", "/proc/net/tcp", "/proc/net/tcp6", "/proc/net/udp", "/proc/net/udp6", "/proc/net/unix", "/proc/stat", "/proc/swaps", "/proc/uptime", "/proc/version",
@@ -38,7 +40,7 @@ impl Kernel {
         let rest = if path == "/proc" { "" } else { path.strip_prefix("/proc/")? };
         let mut parts = rest.split('/').filter(|s| !s.is_empty());
         let Some(first) = parts.next() else { return Some(Ok(Node::Top)) };
-        let process = if first == "self" { self.proc(me.pid) } else { first.parse::<Pid>().ok().and_then(|pid| self.proc(pid)).filter(|p| !p.reaped.get()) };
+        let process = if first == "self" { self.proc(me.pid) } else { first.parse::<Pid>().ok().and_then(|pid| self.proc(pid)).filter(|p| self.listed(p)) };
         Some(match (process, parts.next(), parts.next()) {
             (None, ..) => self.system_node(path).ok_or_else(missing),
             (Some(p), None, _) => Ok(Node::Process(p)),
@@ -72,13 +74,13 @@ impl Kernel {
         let entry = |name: String, kind| DirEntry { name, kind, ino: 0 };
         Ok(match n {
             Node::Top => {
-                let mut e: Vec<DirEntry> = self.procs.borrow().values().filter(|p| !p.reaped.get()).map(|p| entry(p.pid.to_string(), NodeKind::Dir)).collect();
+                let mut e: Vec<DirEntry> = self.procs.borrow().values().filter(|p| p.ppid == 0 || self.listed(p)).map(|p| entry(p.pid.to_string(), NodeKind::Dir)).collect();
                 e.push(entry("self".into(), NodeKind::Dir));
                 e.extend(self.system_list("/proc"));
                 e
             }
             Node::Folder(path) => self.system_list(path),
-            Node::Process(_) => PER_PROCESS.map(|n| entry(n.into(), if n == "fd" || n == "net" { NodeKind::Dir } else { NodeKind::File })).into(),
+            Node::Process(_) => PER_PROCESS.map(|n| entry(n.into(), if n == "fd" || n == "net" { NodeKind::Dir } else { NodeKind::File })).into_iter().chain(LINKS.map(|n| entry(n.into(), NodeKind::Link))).collect(),
             Node::Fds(p) => p.fds.borrow().keys().map(|fd| entry(fd.to_string(), NodeKind::File)).collect(),
             _ => return Err(Code::ENOTDIR.into()),
         })
@@ -96,8 +98,10 @@ impl Kernel {
                 let pages = p.memory_bytes.get() / 4096;
                 let start = ((p.started_ms - self.booted_ms) / 1000.0 * TICKS).max(0.0) as u64;
                 // Fields 1 to 52 of proc_pid_stat(5); unknown ones are 0.
-                let mut f: Vec<String> = vec![p.pid.to_string(), format!("({})", comm(p)), state.into(), p.ppid.to_string(), p.group.get().to_string(), p.session.to_string()];
-                f.extend(["0", "-1", "4194304", "0", "0", "0", "0", "0", "0", "0", "0"].map(String::from));
+                let mut f: Vec<String> = vec![p.pid.to_string(), format!("({})", comm(p)), state.into(), self.parent(p).to_string(), p.group.get().to_string(), p.session.to_string()];
+                // The terminal by Linux's number for /dev/tty, and the group in its foreground.
+                f.extend(p.terminal.borrow().as_ref().map_or(["0".into(), "-1".into()], |t| [0x500.to_string(), t.group().to_string()]));
+                f.extend(["4194304", "0", "0", "0", "0", "0", "0", "0", "0"].map(String::from));
                 f.extend([(20 + p.nice.get()).to_string(), p.nice.get().to_string()]);
                 f.extend([p.threads.get().max(1).to_string(), "0".into(), start.to_string(), p.memory_bytes.get().to_string(), pages.to_string(), u64::MAX.to_string()]);
                 f[13] = ticks(p.work.ms(now)).to_string(); f[15] = ticks(p.work.children.get()).to_string();
@@ -108,7 +112,7 @@ impl Kernel {
                 let (state, long) = state(me, p);
                 let kb = p.memory_bytes.get() / 1024;
                 format!("Name:\t{}\nState:\t{state} ({long})\nTgid:\t{pid}\nPid:\t{pid}\nPPid:\t{}\nUid:\t1000\t1000\t1000\t1000\nGid:\t1000\t1000\t1000\t1000\nFDSize:\t{}\nVmSize:\t{kb} kB\nVmRSS:\t{kb} kB\nThreads:\t{}\n",
-                    comm(p), p.ppid, p.max_fds.get(), p.threads.get().max(1), pid = p.pid).into_bytes()
+                    comm(p), self.parent(p), p.max_fds.get(), p.threads.get().max(1), pid = p.pid).into_bytes()
             }
             // Of one's own terminal, as with signals: there may be secrets in it.
             Node::Of(p, "environ") => {
@@ -157,7 +161,7 @@ impl Kernel {
             "/proc/sys/kernel/hostname" => "ure\n".into(),
             "/proc/sys/kernel/osrelease" => format!("{}\n", usi::LINUX_RELEASE),
             "/proc/sys/kernel/ostype" => "Linux\n".into(),
-            "/proc/sys/kernel/pid_max" => format!("{}\n", i32::MAX),
+            "/proc/sys/kernel/pid_max" => "4194304\n".into(),
             "/proc/sys/net/core/somaxconn" => "4096\n".into(),
             // Every port is for everybody.
             "/proc/sys/net/ipv4/ip_unprivileged_port_start" => "0\n".into(),
@@ -213,7 +217,8 @@ fn hexadecimal(name: &str) -> Option<String> {
 
 fn ticks(ms: f64) -> u64 { (ms / 1000.0 * TICKS).max(0.0) as u64 }
 /// The name of the program, as long as Linux keeps it.
-fn comm(p: &Proc) -> String {
+pub(super) fn comm(p: &Proc) -> String {
+    if let Some(n) = &*p.name.borrow() { return n.clone(); }
     let argv = p.argv.borrow();
     let name = argv.first().map_or("", |a| a.rsplit('/').next().unwrap_or(a));
     name.chars().take(15).collect()

@@ -16,6 +16,7 @@
 #include <sys/mman.h>
 #include <sys/sendfile.h>
 #include <sys/stat.h>
+#include <sys/statvfs.h>
 #include <sys/sysinfo.h>
 #include <sys/xattr.h>
 #include <time.h>
@@ -219,14 +220,43 @@ int inotify_init(void) { return inotify_init1(0); }
 int inotify_add_watch(int fd, const char *path, uint32_t mask) { (void)path; (void)mask; errno = fcntl(fd, F_GETFD) < 0 ? EBADF : EINVAL; return -1; }
 int inotify_rm_watch(int fd, int wd) { (void)wd; errno = fcntl(fd, F_GETFD) < 0 ? EBADF : EINVAL; return -1; }
 
-/* The memory is what a program can grow to: 4 GiB, counted in pages of WebAssembly. Nothing of the machine's load is known. */
+/* As the files in /proc say. */
+static unsigned long long in_kb(const char *text, const char *name) { const char *at = strstr(text, name); return at ? strtoull(at + strlen(name), 0, 10) : 0; }
 int sysinfo(struct sysinfo *i) {
-  struct timespec t;
-  clock_gettime(CLOCK_MONOTONIC, &t);
+  char text[2048];
+  struct { const char *path; ssize_t n; } files[] = {{"/proc/meminfo", 0}, {"/proc/uptime", 0}, {"/proc/loadavg", 0}};
   memset(i, 0, sizeof *i);
-  i->uptime = t.tv_sec; i->mem_unit = 65536; i->totalram = sysconf(_SC_PHYS_PAGES); i->freeram = sysconf(_SC_AVPHYS_PAGES); i->procs = 1;
+  i->mem_unit = 65536;
+  for (int f = 0; f < 3; f++) {
+    int fd = open(files[f].path, O_RDONLY | O_CLOEXEC);
+    ssize_t n = fd < 0 ? -1 : read(fd, text, sizeof text - 1);
+    if (fd >= 0) close(fd);
+    if (n < 0) return -1;
+    text[n] = 0;
+    if (!f) {
+      i->totalram = in_kb(text, "MemTotal:") / 64; i->freeram = in_kb(text, "MemFree:") / 64;
+      i->totalswap = in_kb(text, "SwapTotal:") / 64; i->freeswap = in_kb(text, "SwapFree:") / 64;
+    } else if (f == 1) i->uptime = strtol(text, 0, 10);
+    else {
+      char *at = text;
+      for (int l = 0; l < 3; l++) i->loads[l] = strtod(at, &at) * 65536;
+      if ((at = strchr(at, '/'))) i->procs = strtoul(at + 1, 0, 10);
+    }
+  }
   return 0;
 }
+
+/* There is one file system. The only number for its size is how much the browser lets URE store. */
+static int space(struct statvfs *v) {
+  unsigned long long sizes[2] = {0, 0};
+  ure_space(sizes);
+  memset(v, 0, sizeof *v);
+  v->f_bsize = v->f_frsize = 4096; v->f_namemax = 255;
+  v->f_blocks = sizes[0] / 4096; v->f_bfree = v->f_bavail = sizes[1] / 4096;
+  return 0;
+}
+int statvfs(const char *restrict path, struct statvfs *restrict v) { struct stat s; return stat(path, &s) < 0 ? -1 : space(v); }
+int fstatvfs(int fd, struct statvfs *v) { struct stat s; return fstat(fd, &s) < 0 ? -1 : space(v); }
 
 /* Every thread runs on the one processor there is. */
 int sched_getcpu(void) { return 0; }

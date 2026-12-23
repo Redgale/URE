@@ -56,7 +56,7 @@ for (const build of ['st', 'mt']) describe(`Bash (${build})`, () => {
     assert.equal(await sh(page, 'jobs; echo none'), 'none');
   });
   test('what only the small shell had', async () => {
-    assert.match(await sh(page, 'ps'), /COMMAND[^]*bash/); assert.match(await sh(page, 'sleep 9 & kill %1; wait; echo ok'), /ok$/);
+    assert.match(await sh(page, 'ps'), /^ *PID TTY +TIME CMD\n[^]*\btty\b.*\bbash/); assert.match(await sh(page, 'sleep 9 & kill %1; wait; echo ok'), /ok$/);
     assert.match(await sh(page, 'confine --rw /tmp ls /home/user; echo $?'), /ermission denied|not allowed|Capabilities/);
   });
   /** Runs a script of tests/fixtures in an empty folder, here and in URE: both must print the same. */
@@ -71,6 +71,16 @@ for (const build of ['st', 'mt']) describe(`Bash (${build})`, () => {
   test('modes, umask and named pipes are as on Linux', () => same('modes'));
   test('hard links and times are as on Linux', () => same('hardlinks'));
   test('small things of the shell are as on Linux', () => same('shell', 'empty.c'));
+  test('devices look like devices, and can be copied from', async () => {
+    assert.equal(await sh(page, 'ls -l /dev/null | cut -c1-10; stat -c %F /dev/null; ls -l /dev | grep -c ^c'), 'crw-rw-rw-\ncharacter special file\n8');
+    fs.writeFileSync(path.join(folder, 'home/user/full'), 'text'); assert.equal(await sh(page, 'cp /dev/null full; echo $?; wc -c < full; tail /dev/null; cat full /dev/null'), '0\n0');
+    assert.equal(await sh(page, 'test -c /dev/null; echo $?; install /dev/null made; echo $?'), '0\n0'); assert.equal(await sh(page, 'find /dev -type c | wc -l'), '8');
+  });
+  test('lists of processes, with the options of ps on Linux and on BSD', async () => {
+    fs.writeFileSync(home('ps.sh'), 'sleep 77 & ps -o pid=,ppid=,comm=,args= -p $! | sed "s/$!/P/; s/$$/S/" | tr -s " "; ps h -p $! | tr -s " " | cut -d" " -f3-5; ps aux | head -1 | tr -s " "; ps aux | grep -c "[s]leep 77"; ps ax | grep -c "[s]leep 77"; ps -ef | grep "[s]leep 77" | cut -c1-5; pgrep sleep | grep -cx $!; pgrep -af "^sleep 7" | grep -c 77; pidof sleep | grep -cw $!; pkill sleep; wait $!; echo $?\n'); assert.equal(await sh(page, 'bash ps.sh 2>/dev/null'),
+      ' P S sleep sleep 77\ntty S+ 00:00:00\nUSER PID %CPU %MEM VSZ RSS TTY STAT START TIME COMMAND\n1\n1\nuser \n1\n1\n1\n143');
+    assert.match(await sh(page, 'free | tr -s " "'), /Mem: \d+ \d+/); assert.match(await sh(page, 'top -b -n 1 | head -20'), /PID USER.*COMMAND\n[^]*desktop/); assert.match(await sh(page, 'df /'), /Mounted on\nure +[1-9]\d+ +\d+ +\d+ +\d+% \/$/m); assert.equal(await sh(page, 'cd /tmp; pwdx $$ | cut -d" " -f2; readlink /proc/self/cwd; cd'), '/tmp\n/tmp'); assert.match(await sh(page, 'uptime'), /up .*load average/);
+  });
   test('every program knows the time zone, as on Linux', async () => {
     assert.equal(await sh(page, 'readlink /etc/localtime; echo "[$TZ]"'), `../usr/share/zoneinfo/${new Intl.DateTimeFormat().resolvedOptions().timeZone}\n[]`);
     await same('zones', 'zones.c');

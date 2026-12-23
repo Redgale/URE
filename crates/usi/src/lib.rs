@@ -356,6 +356,9 @@ pub enum Req {
     /// Like `Read` at the descriptor's position, for a program that reads a file from front to back. Of a file, `more` bytes behind it come
     /// along (`Val::Ran`), which do not count as read.
     ReadOn { fd: Fd, len: u32, more: u32 },
+    /// The name that the process goes by in lists, at first that of its program (`PR_SET_NAME`). Sets it, if there is one here, and
+    /// its arguments, if it has written over them.
+    Comm { to: Option<String>, argv: Option<Vec<String>> },
 }
 /// With `Turns`, what comes is spread over the sockets; with `Latest`, the one bound last gets it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]

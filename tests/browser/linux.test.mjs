@@ -35,6 +35,11 @@ for (const build of ['st', 'mt']) describe(`Linux programs, ${build}`, { timeout
     // On this computer another program may just have the port that one of these gets: then what it did here is no measure.
     const said = fs.readFileSync(disk('home/user', name, 'log'), 'utf8'); assert.equal(said, said === want ? want : native(`${name}.c`));
   });
+  test('children go on beside their parent in a program prepared for it', async () => {
+    const cc = execFileSync('cargo', ['xtask', 'linux-cc-forks'], { cwd: ROOT, encoding: 'utf8' }).trim().split('\n').at(-1), dir = disk('home/user/forks'), p = path.join(dir, 'p'); fs.mkdirSync(path.join(dir, 'work'), { recursive: true });
+    execFileSync(cc, ['-D_GNU_SOURCE', '-w', path.join(FIXTURES, 'forks.c'), '-o', p]);
+    assert.equal(await sh(b.page, 'cd ~/forks/work; ../p > ../log 2>&1; echo "ended $?"; cd; sync', 60000), 'ended 0'); assert.equal(fs.readFileSync(path.join(dir, 'log'), 'utf8'), native('forks.c', ['cc', '-w', '-D_GNU_SOURCE']));
+  });
   test('functions called through pointers of other types run as on Linux', async () => {
     put({ 'casts.c': read('casts.c') }, 'casts');
     assert.equal(await sh(b.page, `cd ~/casts; ${LINUX} -w -pthread casts.c -o p && ./p > log; echo "ended $?"; cd; sync`, 60000), 'ended 0');

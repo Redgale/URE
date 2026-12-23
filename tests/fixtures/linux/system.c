@@ -13,6 +13,7 @@
 #include <sys/sysinfo.h>
 #include <sys/times.h>
 #include <sys/utsname.h>
+#include <sys/prctl.h>
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
@@ -63,6 +64,11 @@ int main(int argc, char **argv)
 	snprintf(link, sizeof link, "/proc/%d/exe", getppid()); CHECK(readlink(link, at, sizeof at) > 0);
 	char *path = getenv("PATH"); file("/proc/self/environ"); int same = 0; for (char *e = text; *e; e += strlen(e) + 1) if (!strncmp(e, "PATH=", 5)) same = !strcmp(e + 5, path); CHECK(same);
 	DIR *dir = opendir("/sys/devices/system/cpu"); int dirs = 0; for (struct dirent *e; dir && (e = readdir(dir));) { int i, end; if (sscanf(e->d_name, "cpu%d%n", &i, &end) == 1 && !e->d_name[end]) dirs++; } CHECK(dirs >= cpus);
+
+	char name[17] = {0}; CHECK(prctl(PR_SET_NAME, "a name that is long") == 0 && prctl(PR_GET_NAME, name) == 0 && !strcmp(name, "a name that is ")); CHECK(!strcmp(file("/proc/self/comm"), "a name that is \n"));
+	/* Linux shows what is there now where the arguments were. */
+	char was = argv[0][0]; argv[0][0] = '#'; prctl(PR_SET_NAME, name); CHECK(file("/proc/self/cmdline")[0] == '#' && !strcmp(text, argv[0])); argv[0][0] = was; prctl(PR_SET_NAME, name); CHECK(!strcmp(file("/proc/self/cmdline"), argv[0]));
+	snprintf(at, sizeof at, "PPid:\t%d\n", getppid()); CHECK(strstr(file("/proc/self/status"), at) && strstr(text, "Name:\ta name that is \n")); CHECK(prctl(PR_GET_DUMPABLE) >= 0); errno = 0; CHECK(prctl(9999) == -1 && errno == EINVAL);
 
 	// Time that a program computes, and time that it waits.
 	clock_t c = clock(); compute(100); double ms = (clock() - c) * 1000.0 / CLOCKS_PER_SEC; CHECK(ms > 50 && ms < 1000);

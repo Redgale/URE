@@ -3,8 +3,8 @@ use sh::shell::Shell;
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     let mut sh = Shell::new(vec!["sh".into()], std::env::vars());
-    // `ps` and `confine` are also programs, for other shells.
-    if let Some(own @ ("ps" | "confine")) = args.first().and_then(|a| a.rsplit('/').next()) {
+    // `confine` is also a program, for other shells.
+    if let Some(own @ "confine") = args.first().and_then(|a| a.rsplit('/').next()) {
         let line: Vec<String> = [own.to_string()].into_iter().chain(args[1..].iter().cloned()).collect();
         std::process::exit(sh::builtins::run(&mut sh, &line));
     }

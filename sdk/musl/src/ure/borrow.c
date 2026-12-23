@@ -72,9 +72,10 @@ pid_t __ure_vfork(int again) { return again ? back() : begin(BORROW_SHARED); }
 
 /* The child runs first, until it starts a program or ends; what it writes to memory is then undone. A child that waits for its
    parent would wait for ever, and one that returns from the function that called fork has nowhere to come back to: a program that
-   needs either must be built for a real fork. Other threads would lose what they do meanwhile, so with them only `environ` is undone,
+   needs either must be built for a real fork (fork.c), which it then gets here. Other threads would lose what they do meanwhile, so with them only `environ` is undone,
    which is how libuv gives a child its environment. */
 weak hidden void __fork_handler(int);
+weak hidden int __ure_true_fork(void);
 pid_t __ure_fork(int again)
 {
 	pthread_t self = __pthread_self();
@@ -86,12 +87,20 @@ pid_t __ure_fork(int again)
 		r = back();
 	} else {
 		if (__fork_handler) __fork_handler(-1);
+		if (__ure_true_fork && !INNERMOST(self) && (r = __ure_true_fork()) != -ENOSYS && r != -ENOTSUP) {
+			free(next);
+			next = 0;
+			if (!r) self->tid = __syscall(SYS_gettid), __ure_signals_forked();
+			r = __syscall_ret(r);
+			goto done;
+		}
 		tid = self->tid;
 		r = begin(libc.threads_minus_1 ? BORROW_SHARED : BORROW_COPIED);
 		if (!r) self->tid = __syscall(SYS_getpid);
 	}
+done:;
 	int error = errno;
-	if (__fork_handler) __fork_handler(!!r);
+	if (__fork_handler) __fork_handler(!r);
 	errno = error;
 	return r;
 }

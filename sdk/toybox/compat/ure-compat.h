@@ -2,6 +2,7 @@
 #pragma once
 #include <errno.h>
 #include <stddef.h>
+#include <sys/sysinfo.h>
 #include <sys/types.h>
 #define ENODATA ENOENT
 #define TIOCNOTTY 0x5422

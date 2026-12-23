@@ -96,7 +96,7 @@ struct Proc {
     worker: RefCell<Option<Box<dyn Worker>>>, /** Runs in its parent's memory (`Req::Borrow`). */ borrowing: Cell<bool>, threads: Cell<u32>, next_thread: Cell<u32>,
     group: Cell<Pid>, max_fds: Cell<u32>, umask: Cell<u16>, nice: Cell<i32>, /** Limits that were set, by Linux's numbers. */ limits: RefCell<HashMap<u32, (u64, u64)>>, terminal: RefCell<Option<Rc<Tty>>>, signals: process::Signals, /** Set while stopped. */ stopped: Cell<Option<Signal>>, /** Stopped or continued, and the parent has not been told. */ news: Cell<Option<Option<Signal>>>, /** The parent has been told how it ended. */ reaped: Cell<bool>,
     started_ms: f64, ended_ms: Cell<Option<f64>>, syscalls: Cell<u64>, memory_bytes: Cell<u64>,
-    /** The file of its program. */ exe: RefCell<String>, work: work::Work,
+    /** The file of its program. */ exe: RefCell<String>, /** The name it gave itself. */ name: RefCell<Option<String>>, work: work::Work,
 }
 impl Proc {
     fn alive(&self) -> bool { self.status.borrow().is_none() }
@@ -137,13 +137,17 @@ impl Kernel {
     fn add(&self, ppid: Pid, session: Option<Pid>, argv: Vec<String>, env: Vec<(String, String)>, cwd: String, grants: Vec<Grant>) -> Rc<Proc> {
         let pid = self.next_pid.replace(self.next_pid.get() + 1);
         let p = Rc::new(Proc { pid, ppid, session: session.unwrap_or(pid), argv: RefCell::new(argv), env: RefCell::new(env), cwd: RefCell::new(cwd), grants: RefCell::new(grants), fds: RefCell::default(), close_on_exec: RefCell::default(), program: RefCell::default(), group: Cell::new(pid), max_fds: Cell::new(calls::MAX_FDS), umask: Cell::new(0o022), nice: Cell::default(), limits: RefCell::default(), terminal: RefCell::default(), signals: process::Signals::default(), stopped: Cell::default(), news: Cell::default(), reaped: Cell::default(), status: RefCell::default(), changed: Waiters::default(), keys: RefCell::default(), worker: RefCell::default(), borrowing: Cell::default(), threads: Cell::new(1), next_thread: Cell::new(1),
-            started_ms: self.clock.now_ms(), ended_ms: Cell::default(), syscalls: Cell::default(), memory_bytes: Cell::default(), exe: RefCell::default(), work: work::Work::default() });
+            started_ms: self.clock.now_ms(), ended_ms: Cell::default(), syscalls: Cell::default(), memory_bytes: Cell::default(), exe: RefCell::default(), name: RefCell::default(), work: work::Work::default() });
         self.procs.borrow_mut().insert(pid, p.clone());
         p
     }
     /// Registers trusted code outside any worker (the desktop) as a process, so it uses the same calls as everyone else.
     pub fn create_root(&self, grants: Vec<Grant>) -> Pid { self.add(0, None, vec!["desktop".into()], vec![], "/".into(), grants).pid }
-    pub fn processes(&self) -> Vec<ProcInfo> { self.procs.borrow().values().map(|p| p.info()).collect() }
+    pub fn processes(&self) -> Vec<ProcInfo> { self.procs.borrow().values().map(|p| ProcInfo { ppid: self.parent(p), ..p.info() }).collect() }
+    /// Whether lists of processes have it: one that ended until its parent has asked, unless nobody is left to ask.
+    fn listed(&self, p: &Proc) -> bool { !p.reaped.get() && (p.alive() || p.ppid == 0 || self.proc(p.ppid).is_some_and(|q| q.alive())) }
+    /// The parent as others see it: when that has ended, the first process takes its place.
+    fn parent(&self, p: &Proc) -> Pid { if p.ppid == 0 || self.proc(p.ppid).is_some_and(|q| q.alive()) { p.ppid } else { 1 } }
     pub fn note_memory(&self, pid: Pid, bytes: u64) { if let Some(p) = self.proc(pid) { p.memory_bytes.set(bytes); } }
     /// The process's worker failed outside the program itself.
     pub fn worker_failed(&self, pid: Pid, why: String) { if let Some(p) = self.proc(pid) { self.finish(&p, ExitStatus { code: 134, signal: None, error: Some(why) }); } }

@@ -59,7 +59,7 @@ fn keep_templates(dir: &Path) -> Res {
 }
 pub fn patch(dir: &Path, level: &str, file: &Path) -> Res { run(Command::new("patch").args(["--quiet", level, "-d"]).arg(dir).arg("-i").arg(file)) }
 /// Lets a program that imports `ure_v0.fork` save its call stack and come back to it.
-fn forkable(program: &Path, out: &Path, more: &[&str]) -> Res {
+pub fn forkable(program: &Path, out: &Path, more: &[&str]) -> Res {
     let features = ["exception-handling", "bulk-memory", "bulk-memory-opt", "mutable-globals", "sign-ext", "nontrapping-float-to-int", "multivalue", "reference-types"].map(|f| format!("--enable-{f}"));
     run(Command::new(only_entry(&fetch(&BINARYEN)?)?.join("bin/wasm-opt")).args(features).args(more).args(["-O2", "--strip-debug", "--asyncify", "--pass-arg=asyncify-imports@ure_v0.fork"]).arg(program).arg("-o").arg(out))
 }

@@ -145,7 +145,23 @@ fn stack(c: &Core, at: u32) -> Vec<u8> {
 }
 /// The imports of module `linux` other than `syscall` (sdk/musl/crt/wasm32/crt1.c).
 pub fn start_size(c: &Core) -> i32 { stack(c, 0).len() as i32 }
-pub fn start(c: &Core, at: u32) -> Result<()> { c.memory.put(at, &stack(c, at)) }
+pub fn start(c: &Core, at: u32) -> Result<()> {
+    let b = stack(c, at);
+    let length = |v: &[String]| v.iter().map(|a| usi::bytes_of(a).len() as u32 + 1).sum::<u32>();
+    let first = u32::from_le_bytes([b[4], b[5], b[6], b[7]]);
+    if first != 0 { c.arguments.set((first, length(&c.init.argv), length(&c.env()))); }
+    c.memory.put(at, &b)
+}
+/// The arguments as they are now: programs write something else over them. Linux looks when somebody asks. URE cannot look into another's
+/// memory, so this is for when a program sets its name, which goes with it. As there, what no longer ends where it did goes on over the environment.
+fn arguments(c: &Core) -> Option<Vec<String>> {
+    let (at, args, env) = c.arguments.get();
+    let mut b = c.memory.get(at, args + env).ok()?;
+    let end = if args == 0 { return None } else if b[args as usize - 1] == 0 { args as usize } else { b.iter().position(|b| *b == 0).unwrap_or(b.len()) };
+    b.truncate(end);
+    while b.last() == Some(&0) { b.pop(); }
+    Some(b.split(|b| *b == 0).map(usi::text_of).collect())
+}
 
 /// Milliseconds since the system started, the same clock for all programs.
 fn uptime_ms(c: &Core) -> f64 { (wasi::time_origin() + wasi::performance_now() - c.init.booted_ms).max(0.0) }
@@ -298,10 +314,35 @@ const POLLNVAL: u16 = 32;
 const POLLRDHUP: u16 = 0x2000;
 async fn poll(c: &Core, ptr: u32, n: u32, timeout_ms: Option<f64>) -> Result<i32> {
     if n > 4096 { return no(Code::EINVAL); }
-    let end = timeout_ms.map(|t| wasi::performance_now() + t);
     let mut asked = vec![];
     for i in 0..n { asked.push((c.memory.u32(ptr + i * 8)? as i32, c.memory.u32(ptr + i * 8 + 4)? as u16)); }
-    let mut got = vec![0u16; n as usize];
+    let got = poll_these(c, &asked, timeout_ms).await?;
+    for (i, g) in got.iter().enumerate() { c.memory.put(ptr + i as u32 * 8 + 6, &g.to_le_bytes())?; }
+    Ok(got.iter().filter(|g| **g != 0).count() as i32)
+}
+/// Sets of descriptors as bits: to read, to write, and for what else may happen, which nothing in URE does.
+async fn select(c: &Core, n: u32, sets: [u32; 3], timeout_ms: Option<f64>) -> Result<i32> {
+    if n > 1024 { return no(Code::EINVAL); }
+    let words = n.div_ceil(32);
+    let mut bits = [[0u32; 32]; 3];
+    for (set, ptr) in bits.iter_mut().zip(sets) { if ptr != 0 { for w in 0..words { set[w as usize] = c.memory.u32(ptr + w * 4)?; } } }
+    let has = |set: &[u32; 32], fd: u32| set[fd as usize / 32] >> (fd % 32) & 1 != 0;
+    let asked: Vec<(i32, u16)> = (0..n).filter(|fd| bits.iter().any(|s| has(s, *fd))).map(|fd| (fd as i32, if has(&bits[0], fd) { 1 } else { 0 } | if has(&bits[1], fd) { 4 } else { 0 })).collect();
+    let got = poll_these(c, &asked, timeout_ms).await?;
+    if got.contains(&POLLNVAL) { return no(Code::EBADF); }
+    let (mut out, mut count) = ([[0u32; 32]; 3], 0);
+    for ((fd, events), got) in asked.iter().zip(got) {
+        for (set, wants, ready) in [(0, 1, READS | POLLHUP | POLLERR), (1, 4, WRITES | POLLERR)] {
+            if events & wants != 0 && got & ready != 0 { out[set][*fd as usize / 32] |= 1 << (fd % 32); count += 1; }
+        }
+    }
+    for (set, ptr) in out.iter().zip(sets) { if ptr != 0 { for w in 0..words { c.memory.put_u32(ptr + w * 4, set[w as usize])?; } } }
+    Ok(count)
+}
+/// What has happened to each of these descriptors, once something has or the time is over.
+async fn poll_these(c: &Core, asked: &[(i32, u16)], timeout_ms: Option<f64>) -> Result<Vec<u16>> {
+    let end = timeout_ms.map(|t| wasi::performance_now() + t);
+    let mut got = vec![0u16; asked.len()];
     let mut subs = vec![];
     for (i, (fd, events)) in asked.iter().enumerate() {
         if *fd < 0 { continue; }
@@ -334,8 +375,7 @@ async fn poll(c: &Core, ptr: u32, n: u32, timeout_ms: Option<f64>) -> Result<i32
             Want::Read => { let info = c.info(*fd).await?; if !info.flags.read { POLLERR } else { POLLHUP | if info.size > 0 { events & READS } else { 0 } } }
         };
     }
-    for (i, g) in got.iter().enumerate() { c.memory.put(ptr + i as u32 * 8 + 6, &g.to_le_bytes())?; }
-    Ok(got.iter().filter(|g| **g != 0).count() as i32)
+    Ok(got)
 }
 
 async fn ioctl(c: &Core, fd: Fd, request: u32, arg: u32) -> Result<i32> {
@@ -648,6 +688,7 @@ async fn answer(c: &Rc<Core>, n: u32, a: [u32; 6]) -> Result<i32> {
         436 => { for fd in a[0]..=a[1].min(1023) { c.forget(fd); c.sys(if a[2] & 4 != 0 { Req::CloseOnExec { fd, to: Some(true) } } else { Req::Close { fd } }).await.ok(); } Ok(0) }
 
         // Waiting and time
+        413 => { let t = span_ms(c, a[4])?; select(c, a[0], [a[1], a[2], a[3]], t).await }
         414 => { let t = span_ms(c, a[2])?; poll(c, a[0], a[1], t).await }
         403 => { let ns = clock_now(c, a[0]).await?; put_time(c, a[1], ns).map(|_| 0) }
         406 => { clock_ns(c, a[0])?; if a[1] != 0 { put_time(c, a[1], if matches!(a[0], 0 | 5 | 8 | 11) { 1_000_000 } else { 5_000 })?; } Ok(0) }
@@ -672,6 +713,24 @@ async fn answer(c: &Rc<Core>, n: u32, a: [u32; 6]) -> Result<i32> {
         93 | 94 => { c.exit(a[0] as i32 & 255, None).await; std::future::pending().await }
         96 | 172 | 178 if as_child(c) => number(c, Req::Getpid).await,
         96 | 172 | 178 => Ok(c.init.pid as i32),
+        // Names: the first thread's is the process's.
+        167 => match a[0] {
+            15 => {
+                let mut name = m.get(a[1], 16)?; name.truncate(name.iter().position(|b| *b == 0).unwrap_or(15).min(15));
+                let (name, thread) = (usi::text_of(&name), c.thread.get());
+                if thread == 0 { c.sys(Req::Comm { to: Some(name), argv: arguments(c) }).await?; } else { c.names.borrow_mut().insert(thread, name); }
+                Ok(0)
+            }
+            16 => {
+                let own = c.names.borrow().get(&c.thread.get()).cloned();
+                let name = match own { Some(n) => n, None => c.sys(Req::Comm { to: None, argv: None }).await?.text()? };
+                let mut b = usi::bytes_of(&name).to_vec(); b.resize(16, 0); b[15] = 0;
+                m.put(a[1], &b).map(|_| 0)
+            }
+            // Whether others may look into it, which nobody can.
+            3 => Ok(0), 4 if a[1] < 2 => Ok(0),
+            _ => no(Code::EINVAL),
+        },
         173 => { let me = number(c, Req::Getpid).await? as Pid; Ok(c.sys(Req::Ps).await?.procs()?.iter().find(|p| p.pid == me).map_or(1, |p| p.ppid) as i32) }
         // A thread's number is not that of any process, whose numbers stay below 0x4000.
         220 => {
