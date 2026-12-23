@@ -1,18 +1,8 @@
-//! Calls through function pointers whose type is not the function's (URE's ADR 0027).
-//!
-//! C code often calls a function through a pointer of another type: GLib stores `void f(Self *)` as a `GInstanceInitFunc`, which it
-//! calls with two arguments, and `g_list_foreach (l, (GFunc) g_object_unref, NULL)` passes one too many. Native code ignores the
-//! extra arguments; WebAssembly's `call_indirect` checks the type and traps. Here each `call_indirect` becomes a call to a function
-//! that looks at what is in the table (`ref.test`) and calls it as it is (`call_ref`): with the same arguments if its type is the
-//! call's, which is the usual case; otherwise with fewer of them, or more (zeros), or a result dropped or made zero, as a native call
-//! would. What fits none of these traps as before. Types are compared by structure, so this works for functions of other modules.
-
-use crate::Res;
+//! For libraries, which are loaded into programs that nobody knows yet: every call may find anything.
+use crate::{Error as Failed, Signature, instead};
 use std::collections::BTreeMap;
 use wasm_encoder::{CodeSection, Function, FunctionSection, HeapType, Instruction, RefType, TypeSection, ValType, reencode::{Error, Reencode, utils}};
 use wasmparser::{FunctionBody, Operator, Parser, Payload, TypeRef};
-
-type Signature = (Vec<ValType>, Vec<ValType>);
 
 struct Casts {
     /// The module's own types, as many as there are.
@@ -30,24 +20,13 @@ impl Casts {
         self.added.push(s);
         (self.types.len() + self.added.len() - 1) as u32
     }
-    /// What a call of this type may find instead, in order: fewer arguments first, as C programs pass extra ones far more often.
-    fn instead(params: &[ValType], results: &[ValType]) -> Vec<Signature> {
-        let mut ways = vec![];
-        for n in (0..params.len()).rev() { ways.push((params[..n].to_vec(), results.to_vec())); }
-        for extra in 1..=2 { ways.push(([params, &vec![ValType::I32; extra]].concat(), results.to_vec())); }
-        for n in (0..=params.len()).rev() {
-            if results.is_empty() { for r in [ValType::I32, ValType::I64, ValType::F32, ValType::F64] { ways.push((params[..n].to_vec(), vec![r])); } }
-            else { ways.push((params[..n].to_vec(), vec![])); }
-        }
-        ways
-    }
     fn caller(&mut self, ty: u32, table: u32) -> Function {
         let (params, results) = self.types[ty as usize].clone();
         let at = params.len() as u32;
         let f = at + 1;
         let mut out = Function::new([(1, ValType::Ref(RefType::FUNCREF))]);
         out.instruction(&Instruction::LocalGet(at)).instruction(&Instruction::TableGet(table)).instruction(&Instruction::LocalSet(f));
-        for (p, r) in std::iter::once((params.clone(), results.clone())).chain(Self::instead(&params, &results)) {
+        for (p, r) in std::iter::once((params.clone(), results.clone())).chain(instead(&params, &results)) {
             let t = self.ty((p.clone(), r.clone()));
             out.instruction(&Instruction::LocalGet(f)).instruction(&Instruction::RefTestNonNull(HeapType::Concrete(t))).instruction(&Instruction::If(wasm_encoder::BlockType::Empty));
             for i in 0..p.len() {
@@ -115,7 +94,7 @@ impl Reencode for Casts {
 }
 
 /// The module, with every `call_indirect` forgiving as native calls are. A module without one comes back as it was.
-pub fn forgive(wasm: &[u8]) -> Res<Vec<u8>> {
+pub fn forgive(wasm: &[u8]) -> Result<Vec<u8>, Failed> {
     let mut c = Casts { types: vec![], functions: 0, calls: BTreeMap::new(), added: vec![] };
     let mut found = vec![];
     for p in Parser::new(0).parse_all(wasm) {
@@ -143,7 +122,7 @@ pub fn forgive(wasm: &[u8]) -> Res<Vec<u8>> {
     for (n, (ty, table)) in found.into_iter().enumerate() {
         c.calls.insert((ty, table), c.functions + n as u32);
         let (mut p, r) = c.types[ty as usize].clone();
-        let instead = Casts::instead(&p, &r);
+        let instead = instead(&p, &r);
         p.push(ValType::I32);
         c.ty((p, r));
         for s in instead { c.ty(s); }
@@ -151,68 +130,4 @@ pub fn forgive(wasm: &[u8]) -> Res<Vec<u8>> {
     let mut module = wasm_encoder::Module::new();
     c.parse_core_module(&mut module, Parser::new(0), wasm).map_err(|e| e.to_string())?;
     Ok(module.finish())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use std::process::Command;
-
-    // Functions of several types in a table, called through pointers of other types; `got` notes what each was given.
-    const MODULE: &str = r#"(module
-        (import "t" "got" (func $got (param i32)))
-        (table 8 funcref)
-        (elem (i32.const 0) $one $two $answer $nothing $three $f64)
-        (type $two (func (param i32 i32)))
-        (type $two_r (func (param i32 i32) (result i32)))
-        (type $none_r (func (result i32)))
-        (type $one_r (func (param i32) (result i32)))
-        (func $one (param i32) (call $got (local.get 0)))
-        (func $two (param i32 i32) (call $got (i32.add (local.get 0) (local.get 1))))
-        (func $answer (result i32) (i32.const 42))
-        (func $nothing)
-        (func $three (param i32 i32 i32) (call $got (i32.add (local.get 2) (i32.const 1000))))
-        (func $f64 (param f64))
-        (func (export "as_two") (param i32 i32 i32) (call_indirect (type $two) (local.get 1) (local.get 2) (local.get 0)))
-        (func (export "as_two_r") (param i32 i32 i32) (result i32) (call_indirect (type $two_r) (local.get 1) (local.get 2) (local.get 0)))
-        (func (export "as_none_r") (param i32) (result i32) (call_indirect (type $none_r) (local.get 0)))
-        (func (export "as_one_r") (param i32 i32) (result i32) (call_indirect (type $one_r) (local.get 1) (local.get 0))))"#;
-
-    fn run(script: &str) -> String {
-        let wasm = forgive(&wat::parse_str(MODULE).unwrap()).unwrap();
-        // Tests run at once, in one process: each run has a folder of its own.
-        static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-        let dir = std::env::temp_dir().join(format!("ure-casts-{}-{}", std::process::id(), NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
-        std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join("m.wasm"), &wasm).unwrap();
-        let js = format!("const got = []; const m = new WebAssembly.Instance(new WebAssembly.Module(require('fs').readFileSync({:?})), {{ t: {{ got: v => got.push(v) }} }}).exports;\n\
-            const r = []; const t = f => {{ try {{ r.push(String(f())); }} catch (e) {{ r.push(e.constructor.name); }} }};\n{script}\nconsole.log(r.join(' ') + ' | ' + got.join(' '));", dir.join("m.wasm"));
-        let out = Command::new("node").arg("-e").arg(js).output().expect("node runs the test");
-        std::fs::remove_dir_all(&dir).ok();
-        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
-        String::from_utf8(out.stdout).unwrap().trim().to_string()
-    }
-
-    #[test]
-    fn calls_of_the_right_type_are_as_before() {
-        assert_eq!(run("t(() => m.as_two(1, 3, 4)); t(() => m.as_none_r(2));"), "undefined 42 | 7");
-    }
-    #[test]
-    fn extra_arguments_are_left_out_and_missing_ones_are_zero() {
-        // GLib's instance and class initializers, and (GFunc) g_object_unref: one argument too many. And one too few.
-        assert_eq!(run("t(() => m.as_two(0, 5, 6)); t(() => m.as_two(4, 7, 8));"), "undefined undefined | 5 1000");
-    }
-    #[test]
-    fn results_are_dropped_or_zero() {
-        assert_eq!(run("t(() => m.as_two_r(0, 9, 9)); t(() => m.as_one_r(3, 1)); t(() => m.as_two(2, 0, 0));"), "0 0 undefined | 9");
-    }
-    #[test]
-    fn what_fits_nothing_still_traps() {
-        assert_eq!(run("t(() => m.as_two(5, 1, 1)); t(() => m.as_two(7, 1, 1));"), "RuntimeError RuntimeError |");
-    }
-    #[test]
-    fn modules_without_calls_through_pointers_are_unchanged() {
-        let wasm = wat::parse_str("(module (func (export \"f\")))").unwrap();
-        assert_eq!(forgive(&wasm).unwrap(), wasm);
-    }
 }

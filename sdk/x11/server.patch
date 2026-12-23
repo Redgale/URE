@@ -1,0 +1,92 @@
+--- a/hw/meson.build
++++ b/hw/meson.build
+@@ -2,6 +2,10 @@
+     subdir('kdrive')
+ endif
+ 
++if get_option('ure')
++    subdir('ure')
++endif
++
+ if build_xvfb
+     subdir('vfb')
+ endif
+--- a/hw/ure/meson.build
++++ b/hw/ure/meson.build
+@@ -0,0 +1,7 @@
++executable('Xure',
++    ['ure.c', '../../mi/miinitext.c', '../../mi/miinitext.h'],
++    include_directories: [inc, include_directories('../../composite', '../../miext/damage', '../../randr', '../../render')],
++    dependencies: common_dep,
++    link_with: [libxserver_main, libxserver_fb, libxserver, libxserver_xkb_stubs, libxserver_xi_stubs],
++    install: true,
++)
+--- a/meson.build
++++ b/meson.build
+@@ -676,7 +676,6 @@
+     serverconfigdir = get_option('prefix') / get_option('libdir') / 'xorg'
+ endif
+ 
+-subdir('man')
+ 
+ require_docs = get_option('docs') == 'true'
+ require_devel_docs = get_option('devel-docs') == 'true'
+@@ -758,7 +757,6 @@
+ if build_xorg or get_option('xephyr')
+     subdir('exa')
+ endif
+-subdir('doc')
+ 
+ # Common static libraries of all X servers
+ libxserver = [
+@@ -787,7 +785,6 @@
+ subdir('hw')
+ 
+ if host_machine.system() != 'windows'
+-    subdir('test')
+ endif
+ 
+ if build_xorg
+--- a/meson_options.txt
++++ b/meson_options.txt
+@@ -6,6 +6,8 @@
+        description: 'Enable glamor (default yes for Xorg builds)')
+ option('xnest', type: 'combo', choices: ['true', 'false', 'auto'], value: 'auto',
+        description: 'Enable Xnest nested X server')
++option('ure', type: 'boolean', value: false,
++       description: 'Build the server for the desktop of URE')
+ option('xvfb', type: 'boolean', value: true,
+        description: 'Enable Xvfb X server')
+ option('xwin', type: 'combo', choices: ['true', 'false', 'auto'], value: 'auto',
+--- a/xkb/ddxLoad.c
++++ b/xkb/ddxLoad.c
+@@ -387,7 +387,28 @@
+                    keybd && keybd->name ? keybd->name : "(unnamed keyboard)");
+         return 0;
+     }
+-    else if (!XkbDDXCompileKeymapByNames(xkb, names, want, need,
++
++    /* URE: a keyboard that was compiled when URE was made needs no compiler, which takes long to start. */
++    if (names->symbols) {
++        char path[PATH_MAX];
++        int n = snprintf(path, sizeof(path), "%s/compiled/", XkbBaseDirectory);
++
++        for (const char *c = names->symbols; *c && n < sizeof(path) - 5; c++)
++            path[n++] = isalnum((unsigned char) *c) ? *c : '_';
++        strcpy(path + n, ".xkm");
++        FILE *file = fopen(path, "rb");
++        if (file) {
++            unsigned missing = XkmReadFile(file, need, want, xkbRtrn);
++            fclose(file);
++            if (*xkbRtrn) {
++                if (nameRtrn)
++                    strlcpy(nameRtrn, names->symbols, nameRtrnLen);
++                return (need | want) & ~missing;
++            }
++        }
++    }
++
++    if (!XkbDDXCompileKeymapByNames(xkb, names, want, need,
+                                          nameRtrn, nameRtrnLen)) {
+         LogMessage(X_ERROR, "XKB: Couldn't compile keymap\n");
+         return 0;

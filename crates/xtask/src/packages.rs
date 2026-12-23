@@ -35,7 +35,7 @@ pub fn fetch(s: &Source) -> Res<PathBuf> {
     let file = download(s.url, s.sha256)?;
     let part = out.with_extension("unpacking");
     fs::remove_dir_all(&part).ok(); fs::create_dir_all(&part)?;
-    run(Command::new("tar").arg("xzf").arg(&file).arg("-C").arg(&part))?;
+    run(Command::new("tar").arg("xf").arg(&file).arg("-C").arg(&part))?;
     fs::rename(part, &out)?;
     Ok(out)
 }
@@ -134,7 +134,7 @@ pub fn builtin() -> Res<(String, Vec<u8>)> {
 }
 
 /// Rust is only made on request: nobody here has rebuilt its compiler from source (ADR 0012).
-pub fn build(name: Option<&str>) -> Res { match name { Some("rust") => save(rust()?), Some("python") => save(crate::python::python()?), Some("java") => save(crate::java::java()?), Some("javafx") => save(crate::javafx::javafx()?), Some("maven") => save(crate::maven::maven()?), Some("jedit") => save(crate::jedit::jedit()?), Some("bluej") => save(crate::bluej::bluej()?), Some("node") => save(crate::node::node()?), _ => Err("which package: rust, python, java, javafx, maven, jedit, bluej or node?".into()) } }
+pub fn build(name: Option<&str>) -> Res { match name { Some("rust") => save(rust()?), Some("python") => save(crate::python::python()?), Some("java") => save(crate::java::java()?), Some("javafx") => save(crate::javafx::javafx()?), Some("maven") => save(crate::maven::maven()?), Some("jedit") => save(crate::jedit::jedit()?), Some("bluej") => save(crate::bluej::bluej()?), Some("node") => save(crate::node::node()?), Some("x11") => save(crate::x11::x11()?), _ => Err("which package: rust, python, java, javafx, maven, jedit, bluej, node or x11?".into()) } }
 fn save((m, files): (Manifest, Files)) -> Res {
     let out = root().join("dist").join(format!("{}.urepkg", m.name));
     let b = pkg::pack(m, files)?;
@@ -256,6 +256,10 @@ fn clang(sdk: &Sdk) -> Res<(Manifest, Files)> {
     add(&mut f, &sdk.headers[0], "/usr/include/ure", &|_| true)?;
     // Programs for Linux (ADR 0032).
     f.extend(crate::musl::files(&lib.join("libsetjmp.a"))?);
+    // Their C++ library. Its headers are those above, except for one with its choices.
+    let cxx = crate::cxx::linux(&crate::musl::compiler()?)?;
+    f.push(("/usr/include/wasm32-linux-musl/c++/v1/__config_site".into(), fs::read(cxx.join("include/c++/v1/__config_site"))?));
+    for n in ["libc++.a", "libc++abi.a", "libunwind.a"] { f.push((format!("/usr/lib/wasm32-linux-musl/{n}"), fs::read(cxx.join("lib").join(n))?)); }
     for n in ["LLVM.txt", "wasi-libc.txt"] { f.push((format!("/usr/share/licenses/clang/{n}"), fs::read(root().join("crates/xtask/licenses").join(n))?)); }
 
     Ok((Manifest {

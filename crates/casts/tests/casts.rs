@@ -1,0 +1,88 @@
+//! Functions called through pointers of other types, run by this computer's Node.
+use casts::{library, program};
+use std::process::Command;
+
+// Functions of several types in a table, called through pointers of other types; `got` notes what each was given.
+const MODULE: &str = r#"(module
+    (import "t" "got" (func $got (param i32)))
+    (table 8 funcref)
+    (elem (i32.const 0) $one $two $answer $nothing $three $f64)
+    (type $two (func (param i32 i32)))
+    (type $two_r (func (param i32 i32) (result i32)))
+    (type $none_r (func (result i32)))
+    (type $one_r (func (param i32) (result i32)))
+    (func $one (param i32) (call $got (local.get 0)))
+    (func $two (param i32 i32) (call $got (i32.add (local.get 0) (local.get 1))))
+    (func $answer (result i32) (i32.const 42))
+    (func $nothing)
+    (func $three (param i32 i32 i32) (call $got (i32.add (local.get 2) (i32.const 1000))))
+    (func $f64 (param f64))
+    (func (export "as_two") (param i32 i32 i32) (call_indirect (type $two) (local.get 1) (local.get 2) (local.get 0)))
+    (func (export "as_two_r") (param i32 i32 i32) (result i32) (call_indirect (type $two_r) (local.get 1) (local.get 2) (local.get 0)))
+    (func (export "as_none_r") (param i32) (result i32) (call_indirect (type $none_r) (local.get 0)))
+    (func (export "as_one_r") (param i32 i32) (result i32) (call_indirect (type $one_r) (local.get 1) (local.get 0))))"#;
+
+type Way = fn(&[u8]) -> Result<Vec<u8>, casts::Error>;
+fn run(script: &str) -> String { let (a, b) = (run_as(library, MODULE, script), run_as(program, MODULE, script)); assert_eq!(a, b); a }
+fn run_as(way: Way, module: &str, script: &str) -> String {
+    let wasm = way(&wat::parse_str(module).unwrap()).unwrap();
+    wasmparser::Validator::new_with_features(wasmparser::WasmFeatures::all()).validate_all(&wasm).unwrap();
+    // Tests run at once, in one process: each run has a folder of its own.
+    static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let dir = std::env::temp_dir().join(format!("ure-casts-{}-{}", std::process::id(), NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("m.wasm"), &wasm).unwrap();
+    let js = format!("const got = []; const m = new WebAssembly.Instance(new WebAssembly.Module(require('fs').readFileSync({:?})), {{ t: {{ got: v => got.push(v) }} }}).exports;\n\
+        const r = []; const t = f => {{ try {{ r.push(String(f())); }} catch (e) {{ r.push(e.constructor.name); }} }};\n{script}\nconsole.log(r.join(' ') + ' | ' + got.join(' '));", dir.join("m.wasm"));
+    let out = Command::new("node").arg("-e").arg(js).output().expect("node runs the test");
+    std::fs::remove_dir_all(&dir).ok();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    String::from_utf8(out.stdout).unwrap().trim().to_string()
+}
+
+#[test]
+fn calls_of_the_right_type_are_as_before() {
+    assert_eq!(run("t(() => m.as_two(1, 3, 4)); t(() => m.as_none_r(2));"), "undefined 42 | 7");
+}
+#[test]
+fn extra_arguments_are_left_out_and_missing_ones_are_zero() {
+    // GLib's instance and class initializers, and (GFunc) g_object_unref: one argument too many. And one too few.
+    assert_eq!(run("t(() => m.as_two(0, 5, 6)); t(() => m.as_two(4, 7, 8));"), "undefined undefined | 5 1000");
+}
+#[test]
+fn results_are_dropped_or_zero() {
+    assert_eq!(run("t(() => m.as_two_r(0, 9, 9)); t(() => m.as_one_r(3, 1)); t(() => m.as_two(2, 0, 0));"), "0 0 undefined | 9");
+}
+#[test]
+fn what_fits_nothing_still_traps() {
+    assert_eq!(run("t(() => m.as_two(5, 1, 1)); t(() => m.as_two(7, 1, 1));"), "RuntimeError RuntimeError |");
+}
+#[test]
+fn modules_without_calls_through_pointers_are_unchanged() {
+    let wasm = wat::parse_str("(module (func (export \"f\")))").unwrap();
+    assert_eq!(library(&wasm).unwrap(), wasm); assert_eq!(program(&wasm).unwrap(), wasm);
+}
+
+#[test]
+fn a_program_pays_only_for_calls_that_can_find_another_type() {
+    // Nothing whose address is taken has a type that would do instead.
+    let wasm = wat::parse_str("(module (table 1 funcref) (elem (i32.const 0) $f) (type $t (func (param i32))) (func $f (param i32)) (func $other (param i32 i32)) (func (export \"go\") (call_indirect (type $t) (i32.const 1) (i32.const 0))))").unwrap();
+    assert_eq!(program(&wasm).unwrap(), wasm);
+}
+#[test]
+fn what_debuggers_know_stays_when_calls_are_changed_in_place() {
+    let source = r#"(module (table 2 funcref) (elem (i32.const 0) $a $b) (type $t (func (param i32 i32))) (func $a (param i32)) (func $b (param i32 i32))
+        (func (export "go") (call_indirect (type $t) (i32.const 1) (i32.const 2) (i32.const 0))) (@custom ".debug_info" "known"))"#;
+    let (wasm, new) = (wat::parse_str(source).unwrap(), program(&wat::parse_str(source).unwrap()).unwrap());
+    assert_ne!(new, wasm); assert!(new.windows(5).any(|w| w == b"known"));
+}
+#[test]
+fn a_function_that_was_declared_differently_is_called() {
+    // What wasm-ld makes of `void put(); put(5);`, `int none(void)` called as `void none(int)`, and types that nothing can bring together.
+    let module = r#"(module (import "t" "got" (func $got (param i32)))
+        (func $"signature_mismatch:put" (param i32) (unreachable)) (func $put (param i32 i32) (call $got (i32.add (local.get 0) (local.get 1))))
+        (func $"signature_mismatch:none" (param i32) (unreachable)) (func $none (result i32) (call $got (i32.const 9)) (i32.const 3))
+        (func $"signature_mismatch:bad" (param f64) (unreachable)) (func $bad (param i32))
+        (func (export "as_two") (call $"signature_mismatch:put" (i32.const 5))) (func (export "as_none") (call $"signature_mismatch:none" (i32.const 1))) (func (export "as_bad") (call $"signature_mismatch:bad" (f64.const 1))))"#;
+    assert_eq!(run_as(program, module, "t(m.as_two); t(m.as_none); t(m.as_bad);"), "undefined undefined RuntimeError | 5 9");
+}

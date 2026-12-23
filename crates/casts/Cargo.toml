@@ -1,0 +1,18 @@
+[package]
+name = "casts"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Makes calls through function pointers of another type work in WebAssembly as they do natively"
+
+[dependencies]
+wasm-encoder = { version = "0.245", default-features = false, features = ["wasmparser"] }
+wasmparser = { version = "0.245", default-features = false, features = ["features", "simd"] }
+
+[dev-dependencies]
+wasmparser = { version = "0.245", default-features = false, features = ["validate"] }
+wat = "1"
+
+[lints]
+workspace = true

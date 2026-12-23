@@ -56,11 +56,25 @@ Build config: +assertions
     for t in ["--target=wasm32-linux-musl a.c", "-target wasm32-unknown-linux-musl a.c", "a.c --target=wasm32-unknown-linux"] { let mut a = v(t); assert!(cc::take_linux(&mut a), "{t}"); assert_eq!(a, ["a.c"]); }
     for t in ["a.c", "--target=wasm32-wasip1 a.c", "-target wasm32-wasip1 a.c"] { let mut a = v(t); assert!(!cc::take_linux(&mut a)); assert_eq!(a, v(t)); }
     let d = cc::linux_defaults(&v("a.c -o a"), None).join(" ");
-    for f in ["-Xclang -triple -Xclang wasm32-unknown-linux-musl", "-nostdlibinc -isystem /usr/include/wasm32-linux-musl", "-matomics", "-mllvm -wasm-enable-sjlj", "-fvisibility=default"] { assert!(d.contains(f), "{f}: {d}"); }
+    for f in ["-Xclang -triple -Xclang wasm32-unknown-linux-musl", "-nostdlibinc -Xclang -c-isystem -Xclang /usr/include/wasm32-linux-musl -cxx-isystem /usr/include/wasm32-linux-musl/c++/v1 -cxx-isystem /usr/include/c++/v1 -cxx-isystem /usr/include/wasm32-linux-musl", "-matomics", "-mllvm -wasm-enable-sjlj", "-fvisibility=default"] { assert!(d.contains(f), "{f}: {d}"); }
     assert!(!d.contains("WASI") && !d.contains("/usr/include/ure"), "{d}");
 }
 #[test] fn linux_programs_are_linked_with_musl() {
     let l = cc::linux_link_line(steps(HASHES).unwrap().remove(1)).join(" ");
     assert_eq!(l, "wasm-ld -z stack-size=8388608 --stack-first --export=__stack_pointer --export-if-defined=__tls_base -L/usr/lib/wasm32-linux-musl -m wasm32 /usr/lib/wasm32-linux-musl/crt1.o /tmp/a b-1.o -lsetjmp -lc -o t /usr/lib/wasm32-linux-musl/crtn.o");
     let bare = v("wasm-ld --no-entry a.o -o a.wasm"); assert_eq!(cc::linux_link_line(bare.clone()), bare);
+}
+
+#[test] fn linux_programs_in_cxx_have_their_own_library() {
+    // The unwinder follows the library that needs it.
+    let l = cc::linux_link_line(v("wasm-ld -m wasm32 -L/usr/lib/wasm32-wasip1/eh -L/usr/lib/wasm32-wasip1 /usr/lib/wasm32-wasip1/crt1-command.o a.o -lc++ -lc++abi -lc -o t")).join(" ");
+    assert!(l.contains(" a.o -lc++ -lc++abi -lunwind -lsetjmp -lc ") && !l.contains("wasip1"), "{l}");
+    let d = cc::linux_defaults(&v("-nostdinc++ a.cc"), None).join(" ");
+    assert!(d.contains("-cxx-isystem /usr/include/wasm32-linux-musl ") && !d.contains("c++/v1"), "{d}");
+}
+#[test] fn options_that_only_concern_elf_are_left_out() {
+    let given = v("wasm-ld --as-needed a.o --start-group -la -lb --end-group -rpath-link /usr/lib -dynamic-linker /lib/ld.so --hash-style=gnu --version-script a.map --version-script=b.map --exclude-libs ALL -Bsymbolic-functions --no-undefined --gc-sections -o t");
+    assert_eq!(cc::for_wasm(given), v("wasm-ld a.o -la -lb --gc-sections -o t"));
+    // What has a meaning is refused by the linker, and other tools have options of their own.
+    for l in ["wasm-ld --defsym=a=1 a.o", "clang -cc1 --as-needed"] { assert_eq!(cc::for_wasm(v(l)), v(l)); }
 }

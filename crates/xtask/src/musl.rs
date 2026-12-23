@@ -92,10 +92,16 @@ pub fn compiler() -> Res<PathBuf> {
     let at = root().join("target/system/linux-cc");
     fs::write(&at, format!(r#"#!/bin/sh
 for a; do case $a in -c|-E|-S|-M|-MM) compile=1;; esac; done
+# Options for ELF, which URE's cc leaves out as well, and one that would share the memory between workers.
+for a; do shift; case $a in -Wl,--start-group|-Wl,--end-group|-Wl,--as-needed|-Wl,--no-as-needed|-Wl,--no-undefined) ;; -pthread) set -- "$@" -D_REENTRANT;; *) set -- "$@" "$a";; esac; done
 set -- {TARGET} -O2 -nostdlibinc -isystem '{musl}/include' -idirafter '{}' "$@"
 [ "$compile" ] && exec clang "$@"
-exec clang -Wno-unused-command-line-argument -B '{ld}' --ld-path='{ld}/wasm-ld' -nostdlib -Wl,-z,stack-size=8388608 -Wl,--stack-first -Wl,--export=__stack_pointer -Wl,--export-if-defined=__tls_base '{musl}/lib/crt1.o' "$@" -x none -L'{musl}/lib' '{}/libsetjmp.a' -lc '{}' '{musl}/lib/crtn.o'
-"#, linux.join("include").display(), sdk.libraries.display(), sdk.builtins.display(), musl = musl.display(), ld = ld.display()))?;
+# As URE's cc, it makes calls through pointers of another type work (crates/casts), unless they have to be as fast as they can.
+for a; do [ "$prev" = -o ] && out=$a; prev=$a; done
+clang -Wno-unused-command-line-argument -B '{ld}' --ld-path='{ld}/wasm-ld' -nostdlib -Wl,-z,stack-size=8388608 -Wl,--stack-first -Wl,--export=__stack_pointer -Wl,--export-if-defined=__tls_base '{musl}/lib/crt1.o' "$@" -x none -L'{musl}/lib' '{}/libsetjmp.a' -lc '{}' '{musl}/lib/crtn.o' || exit
+case " $* " in *" -shared "*|*" -r "*) exit;; esac
+[ "$STRICT_CALLS" ] || exec '{xtask}' finish-program "${{out:-a.out}}"
+"#, linux.join("include").display(), sdk.libraries.display(), sdk.builtins.display(), musl = musl.display(), ld = ld.display(), xtask = std::env::current_exe()?.display()))?;
     fs::set_permissions(&at, fs::Permissions::from_mode(0o755))?;
     Ok(at)
 }
@@ -105,7 +111,7 @@ pub fn compiler_cxx() -> Res<PathBuf> {
     let cxx = crate::cxx::linux(&cc)?;
     let at = root().join("target/system/linux-c++");
     let text = fs::read_to_string(&cc)?.replace("set -- ", "set -- -fwasm-exceptions -nostdinc++ ").replace(" -isystem '", &format!(" -isystem '{}/include/c++/v1' -isystem '", cxx.display()))
-        .replace("exec clang ", "exec clang++ ").replace(" -x none -L", &format!(" -x none -L'{}/lib' -lc++ -lc++abi -lunwind -L", cxx.display()));
+        .replace("exec clang ", "exec clang++ ").replace("\nclang ", "\nclang++ ").replace(" -x none -L", &format!(" -x none -L'{}/lib' -lc++ -lc++abi -lunwind -L", cxx.display()));
     fs::write(&at, text)?;
     fs::set_permissions(&at, fs::Permissions::from_mode(0o755))?;
     Ok(at)

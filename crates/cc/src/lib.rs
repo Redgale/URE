@@ -57,7 +57,13 @@ pub fn defaults(args: &[String], columns: Option<u16>) -> Vec<String> {
 }
 pub fn linux_defaults(args: &[String], columns: Option<u16>) -> Vec<String> {
     let mut own: Vec<String> = ["-Xclang", "-triple", "-Xclang", "wasm32-unknown-linux-musl"].map(String::from).into();
-    if !args.iter().any(|a| a == "-nostdinc") { own.extend(["-nostdlibinc", "-isystem", LINUX_HEADERS, "-idirafter", "/usr/local/include", "-idirafter", "/usr/include"].map(String::from)); }
+    if !args.iter().any(|a| a == "-nostdinc") {
+        own.extend(["-nostdlibinc", "-Xclang", "-c-isystem", "-Xclang", LINUX_HEADERS].map(String::from));
+        // The headers of C++ stand before those of C. They are the same for both targets, but for the choices in `__config_site`.
+        let cxx = [format!("{LINUX_HEADERS}/c++/v1"), "/usr/include/c++/v1".into()].into_iter().filter(|_| !args.iter().any(|a| a == "-nostdinc++"));
+        own.extend(cxx.chain([LINUX_HEADERS.into()]).flat_map(|dir| ["-cxx-isystem".into(), dir]));
+        own.extend(["-idirafter", "/usr/local/include", "-idirafter", "/usr/include"].map(String::from));
+    }
     options(args, columns, own)
 }
 fn options(args: &[String], columns: Option<u16>, own: Vec<String>) -> Vec<String> {
@@ -83,6 +89,21 @@ pub fn translate(arg: String) -> String { match arg.as_str() { "-rdynamic" => "-
 /// The library that a finished command has made. The linker gives it a wrong place for thread-local variables, which `dlopen` can correct
 /// only if it is not a constant. All threads share those of a library.
 pub fn library(l: &[String]) -> Option<&str> { if l[0] != "wasm-ld" || !l.iter().any(|a| a == "-shared") { return None; } l.get(l.iter().position(|a| a == "-o")? + 1).map(String::as_str) }
+/// The program that this linker command makes, rather than a library or an object file.
+pub fn linux_program(l: &[String]) -> Option<&str> { if l[0] != "wasm-ld" || l.iter().any(|a| matches!(a.as_str(), "-shared" | "-r" | "--relocatable")) { return None; } l.get(l.iter().position(|a| a == "-o")? + 1).map(String::as_str) }
+/// Leaves out what makes sense only for ELF files, and which `wasm-ld` does not know. Libraries need no groups: it goes back to earlier ones.
+pub fn for_wasm(l: Vec<String>) -> Vec<String> {
+    const ALONE: [&str; 21] = ["--start-group", "--end-group", "-(", "-)", "--as-needed", "--no-as-needed", "--no-undefined", "--sort-common", "-Bsymbolic-functions", "--enable-new-dtags", "--disable-new-dtags", "--warn-common",
+        "--no-copy-dt-needed-entries", "--copy-dt-needed-entries", "--allow-shlib-undefined", "--no-allow-shlib-undefined", "--eh-frame-hdr", "--no-eh-frame-hdr", "--stats", "--no-ld-generated-unwind-info", "--no-relax"];
+    const WITH_VALUE: [&str; 7] = ["--hash-style", "-rpath-link", "--version-script", "--exclude-libs", "--dynamic-list", "-dynamic-linker", "--icf"];
+    if l[0] != "wasm-ld" { return l; }
+    let mut skip = false;
+    l.into_iter().filter(|a| {
+        if std::mem::take(&mut skip) { return false; }
+        skip = WITH_VALUE.contains(&a.as_str());
+        !skip && !ALONE.contains(&a.as_str()) && !WITH_VALUE.iter().any(|o| a.strip_prefix(o).is_some_and(|r| r.starts_with('=')))
+    }).collect()
+}
 /// Completes a linker command that links the C library.
 pub fn link_line(mut l: Vec<String>) -> Vec<String> {
     if l[0] != "wasm-ld" { return l; }
@@ -119,6 +140,7 @@ pub fn linux_link_line(mut l: Vec<String>) -> Vec<String> {
     l[start] = format!("{LINUX_LIBRARIES}/crt1.o");
     l.retain(|a| !a.starts_with(&format!("-L{LIBRARIES}")));
     if let Some(c) = l.iter().position(|a| a == "-lc") { l.insert(c, "-lsetjmp".into()); }
+    if let Some(c) = l.iter().position(|a| a == "-lc++abi") && !l.iter().any(|a| a == "-lunwind") { l.insert(c + 1, "-lunwind".into()); }
     l.splice(1..1, ["-z", STACK, "--stack-first", "--export=__stack_pointer", "--export-if-defined=__tls_base", &format!("-L{LINUX_LIBRARIES}")].map(String::from));
     // It marks the end of the thread-local variables, so it must be the last.
     l.push(format!("{LINUX_LIBRARIES}/crtn.o"));

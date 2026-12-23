@@ -35,7 +35,7 @@ const CONFIG: &str = "/home/user/.config/ure/desktop.json";
 pub const PATH: &str = "/usr/bin:/system/bin";
 /// What programs started by the user may reach: everything readable, and their usual places writable.
 pub fn shell_grants() -> Vec<Grant> { [Grant::ro("/")].into_iter().chain(["/home", "/tmp", "/usr", "/opt", "/apps", "/var"].map(Grant::rw)).collect() }
-pub fn shell_env() -> Vec<(String, String)> { [("HOME", "/home/user"), ("USER", "user"), ("PATH", PATH), ("TERM", "xterm-256color"), ("LANG", "C.UTF-8"), ("TMPDIR", "/tmp")].map(|(k, v)| (k.into(), v.into())).into() }
+pub fn shell_env() -> Vec<(String, String)> { [("HOME", "/home/user"), ("USER", "user"), ("PATH", PATH), ("TERM", "xterm-256color"), ("LANG", "C.UTF-8"), ("TMPDIR", "/tmp"), ("DISPLAY", ":0")].map(|(k, v)| (k.into(), v.into())).into() }
 /// Links /etc/localtime to the browser's time zone, once for each zone that the browser has: who sets another keeps it.
 async fn time_zone(c: &Client) -> Result<()> {
     const NOTED: &str = "/var/state/timezone";
@@ -173,7 +173,10 @@ impl Desktop {
         let mut out = vec![];
         let status = async {
             let pid = pid?.num()? as u32;
-            while let Ok(b) = c.call(Req::Read { fd: r, len: 65536, at: None }).await.and_then(Val::data) { if b.is_empty() { break; } out.extend(b); }
+            while let Ok(b) = c.call(Req::Read { fd: r, len: 65536, at: None }).await.and_then(Val::data) { if b.is_empty() { break; }
+                // It may run for long and say much.
+                if out.len() < 1 << 16 { out.extend(b); }
+            }
             c.call(Req::Wait { pid }).await?.status()
         }.await;
         c.call(Req::Close { fd: r }).await.ok();

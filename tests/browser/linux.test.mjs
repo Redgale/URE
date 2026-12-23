@@ -9,9 +9,9 @@ import { ROOT, boot, sh, tempFolder, terminal } from './helpers.mjs';
 const FIXTURES = path.join(ROOT, 'tests/fixtures/linux'), read = n => fs.readFileSync(path.join(FIXTURES, n), 'utf8');
 const LINUX = 'cc --target=wasm32-linux-musl';
 /** What a fixture prints on this computer, in an empty directory. */
-const native = name => {
+const native = (name, cc = ['cc', '-w', '-std=gnu17']) => {
   const dir = tempFolder(), work = path.join(dir, 'work'); fs.mkdirSync(work);
-  try { execFileSync('cc', ['-w', '-pthread', '-o', path.join(dir, 'p'), path.join(FIXTURES, `${name}.c`)]); return execFileSync('../p', { cwd: work, encoding: 'utf8' }); } finally { fs.rmSync(dir, { recursive: true }); }
+  try { execFileSync(cc[0], [...cc.slice(1), '-pthread', '-o', path.join(dir, 'p'), path.join(FIXTURES, name)]); return execFileSync('../p', { cwd: work, encoding: 'utf8' }); } finally { fs.rmSync(dir, { recursive: true }); }
 };
 
 for (const build of ['st', 'mt']) describe(`Linux programs, ${build}`, { timeout: 400000 }, () => {
@@ -28,11 +28,21 @@ for (const build of ['st', 'mt']) describe(`Linux programs, ${build}`, { timeout
     put({ 'mains.c': read('mains.c'), 'all.sh': `for n in 0 2 3; do\n  ${LINUX} -Wall -Werror -DN=$n "-DFORM=\\"main$n\\"" mains.c -o m$n && GIVEN=yes ./m$n word\n  echo "code $?"\ndone\n` }, 'mains');
     assert.equal(await sh(b.page, 'cd ~/mains; sh all.sh', 60000), 'main0 0 - yes\ncode 0\nmain2 2 word yes\ncode 2\nmain3 2 word yes\ncode 2');
   });
-  for (const name of ['files', 'links', 'processes', 'events', 'threads', 'system', 'interfaces', 'watches', 'passing', 'rights', 'modes', 'fifo', 'hardlinks', 'refusals', 'large']) test(`${name}.c does the same as on Linux`, async () => {
-    const { page } = b, want = native(name); put({ 'p.c': read(`${name}.c`) }, name); fs.mkdirSync(disk('home/user', name, 'work'));
+  for (const name of ['files', 'links', 'processes', 'events', 'threads', 'system', 'interfaces', 'watches', 'passing', 'rights', 'modes', 'fifo', 'hardlinks', 'refusals', 'large', 'shared']) test(`${name}.c does the same as on Linux`, async () => {
+    const { page } = b, want = native(`${name}.c`); put({ 'p.c': read(`${name}.c`) }, name); fs.mkdirSync(disk('home/user', name, 'work'));
     assert.equal(await sh(page, `cd ~/${name}; ${LINUX} -Wall -Werror p.c -o p; echo "built $?"`, 60000), 'built 0');
     assert.equal(await sh(page, 'cd work; ../p > ../log 2>&1; cd; sync; echo ran', 60000), 'ran');
     assert.equal(fs.readFileSync(disk('home/user', name, 'log'), 'utf8'), want);
+  });
+  test('functions called through pointers of other types run as on Linux', async () => {
+    put({ 'casts.c': read('casts.c') }, 'casts');
+    assert.equal(await sh(b.page, `cd ~/casts; ${LINUX} -w -pthread casts.c -o p && ./p > log; echo "ended $?"; cd; sync`, 60000), 'ended 0');
+    assert.equal(fs.readFileSync(disk('home/user/casts/log'), 'utf8'), native('casts.c'));
+  });
+  test('C++ for Linux, with options for ELF that builds pass', async () => {
+    put({ 'cxx.cc': read('cxx.cc') }, 'cxx');
+    assert.equal(await sh(b.page, `cd ~/cxx; c++ --target=wasm32-linux-musl -std=c++20 -pthread -Wl,--as-needed -Wl,--start-group cxx.cc -Wl,--end-group -o p && ./p > log; echo "ended $?"; cd; sync`, 120000), 'ended 0');
+    assert.equal(fs.readFileSync(disk('home/user/cxx/log'), 'utf8'), native('cxx.cc', ['c++', '-std=c++20']));
   });
   test('a program hears what others change in the folder', async () => {
     put({ 'p.c': `#include <stdio.h>\n#include <sys/inotify.h>\n#include <unistd.h>\nint main(void) { char b[4096] __attribute__((aligned(8))); int w = inotify_init(); inotify_add_watch(w, ".", IN_CREATE | IN_CLOSE_WRITE | IN_DELETE); fopen("ready", "w"); alarm(20);

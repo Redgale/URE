@@ -133,7 +133,7 @@ fn javafx_files() -> Res<std::path::PathBuf> {
     let sdk = Sdk::get()?;
     let (ours, java) = (root().join("sdk/javafx"), crate::java::java_files()?);
     let version = Command::new("clang").arg("--version").output()?.stdout;
-    kept("javafx", &[SOURCE.sha256.as_bytes(), FONTCONFIG.sha256.as_bytes(), FFMPEG.sha256.as_bytes(), crate::java::SOURCE.sha256.as_bytes(), &contents(&ours)?, &contents(&root().join("sdk/libc"))?, &contents(&root().join("sdk/c/khronos"))?, &fs::read(root().join("sdk/c/ure.h"))?, java.to_string_lossy().as_bytes(), &version, include_bytes!("javafx.rs"), include_bytes!("../../usi/src/module.rs"), include_bytes!("casts.rs")], |dir| {
+    kept("javafx", &[SOURCE.sha256.as_bytes(), FONTCONFIG.sha256.as_bytes(), FFMPEG.sha256.as_bytes(), crate::java::SOURCE.sha256.as_bytes(), &contents(&ours)?, &contents(&root().join("sdk/libc"))?, &contents(&root().join("sdk/c/khronos"))?, &fs::read(root().join("sdk/c/ure.h"))?, java.to_string_lossy().as_bytes(), &version, include_bytes!("javafx.rs"), include_bytes!("../../usi/src/module.rs"), include_bytes!("../../casts/src/library.rs"), include_bytes!("../../casts/src/lib.rs")], |dir| {
         let files = dir.join("files");
         let (source, tools, jdk, mut c) = tree(&sdk, dir, &java, &files)?;
         c.arg("sdk");

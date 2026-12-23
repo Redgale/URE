@@ -126,9 +126,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "casts"
+version = "0.2.0"
+dependencies = [
+ "wasm-encoder 0.245.1",
+ "wasmparser 0.245.1",
+ "wat",
+]
+
+[[package]]
 name = "cc"
 version = "0.2.0"
 dependencies = [
+ "casts",
  "ure-sys",
 ]
 
@@ -2542,6 +2552,7 @@ name = "xtask"
 version = "0.2.0"
 dependencies = [
  "base64 0.22.1",
+ "casts",
  "flate2",
  "jiff-tzdb",
  "kernel",

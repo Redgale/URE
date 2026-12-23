@@ -90,7 +90,8 @@ fn node_files() -> Res<PathBuf> {
         for d in ["obj/deps", "obj/tools"] { below(&release.join(d), ".a", &mut libraries)?; }
         libraries.retain(|l| !NOT_LINKED.iter().any(|n| l.to_string_lossy().contains(n)));
         let linked = dir.join("node.wasm");
-        quiet(Command::new(&cxx).arg("-o").arg(&linked).args(["obj/src/node.node_main.o", "-Wl,--whole-archive", "obj/libnode_base.a", "obj/libnode.a", "-Wl,--no-whole-archive"]).args(objects).args(libraries)
+        // Its calls through pointers are all of the right type, and QuickJS makes very many of them.
+        quiet(Command::new(&cxx).env("STRICT_CALLS", "1").arg("-o").arg(&linked).args(["obj/src/node.node_main.o", "-Wl,--whole-archive", "obj/libnode_base.a", "obj/libnode.a", "-Wl,--no-whole-archive"]).args(objects).args(libraries)
             .args([&embed, &tls.join("lib/libssl.a"), &tls.join("lib/libcrypto.a")]), &release)?;
         // Otherwise the optimizer takes the place of thread-local variables for a constant.
         let mut wasm = fs::read(&linked)?;

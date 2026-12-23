@@ -7,6 +7,7 @@ publish.workspace = true
 description = "Builds URE into single HTML files and serves them for development"
 
 [dependencies]
+casts = { path = "../casts" }
 kernel.workspace = true
 pkg.workspace = true
 usi.workspace = true

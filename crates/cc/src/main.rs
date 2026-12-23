@@ -1,4 +1,4 @@
-use cc::{defaults, library, link_line, linux_defaults, linux_link_line, messages, steps, take_linux, translate};
+use cc::{defaults, for_wasm, library, linux_program, link_line, linux_defaults, linux_link_line, messages, steps, take_linux, translate};
 use std::process::exit;
 use ure_sys::{ExitStatus, Fd, Pid, Req, SpawnArgs, Val, close, read_to_end, sys, write_all};
 
@@ -44,12 +44,15 @@ fn main() {
     let temporary: Vec<String> = todo.iter().filter_map(|s| Some(s[s.iter().position(|a| a == "-o")? + 1..].first()?.clone())).filter(|f| f.starts_with("/tmp/") && !args.contains(f)).collect();
     let mut code = 0;
     for s in todo {
+        let s = for_wasm(s);
         let s = if linux { linux_link_line(s) } else { link_line(s) };
-        let made = library(&s).map(String::from);
+        let (made, program) = (library(&s).map(String::from), linux_program(&s).filter(|_| linux).map(String::from));
         let end = wait(start(s, [0, 1, 2]));
         if let Some(e) = end.error { eprintln!("clang: {e}"); }
         if end.code != 0 { code = end.code; break; }
         if let Some(f) = made && let Ok(mut b) = std::fs::read(&f) { let before = b.clone(); ure_sys::module::own_variables(&mut b); if b != before && let Err(e) = std::fs::write(&f, b) { eprintln!("clang: {f}: {e}"); code = 1; break; } }
+        // Calls through function pointers of another type work on Linux (ADR 0044).
+        if let Some(f) = program && let Err(e) = std::fs::read(&f).map_err(casts::Error::from).and_then(|old| { let new = casts::program(&old)?; if new != old { std::fs::write(&f, new)?; } Ok(()) }) { eprintln!("clang: {f}: {e}"); code = 1; break; }
     }
     for f in temporary { std::fs::remove_file(f).ok(); }
     exit(code);
