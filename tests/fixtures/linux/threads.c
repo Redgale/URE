@@ -110,12 +110,24 @@ static void alarms(void)
 }
 static void *dies(void *p) { pthread_mutex_lock(p); return 0; }
 
+/* Where the stack of whoever asks is, as garbage collectors want to know. */
+static void *stack_of(void *name)
+{
+	pthread_attr_t a; void *low = 0; size_t size = 0; char here;
+	int bad = pthread_getattr_np(pthread_self(), &a) || pthread_attr_getstack(&a, &low, &size);
+	SAY("%s's stack: %d, holds a variable %d, of a true size %d\n", (char *)name, bad, &here >= (char *)low && &here < (char *)low + size, size >= 256 << 10);
+	seven++; return 0;
+}
 int main(int argc, char **argv)
 {
 	pthread_t t; int n = 0; void *r;
 	if (argc > 1) { pthread_create(&t, 0, nothing, 0); pthread_join(t, 0); pause(); return 1; }
 	sem_init(&started, 0, 0); sem_init(&never, 0, 0); if (pipe(pipes)) return 1;
 	own(0); pthread_create(&t, 0, own, 0); pthread_join(t, 0); pthread_create(&t, 0, own, 0); pthread_join(t, 0);
+	stack_of("main"); pthread_attr_t apart; pthread_attr_init(&apart); pthread_attr_setstacksize(&apart, 512 << 10);
+	pthread_create(&t, &apart, stack_of, "a thread"); pthread_join(t, 0);
+	/* Nobody waits for the end of this one. Our variables are still ours. */
+	n = seven; pthread_attr_setdetachstate(&apart, PTHREAD_CREATE_DETACHED); pthread_create(&t, &apart, stack_of, "a thread left alone"); ms(100); SAY("ours: %d\n", seven == n);
 	stack_t s1 = { .ss_sp = other_stack, .ss_size = sizeof other_stack }; struct sigaction a1 = { .sa_handler = on_other, .sa_flags = SA_ONSTACK };
 	SAY("another stack: %d\n", sigaltstack(&s1, 0)); sigaction(SIGWINCH, &a1, 0); raise(SIGWINCH);
 	/* What a thread blocks is its own affair. */

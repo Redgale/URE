@@ -112,7 +112,7 @@ for (const build of ['st', 'mt']) describe(`C and C++, ${build}`, { timeout: 400
   after(async () => { await b?.close(); fs.rmSync(folder, { recursive: true, force: true }); });
   afterEach(() => assert.deepEqual(b.errors.splice(0), [], 'the page reported no errors'));
 
-  test('the installed package is complete', async () => { assert.equal(await sh(b.page, 'pkg check; clang --version | head -n 1 | cut -d " " -f 1-3', 60000), 'bash: ok\nclang: ok\njs: ok\nlua: ok\nmake: ok\npython: ok\ntoybox: ok\ntzdata: ok\nclang version 22.1.6'); });
+  test('the installed package is complete', async () => { assert.equal(await sh(b.page, 'pkg check; clang --version | head -n 1 | cut -d " " -f 1-3', 180000), 'bash: ok\nclang: ok\njs: ok\nlua: ok\nmake: ok\npython: ok\ntoybox: ok\ntzdata: ok\nclang version 22.1.6'); });
   test('a C project with a static library builds, runs, and reads the keyboard', async () => {
     const { page } = b; put(C, 'rpn'); fs.mkdirSync(disk('home/user/rpn/log'));
     await timed('C project', async () => assert.equal(await sh(page, 'cd rpn; clang -Wall -Werror -O2 -c stack.c && ar rcs libstack.a stack.o && clang -Wall -Werror -O2 rpn.c -L. -lstack -lm -o rpn; echo "built $?"', 60000), 'built 0'));

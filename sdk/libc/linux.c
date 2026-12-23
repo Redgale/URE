@@ -220,9 +220,9 @@ int inotify_init(void) { return inotify_init1(0); }
 int inotify_add_watch(int fd, const char *path, uint32_t mask) { (void)path; (void)mask; errno = fcntl(fd, F_GETFD) < 0 ? EBADF : EINVAL; return -1; }
 int inotify_rm_watch(int fd, int wd) { (void)wd; errno = fcntl(fd, F_GETFD) < 0 ? EBADF : EINVAL; return -1; }
 
-/* As the files in /proc say. */
+/* As the files in /proc say, which is what `free` and `top` ask for. */
 static unsigned long long in_kb(const char *text, const char *name) { const char *at = strstr(text, name); return at ? strtoull(at + strlen(name), 0, 10) : 0; }
-int sysinfo(struct sysinfo *i) {
+int ure_machine(struct sysinfo *i) {
   char text[2048];
   struct { const char *path; ssize_t n; } files[] = {{"/proc/meminfo", 0}, {"/proc/uptime", 0}, {"/proc/loadavg", 0}};
   memset(i, 0, sizeof *i);
@@ -243,6 +243,13 @@ int sysinfo(struct sysinfo *i) {
       if ((at = strchr(at, '/'))) i->procs = strtoul(at + 1, 0, 10);
     }
   }
+  return 0;
+}
+
+/* For everyone else the memory is what a program can grow to: they set aside a part of it, or collect garbage by it. */
+int sysinfo(struct sysinfo *i) {
+  if (ure_machine(i) < 0) return -1;
+  i->totalram = sysconf(_SC_PHYS_PAGES); i->freeram = sysconf(_SC_AVPHYS_PAGES);
   return 0;
 }
 

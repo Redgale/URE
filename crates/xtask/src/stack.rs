@@ -95,7 +95,7 @@ impl Reencode for Frames {
             match o? {
                 Operator::Return => { out.instruction(&Instruction::Br(depth)); }
                 o => {
-                    match o { Operator::Block { .. } | Operator::Loop { .. } | Operator::If { .. } | Operator::Try { .. } | Operator::TryTable { .. } => depth += 1, Operator::End => depth = depth.saturating_sub(1), _ => {} }
+                    match o { Operator::Block { .. } | Operator::Loop { .. } | Operator::If { .. } | Operator::Try { .. } | Operator::TryTable { .. } => depth += 1, Operator::End | Operator::Delegate { .. } => depth = depth.saturating_sub(1), _ => {} }
                     let i = self.instruction(o)?;
                     out.instruction(&i);
                 }
@@ -150,6 +150,12 @@ mod tests {
         f.call(&mut store, &[Val::I32(arg)], &mut out).unwrap();
         let end = i.get_global(&store, "__stack_pointer").unwrap().get(&store).i32().unwrap();
         (out.first().and_then(|v| v.i32()), store.data().clone(), end)
+    }
+    #[test]
+    fn a_block_of_the_older_exceptions_that_ends_with_delegate_counts() {
+        let wasm = wat::parse_str(r#"(module (global (export "__stack_pointer") (mut i32) (i32.const 10000)) (tag $t)
+            (func $f (export "f") (param i32) (result i32) try local.get 0 call $f drop delegate 0 try local.get 0 call $f drop delegate 0 i32.const 1 return))"#).unwrap();
+        wasmparser::Validator::new_with_features(wasmparser::WasmFeatures::all()).validate_all(&show_frames(&wasm).unwrap()).unwrap();
     }
     #[test]
     fn recursion_moves_the_stack_pointer_and_every_way_out_restores_it() {

@@ -3,6 +3,9 @@
 #include <errno.h>
 #include <stddef.h>
 #include <sys/sysinfo.h>
+/* The whole machine's memory, not what one program can have (sdk/libc/linux.c). */
+int ure_machine(struct sysinfo *);
+#define sysinfo(i) ure_machine(i)
 #include <sys/types.h>
 #define ENODATA ENOENT
 #define TIOCNOTTY 0x5422
