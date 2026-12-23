@@ -22,8 +22,10 @@ pub(super) fn working_directory(env: &mut Vec<(String, String)>, cwd: &str, info
     if had_pwd || info.enters_cwd && !info.hides_cwd { env.push(("PWD".into(), cwd.into())); }
     if info.hides_cwd { env.push(("URE_CWD".into(), cwd.into())); }
 }
-/// As on Linux today, `/bin` is another name for `/usr/bin`.
-pub(super) fn usr(path: String) -> String { if path == "/bin" || path.starts_with("/bin/") { format!("/usr{path}") } else { path } }
+/// Where Linux keeps memory that programs share by name.
+pub(super) const SHM: &str = "/tmp/.shm";
+/// As on Linux today, `/bin` is another name for `/usr/bin`. `/dev/shm` is a folder among the temporary ones.
+pub(super) fn usr(path: String) -> String { if let Some(rest) = path.strip_prefix("/dev/shm").filter(|r| r.is_empty() || r.starts_with('/')) { format!("{SHM}{rest}") } else if path == "/bin" || path.starts_with("/bin/") { format!("/usr{path}") } else { path } }
 pub(super) fn absolute(cwd: &str, path: &str) -> String { if path.starts_with('/') { path.into() } else { format!("{cwd}/{path}") } }
 fn device(path: &str) -> Option<File> { match path { "/dev/null" => Some(File::Null), "/dev/zero" => Some(File::Zero), "/dev/full" => Some(File::Full), "/dev/random" | "/dev/urandom" => Some(File::Random), _ => None } }
 
@@ -371,7 +373,7 @@ impl Kernel {
                 None => Box::pin(self.dispatch(p, if peek { Req::Peek { fd, len } } else { Req::Read { fd, len, at: None } }, None)).await.and_then(|v| Ok(Val::Received { data: v.data()?, from: String::new() })),
             },
             Req::Bind { fd, name } => { let name = self.socket_name(p, name, Last::Itself).await?; unit(p.socket(fd)?.0.bind(&name)) }
-            Req::Listen { fd, backlog } => unit(p.socket(fd)?.0.listen(backlog)),
+            Req::Listen { fd, backlog } => { let r = p.socket(fd)?.0.listen(backlog); self.demand.changed.wake(); unit(r) }
             Req::Connect { fd, name } => { let (s, wait) = p.socket(fd)?; let name = self.may_send(p, name).await?; unit(self.interruptible(p, self.connect(p, &s, &name, wait)).await?) }
             Req::SocketError { fd } => Ok(Val::Num(if p.datagram(fd)?.is_some() { 0 } else { p.socket(fd)?.0.failed.take().map_or(0, |c| c as u64) })),
             Req::Accept { fd } => { let (s, wait) = p.socket(fd)?; let c = self.interruptible(p, s.accept(wait)).await??; p.add_fd(self.socket(c)).map(|fd| Val::Num(fd as u64)) }
@@ -449,7 +451,7 @@ impl Kernel {
                     all.insert(id, Rc::downgrade(&w));
                     w
                 };
-                Ok(Val::Num(p.add_fd(self.desc(File::Window(w), FdFlags::default(), (0, 0)))? as u64))
+                Ok(Val::Num(p.add_fd(self.desc(File::Window(w), FdFlags { read: true, write: true, ..FdFlags::default() }, (0, 0)))? as u64))
             }
             Req::WindowTitle { fd, title } => { window(p, fd)?.set_title(title); Ok(Val::Unit) }
             Req::WindowSet { fd, change } => window(p, fd)?.set(change).map(|_| Val::Unit),
@@ -752,9 +754,9 @@ impl Kernel {
         match &d.file {
             File::Node(n) => { let s = self.vfs.stat_open(n); i.kind = FdKind::File; i.size = s.size; i.mtime_ms = s.mtime_ms; i.atime_ms = s.atime_ms; i.ino = s.ino; i.mode = s.mode; i.links = s.links; }
             File::Dir { path, preopen } => { i.kind = FdKind::Dir; i.preopen = preopen.clone(); if let Ok(s) = self.vfs.stat(path).await { i.ino = s.ino; i.mtime_ms = s.mtime_ms; i.atime_ms = s.atime_ms; i.mode = s.mode; } }
-            File::PipeRead(pipe) | File::PipeWrite(pipe) | File::PipeBoth(pipe) => { i.kind = FdKind::Pipe; i.size = pipe.len() as u64; if let Some((ino, mode)) = pipe.named { i.ino = ino; i.mode = Some(mode); } }
-            File::Socket(_) => i.kind = FdKind::Socket,
-            File::Datagram(_) => i.kind = FdKind::Datagram,
+            File::PipeRead(pipe) | File::PipeWrite(pipe) | File::PipeBoth(pipe) => { i.kind = FdKind::Pipe; i.size = pipe.len() as u64; i.ino = Rc::as_ptr(pipe) as u64; if let Some((ino, mode)) = pipe.named { i.ino = ino; i.mode = Some(mode); } }
+            File::Socket(s) => { i.kind = FdKind::Socket; i.ino = Rc::as_ptr(s) as u64; }
+            File::Datagram(s) => { i.kind = FdKind::Datagram; i.ino = Rc::as_ptr(s) as u64; }
             File::Tty(_) => i.kind = FdKind::Tty,
             File::Window(_) => i.kind = FdKind::Window,
             File::Sound(_) => i.kind = FdKind::Sound,
@@ -768,7 +770,7 @@ impl Kernel {
     }
 
     pub(super) fn ready(&self, d: &Desc, want: Want) -> bool {
-        match (&d.file, want) { (File::PipeRead(p), Want::Read) => !p.is_empty() || p.writer_gone(), (File::PipeBoth(p), Want::Read) => !p.is_empty(), (File::PipeBoth(p), Want::Write) => p.writable(), (File::PipeWrite(p), Want::Write) => p.writable(), (File::PipeWrite(p), Want::Read) => p.reader_gone(), (File::PipeRead(_), Want::Write) => false, (File::Tty(t), Want::Read) => t.readable(), (File::Tty(t), Want::Write) => t.writable(), (File::Window(w), Want::Read) => w.readable(), (File::Watcher(w), Want::Read) => w.readable(), (File::Watcher(_), Want::Write) => false, (File::Sound(s), Want::Write) => s.writable(), (File::Sound(_), Want::Read) => false, (File::Socket(s), Want::Read) => s.readable(), (File::Socket(s), Want::Write) => s.writable(), (File::Datagram(s), Want::Read) => s.readable(), (File::Event(e), Want::Read) => e.readable(), (File::Timer { timer, .. }, Want::Read) => timer.expired(self.clock.now_ms()) > 0, (File::Signals(s), Want::Read) => s.of.upgrade().is_some_and(|p| p.signals.pending() & s.set.get() != 0), (File::Epoll(e), Want::Read) => !e.events(self, 1, false).is_empty(), (File::Timer { .. } | File::Signals(_) | File::Epoll(_), Want::Write) => false, (File::Event(e), Want::Write) => e.writable(), _ => true }
+        match (&d.file, want) { (File::PipeRead(p), Want::Read) => !p.is_empty() || p.writer_gone(), (File::PipeBoth(p), Want::Read) => !p.is_empty(), (File::PipeBoth(p), Want::Write) => p.writable(), (File::PipeWrite(p), Want::Write) => p.writable(), (File::PipeWrite(p), Want::Read) => p.reader_gone(), (File::PipeRead(_), Want::Write) => false, (File::Tty(t), Want::Read) => t.readable(), (File::Tty(t), Want::Write) => t.writable(), (File::Window(w), Want::Read) => w.readable(), (File::Window(w), Want::Write) => w.writable(), (File::Watcher(w), Want::Read) => w.readable(), (File::Watcher(_), Want::Write) => false, (File::Sound(s), Want::Write) => s.writable(), (File::Sound(_), Want::Read) => false, (File::Socket(s), Want::Read) => s.readable(), (File::Socket(s), Want::Write) => s.writable(), (File::Datagram(s), Want::Read) => s.readable(), (File::Event(e), Want::Read) => e.readable(), (File::Timer { timer, .. }, Want::Read) => timer.expired(self.clock.now_ms()) > 0, (File::Signals(s), Want::Read) => s.of.upgrade().is_some_and(|p| p.signals.pending() & s.set.get() != 0), (File::Epoll(e), Want::Read) => !e.events(self, 1, false).is_empty(), (File::Timer { .. } | File::Signals(_) | File::Epoll(_), Want::Write) => false, (File::Event(e), Want::Write) => e.writable(), _ => true }
     }
     /// Whether the other end of a pipe has gone. Someone who wants to read from the end for writing waits for just that.
     fn gone(d: &Desc) -> bool { match &d.file { File::PipeRead(p) => p.writer_gone(), File::PipeWrite(p) => p.reader_gone(), _ => false } }

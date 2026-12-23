@@ -24,6 +24,8 @@ impl Window {
         Ok(())
     }
     pub fn readable(&self) -> bool { !self.events.borrow().is_empty() }
+    /// Whether the screen is ready for the next picture.
+    pub fn writable(&self) -> bool { !self.drawing.get() }
     pub fn next(&self) -> Option<WindowEvent> { self.events.borrow_mut().pop_front() }
     pub fn push(&self, e: WindowEvent) {
         let mut q = self.events.borrow_mut();

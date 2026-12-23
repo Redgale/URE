@@ -1,15 +1,16 @@
 //! `/proc`, as far as URE knows the answers: each process and a few facts of the system, in the formats of Linux.
 //! A file's text is made when it is opened, and it reads like an ordinary file of no size, as on Linux. `/sys` holds the processors.
 //! How long programs compute is known (work.rs), but not on which processor, so each has the same share.
-use super::{Kernel, Proc};
+use super::{File, Kernel, Proc};
 use std::rc::Rc;
 use usi::{Code, DirEntry, Error, NodeKind, Pid, Result};
 
 /// Clock ticks in a second, which `sysconf(_SC_CLK_TCK)` gives too.
 const TICKS: f64 = 100.0;
-const PER_PROCESS: [&str; 8] = ["cmdline", "comm", "environ", "fd", "mounts", "stat", "statm", "status"];
+const PER_PROCESS: [&str; 10] = ["cmdline", "comm", "environ", "fd", "maps", "mounts", "net", "stat", "statm", "status"];
 /// The files of the system. The folders follow from them.
-const SYSTEM: [&str; 20] = ["/proc/cpuinfo", "/proc/filesystems", "/proc/loadavg", "/proc/meminfo", "/proc/mounts", "/proc/stat", "/proc/swaps", "/proc/uptime", "/proc/version",
+const SYSTEM: [&str; 27] = ["/proc/cpuinfo", "/proc/filesystems", "/proc/loadavg", "/proc/meminfo", "/proc/mounts",
+    "/proc/net/dev", "/proc/net/route", "/proc/net/tcp", "/proc/net/tcp6", "/proc/net/udp", "/proc/net/udp6", "/proc/net/unix", "/proc/stat", "/proc/swaps", "/proc/uptime", "/proc/version",
     "/proc/sys/kernel/hostname", "/proc/sys/kernel/osrelease", "/proc/sys/kernel/ostype", "/proc/sys/kernel/pid_max", "/proc/sys/kernel/version",
     "/proc/sys/net/core/somaxconn", "/proc/sys/net/ipv4/ip_unprivileged_port_start",
     "/sys/devices/system/cpu/kernel_max", "/sys/devices/system/cpu/online", "/sys/devices/system/cpu/possible", "/sys/devices/system/cpu/present"];
@@ -42,6 +43,8 @@ impl Kernel {
             (None, ..) => self.system_node(path).ok_or_else(missing),
             (Some(p), None, _) => Ok(Node::Process(p)),
             (Some(p), Some("fd"), None) => Ok(Node::Fds(p)),
+            // All processes are in the same network.
+            (Some(_), Some("net"), name) => self.system_node(&["/proc/net", name.unwrap_or("")].join(if name.is_some() { "/" } else { "" })).ok_or_else(missing),
             (Some(p), Some(n), None) => PER_PROCESS.into_iter().find(|x| *x == n).map(|n| Node::Of(p, n)).ok_or_else(missing),
             (Some(_), Some(_), Some(_)) => Err(missing()),
         })
@@ -55,7 +58,7 @@ impl Kernel {
     fn system_list(&self, folder: &str) -> Vec<DirEntry> {
         if folder == "/dev" {
             let of = |names: &[&str], kind| names.iter().map(|n| DirEntry { name: n.to_string(), kind, ino: 0 }).collect::<Vec<_>>();
-            return [of(&["fd"], NodeKind::Link), of(&["full", "null", "random"], NodeKind::Device), of(&["stderr", "stdin", "stdout"], NodeKind::Link), of(&["tty", "urandom", "zero"], NodeKind::Device)].concat();
+            return [of(&["fd"], NodeKind::Link), of(&["full", "null", "random"], NodeKind::Device), of(&["stderr", "stdin", "stdout"], NodeKind::Link), of(&["shm"], NodeKind::Dir), of(&["tty", "urandom", "zero"], NodeKind::Device)].concat();
         }
         let mut all: Vec<DirEntry> = vec![];
         for rest in SYSTEM.iter().filter_map(|n| n.strip_prefix(folder)?.strip_prefix('/')) {
@@ -75,7 +78,7 @@ impl Kernel {
                 e
             }
             Node::Folder(path) => self.system_list(path),
-            Node::Process(_) => PER_PROCESS.map(|n| entry(n.into(), if n == "fd" { NodeKind::Dir } else { NodeKind::File })).into(),
+            Node::Process(_) => PER_PROCESS.map(|n| entry(n.into(), if n == "fd" || n == "net" { NodeKind::Dir } else { NodeKind::File })).into(),
             Node::Fds(p) => p.fds.borrow().keys().map(|fd| entry(fd.to_string(), NodeKind::File)).collect(),
             _ => return Err(Code::ENOTDIR.into()),
         })
@@ -85,6 +88,8 @@ impl Kernel {
         Ok(match n {
             Node::Of(p, "cmdline") => p.argv.borrow().iter().flat_map(|a| a.bytes().chain([0])).collect(),
             Node::Of(_, "mounts") | Node::System("/proc/mounts") => MOUNTS.into(),
+            // The memory of a program for WebAssembly is one piece.
+            Node::Of(p, "maps") => format!("00000000-{:08x} rw-p 00000000 00:00 0 \n", p.memory_bytes.get()).into_bytes(),
             Node::Of(p, "comm") => format!("{}\n", comm(p)).into_bytes(),
             Node::Of(p, "stat") => {
                 let (state, _) = state(me, p);
@@ -140,6 +145,12 @@ impl Kernel {
                 format!("{}{cpus}intr 0\nctxt {}\nbtime {}\nprocesses {}\nprocs_running {}\nprocs_blocked 0\n", line("cpu ".into(), 1.0), procs.values().map(|p| p.syscalls.get()).sum::<u64>(), (self.booted_ms / 1000.0) as u64,
                     self.next_pid.get() - 1, procs.values().filter(|p| p.work.computing()).count().max(1))
             }
+            "/proc/net/dev" => {
+                let none = [0; 8].map(|n| format!(" {n:>7}")).concat();
+                format!("Inter-|   Receive                                                |  Transmit\n face |bytes    packets errs drop fifo frame compressed multicast|bytes    packets errs drop fifo colls carrier compressed\n    lo:{none}{none}\n")
+            }
+            "/proc/net/route" => "Iface\tDestination\tGateway \tFlags\tRefCnt\tUse\tMetric\tMask\t\tMTU\tWindow\tIRTT                                                       \n".into(),
+            _ if name.starts_with("/proc/net/") => self.sockets(&name[10..]),
             "/proc/swaps" => "Filename\t\t\t\tType\t\tSize\t\tUsed\t\tPriority\n".into(),
             "/proc/uptime" => format!("{:.2} {:.2}\n", (now - self.booted_ms) / 1000.0, ((now - self.booted_ms) * cores as f64 - self.load.total_ms(now)).max(0.0) / 1000.0),
             "/proc/version" => format!("Linux version {} (URE {})\n", usi::LINUX_RELEASE, env!("CARGO_PKG_VERSION")),
@@ -156,6 +167,48 @@ impl Kernel {
             _ => format!("0-{}\n", cores - 1),
         }
     }
+}
+
+impl Kernel {
+    /// The sockets of all programs, as Linux lists them: `tcp`, `tcp6`, `udp`, `udp6` or `unix`.
+    fn sockets(&self, which: &str) -> String {
+        struct One { ino: u64, name: String, peer: String, listens: bool, joined: bool, datagram: bool }
+        let mut all: std::collections::BTreeMap<u64, One> = Default::default();
+        for p in self.procs.borrow().values() {
+            for d in p.fds.borrow().values() {
+                let (ino, name, peer, listens, datagram) = match &d.file {
+                    File::Socket(s) => (Rc::as_ptr(s) as u64, s.name(false), s.name(true), s.listens(), false),
+                    File::Datagram(s) => (Rc::as_ptr(s) as u64, s.name(false), s.name(true), false, true),
+                    _ => continue,
+                };
+                all.insert(ino, One { ino, name: name.unwrap_or_default(), joined: peer.is_ok(), peer: peer.unwrap_or_default(), listens, datagram });
+            }
+        }
+        if which == "unix" {
+            let of = |s: &One| !s.name.contains("]:") && (s.name.is_empty() || super::socket::local(&s.name));
+            return ["Num       RefCount Protocol Flags    Type St Inode Path\n".into()].into_iter().chain(all.values().filter(|s| of(s)).map(|s| {
+                let state = if s.joined { 3 } else { 1 };
+                format!("{:016x}: 00000002 00000000 {:08x} {:04x} {state:02x} {}{}{}\n", 0, (s.listens as u32) << 16, 1 + s.datagram as u32, s.ino, if s.name.is_empty() { "" } else { " " }, s.name)
+            })).collect();
+        }
+        let (six, datagram) = (which.ends_with('6'), which.starts_with("udp"));
+        let none = if six { "[::]:0" } else { "0.0.0.0:0" };
+        let pad = if six { 38 } else { 14 };
+        let head = format!("  sl  {:<pad$}{:<pad$}st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n", "local_address", "rem_address");
+        // One that has no port yet is in no list.
+        let of = |s: &&One| s.datagram == datagram && !super::socket::local(&s.name) && s.name.starts_with('[') == six && !s.name.ends_with(":0") && !s.name.is_empty();
+        let line = |(n, s): (usize, &One)| {
+            let state = if s.listens { 10 } else if s.joined { 1 } else { 7 };
+            Some(format!("{n:4}: {} {} {state:02X} 00000000:00000000 00:00000000 00000000  1000        0 {} 1 0000000000000000 100 0 0 10 0\n", hexadecimal(&s.name)?, hexadecimal(if s.peer.is_empty() { none } else { &s.peer })?, s.ino))
+        };
+        head + &all.values().filter(of).enumerate().filter_map(line).collect::<String>()
+    }
+}
+/// An address and a port as `/proc/net` writes them: the address in words of the processor.
+fn hexadecimal(name: &str) -> Option<String> {
+    let a: std::net::SocketAddr = name.parse().ok()?;
+    let bytes = match a.ip() { std::net::IpAddr::V4(a) => a.octets().to_vec(), std::net::IpAddr::V6(a) => a.octets().to_vec() };
+    Some(format!("{}:{:04X}", bytes.chunks(4).map(|w| format!("{:08X}", u32::from_le_bytes([w[0], w[1], w[2], w[3]]))).collect::<String>(), a.port()))
 }
 
 fn ticks(ms: f64) -> u64 { (ms / 1000.0 * TICKS).max(0.0) as u64 }

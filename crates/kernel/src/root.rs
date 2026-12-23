@@ -11,7 +11,7 @@ use vfs::{Backend, RECOVERED_DIR};
 /// Version of the folder layout and metadata.
 pub const FORMAT: u32 = 1;
 const INSTALL: &str = "/.ure/install.json";
-const DIRS: &[&str] = &["/.ure", "/system/bin", "/usr/bin", "/usr/lib", "/usr/include", "/usr/share", "/apps", "/opt", "/tmp", "/var/cache", "/var/logs", "/var/state",
+const DIRS: &[&str] = &["/.ure", "/system/bin", "/usr/bin", "/usr/lib", "/usr/include", "/usr/share", "/apps", "/opt", "/tmp", "/tmp/.shm", "/var/tmp", "/var/cache", "/var/logs", "/var/state",
     "/home/user/Desktop", "/home/user/Documents", "/home/user/Downloads", "/home/user/Projects", "/home/user/Pictures", "/home/user/.config/ure"];
 /// Files operating systems leave in folders by themselves.
 const CLUTTER: &[&str] = &[".DS_Store", "Thumbs.db", "desktop.ini", ".directory"];

@@ -220,7 +220,8 @@ impl Kernel {
         s.fresh()?;
         let Some(to) = outside(name)? else {
             // As on Linux, only a connection by path is there at once.
-            if wait || name.starts_with(['/', '@']) { return s.connect(name, wait).await; }
+            if name.starts_with(['/', '@']) { return self.connect_here(p, s, name, wait).await; }
+            if wait { return s.connect(name, wait).await; }
             match s.connect(name, false).await {
                 Err(e) if e.code == Code::EAGAIN => { let name = name.to_string(); self.goes_on(s, move |s| async move { s.upgrade().ok_or(Code::ECANCELED)?.connect(&name, true).await }) }
                 r => s.done(r),

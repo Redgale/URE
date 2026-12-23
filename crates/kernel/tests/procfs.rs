@@ -52,7 +52,7 @@ t!(processes_in_proc, |t| {
     assert_eq!(t.kind(&format!("/proc/{c}/stat")).await, (NodeKind::File, 0));
     let top = t.names("/proc").await;
     for n in [c.to_string(), t.d.to_string(), "self".into(), "stat".into(), "uptime".into(), "mounts".into()] { assert!(top.contains(&n), "{n} in {top:?}"); }
-    assert_eq!(t.names(&format!("/proc/{c}")).await, ["cmdline", "comm", "environ", "fd", "mounts", "stat", "statm", "status"]);
+    assert_eq!(t.names(&format!("/proc/{c}")).await, ["cmdline", "comm", "environ", "fd", "maps", "mounts", "net", "stat", "statm", "status"]);
     let fds = t.names(&format!("/proc/{c}/fd")).await;
     assert_eq!(fds[..3], ["0", "1", "2"]);
     let more = t.fd(c, "/proc/self/comm", R).await.unwrap();
@@ -141,4 +141,52 @@ t!(a_program_computes_while_it_asks_for_nothing, |t| {
     assert_eq!(used(t.d).await.1, before);
     wait(false).await.unwrap();
     assert!(used(t.d).await.1 >= before + 25.0);
+});
+
+t!(memory_of_a_process, |t| {
+    let c = t.spawn(&["/bin/cat"], |_| {}).await.unwrap();
+    // A program's memory is one piece, which it may read and write.
+    let maps = t.whole(t.d, &format!("/proc/{c}/maps")).await.unwrap();
+    let (range, rest) = maps.split_once(' ').unwrap();
+    let (from, to) = range.split_once('-').unwrap();
+    assert_eq!((from, rest), ("00000000", "rw-p 00000000 00:00 0 \n"), "{maps}");
+    let kb = t.whole(t.d, &format!("/proc/{c}/status")).await.unwrap().lines().find_map(|l| l.strip_prefix("VmSize:\t")?.strip_suffix(" kB")?.parse::<u64>().ok()).unwrap();
+    assert_eq!(u64::from_str_radix(to, 16).unwrap(), kb * 1024);
+});
+
+t!(sockets_in_proc, |t| {
+    let of = async |name: &str| t.whole(t.d, &format!("/proc/net/{name}")).await.unwrap().lines().skip(1).map(|l| l.split_whitespace().map(String::from).collect::<Vec<_>>()).collect::<Vec<_>>();
+    assert_eq!(t.names("/proc/net").await, ["dev", "route", "tcp", "tcp6", "udp", "udp6", "unix"]);
+    for n in ["tcp", "tcp6", "udp", "udp6", "unix", "route"] { assert!(of(n).await.is_empty(), "{n}"); }
+    let new = async |unnamed: &str| t.c(Req::Socket { unnamed: unnamed.into() }).await.unwrap().num().unwrap() as Fd;
+    let l = new("0.0.0.0:0").await;
+    t.c(Req::Bind { fd: l, name: "127.0.0.1:8080".into() }).await.unwrap();
+    t.c(Req::Listen { fd: l, backlog: 5 }).await.unwrap();
+    // Address and port in hexadecimal, the address in the order of the processor; 0A listens and 01 is connected.
+    let tcp = of("tcp").await;
+    assert_eq!((tcp.len(), &*tcp[0][0], &*tcp[0][1], &*tcp[0][2], &*tcp[0][3], &*tcp[0][7]), (1, "0:", "0100007F:1F90", "00000000:0000", "0A", "1000"), "{tcp:?}");
+    let c = new("0.0.0.0:0").await;
+    t.c(Req::Connect { fd: c, name: "127.0.0.1:8080".into() }).await.unwrap();
+    assert!(of("tcp").await.iter().any(|f| f[2] == "0100007F:1F90" && f[3] == "01"));
+    let six = new("[::]:0").await;
+    t.c(Req::Bind { fd: six, name: "[::1]:9".into() }).await.unwrap();
+    t.c(Req::Listen { fd: six, backlog: 5 }).await.unwrap();
+    assert_eq!(of("tcp6").await[0][1], "00000000000000000000000001000000:0009");
+    let u = new("").await;
+    t.c(Req::Bind { fd: u, name: "/tmp/a socket".into() }).await.unwrap();
+    t.c(Req::Listen { fd: u, backlog: 5 }).await.unwrap();
+    let unix = t.whole(t.d, "/proc/net/unix").await.unwrap();
+    assert!(unix.lines().nth(1).unwrap().ends_with(" /tmp/a socket") && unix.contains(" 00010000 0001 01 "), "{unix}");
+    assert!(t.whole(t.d, "/proc/self/net/dev").await.unwrap().contains("\n    lo:"));
+});
+
+t!(shared_memory_is_a_folder, |t| {
+    t.c(Req::Mkdir { at: "/dev/shm".into() }).await.unwrap();
+    assert!(t.names("/dev").await.contains(&"shm".to_string()));
+    let fd = t.fd(t.d, "/dev/shm/a", OpenFlags { write: true, create: true, ..R }).await.unwrap();
+    t.c(Req::Write { fd, data: b"x".to_vec(), at: None }).await.unwrap();
+    assert_eq!(t.names("/dev/shm").await, ["a"]);
+    assert_eq!(t.kind("/dev/shm").await.0, NodeKind::Dir);
+    t.c(Req::Unlink { at: "/dev/shm/a".into() }).await.unwrap();
+    assert!(t.names("/dev/shm").await.is_empty());
 });

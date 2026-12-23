@@ -201,6 +201,7 @@ impl Socket {
         if !peer { return Ok(self.name.borrow().clone().unwrap_or_else(|| self.unnamed.clone())); }
         self.pipes().map(|_| self.peer.borrow().clone())
     }
+    pub fn listens(&self) -> bool { matches!(&*self.state.borrow(), State::Listening { .. }) }
     /// Whether it is for programs of this computer alone.
     pub fn is_local(&self) -> bool { self.unnamed.is_empty() }
     /// What arrives, and what leaves.

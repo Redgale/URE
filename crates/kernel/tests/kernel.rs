@@ -142,6 +142,14 @@ t!(frames_wait_until_the_screen_has_shown_the_previous_one, |t| {
     let show = |width, what: &'static str| t.k.call_with(a, Req::WindowPresent { fd, width, height: 2 }, Some(Box::new(what)));
     show(2, "one").await.unwrap(); let mut second = Box::pin(show(2, "two")); assert!(blocked(&mut second).await); assert_eq!(t.seen(), [(id, "frame 2x2 one".into())]);
     t.k.window_shown(id); second.await.unwrap(); assert_eq!(t.seen(), [(id, "frame 2x2 two".into())]);
+    // `poll` tells who has more to do than to wait for the screen.
+    let ready = || t.k.call(a, Req::Poll { subs: vec![(fd, Want::Write)], timeout_ms: Some(0.0) });
+    assert_eq!(ready().await, Ok(Val::Ready(vec![]))); t.k.window_shown(id); assert_eq!(ready().await, Ok(Val::Ready(vec![0])));
+    // `epoll` hears of it as well.
+    let e = t.k.call(a, Req::Epoll).await.unwrap().num().unwrap() as Fd;
+    t.k.call(a, Req::EpollControl { fd: e, of: fd, change: usi::EpollChange::Add(usi::Interest { events: usi::epoll::IN | usi::epoll::OUT, data: 7 }) }).await.unwrap();
+    let told = || t.k.call(a, Req::EpollWait { fd: e, most: 4, timeout_ms: Some(0.0) });
+    assert_eq!(told().await.unwrap().events().unwrap(), vec![(usi::epoll::OUT, 7)]);
     err!(show(0, "none"), EINVAL); err!(show(20000, "huge"), EINVAL); err!(t.k.call(a, Req::WindowPresent { fd, width: 2, height: 2 }), EINVAL);
 });
 t!(sound_keeps_the_pace_of_what_is_heard, |t| {
