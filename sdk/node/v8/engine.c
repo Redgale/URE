@@ -106,6 +106,7 @@ void ure_lazy(JSContext *ctx, JSValueConst obj, const char *name, JSValue (*make
 struct UreWeak { JSWeakRefRecord r; };
 /* What is watched lingers: when its last reference goes, the embedder gets that one. */
 void ure_linger(JSRuntime *rt, void (*f)(JSRuntime *, JSValue)) { rt->ure_linger = f; }
+void ure_waits(JSRuntime *rt, void *(*start)(JSContext *, JSValueConst, void *, double, void (**)(void *))) { rt->ure_waits = start; }
 void ure_let_go(JSRuntime *rt) {
   JSValue *v = rt->ure_kept; int n = rt->ure_kept_count;
   rt->ure_kept = NULL; rt->ure_kept_count = rt->ure_kept_size = 0;

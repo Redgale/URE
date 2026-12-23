@@ -248,13 +248,31 @@ v8::Local<v8::Value> v8::Exception::RangeError(Local<String> m, Local<Value> o) 
 v8::Local<v8::Value> v8::Exception::SyntaxError(Local<String> m, Local<Value> o) { return new_error<syntax_error>(m, o); }
 v8::Local<v8::Message> v8::Exception::CreateMessage(Isolate* isolate, Local<Value> e) { return message(Iso::of(isolate)->ctx(), val(e)); }
 
-void v8::Isolate::TerminateExecution() { auto* i = Iso::of(this); i->terminate = true; }
+void v8::Isolate::TerminateExecution() { auto* i = Iso::of(this); i->terminate = true; ure_poke(i->rt); }
 bool v8::Isolate::IsExecutionTerminating() { return Iso::of(this)->terminate; }
 void v8::Isolate::CancelTerminateExecution() { auto* i = Iso::of(this); i->terminate = false; if (i->first && JS_HasException(i->first->js)) JS_FreeValue(i->first->js, JS_GetException(i->first->js)); }
-void v8::Isolate::RequestInterrupt(InterruptCallback f, void* data) { auto* i = Iso::of(this); std::lock_guard l(i->interrupts_lock); i->interrupts.emplace_back(f, data); i->interrupted = true; }
+void v8::Isolate::RequestInterrupt(InterruptCallback f, void* data) { auto* i = Iso::of(this); std::lock_guard l(i->interrupts_lock); i->interrupts.emplace_back(f, data); i->interrupted = true; ure_poke(i->rt); }
 #ifdef __wasm__
 static double milliseconds() { timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return t.tv_sec * 1e3 + t.tv_nsec / 1e6; }
 #endif
+// Atomics.waitAsync: its promise is settled by a task of the thread that waits, whoever wakes it.
+struct Woken : v8::Task {
+  Woken(Iso* i, int id, bool late) : i(i), id(id), late(late) {}
+  void Run() override {
+    auto n = i->waiting.extract(id);
+    if (!n) return;
+    Iso::Waiting& w = *n.mapped(); In in(w.c);
+    late = ure_wait_cancel(w.waiter) && late;
+    JSValue a = JS_NewString(in.js, late ? "timed-out" : "ok"); JS_FreeValue(in.js, JS_Call(in.js, w.done.get(), JS_UNDEFINED, 1, const_cast<JSValueConst*>(&a))); JS_FreeValue(in.js, a);
+  }
+  Iso* i; int id; bool late;
+};
+static void* wait_async(JSContext* c, JSValueConst done, void* waiter, double ms, void (**wake)(void*)) {
+  Iso* i = Iso::of(c); int id = ++i->last_waiting; auto& w = i->waiting[id] = std::make_unique<Iso::Waiting>(i, id, ctx_of(c), Val(c, done), waiter);
+  *wake = [](void* p) { auto* w = static_cast<Iso::Waiting*>(p); w->i->runner->PostTask(std::make_unique<Woken>(w->i, w->id, false)); };
+  if (std::isfinite(ms)) i->runner->PostDelayedTask(std::make_unique<Woken>(i, id, true), ms / 1000);
+  return w.get();
+}
 static int on_interrupt(JSContext*, void* p) {
   auto* i = static_cast<Iso*>(p);
   while (i->interrupted) {
@@ -353,7 +371,7 @@ void v8::Isolate::Initialize(Isolate* isolate, const CreateParams& p) {
   JS_SetInterruptHandler(i->rt, on_interrupt, i);
   JS_SetHostPromiseRejectionTracker(i->rt, on_reject, nullptr); ure_prepare_stack(i->rt, prepare_stack);
   ure_linger(i->rt, [](JSRuntime* rt, JSValue v) { static_cast<Iso*>(JS_GetRuntimeOpaque(rt))->lingering.push_back(v); });
-  JS_SetCanBlock(i->rt, true);
+  JS_SetCanBlock(i->rt, true); ure_waits(i->rt, wait_async);
   define_classes(i); setup_scripts(i);
   Iso* before = t_current; t_current = i;
   // A context of its own for values made before the first one of the embedder.
@@ -378,6 +396,8 @@ void v8::Isolate::Deinitialize() {
   Iso* i = Iso::of(this); Iso* before = t_current; t_current = i;
   // The process or the thread ends: callbacks of weak handles no longer run, and the engine's memory goes at once.
   ure_linger(i->rt, nullptr);
+  for (auto& [id, w] : i->waiting) ure_wait_cancel(w->waiter);
+  i->waiting.clear();
   i->listeners.clear(); i->sources.clear(); i->api_privates.clear();
   while (!i->blocks.empty()) { Address* from = i->blocks.back(); while (i->next != from) JS_FreeValueRT(i->rt, unpack(*--i->next)); free(from); i->blocks.pop_back(); i->next = i->limit = i->blocks.empty() ? nullptr : i->blocks.back() + Iso::kBlock; }
   t_current = before;

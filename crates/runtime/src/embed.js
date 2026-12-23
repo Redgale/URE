@@ -56,7 +56,7 @@ const embedded = (x, suspend) => {
     embed_start: (module, me, memory, base, bytes, list, count, out, size) => attempt(out, size, () => {
       const constant = v => new WebAssembly.Global({ value: 'i32' }, v), given = { g: {}, t: {}, e: {} }, v = view(); list >>>= 0;
       for (let i = 0; i < count; i++) given[String.fromCharCode(v.getInt32(list + i * 12, true))][v.getInt32(list + i * 12 + 4, true)] = things[v.getInt32(list + i * 12 + 8, true)];
-      const i = new WebAssembly.Instance(things[module], { ...given, env: { ...env, call: x().__ure_embed_call, grow: x().__ure_embed_grow, memory: x().memory, base: constant(base), size: constant(bytes), id: constant(memory), me: constant(me), sp: x().__stack_pointer } });
+      const i = new WebAssembly.Instance(things[module], { ...given, env: { ...env, call: x().__ure_embed_call, grow: x().__ure_embed_grow, wait: x().__ure_embed_wait, notify: x().__ure_embed_notify, memory: x().memory, base: constant(base), size: constant(bytes), id: constant(memory), me: constant(me), sp: x().__stack_pointer } });
       later.push([me, i.exports]);
       return keep(i);
     }),

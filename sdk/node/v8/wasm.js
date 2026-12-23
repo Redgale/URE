@@ -261,6 +261,6 @@
   }
   visible(WebAssembly, functions);
   // For structured clones: a module's bytes, and a module of them.
-  n.module(m => own(m, 'Module').bytes, b => make(Module, 'Module', compile(b, 'Module()')), m => buffer(own(m, 'Memory')));
+  n.module(m => own(m, 'Module').bytes, b => make(Module, 'Module', compile(b, 'Module()')), m => buffer(own(m, 'Memory')), (native, most) => make(Memory, 'Memory', { native, most, shared: true }));
   return WebAssembly;
 }

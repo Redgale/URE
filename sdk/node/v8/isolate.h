@@ -129,6 +129,9 @@ class Isolate : public UreIsolateHead {
   std::deque<ure::GlobalNode*> dying;     // weak handles whose callback is due
   std::vector<JSValue> lingering;         // objects with such a handle that only this list refers to
   bool in_dying = false;
+  struct Waiting { Isolate* i; int id; ure::Ctx* c; ure::Val done; void* waiter; };
+  std::unordered_map<int, std::unique_ptr<Waiting>> waiting;   // Atomics.waitAsync
+  int last_waiting = 0;
   int scopes = 0;                         // handle scopes that are open
   int microtasks = 0;
   std::vector<std::pair<v8::MicrotasksCompletedCallbackWithData, void*>> completed;
@@ -218,6 +221,9 @@ void setup_context(Ctx*);
 void setup_scripts(Iso*);
 void define_wasm(Ctx*, JSValueConst global);
 bool is_wasm_module(JSValueConst v);
+bool is_wasm(JSValueConst v);                    // whether it is an object of any of WebAssembly's classes
+JSValue shared_memory_buffer(JSContext* c, JSValueConst v);   // of a WebAssembly.Memory that threads can share, else undefined
+JSValue shared_memory(JSContext* c, JSValueConst buffer);     // the other way
 void wasm_memory_gone(void*, size_t, void*);       // of the buffers on a module's memory
 std::string tmpl_name(JSValueConst function_template);
 JSValue new_function(Ctx* c, v8::FunctionCallback f, JSValueConst data, JSValueConst tmpl, int length, bool constructor);

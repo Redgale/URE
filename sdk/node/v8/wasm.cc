@@ -3,6 +3,8 @@
 // call back the same way. What programs see of it is JavaScript: wasm.js, which gets the functions below as one object.
 #include <algorithm>
 #include <cmath>
+#include <map>
+#include <mutex>
 #include "isolate.h"
 #include "v8-wasm.h"
 
@@ -52,9 +54,12 @@ struct Region {
   size_t size; void* at;
 };
 struct Inst;
+// A memory. Threads that share it each have a `Mem` of their own on it.
+struct Space { std::shared_ptr<Region> region; size_t bytes = 0; unsigned most = 0; bool shared = false; std::vector<Inst*> users; };
+std::mutex shared_lock; std::map<void*, std::weak_ptr<Space>> shared_spaces;   // by where they are
 struct Mem : Thing {
   Mem() : Thing(Kind::Other) {}
-  std::shared_ptr<Region> region; size_t bytes = 0; unsigned most = 0; bool shared = false; Val buffer; std::vector<Inst*> users;
+  std::shared_ptr<Space> space; Val buffer; size_t seen = 0;   // the size that `buffer` has
   void mark(JSRuntime* r, JS_MarkFunc* f) override { buffer.mark(r, f); }
 };
 // Something of the browser's.
@@ -63,17 +68,17 @@ struct Type { std::string takes, gives; bool callable = true; };
 struct Import : Type { Val f; };
 struct Inst : Thing {
   Inst() : Thing(Kind::Other) {}
-  ~Inst() override { if (memory) std::erase(static_cast<Mem*>(thing(mem.get()))->users, this); if (n >= 0) host_free(n); }
+  ~Inst() override { if (memory) std::erase(space->users, this); if (n >= 0) host_free(n); }
   void mark(JSRuntime* r, JS_MarkFunc* f) override { mem.mark(r, f); for (auto& i : imports) i.f.mark(r, f); }
-  int n = -1; Ctx* ctx = nullptr; bool quick = false, memory = false; Val mem, itself; std::vector<Import> imports; std::unordered_map<int, Type> types;
+  int n = -1; Ctx* ctx = nullptr; bool quick = false, memory = false; std::shared_ptr<Space> space; Val mem, itself; std::vector<Import> imports; std::unordered_map<int, Type> types;
   std::shared_ptr<std::unordered_map<int, void*>> made = std::make_shared<std::unordered_map<int, void*>>();   // its functions that JavaScript has
 };
 struct Fn : Thing { Fn() : Thing(Kind::Other) {} ~Fn() override { host_free(n); } void mark(JSRuntime* r, JS_MarkFunc* f) override { inst.mark(r, f); } Val inst; Inst* i; int index, n; const Type* type; };
 // What wasm.js gives, for each context.
 struct State : Thing {
   State() : Thing(Kind::Other) {}
-  Val error, list, exception, module_bytes, module, buffer;
-  void mark(JSRuntime* r, JS_MarkFunc* f) override { for (Val* v : {&error, &list, &exception, &module_bytes, &module, &buffer}) v->mark(r, f); }
+  Val error, list, exception, module_bytes, module, buffer, memory;
+  void mark(JSRuntime* r, JS_MarkFunc* f) override { for (Val* v : {&error, &list, &exception, &module_bytes, &module, &buffer, &memory}) v->mark(r, f); }
 };
 State* state(JSContext* c) { return as<State>(ctx_of(c)->wasm.get()); }
 Mem* mem(JSValueConst v) { return as<Mem>(v); }
@@ -167,6 +172,8 @@ JSValue function(JSContext* c, Inst* i, JSValueConst inst, int index) {
 
 // ---- What modules call
 
+JSValue trap(JSContext* c, const char* why) { JSValue a = JS_NewString(c, why), e = JS_CallConstructor(c, state(c)->error.get(), 1, const_cast<JSValueConst*>(&a)); JS_FreeValue(c, a); return e; }
+
 extern "C" __attribute__((__export_name__("__ure_embed_call"))) int ure_embed_call(Inst* i, int index, uint64_t* at) {
   In in(i->ctx); JSContext* c = in.js; const Import& f = i->imports[index]; in.iso->wasm_inside++;
   auto* args = static_cast<JSValue*>(alloca(f.takes.size() * sizeof(JSValue) + 1)); size_t n = f.takes.size();
@@ -187,23 +194,32 @@ extern "C" __attribute__((__export_name__("__ure_embed_call"))) int ure_embed_ca
   if (JS_IsUninitialized(t)) host_throwing(1, refer(c, e)); else { host_throwing(0, number(t)); JS_FreeValue(c, t); }
   JS_FreeValue(c, e); return 1;
 }
-int grow(Mem* m, unsigned by, unsigned most) {
-  size_t before = m->bytes / kPage, now = before + by;
-  if (now > most || now > 65535) return -1;
+int grow(Mem* mem, unsigned by) {
+  Space* m = mem->space.get(); size_t before = m->bytes / kPage, now = before + by;
+  if (now > m->most || now > 65535) return -1;
   size_t bytes = now * kPage;
   if (!m->region->grow(bytes)) {
     if (m->shared) return -1;
     // Room for more, so that a memory that grows page by page is not copied each time.
-    auto r = std::make_shared<Region>(std::min(bytes + bytes / 2, size_t{most} * kPage) / kPage * kPage);
+    auto r = std::make_shared<Region>(std::min(bytes + bytes / 2, size_t{m->most} * kPage) / kPage * kPage);
     if (r->at == MAP_FAILED && (r = std::make_shared<Region>(bytes))->at == MAP_FAILED) return -1;
     memcpy(r->at, m->region->at, m->bytes); m->region = std::move(r);
   }
   m->bytes = bytes;
   for (Inst* i : m->users) host_moved(i->n, m->region->at, bytes);
-  if (!m->buffer.empty()) { JSContext* c = cur(); if (!m->shared) JS_DetachArrayBuffer(c, m->buffer.get()); m->buffer.reset(); }
+  if (!mem->buffer.empty() && !m->shared) { JS_DetachArrayBuffer(cur(), mem->buffer.get()); mem->buffer.reset(); }
   return static_cast<int>(before);
 }
-extern "C" __attribute__((__export_name__("__ure_embed_grow"))) int ure_embed_grow(Mem* m, unsigned by) { return grow(m, by, m->most); }
+extern "C" __attribute__((__export_name__("__ure_embed_grow"))) int ure_embed_grow(Mem* m, unsigned by) { return grow(m, by); }
+// memory.atomic.wait32 and 64, and notify: with those of JavaScript's, so that each wakes the other. -1: what is to be thrown is told.
+extern "C" __attribute__((__export_name__("__ure_embed_wait"))) int ure_embed_wait(Inst* i, void* at, int size, int64_t value, int64_t ns) {
+  JSContext* c = i->ctx->js;
+  if (!i->space->shared) { host_throwing(1, refer(c, Val::own(c, trap(c, "Atomics.wait cannot be called in this context")).get())); return -1; }
+  In in(i->ctx); int r = ure_wait(c, at, size, value, ns);
+  if (r < 0) { JSValue e = JS_GetException(c); host_throwing(1, refer(c, e)); JS_FreeValue(c, e); }
+  return r;
+}
+extern "C" __attribute__((__export_name__("__ure_embed_notify"))) int ure_embed_notify(void* at, unsigned n) { return ure_notify(at, static_cast<int>(std::min(n, 0x7fffffffu))); }
 
 // ---- What wasm.js calls
 
@@ -215,8 +231,8 @@ Val item(JSContext* c, JSValueConst v, int k) { return Val::own(c, JS_GetPropert
 JSValue made(JSContext* c, int n, const char* why) { return n < 0 ? n == -3 ? JS_ThrowRangeError(c, "%s", why) : JS_ThrowTypeError(c, "%s", why) : carry(Iso::of(c), new Handle(n)); }
 
 DO(errors) { auto* s = state(c); s->error = Val(c, a[0]); s->list = Val(c, a[1]); s->exception = Val(c, a[2]); return JS_UNDEFINED; }
-DO(module) { auto* s = state(c); s->module_bytes = Val(c, a[0]); s->module = Val(c, a[1]); s->buffer = Val(c, a[2]); return JS_UNDEFINED; }
-DO(brand) { std::string kind = words(c, a[1]); if (kind == "Module" || kind == "Memory") give(c, a[0], kKind, JS_NewBool(c, kind == "Module")); return JS_UNDEFINED; }
+DO(module) { auto* s = state(c); s->module_bytes = Val(c, a[0]); s->module = Val(c, a[1]); s->buffer = Val(c, a[2]); s->memory = Val(c, a[3]); return JS_UNDEFINED; }
+DO(brand) { std::string kind = words(c, a[1]); give(c, a[0], kKind, kind == "Module" ? JS_TRUE : kind == "Memory" ? JS_FALSE : JS_NULL); return JS_UNDEFINED; }
 DO(thrown) { give(c, a[0], kThing, JS_DupValue(c, a[1])); return JS_UNDEFINED; }
 // A copy of what a buffer or a view on one holds; undefined if it is neither.
 DO(bytes) {
@@ -252,29 +268,32 @@ DO(custom) {
   return r;
 }
 DO(memory) {
-  auto* m = new Mem; m->bytes = size_t{count(c, a[0])} * kPage; m->shared = JS_ToBool(c, a[2]); double most = 0; JS_ToFloat64(c, &most, a[1]); m->most = most < 0 ? 65535 : static_cast<unsigned>(std::min(most, 65535.0));
+  auto m = std::make_shared<Space>(); m->bytes = size_t{count(c, a[0])} * kPage; m->shared = JS_ToBool(c, a[2]); double most = 0; JS_ToFloat64(c, &most, a[1]); m->most = most < 0 ? 65535 : static_cast<unsigned>(std::min(most, 65535.0));
   // One that several threads use stays where it is, so there is room behind it from the start.
   size_t room = m->shared ? std::min(std::max(m->bytes * 2, m->bytes + (size_t{16} << 20)), size_t{m->most} * kPage) : m->bytes;
   if (count(c, a[0]) < 65536) m->region = std::make_shared<Region>(std::max(room, kPage));
   if (m->region && m->region->at == MAP_FAILED && room > m->bytes) m->region = std::make_shared<Region>(std::max(m->bytes, kPage));
-  if (!m->region || m->region->at == MAP_FAILED) { delete m; return JS_ThrowRangeError(c, "WebAssembly.Memory(): could not allocate memory"); }
-  return carry(Iso::of(c), m);
+  if (!m->region || m->region->at == MAP_FAILED) return JS_ThrowRangeError(c, "WebAssembly.Memory(): could not allocate memory");
+  if (m->shared) { std::lock_guard l(shared_lock); std::erase_if(shared_spaces, [](auto& s) { return s.second.expired(); }); shared_spaces[m->region->at] = m; }
+  auto* r = new Mem; r->space = std::move(m); return carry(Iso::of(c), r);
 }
-DO(pages) { return JS_NewInt64(c, mem(a[0])->bytes / kPage); }
-DO(grown) { Mem* m = mem(a[0]); return JS_NewInt32(c, grow(m, count(c, a[1]), m->most)); }
+DO(pages) { return JS_NewInt64(c, mem(a[0])->space->bytes / kPage); }
+DO(grown) { return JS_NewInt32(c, grow(mem(a[0]), count(c, a[1]))); }
+// What keeps the memory that a buffer is on.
+struct Held { std::shared_ptr<Region> region; std::shared_ptr<Space> space; };
 DO(buffer) {
-  Mem* m = mem(a[0]);
-  if (m->buffer.empty()) {
-    v8::HandleScope scope(Iso::of(c)->api()); auto* held = new std::shared_ptr<Region>(m->region); auto* gone = wasm_memory_gone;
-    if (m->shared) m->buffer = Val(c, val(v8::SharedArrayBuffer::New(Iso::of(c)->api(), v8::SharedArrayBuffer::NewBackingStore(m->region->at, m->bytes, gone, held))));
-    else { m->buffer = Val(c, val(v8::ArrayBuffer::New(Iso::of(c)->api(), v8::ArrayBuffer::NewBackingStore(m->region->at, m->bytes, gone, held)))); ure_buffer_key(m->buffer.get(), true); }
+  Mem* m = mem(a[0]); Space* s = m->space.get();
+  if (m->buffer.empty() || m->seen != s->bytes) {
+    v8::HandleScope scope(Iso::of(c)->api()); auto* held = new Held{s->region, s->shared ? m->space : nullptr}; auto* gone = wasm_memory_gone; m->seen = s->bytes;
+    if (s->shared) m->buffer = Val(c, val(v8::SharedArrayBuffer::New(Iso::of(c)->api(), v8::SharedArrayBuffer::NewBackingStore(s->region->at, s->bytes, gone, held))));
+    else { m->buffer = Val(c, val(v8::ArrayBuffer::New(Iso::of(c)->api(), v8::ArrayBuffer::NewBackingStore(s->region->at, s->bytes, gone, held)))); ure_buffer_key(m->buffer.get(), true); }
   }
   return JS_DupValue(c, m->buffer.get());
 }
 // (module, memory or null, functions, globals tables and tags, types of functions, whether others may keep its functions, whether it calls nobody, how to fail)
 DO(start) {
   auto* i = new Inst; Val self = Val::own(c, carry(Iso::of(c), i)); i->ctx = ctx_of(c);
-  if (!JS_IsNull(a[1])) { i->mem = Val(c, a[1]); i->memory = true; }
+  if (!JS_IsNull(a[1])) { i->mem = Val(c, a[1]); i->space = mem(a[1])->space; i->memory = true; }
   for (int k = 0, n = list(c, a[2]); k < n; k += 3) { Import f; f.f = item(c, a[2], k); f.takes = words(c, item(c, a[2], k + 1).get()); f.gives = words(c, item(c, a[2], k + 2).get()); i->imports.push_back(std::move(f)); }
   std::vector<int> given;
   for (int k = 0, n = list(c, a[3]); k < n; k += 3) { given.push_back(words(c, item(c, a[3], k).get())[0]); given.push_back(static_cast<int>(count(c, item(c, a[3], k + 1).get()))); given.push_back(number(item(c, a[3], k + 2).get())); }
@@ -288,8 +307,8 @@ DO(start) {
   }
   JS_FreePropertyEnum(c, names, n);
   i->quick = JS_ToBool(c, a[6]);
-  Mem* m = i->memory ? mem(a[1]) : nullptr; char why[512];
-  i->n = host_start(number(a[0]), i, m, m ? m->region->at : nullptr, m ? m->bytes : 0, given.data(), static_cast<int>(given.size() / 3), why, sizeof why);
+  Space* m = i->space.get(); char why[512];
+  i->n = host_start(number(a[0]), i, m ? mem(a[1]) : nullptr, m ? m->region->at : nullptr, m ? m->bytes : 0, given.data(), static_cast<int>(given.size() / 3), why, sizeof why);
   if (m) m->users.push_back(i);
   if (i->n < 0) { if (m) m->users.pop_back(); i->memory = false; return refuse(c, a[7], why, strlen(why)); }
   // A table can hold its functions after everything else has forgotten it.
@@ -336,13 +355,27 @@ static JSValue interface(JSContext* c) {
   JSValue a[] = {n, i->wasm_streaming ? JS_NewCFunction(c, stream, "stream", 3) : JS_UNDEFINED}, r = JS_Call(c, f, JS_UNDEFINED, 2, const_cast<JSValueConst*>(a));
   JS_FreeValue(c, a[0]); JS_FreeValue(c, a[1]); JS_FreeValue(c, f); return r;
 }
-void ure::wasm_memory_gone(void*, size_t, void* p) { delete static_cast<std::shared_ptr<Region>*>(p); }
+void ure::wasm_memory_gone(void*, size_t, void* p) { delete static_cast<Held*>(p); }
 void ure::define_wasm(Ctx* x, JSValueConst global) { ure_lazy(x->js, global, "WebAssembly", interface); }
 
 // ---- V8's own interface
 
 static bool kind(JSValueConst v, bool module) { JSContext* c = cur(); JSValue k = mine(c, v, kKind); return JS_IsBool(k) && JS_VALUE_GET_BOOL(k) == module; }
 bool ure::is_wasm_module(JSValueConst v) { return kind(v, true); }
+bool ure::is_wasm(JSValueConst v) { return !JS_IsUninitialized(mine(cur(), v, kKind)); }
+JSValue ure::shared_memory_buffer(JSContext* c, JSValueConst v) {
+  if (!kind(v, false)) return JS_UNDEFINED;
+  JSValue b = JS_Call(c, state(c)->buffer.get(), JS_UNDEFINED, 1, &v); UreBuffer u{}; if (ure_buffer(b, &u) && u.shared) return b;
+  JS_FreeValue(c, b); return JS_UNDEFINED;
+}
+JSValue ure::shared_memory(JSContext* c, JSValueConst buffer) {
+  UreBuffer u{}; std::shared_ptr<Space> s;
+  if (!ure_buffer(buffer, &u)) return JS_UNDEFINED;
+  { std::lock_guard l(shared_lock); if (auto f = shared_spaces.find(u.data); f != shared_spaces.end()) s = f->second.lock(); }
+  if (!s) return JS_UNDEFINED;
+  JSValue g = JS_GetGlobalObject(c), w = get(c, g, "WebAssembly"); JS_FreeValue(c, g); JS_FreeValue(c, w);   // makes sure of the interface
+  auto* m = new Mem; m->space = std::move(s); JSValue a[] = {carry(Iso::of(c), m), JS_NewInt64(c, m->space->most)}, r = JS_Call(c, state(c)->memory.get(), JS_UNDEFINED, 2, const_cast<JSValueConst*>(a)); JS_FreeValue(c, a[0]); return r;
+}
 bool v8::Value::IsWasmMemoryObject() const { return kind(slot(this), false); }
 bool v8::Value::IsWasmModuleObject() const { return kind(slot(this), true); }
 v8::Local<v8::ArrayBuffer> v8::WasmMemoryObject::Buffer() { JSContext* c = cur(); JSValueConst me = slot(this); return make<ArrayBuffer>(c, JS_Call(c, state(c)->buffer.get(), JS_UNDEFINED, 1, &me)); }
@@ -366,6 +399,9 @@ void v8::WasmStreaming::SetUrl(const char*, size_t) {}
 void ure::define_wasm(Ctx*, JSValueConst) {}
 void ure::wasm_memory_gone(void*, size_t, void*) {}
 bool ure::is_wasm_module(JSValueConst) { return false; }
+bool ure::is_wasm(JSValueConst) { return false; }
+JSValue ure::shared_memory_buffer(JSContext*, JSValueConst) { return JS_UNDEFINED; }
+JSValue ure::shared_memory(JSContext*, JSValueConst) { return JS_UNDEFINED; }
 bool v8::Value::IsWasmMemoryObject() const { return false; }
 bool v8::Value::IsWasmModuleObject() const { return false; }
 v8::Local<v8::ArrayBuffer> v8::WasmMemoryObject::Buffer() { return {}; }

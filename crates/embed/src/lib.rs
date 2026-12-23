@@ -18,8 +18,9 @@ use wasmparser as p;
 use p::{ExternalKind, Operator as O, Payload, TypeRef, ValType as V};
 
 /// The functions of `env`, in this order: a call of an import, `(instance, function, arguments) -> failed`; `(memory, pages) -> pages before`;
-/// one that throws what an import threw; and an outer reference and a function from their numbers and back.
-const HOST: [&str; 7] = ["call", "grow", "fail", "ref", "unref", "func", "unfunc"];
+/// one that throws what an import threw; an outer reference and a function from their numbers and back; `(instance, address, bytes, value,
+/// nanoseconds) -> as memory.atomic.wait, or failed`, because the memory is not one that the browser would wait on; and `(address, count) -> woken`.
+const HOST: [&str; 9] = ["call", "grow", "fail", "ref", "unref", "func", "unfunc", "wait", "notify"];
 const HOSTS: u32 = HOST.len() as u32;
 const CALL: u32 = 0;
 const GROW: u32 = 1;
@@ -28,6 +29,8 @@ const REF: u32 = 3;
 const UNREF: u32 = 4;
 const FUNC: u32 = 5;
 const UNFUNC: u32 = 6;
+const WAIT: u32 = 7;
+const NOTIFY: u32 = 8;
 /// The globals of `env`: where memory begins, its size in bytes, its number, the instance's number, and the program's stack pointer.
 const GLOBALS: [&str; 5] = ["base", "size", "id", "me", "sp"];
 const PAGE: u64 = 65536;
@@ -167,6 +170,23 @@ fn rewrite(m: &mut Move, b: &mut Body, op: O, least: u64) -> Res<()> {
         if end <= least { b.put(&[I::LocalTee(at), I::GlobalGet(size), I::I32Const(end as i32), I::I32Sub, I::I32GtU]); }
         else { b.put(&[I::LocalTee(at), I::I64ExtendI32U, I::I64Const(end as i64), I::I64Add, I::GlobalGet(size), I::I64ExtendI32U, I::I64GtU]); }
         b.put(&[I::If(e::BlockType::Empty)]); b.outside(); b.put(&[I::End, I::GlobalGet(base), I::LocalGet(at), I::I32Add]);
+        // An atomic load first, which traps where the instruction would: at addresses that are no multiple of the size.
+        match op {
+            O::MemoryAtomicWait32 { .. } | O::MemoryAtomicWait64 { .. } => {
+                let (wide, arg) = (matches!(op, O::MemoryAtomicWait64 { .. }), m.mem_arg(arg).map_err(bad)?);
+                b.put(&[I::LocalTee(at)]); b.put(&if wide { [I::I64AtomicLoad(arg), I::Drop] } else { [I::I32AtomicLoad(arg), I::Drop] });
+                b.put(&[I::GlobalGet(m.host(3)), I::LocalGet(at), I::I32Const(arg.offset as u32 as i32), I::I32Add, I::I32Const(if wide { 8 } else { 4 }), I::LocalGet(kept[0])]);
+                if !wide { b.put(&[I::I64ExtendI32S]); }
+                b.put(&[I::LocalGet(kept[1]), I::Call(WAIT), I::LocalTee(at), I::I32Const(0), I::I32LtS, I::If(e::BlockType::Empty), I::Call(FAIL), I::Unreachable, I::End, I::LocalGet(at)]);
+                return Ok(());
+            }
+            O::MemoryAtomicNotify { .. } => {
+                let arg = m.mem_arg(arg).map_err(bad)?;
+                b.put(&[I::LocalTee(at), I::I32AtomicLoad(arg), I::Drop, I::LocalGet(at), I::I32Const(arg.offset as u32 as i32), I::I32Add, I::LocalGet(kept[0]), I::Call(NOTIFY)]);
+                return Ok(());
+            }
+            _ => {}
+        }
         for l in kept { b.put(&[I::LocalGet(l)]); }
         m.instruction(op).map_err(bad)?.encode(&mut b.code);
         return Ok(());
@@ -296,7 +316,7 @@ pub fn embed(module: &[u8]) -> Res<(Vec<u8>, String)> {
                 for l in f.get_locals_reader().map_err(bad)? { let (n, t) = l.map_err(bad)?; count += n; locals.push((n, m.val_type(t).map_err(bad)?)); }
                 let mut b = Body::new(count);
                 let mut ops = f.get_operators_reader().map_err(bad)?;
-                while !ops.eof() { let op = ops.read().map_err(bad)?; if ops.eof() { break; } grows |= matches!(op, O::MemoryGrow { .. }); rewrite(&mut again, &mut b, op, least)?; }
+                while !ops.eof() { let op = ops.read().map_err(bad)?; if ops.eof() { break; } grows |= matches!(op, O::MemoryGrow { .. } | O::MemoryAtomicWait32 { .. } | O::MemoryAtomicWait64 { .. }); rewrite(&mut again, &mut b, op, least)?; }
                 bodies.push(b.finish(&locals));
                 at += 1;
             }
@@ -317,7 +337,7 @@ pub fn embed(module: &[u8]) -> Res<(Vec<u8>, String)> {
 
     // Types of `HOST`, then `()`, `(i32)` and `(i32, i32)` without a result.
     let (outer, function) = (e::ValType::EXTERNREF, e::ValType::FUNCREF);
-    for (from, to) in [(vec![number; 3], vec![number]), (vec![number; 2], vec![number]), (vec![], vec![]), (vec![number], vec![outer]), (vec![outer], vec![number]), (vec![number], vec![function]), (vec![function], vec![number]), (vec![], vec![]), (vec![number], vec![]), (vec![number; 2], vec![])] { own_types.ty().function(from, to); }
+    for (from, to) in [(vec![number; 3], vec![number]), (vec![number; 2], vec![number]), (vec![], vec![]), (vec![number], vec![outer]), (vec![outer], vec![number]), (vec![number], vec![function]), (vec![function], vec![number]), (vec![number, number, number, e::ValType::I64, e::ValType::I64], vec![number]), (vec![number; 2], vec![number]), (vec![], vec![]), (vec![number], vec![]), (vec![number; 2], vec![])] { own_types.ty().function(from, to); }
     for (n, name) in HOST.iter().enumerate() { into.import("env", name, e::EntityType::Function(types + n as u32)); }
     into.import("env", "memory", e::MemoryType { minimum: 0, maximum: None, memory64: false, shared: false, page_size_log2: None });
     for (i, kind, n) in &imports {
@@ -336,11 +356,11 @@ pub fn embed(module: &[u8]) -> Res<(Vec<u8>, String)> {
     let mut next = HOSTS + seen.funcs.len() as u32;
     let mut add = |name: &str, ty: u32, body: Vec<u8>, bodies: &mut Vec<Vec<u8>>, giving: &mut e::ExportSection| { funcs.function(types + ty); bodies.push(body); giving.export(name, e::ExportKind::Func, next); next += 1; };
     if let Some(f) = start { init.put(&[I::Call(f + HOSTS)]); }
-    add("init", 7, init.finish(&[]), &mut bodies, &mut giving);
+    add("init", HOSTS, init.finish(&[]), &mut bodies, &mut giving);
     let mut set = Body::new(2);
     set.put(&[I::LocalGet(0), I::GlobalSet(m.base()), I::LocalGet(1), I::GlobalSet(m.size())]);
-    add("set", 9, set.finish(&[]), &mut bodies, &mut giving);
-    for f in &callable { add(&format!("c{f}"), 8, from_memory(*f, seen.of(*f)?)?, &mut bodies, &mut giving); }
+    add("set", HOSTS + 2, set.finish(&[]), &mut bodies, &mut giving);
+    for f in &callable { add(&format!("c{f}"), HOSTS + 1, from_memory(*f, seen.of(*f)?)?, &mut bodies, &mut giving); }
     for f in &outside { giving.export(&format!("f{f}"), e::ExportKind::Func, f + HOSTS); }
     let mut given: Vec<(ExternalKind, u32)> = exports.iter().filter(|x| !matches!(x.kind, ExternalKind::Func | ExternalKind::Memory)).map(|x| (x.kind, x.index)).collect();
     given.sort_unstable_by_key(|(k, n)| (*k as u8, *n)); given.dedup();

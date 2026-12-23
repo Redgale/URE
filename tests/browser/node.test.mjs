@@ -57,6 +57,11 @@ for (const build of Object.keys(BUILDS)) describe(`Node, ${build}`, { timeout: 6
     assert.equal(want.status, 0, want.stderr); fs.copyFileSync(file, user('webassembly.cjs'));
     assert.equal(await script('node webassembly.cjs 2> warned; echo "ended $?"\n'), `${want.stdout}ended 0\n`);
   });
+  test('memory that threads share: WebAssembly and JavaScript wait on it, wake each other, and can be ended meanwhile', async () => {
+    const file = path.join(ROOT, 'tests/fixtures/node/threads.cjs'), want = spawnSync('node', [file], { encoding: 'utf8' });
+    assert.equal(want.status, 0, want.stderr); fs.copyFileSync(file, user('threads.cjs'));
+    assert.equal(await script('node threads.cjs 2>&1; echo "ended $?"\n'), `${want.stdout}ended 0\n`);
+  });
   test('errors: an exception nobody caught, a rejected promise, wrong syntax, a missing module', async () => {
     const said = await script(`node -e 'function f() { throw new RangeError("too far") } f()'; echo "[$?]"\nnode -e 'Promise.reject(new Error("no"))'; echo "[$?]"\necho 'let a = ;' > bad.js; node bad.js; echo "[$?]"\nnode -e 'require("nowhere")'; echo "[$?]"\nnode nothere.js; echo "[$?]"\n`);
     assert.equal(await script(`printf 'const a = 1;\\nif (a)\\n  await new Promise(() => {});\\n' > waits.mjs; node waits.mjs; echo "[$?]"\n`), 'Warning: Detected unsettled top-level await at file:///home/user/waits.mjs:3\n  await new Promise(() => {});\n  ^\n\n\n\n[13]\n');

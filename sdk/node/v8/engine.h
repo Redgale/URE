@@ -30,6 +30,13 @@ bool ure_view(JSValueConst v, UreView *out);
 typedef struct UreWeak UreWeak;
 UreWeak *ure_weak(JSContext *ctx, JSValueConst v, void (*dead)(void *), void *data);
 void ure_linger(JSRuntime *rt, void (*f)(JSRuntime *, JSValue last));   // who gets the last reference to an object that is watched
+// Waiting on memory, for JavaScript and WebAssembly alike. 0: woken, 1: another value is there, 2: it took longer than ns (< 0: no limit), -1: exception.
+int ure_wait(JSContext *ctx, void *at, int size, int64_t value, int64_t ns);
+int ure_notify(void *at, int count);
+void ure_poke(JSRuntime *rt);                                            // whoever stands still looks at what interrupts it
+// Who settles the promises of Atomics.waitAsync: gets what to call when it is over, and tells what is to be called when it is woken, by any thread.
+void ure_waits(JSRuntime *rt, void *(*start)(JSContext *, JSValueConst done, void *waiter, double ms, void (**wake)(void *)));
+bool ure_wait_cancel(void *waiter);                                      // whether it still waited; it is gone afterwards
 bool ure_last(JSRuntime *rt, JSValue v);
 void ure_let_go(JSRuntime *rt); /* the job is over: of what WeakRefs held on to during it */
 void ure_weak_drop(JSRuntime *rt, JSValueConst v, UreWeak *w);

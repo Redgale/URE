@@ -26,6 +26,9 @@ fn inside(wat: &str) -> Inside {
         (x == 666) as i32
     }).unwrap();
     l.func_wrap("env", "grow", |mut c: Caller<'_, Vec<String>>, m: i32, n: i32| -> i32 { c.data_mut().push(format!("grow {m} {n}")); -1 }).unwrap();
+    // Waiting is tried with threads, in tests/fixtures/node/threads.cjs.
+    l.func_wrap("env", "wait", |_: i32, _: i32, _: i32, _: i64, _: i64| -> i32 { unreachable!() }).unwrap();
+    l.func_wrap("env", "notify", |_: i32, _: i32| -> i32 { unreachable!() }).unwrap();
     l.func_wrap("env", "fail", || -> Result<(), Error> { Err(Error::new("it threw")) }).unwrap();
     for (name, from, to) in [("ref", ValType::I32, ValType::ExternRef), ("unref", ValType::ExternRef, ValType::I32), ("func", ValType::I32, ValType::FuncRef), ("unfunc", ValType::FuncRef, ValType::I32)] {
         let f = Func::new(&mut store, FuncType::new([from], [to]), |_, _, _| Ok(())); l.define("env", name, f).unwrap();
