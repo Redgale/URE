@@ -95,7 +95,7 @@ void ure_buffer_key(JSValueConst buffer, bool has); /* a buffer with a key is no
 JSValue ure_new_utf8(JSContext *ctx, const char *s, size_t len);
 
 /* Where the last syntax error was, if `error` is that one. */
-bool ure_syntax(JSContext *ctx, JSValueConst error, const char **file, int *line, int *column);
+bool ure_syntax(JSContext *ctx, JSValueConst error, const char **file, int *line, int *column, int *length);
 
 /* Promises that are their own resolver, as in V8. */
 JSValue ure_new_promise(JSContext *ctx);

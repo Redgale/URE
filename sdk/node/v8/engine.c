@@ -271,10 +271,10 @@ int ure_atom_kind(JSContext *ctx, JSAtom a, uint32_t *index) {
 }
 bool ure_is_private(JSContext *ctx, JSValueConst v) { (void)ctx; return JS_VALUE_GET_TAG(v) == JS_TAG_SYMBOL && ((JSAtomStruct *)JS_VALUE_GET_PTR(v))->atom_type == JS_ATOM_TYPE_PRIVATE; }
 JSValue ure_primitive(JSContext *ctx, JSValueConst box) { return js_dup(JS_VALUE_GET_OBJ(box)->u.object_data); }
-bool ure_syntax(JSContext *ctx, JSValueConst e, const char **file, int *line, int *col) {
+bool ure_syntax(JSContext *ctx, JSValueConst e, const char **file, int *line, int *col, int *length) {
   JSRuntime *rt = ctx->rt;
   if (JS_VALUE_GET_TAG(e) != JS_TAG_OBJECT || JS_VALUE_GET_PTR(e) != rt->ure_error || !rt->ure_error_file[0]) return false;
-  *file = rt->ure_error_file; *line = rt->ure_error_line; *col = rt->ure_error_col; return true;
+  *file = rt->ure_error_file; *line = rt->ure_error_line; *col = rt->ure_error_col; *length = rt->ure_error_len; return true;
 }
 JSValue ure_new_promise(JSContext *ctx) {
   JSValue f[2], p = JS_NewPromiseCapability(ctx, f);

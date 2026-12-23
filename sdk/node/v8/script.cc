@@ -23,7 +23,7 @@ struct Mod : Thing {
 };
 struct Frame : Thing { Frame() : Thing(Kind::StackFrame) {} std::string file, function; int line = 0, column = 0; bool eval = false, constructor = false; };
 struct Trace : Thing { Trace() : Thing(Kind::StackTrace) {} std::vector<Val> frames; void mark(JSRuntime* r, JS_MarkFunc* f) override { for (auto& x : frames) x.mark(r, f); } };
-struct Msg : Thing { Msg() : Thing(Kind::Message) {} std::string text, file, source; int line = 0, column = 0; Val trace; void mark(JSRuntime* r, JS_MarkFunc* f) override { trace.mark(r, f); } };
+struct Msg : Thing { Msg() : Thing(Kind::Message) {} std::string text, file, source; int line = 0, column = 0, length = 1; Val trace; void mark(JSRuntime* r, JS_MarkFunc* f) override { trace.mark(r, f); } };
 /** The line of the source that a message is about. */
 static void source_line(Iso* i, JSContext* c, Msg* m) {
   if (auto k = i->sources.find(m->file); k != i->sources.end()) {
@@ -58,7 +58,7 @@ JSValue eval(JSContext* c, const std::string& s, const std::string& file, int li
   JSEvalOptions o = {JS_EVAL_OPTIONS_VERSION, flags | JS_EVAL_FLAG_COMPILE_ONLY, file.empty() ? "<anonymous>" : file.c_str(), line};
   return JS_Eval2(c, s.c_str(), s.size(), &o);
 }
-constexpr uint32_t kTag = 0x55524531;   // of code caches: the engine's version is in what it writes
+constexpr uint32_t kTag = 0x55524532;   // of code caches: the engine's version is in what it writes
 v8::ScriptCompiler::CachedData* cache(JSContext* c, JSValue code) {
   size_t n; uint8_t* p = JS_IsUndefined(code) ? nullptr : JS_WriteObject(c, &n, code, JS_WRITE_OBJ_BYTECODE);
   JS_FreeValue(c, code);
@@ -310,7 +310,7 @@ Local<v8::Message> ure::message(JSContext* c, JSValueConst e) {
   if (!trace->frames.empty()) { auto* k = as<Frame>(trace->frames[0].get()); m->file = k->file; m->line = k->line; m->column = k->column; }
   if (JS_IsError(e) || m->line) {
     const char* file; int line, column;
-    if (ure_syntax(c, e, &file, &line, &column) && strcmp(file, "<input>") && strncmp(file, "eval at ", 8)) { m->file = file; m->line = line; m->column = column; }
+    if (ure_syntax(c, e, &file, &line, &column, &m->length) && strcmp(file, "<input>") && strncmp(file, "eval at ", 8)) { m->file = file; m->line = line; m->column = column; }
     source_line(i, c, m);
   }
   if (!JS_IsUninitialized(kept)) JS_Throw(c, kept);
@@ -333,5 +333,5 @@ v8::ScriptOrigin v8::Message::GetScriptOrigin() const { return ScriptOrigin(GetS
 v8::Local<v8::StackTrace> v8::Message::GetStackTrace() const { return share<StackTrace>(Iso::current(), MSG->trace.get()); }
 v8::Maybe<int> v8::Message::GetLineNumber(Local<Context>) const { return Just(MSG->line); }
 int v8::Message::GetStartColumn() const { return std::max(MSG->column - 1, 0); }
-int v8::Message::GetEndColumn() const { return std::max(MSG->column, 1); }
+int v8::Message::GetEndColumn() const { return std::max(MSG->column - 1 + MSG->length, MSG->length ? 1 : 0); }
 int v8::Message::ErrorLevel() const { return Isolate::kMessageError; }
