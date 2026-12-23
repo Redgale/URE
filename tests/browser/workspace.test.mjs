@@ -92,8 +92,23 @@ describe('workspace', { timeout: 240000 }, () => {
     await icon(page, 'brief.md').dragTo(icon(page, 'hello.desktop')); await until(async () => /with one two/.test(await screen(page)), 'the program to start with a file dropped on it'); await shut('terminal'); assert.ok(has('Desktop/brief.md'));
   });
   test('a shortcut made from nothing', async () => {
-    const { page } = b; await choose(page, EMPTY, 'Create new', 'Shortcut…'); const p = win(page, 'properties'); await p.getByLabel('Name').fill('Docs'); await p.getByLabel('Command').fill('ure-app:files /home/user/Documents'); await p.getByLabel('Run in a terminal').uncheck(); await p.getByRole('button', { name: 'OK' }).click();
+    const { page } = b; await choose(page, EMPTY, 'Create new', 'Shortcut…'); const p = win(page, 'properties'); await p.getByLabel('Name').fill('Docs'); await p.getByLabel('Command').fill('ure-app:files /home/user/Documents'); await p.getByRole('button', { name: 'OK' }).click();
     await icon(page, 'Docs.desktop').dblclick(); await win(page, 'files').locator('.view[data-path="/home/user/Documents"]').waitFor(); await shut('files');
+  });
+  test('a shortcut runs commands without a terminal, with what a shell understands', async () => {
+    const { page } = b; fs.writeFileSync(disk('Desktop/quiet.desktop'), `[Desktop Entry]\nType=Application\nName=Quiet\nExec=cd ~/Projects && MODE=fast sh -c 'echo "$MODE in $(pwd)"; echo "%c"' > made\nTerminal=false\n`);
+    await icon(page, 'quiet.desktop').waitFor(); await icon(page, 'quiet.desktop').dblclick(); await until(() => has('Projects/made') && fs.readFileSync(disk('Projects/made'), 'utf8') === 'fast in /home/user/Projects\nQuiet\n', () => has('Projects/made') ? fs.readFileSync(disk('Projects/made'), 'utf8') : 'nothing');
+    assert.equal(await win(page, 'terminal').count(), 0);
+    // What goes wrong is told, as nothing else shows it.
+    fs.writeFileSync(disk('Desktop/wrong.desktop'), '[Desktop Entry]\nType=Application\nName=Wrong\nExec=sh -c "echo no luck >&2; exit 3"\n'); await icon(page, 'wrong.desktop').waitFor(); await icon(page, 'wrong.desktop').dblclick();
+    await page.locator('.toast:has-text("Wrong ended with code 3: no luck")').waitFor(); assert.equal(await win(page, 'terminal').count(), 0);
+    // New ones start without a terminal too.
+    await choose(page, EMPTY, 'Create new', 'Shortcut…'); assert.equal(await win(page, 'properties').getByLabel('Run in a terminal').isChecked(), false); await shut('properties');
+  });
+  test('a jar is a program: without Java that is said, and it can still be unpacked', async () => {
+    const { page } = b; fs.writeFileSync(disk('Desktop/app.jar'), 'PK\x03\x04'); await icon(page, 'app.jar').waitFor(); await icon(page, 'app.jar').dblclick();
+    await page.locator('.toast:has-text("“app.jar” needs java, which is not installed. Install the package java.urepkg first.")').waitFor(); assert.equal(await dialog().count(), 0);
+    await icon(page, 'app.jar').click({ button: 'right' }); await page.locator('[role=menuitem]:has-text("Extract here")').waitFor(); await page.keyboard.press('Escape');
   });
   test('the programs menu searches, and puts programs on the desktop', async () => {
     const { page } = b; await page.click('.launcher'); await page.keyboard.type('monit'); assert.deepEqual(await page.locator('.menu [role=menuitem]').allInnerTexts(), ['System Monitor']); await page.keyboard.press('Enter'); await win(page, 'monitor').waitFor(); await shut('monitor');

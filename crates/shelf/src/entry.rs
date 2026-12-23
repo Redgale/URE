@@ -47,7 +47,9 @@ impl Entry {
     }
     /// The program and arguments for opening `files`. `location` is where this shortcut is.
     pub fn command(&self, files: &[&str], location: &str) -> Result<Vec<String>, String> {
-        let words = split(&self.get("Exec").ok_or("it has no Exec line, which says what to run")?)?;
+        let exec = self.get("Exec").ok_or("it has no Exec line, which says what to run")?;
+        let words = split(&exec)?;
+        if !exec.trim_start().starts_with("ure-app:") && needs_shell(&exec) { return Ok(vec!["sh".into(), "-c".into(), self.shell_line(&exec, files, location)?]); }
         let (mut out, mut used) = (vec![], false);
         for (n, w) in words.iter().enumerate() {
             match w.as_str() {
@@ -67,21 +69,73 @@ impl Entry {
         if out.first().is_none_or(String::is_empty) { return Err("its Exec line is empty".into()); }
         Ok(out)
     }
+    /// The Exec line for a shell, with the % codes replaced. What replaces them stays one word each, whatever is in it.
+    fn shell_line(&self, exec: &str, files: &[&str], location: &str) -> Result<String, String> {
+        let (mut out, mut used, mut quote, mut it) = (String::new(), false, None, exec.chars());
+        while let Some(c) = it.next() {
+            match (c, quote) {
+                ('\\', None | Some('"')) => { out.push(c); out.extend(it.next()); continue; }
+                ('"' | '\'', None) => quote = Some(c),
+                (c, Some(q)) if c == q => quote = None,
+                _ => {}
+            }
+            if c != '%' { out.push(c); continue; }
+            let words: Vec<String> = match it.next() {
+                Some('%') => { out.push('%'); continue; }
+                Some('f' | 'u') => { used = true; files.iter().take(1).map(|f| f.to_string()).collect() }
+                Some('F' | 'U') => { used = true; files.iter().map(|f| f.to_string()).collect() }
+                Some('i') => self.get("Icon").map(|i| vec!["--icon".into(), i]).unwrap_or_default(),
+                Some('c') => vec![self.name("")], Some('k') => vec![location.into()],
+                Some('d' | 'D' | 'n' | 'N' | 'v' | 'm') => vec![],
+                _ => return Err("its Exec line has an unknown % code".into()),
+            };
+            out += &words.iter().map(|w| match quote {
+                None => for_shell(w),
+                Some('"') => w.chars().flat_map(|c| "\"`$\\".contains(c).then_some('\\').into_iter().chain([c])).collect(),
+                Some(_) => w.replace('\'', r"'\''"),
+            }).collect::<Vec<_>>().join(" ");
+        }
+        if !used { for f in files { out.push(' '); out += &for_shell(f); } }
+        Ok(out)
+    }
+}
+fn for_shell(word: &str) -> String { format!("'{}'", word.replace('\'', r"'\''")) }
+/// Whether a shell would do more with this line than to split it into words. KDE and others give such a line to one, and people rely
+/// on it: `cd game && java -jar game.jar`, `~/bin/tool`, `MODE=fast tool`.
+fn needs_shell(exec: &str) -> bool {
+    let first = exec.split_whitespace().next().unwrap_or_default();
+    if first.split_once('=').is_some_and(|(n, _)| !n.is_empty() && !n.starts_with(|c: char| c.is_ascii_digit()) && n.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')) { return true; }
+    let (mut quote, mut start, mut it) = (None, true, exec.chars());
+    while let Some(c) = it.next() {
+        match (c, quote) {
+            ('\\', None | Some('"')) => { it.next(); }
+            ('$' | '`', None | Some('"')) => return true,
+            ('"' | '\'', None) => quote = Some(c),
+            (c, Some(q)) if c == q => quote = None,
+            ('|' | '&' | ';' | '<' | '>' | '(' | ')' | '*' | '?' | '[' | '\n', None) => return true,
+            ('~' | '#', None) if start => return true,
+            _ => {}
+        }
+        start = quote.is_none() && c.is_whitespace();
+    }
+    false
 }
 impl fmt::Display for Entry { fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result { for l in &self.lines { writeln!(f, "{l}")?; } Ok(()) } }
 
-/// Splits an Exec line into words. Only double quotes group, and only inside them does a backslash protect `"`, `` ` ``, `$` and itself.
+/// Splits an Exec line into words, as desktops do: both kinds of quotes group, and a backslash protects what follows it, inside
+/// double quotes only `"`, `` ` ``, `$` and itself.
 pub fn split(exec: &str) -> Result<Vec<String>, String> {
-    let (mut out, mut word, mut quoted, mut it) = (vec![], None::<String>, false, exec.chars().peekable());
+    let (mut out, mut word, mut quoted, mut it) = (vec![], None::<String>, None, exec.chars().peekable());
     while let Some(c) = it.next() {
         match c {
-            '"' => { quoted = !quoted; word.get_or_insert_default(); }
-            '\\' if quoted && it.peek().is_some_and(|c| "\"`$\\".contains(*c)) => word.get_or_insert_default().extend(it.next()),
-            c if c.is_whitespace() && !quoted => out.extend(word.take()),
+            '"' | '\'' if quoted.is_none_or(|q| q == c) => { quoted = if quoted.is_some() { None } else { Some(c) }; word.get_or_insert_default(); }
+            '\\' if quoted.is_none() => word.get_or_insert_default().extend(it.next()),
+            '\\' if quoted == Some('"') && it.peek().is_some_and(|c| "\"`$\\".contains(*c)) => word.get_or_insert_default().extend(it.next()),
+            c if c.is_whitespace() && quoted.is_none() => out.extend(word.take()),
             c => word.get_or_insert_default().push(c),
         }
     }
-    if quoted { return Err("its Exec line has a quote that never ends".into()); }
+    if quoted.is_some() { return Err("its Exec line has a quote that never ends".into()); }
     out.extend(word);
     Ok(out)
 }

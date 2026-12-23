@@ -30,7 +30,7 @@ pub fn open(d: &Rc<Desktop>, paths: Vec<String>) {
         match &paths[..] { [] => {} [p] if p.ends_with(".desktop") && launch::read_entry(&d, p).await.is_ok() => { let e = launch::read_entry(&d, p).await.expect("read just before"); shortcut(&d, e, Some(p.clone()), dirname(p).into()) } [p] => one(&d, p.clone()).await, _ => many(&d, paths) }
     });
 }
-pub fn new_shortcut(d: &Rc<Desktop>, dir: &str) { let mut e = Entry::new("New shortcut", ""); e.set("Terminal", Some("true")); e.set("Icon", Some("program")); shortcut(d, e, None, dir.into()); }
+pub fn new_shortcut(d: &Rc<Desktop>, dir: &str) { let mut e = Entry::new("New shortcut", ""); e.set("Icon", Some("program")); shortcut(d, e, None, dir.into()); }
 
 #[derive(Default)]
 struct Sum { files: u64, folders: u64, bytes: u64 }

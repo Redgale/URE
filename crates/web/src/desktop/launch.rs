@@ -49,7 +49,7 @@ pub async fn open_path(d: &Rc<Desktop>, path: &str) {
     match t.icon {
         "shortcut" => run_with(d, path, vec![]).await,
         "package" => install(d, path).await,
-        "program" | "script" => term::open(d, dirname(path), Some(vec![path.into()])),
+        "program" | "script" => run_with(d, path, vec![]).await,
         "archive" if t.mime == "application/zip" => if dom::confirm("Unpack this archive?", &format!("The contents of “{}” will be put beside it.", basename(path)), "Unpack").await { ops::extract(d, path.into()).await },
         _ => d.notify(&format!("No program here opens “{}” ({}). Right-click it and choose “Open with”.", basename(path), t.label), true),
     }
@@ -57,7 +57,8 @@ pub async fn open_path(d: &Rc<Desktop>, path: &str) {
 /// Starts a shortcut or a program with files.
 pub async fn run_with(d: &Rc<Desktop>, path: &str, files: Vec<String>) {
     if !path.ends_with(".desktop") {
-        let mut argv: Vec<String> = info::type_of(d, path).await.interpreter().map(Into::into).into_iter().collect();
+        let mut argv: Vec<String> = info::type_of(d, path).await.interpreter().iter().map(|a| a.to_string()).collect();
+        if let Some(p) = argv.first() && !ops::exists(d, p).await { let (file, program) = (basename(path), basename(p)); return d.notify(&format!("“{file}” needs {program}, which is not installed.{}", if program == "java" { " Install the package java.urepkg first." } else { "" }), true); }
         argv.push(path.into()); argv.extend(files);
         return term::open(d, dirname(path), Some(argv));
     }
@@ -118,7 +119,7 @@ pub async fn entry_for(d: &Desktop, path: &str) -> Entry {
     let t = if ops::stat(d, path).await.is_some_and(|s| s.kind == usi::NodeKind::Dir) { types::FOLDER } else { info::type_of(d, path).await };
     let mut e;
     if t.runs() {
-        e = Entry::new(&name[..shelf::names::stem(name)], &t.interpreter().into_iter().chain([path]).map(quote).collect::<Vec<_>>().join(" "));
+        e = Entry::new(&name[..shelf::names::stem(name)], &t.interpreter().iter().copied().chain([path]).map(quote).collect::<Vec<_>>().join(" "));
         e.set("Path", Some(dirname(path)));
         e.set("Terminal", Some("true"));
     } else { e = Entry::new(name, &format!("{BUILT_IN}{} {}", if t.icon == "folder" { "files" } else { "open" }, quote(path))); }

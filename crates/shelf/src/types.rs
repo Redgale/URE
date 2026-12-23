@@ -8,9 +8,11 @@ pub const FOLDER: FileType = t("inode/directory", "Folder", "folder", false);
 const PROGRAM: FileType = t("application/wasm", "Program (WebAssembly)", "program", false);
 impl FileType {
     /// Whether it can be started: by itself, or as the source code of a language that runs without compiling.
-    pub fn runs(&self) -> bool { matches!(self.icon, "program" | "script") || self.interpreter().is_some() }
-    /// The program that runs such source code.
-    pub fn interpreter(&self) -> Option<&'static str> { match self.mime { "text/x-python" => Some("/usr/bin/python3"), "text/javascript" | "text/x-typescript" => Some("/usr/bin/js"), _ => None } }
+    pub fn runs(&self) -> bool { matches!(self.icon, "program" | "script") || !self.interpreter().is_empty() }
+    /// The program that runs such source code, or a jar, with what it needs to be told.
+    pub fn interpreter(&self) -> &'static [&'static str] { match self.mime { "text/x-python" => &["/usr/bin/python3"], "text/javascript" | "text/x-typescript" => &["/usr/bin/js"], "application/java-archive" => &["/usr/bin/java", "-jar"], _ => &[] } }
+    /// Whether URE can unpack it: jars are ZIP archives too.
+    pub fn unpacks(&self) -> bool { matches!(self.mime, "application/zip" | "application/java-archive") }
 }
 const SCRIPT: FileType = t("text/x-shellscript", "Script", "script", true);
 const PLAIN: FileType = t("text/plain", "Text", "text", true);
@@ -29,7 +31,7 @@ const ENDINGS: &[(&str, FileType)] = &[
     ("html", t("text/html", "Web page", "code", true)), ("htm", t("text/html", "Web page", "code", true)), ("css", t("text/css", "Style sheet", "code", true)), ("json", t("application/json", "JSON", "code", true)), ("xml", t("application/xml", "XML", "code", true)), ("toml", t("application/toml", "Settings (TOML)", "code", true)), ("yaml", t("application/yaml", "YAML", "code", true)), ("yml", t("application/yaml", "YAML", "code", true)), ("ini", t("text/x-ini", "Settings", "text", true)), ("conf", t("text/x-ini", "Settings", "text", true)),
     ("sh", SCRIPT), ("bash", SCRIPT), ("wasm", PROGRAM), ("o", t("application/x-object", "Object file", "file", false)), ("a", t("application/x-archive", "Library", "archive", false)),
     ("png", PNG), ("jpg", JPEG), ("jpeg", JPEG), ("gif", GIF), ("webp", t("image/webp", "WebP picture", "image", false)), ("avif", t("image/avif", "AVIF picture", "image", false)), ("bmp", t("image/bmp", "Bitmap picture", "image", false)), ("ico", t("image/x-icon", "Icon", "image", false)), ("svg", t("image/svg+xml", "SVG picture", "image", true)),
-    ("zip", ZIP), ("tar", t("application/x-tar", "TAR archive", "archive", false)), ("gz", t("application/gzip", "GZIP archive", "archive", false)), ("tgz", t("application/gzip", "GZIP archive", "archive", false)), ("xz", t("application/x-xz", "XZ archive", "archive", false)), ("bz2", t("application/x-bzip2", "BZIP2 archive", "archive", false)), ("zst", t("application/zstd", "Zstandard archive", "archive", false)), ("7z", t("application/x-7z-compressed", "7-Zip archive", "archive", false)),
+    ("zip", ZIP), ("jar", t("application/java-archive", "Java program (JAR)", "program", false)), ("tar", t("application/x-tar", "TAR archive", "archive", false)), ("gz", t("application/gzip", "GZIP archive", "archive", false)), ("tgz", t("application/gzip", "GZIP archive", "archive", false)), ("xz", t("application/x-xz", "XZ archive", "archive", false)), ("bz2", t("application/x-bzip2", "BZIP2 archive", "archive", false)), ("zst", t("application/zstd", "Zstandard archive", "archive", false)), ("7z", t("application/x-7z-compressed", "7-Zip archive", "archive", false)),
     ("db", t("application/vnd.sqlite3", "Database", "database", false)), ("sqlite", t("application/vnd.sqlite3", "Database", "database", false)), ("pdf", t("application/pdf", "PDF document", "file", false)), ("mp3", t("audio/mpeg", "MP3 audio", "audio", false)), ("ogg", t("audio/ogg", "Ogg audio", "audio", false)), ("wav", t("audio/wav", "WAV audio", "audio", false)), ("mp4", t("video/mp4", "MP4 video", "video", false)), ("webm", t("video/webm", "WebM video", "video", false)),
 ];
 

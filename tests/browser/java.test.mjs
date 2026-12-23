@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { after, afterEach, before, describe, test } from 'node:test';
-import { BUILDS, ROOT, boot, screen, sh, tempFolder, terminal, until, win } from './helpers.mjs';
+import { BUILDS, ROOT, boot, icon, screen, sh, tempFolder, terminal, until, win } from './helpers.mjs';
 
 // What programs made before Java 9 expect: the platform's classes in lib/rt.jar, in class files that they can read (ADR 0031).
 const OLD = `import java.io.*;
@@ -691,6 +691,15 @@ for (const build of Object.keys(BUILDS)) describe(`Java, ${build}`, { timeout: 9
     const broken = await run('cd p && javac -d classes Broken.java');
     assert.equal(broken.code, 1);
     assert.equal(broken.err, 'Broken.java:2: error: incompatible types: String cannot be converted to int\n  void f() { int x = "text"; }\n                     ^\n1 error\n');
+  });
+  test('a jar opens in a terminal when it is double-clicked, and a shortcut starts one without', async () => {
+    const { page } = b, terminals = page.locator('.window[data-app=terminal]'), before = await terminals.count(); fs.mkdirSync(user('Desktop'), { recursive: true });
+    fs.writeFileSync(user('p/Hi.java'), 'public class Hi { public static void main(String[] a) throws Exception { String t = "hi from " + System.getProperty("user.dir") + " " + a.length; System.out.println(t); java.nio.file.Files.writeString(java.nio.file.Path.of("/home/user/p/hi" + a.length), t); } }');
+    assert.deepEqual(await run('cd p && mkdir hi && javac -d hi Hi.java && jar --create --file ../Desktop/hi.jar --main-class Hi -C hi .'), { code: 0, out: '', err: '' });
+    await icon(page, 'hi.jar').waitFor(); await icon(page, 'hi.jar').dblclick(); await until(async () => await terminals.count() === before + 1 && (await screen(page)).includes('hi from /home/user/Desktop 0'), () => screen(page), 60000);
+    assert.equal(await page.locator('dialog').count(), 0); await win(page, 'terminal').locator('.close').click(); await until(async () => await terminals.count() === before, 'the terminal to close');
+    fs.writeFileSync(user('Desktop/hi.desktop'), '[Desktop Entry]\nType=Application\nName=Hi there\nExec=cd ~/p && java -jar ~/Desktop/hi.jar one\nTerminal=false\n');
+    await icon(page, 'hi.desktop').waitFor(); await icon(page, 'hi.desktop').dblclick(); await until(() => fs.existsSync(user('p/hi1')) && fs.readFileSync(user('p/hi1'), 'utf8') === 'hi from /home/user/p 1', 'the shortcut to run', 60000); assert.equal(await terminals.count(), before); await win(page, 'terminal').locator('.term-screen').click();
   });
   test('processes: pipes, directories, the environment, exit codes and a missing program', async () => {
     assert.deepEqual(await run('java Spawn.java'), { code: 0, out: SPAWN_OUT, err: '' });

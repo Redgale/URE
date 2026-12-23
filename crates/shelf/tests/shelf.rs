@@ -27,6 +27,18 @@ fn damaged_shortcuts_are_refused_with_a_reason() {
     assert!(Entry::parse("[Desktop Entry]\nType=Application\nName=x\nExec=\"open\n").unwrap().command(&[], "").is_err());
 }
 #[test]
+fn commands_that_need_a_shell_get_one() {
+    let run = |exec: &str, files: &[&str]| Entry::new("x", exec).command(files, "/d/x.desktop").unwrap(); let shell = |line: &str| vec!["sh".to_string(), "-c".into(), line.into()];
+    // As in KDE: what a shell would treat specially goes to one, and the rest is started as it is.
+    for line in ["cd /home/user/a && java -jar b.jar", "java -jar ~/b.jar", "echo $HOME", "echo \"$HOME\"", "MODE=x tool", "tool > /tmp/log 2>&1", "a; b", "ls *.txt", "(a)", "a | b"] { assert_eq!(run(line, &[]), shell(line)); }
+    for (line, words) in [("sh -c 'a && b > c'", &["sh", "-c", "a && b > c"][..]), (r"tool a\ b \$x", &["tool", "a b", "$x"]), ("tool --a=b x~ c#d", &["tool", "--a=b", "x~", "c#d"]), (r#"tool "a & b" "\$x""#, &["tool", "a & b", "$x"])] { assert_eq!(run(line, &[]), words); }
+    // Names of files stay one word each, whatever is in them.
+    assert_eq!(run("cd /a && tool %F", &["b c", "it's $x"]), shell(r#"cd /a && tool 'b c' 'it'\''s $x'"#));
+    assert_eq!(run("tool --in=%f > /tmp/log", &["b c"]), shell("tool --in='b c' > /tmp/log")); assert_eq!(run("~/tool", &["b c"]), shell("~/tool 'b c'")); assert_eq!(run("~/tool %f", &[]), shell("~/tool ")); assert_eq!(run("a 100%% && b", &[]), shell("a 100% && b"));
+    // The desktop's own programs are not started by a shell.
+    assert_eq!(run("ure-app:open /a/*", &[]), ["ure-app:open", "/a/*"]);
+}
+#[test]
 fn field_codes_and_quotes() {
     let run = |exec: &str, files: &[&str]| { let mut e = Entry::new("Name of it", exec); e.set("Icon", Some("star")); e.command(files, "/d/x.desktop").unwrap() };
     assert_eq!(run("a %F b", &["1", "2 3"]), ["a", "1", "2 3", "b"]);
@@ -45,7 +57,9 @@ fn types_come_from_the_ending_and_then_from_the_contents() {
     assert_eq!(of("sqlite3", b"\0asm\x01\0\0\0").icon, "program"); assert_eq!(of("run", b"#!/bin/bash\n").icon, "script");
     assert_eq!(of("photo", b"\x89PNG\r\n\x1a\n").mime, "image/png"); assert_eq!(of("readme", b"hello").mime, "text/plain"); assert_eq!(of("data", b"a\0b").mime, "application/octet-stream");
     assert_eq!(of("My App.desktop", b"").icon, "shortcut");
-    assert!(of("tool.py", b"").runs() && of("a.mjs", b"").runs() && of("run", b"#!/bin/sh\n").runs() && !of("a.c", b"").runs()); assert_eq!((of("a.py", b"").interpreter(), of("run", b"#!/bin/sh\n").interpreter()), (Some("/usr/bin/python3"), None));
+    assert!(of("tool.py", b"").runs() && of("a.mjs", b"").runs() && of("run", b"#!/bin/sh\n").runs() && !of("a.c", b"").runs()); assert_eq!((of("a.py", b"").interpreter(), of("run", b"#!/bin/sh\n").interpreter()), (&["/usr/bin/python3"][..], &[][..]));
+    // A jar is a ZIP archive, and a program.
+    let jar = of("app.jar", b"PK\x03\x04"); assert_eq!((jar.icon, jar.runs(), jar.interpreter(), jar.unpacks()), ("program", true, &["/usr/bin/java", "-jar"][..], true)); assert!(of("a.zip", b"").unpacks() && !of("a.zip", b"").runs());
     // What is inside decides whether something is a program, whatever it is called.
     assert_eq!(of("tool.txt", b"\0asm\x01\0\0\0").icon, "program"); assert!(of("a.txt", b"").text && !of("a.png", b"").text);
     assert_eq!((types::extension("a.tar.gz"), types::extension(".bashrc"), types::extension("x."), types::extension("Makefile")), ("gz", "", "", ""));

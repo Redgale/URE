@@ -43,7 +43,7 @@ async fn for_items(d: &Rc<Desktop>, v: &Target, dir: &str) -> Vec<Item> {
         if one.as_ref().is_some_and(|s| s.known.runs) { m.push(item("menu", "Add to the programs menu", "", act(d, v, |d, _, p| async move { for p in p { shortcut(&d, &p, launch::PLACES[2]).await } }))); }
     } else { m.push(item("menu", "Add to the programs menu", "", act(d, v, |d, _, p| async move { ops::mkdirs(&d, launch::PLACES[2]).await.ok(); ops::transfer(&d, p, launch::PLACES[2], true).await; }))); }
     if let Some(s) = &one && s.item.dir && !d.config.borrow().places.contains(&s.path) { m.push(item("star", "Add to places", "", act(d, v, |d, _, p| async move { d.config.borrow_mut().places.extend(p); d.save_config(); d.files_changed(); }))); }
-    if one.as_ref().is_some_and(|s| s.known.ty.mime == "application/zip") { m.push(item("archive", "Extract here", "", act(d, v, |d, _, p| async move { for p in p { ops::extract(&d, p).await } }))); }
+    if one.as_ref().is_some_and(|s| s.known.ty.unpacks()) { m.push(item("archive", "Extract here", "", act(d, v, |d, _, p| async move { for p in p { ops::extract(&d, p).await } }))); }
     m.push(item("archive", "Compress to ZIP", "", act(d, v, |d, _, p| async move { ops::compress(&d, p).await })));
     m.push(item("export", "Save to the computer", "", act(d, v, |d, _, p| async move { ops::export(&d, p).await })));
     m.extend([line(), item("info", "Properties", "Alt+Enter", act(d, v, |d, _, p| async move { properties::open(&d, p) }))]);
