@@ -60,6 +60,7 @@ fn node_files() -> Res<PathBuf> {
         unpack(&NODE, dir)?;
         let source = only_entry(dir)?;
         patch(&source, "-p1", &ours.join("node.patch"))?;
+        patch(&source, "-p1", &ours.join("npm.patch"))?;
         let quickjs = dir.join("quickjs");
         fs::create_dir(&quickjs)?;
         unpack(&QUICKJS, &quickjs)?;

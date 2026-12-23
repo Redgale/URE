@@ -1,0 +1,48 @@
+--- a/deps/npm/node_modules/@npmcli/arborist/lib/arborist/reify.js
++++ b/deps/npm/node_modules/@npmcli/arborist/lib/arborist/reify.js
+@@ -727,6 +727,35 @@
+     await rm(nm, { recursive: true, force: true })
+   }
+ 
++  // URE runs WebAssembly. What the authors of these packages build for that
++  // has a name of its own, with the same versions and the same interface.
++  // Package.json and the lock file name the package that was asked for, so
++  // that they are the same as on other computers.
++  async #extractWasm (node) {
++    const name = process.arch === 'wasm32' && {
++      __proto__: null,
++      esbuild: 'esbuild-wasm',
++      lightningcss: 'lightningcss-wasm',
++      rollup: '@rollup/wasm-node',
++    }[node.packageName]
++    if (!name || !node.version || !this.#isRegistryResolvedTarball(node)) {
++      return false
++    }
++    const spec = `${name}@${node.version}`
++    try {
++      await pacote.extract(spec, node.path, { ...this.options, resolved: undefined, integrity: undefined })
++    } catch (er) {
++      if (er.code !== 'E404' && er.code !== 'ETARGET') {
++        throw er
++      }
++      return false
++    }
++    // Its own scripts, if it has any, are read where it now lies.
++    delete node.package.scripts
++    log.notice('', `${node.packageName}@${node.version}: installed ${spec}, its version for WebAssembly`)
++    return true
++  }
++
+   async #extractOrLink (node) {
+     const nm = resolve(node.parent.path, 'node_modules')
+     await this.#validateNodeModules(nm)
+@@ -772,6 +801,9 @@
+           })
+         }
+       })
++      if (await this.#extractWasm(node)) {
++        return
++      }
+       await pacote.extract(res, node.path, {
+         ...this.options,
+         resolved: node.resolved,

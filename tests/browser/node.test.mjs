@@ -16,6 +16,7 @@ const PACKAGE = path.join(ROOT, 'dist/node.urepkg'), PROGRAM = path.join(ROOT, '
 const PACKAGES = {
   left: { 'package.json': { name: 'left', version: '1.2.0' }, 'index.js': 'module.exports = (s, n) => String(s).padStart(n);\n' },
   greet: { 'package.json': { name: 'greet', version: '2.0.1', bin: { greet: 'cli.js' }, dependencies: { left: '^1.0.0' } }, 'index.js': "module.exports = n => require('left')('hello ' + n, 12);\n", 'cli.js': "#!/usr/bin/env node\nconsole.log(require('./')(process.argv[2] ?? 'you'));\n" },
+  esbuild: { 'package.json': { name: 'esbuild', version: '1.1.0', scripts: { postinstall: 'exit 1' } }, 'index.js': 'throw new Error("for another processor");\n' }, 'esbuild-wasm': { 'package.json': { name: 'esbuild-wasm', version: '1.1.0' }, 'index.js': 'module.exports = "for WebAssembly";\n' },
   made: { 'package.json': { name: 'made', version: '1.0.0', type: 'module', exports: './index.js', scripts: { postinstall: 'node -p "6 * 7" > made.txt' } }, 'index.js': "import fs from 'node:fs';\nexport default fs.readFileSync(new URL('made.txt', import.meta.url), 'utf8').trim();\n" },
 };
 function registry() {
@@ -78,6 +79,10 @@ new (require('worker_threads').Worker)('const f = k => k ? 1 + f(k - 1) : 0; con
     const said = await script(`export NODE_EXTRA_CA_CERTS=~/ca.pem\nnpm --version; mkdir p; cd p; npm init -y > /dev/null; npm install greet; ls node_modules node_modules/.bin; node -p 'require("greet")("npm")'\nnpm pkg set scripts.hi='greet script'; npm run -s hi; npm ls\nnpm install nothere 2>&1 | grep code\ncd ..; npx -y greet npx; mkdir q; cd q; echo '{"type":"module","dependencies":{"made":"1"}}' > package.json; npm install; npm install-scripts approve made; npm rebuild; node -e 'import("made").then(m => console.log(m.default))'\nnpm install -g greet > /dev/null; greet all\n`, 240000);
     assert.match(said, /^11\.20\.0\n\nadded 2 packages in [^\n]+\nnode_modules:\ngreet\nleft\n?[^]*\n +hello npm\nhello script\np@1\.0\.0 \/home\/user\/p\n└── greet@2\.0\.1\n\nnpm error code E404\n +hello npx\n[^]*added 1 package[^]*\n42\n +hello all\n$/);
     assert.deepEqual(fs.readdirSync(user('p/node_modules')).filter(n => n[0] !== '.').sort(), ['greet', 'left'], 'in the folder on disk');
+  });
+  test('npm takes the version for WebAssembly of packages that have one under another name', async () => {
+    const said = await script(`mkdir w; cd w; npm init -y > /dev/null; npm install esbuild 2>&1; node -p 'require("esbuild")'; grep '"resolved"' package-lock.json; rm -r node_modules; npm ci > /dev/null 2>&1; node -p 'require("esbuild")'\n`);
+    assert.match(said, /npm notice esbuild@1\.1\.0: installed esbuild-wasm@1\.1\.0[^]*added 1 package[^]*\nfor WebAssembly\n +"resolved": "https:\/\/registry\.test\/esbuild\/-\/esbuild-1\.1\.0\.tgz",\nfor WebAssembly\n$/);
   });
   test('the prompt of node evaluates, keeps variables, completes names and ends', async () => {
     const { page } = b; await page.keyboard.type('clear; node\n'); await until(async () => /\n> ?\s*$/.test(await screen(page)), () => screen(page), 30000);

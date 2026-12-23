@@ -44,6 +44,8 @@ else {
   say(new URL('../b?x=1#h', 'https://a.test/c/d').href, new URLSearchParams({ a: '1 2' }).toString(), structuredClone(new Map([['a', [1]]])), Buffer.from('héllo').toString('base64'), new TextDecoder().decode(new Uint8Array([226, 130, 172])));
   fs.writeFileSync(at('m.cjs'), 'exports.v = require("node:path").basename(__filename); exports.main = require.main === module;'); say(createRequire(me)(at('m.cjs')), (await import(at('m.cjs'))).default.v);
   fs.writeFileSync(at('t.mjs'), 'export const x = await Promise.resolve(7); export default import.meta.filename.endsWith("t.mjs");'); say(await import(at('t.mjs')));
+  fs.writeFileSync(at('made.cjs'), 'const run = text => new Function(text)(); module.exports = () => [run("return import(`./t.mjs`)"), eval("import(`./t.mjs`)"), run("return eval(\\"import(`./t.mjs`)\\")"), run("return import(`./none.mjs`)")];');
+  for (const p of createRequire(me)(at('made.cjs'))()) await p.then(m => say(m.x), e => say(e.code, e.message.replaceAll(dir, '')));
   try { assert.deepStrictEqual({ a: 1, b: [1, 2] }, { a: 1, b: [1, 3] }); } catch (x) { say(x.message); }
   const err = new Error('outer', { cause: new TypeError('inner') }); say(err.cause.name, err.stack.split('\n')[0]); fs.rmSync(dir, { recursive: true }); say(fs.existsSync(dir));
   process.on('exit', c => say('exit', c)); process.exitCode = 4;
