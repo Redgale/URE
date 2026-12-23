@@ -99,6 +99,7 @@ struct Instance {
 };
 Instance* instance(JSValueConst v);
 std::string made_by_name(Instance*);
+int native_value(JSContext* c, JSValueConst getter, JSValueConst obj, JSValue* value);
 extern JSClassID g_thing, g_instance, g_exotic, g_function;
 
 struct TryState;

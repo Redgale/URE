@@ -152,6 +152,13 @@ void native_get(const Info& info) {
   if (l->lazy) replace(i->ctx(), that, l, v);
   info.GetReturnValue().Set(make<Value>(i, v));
 }
+void native_set(const Info& info);
+}
+int ure::native_value(JSContext* c, JSValueConst getter, JSValueConst obj, JSValue* value) {
+  auto* f = static_cast<Fn*>(JS_GetOpaque(getter, g_function)); if (!f || f->callback != native_get) return 0;
+  *value = JS_Call(c, getter, obj, 0, nullptr); return JS_IsException(*value) ? -1 : 1;
+}
+namespace {
 void native_set(const Info& info) {
   Iso* i = Iso::current(); auto* l = as<Lookup>(info.Data()); JSValueConst that = val(info.This()); bool threw;
   if (!l->set) return replace(i->ctx(), that, l, val(info[0]));

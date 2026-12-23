@@ -122,22 +122,28 @@ v8::MaybeLocal<v8::Value> v8::Script::Run(Local<Context> x) {
   return maybe<v8::Value>(in.js, JS_EvalFunction(in.js, code));
 }
 // The text becomes the body of a function. Its first line is line 1: the head stands on a line before it.
-v8::MaybeLocal<v8::Function> v8::ScriptCompiler::CompileFunction(Local<Context> x, Source* s, size_t n, Local<String>* names, size_t, Local<Object>*, CompileOptions, NoCacheReason) {
+v8::MaybeLocal<v8::Function> v8::ScriptCompiler::CompileFunction(Local<Context> x, Source* s, size_t n, Local<String>* names, size_t extensions, Local<Object>* extension, CompileOptions, NoCacheReason) {
   In in(x); JSContext* c = in.js; std::string file = name_of(c, s->resource_name); Compiling now(as<Ctx>(x), s->host_defined_options);
   JSValue v = from_cache(c, s->cached_data.get());
   if (JS_IsUndefined(v)) {
-    std::string head = "(function (";
+    // Objects whose properties are variables of the function: it is made within `with`.
+    std::string outer = "(", inner = ")";
+    for (size_t k = extensions; k--;) { std::string e = "$" + std::to_string(k); outer = "(function (" + e + ") {with (" + e + ") {return " + outer; inner += "}})"; }
+    std::string head = outer + "function (";
     for (size_t k = 0; k < n; k++) head += (k ? "," : "") + text(c, val(names[k]));
-    Text t(c, val(s->source_string), (head + ") {\n").c_str(), "\n})");
+    Text t(c, val(s->source_string), (head + ") {\n").c_str(), ("\n}" + inner).c_str());
     v = eval(c, t.s, file, s->resource_line_offset > 0 ? s->resource_line_offset : -1, JS_EVAL_TYPE_GLOBAL)   /* -1: line 0 */;
     if (!JS_IsException(v)) v = JS_EvalFunction(c, v);
+    for (size_t k = 0; k < extensions && !JS_IsException(v); k++) { JSValueConst o = val(extension[k]); JSValue f = JS_Call(c, v, JS_UNDEFINED, 1, &o); JS_FreeValue(c, v); v = f; }
+    // The text must be the body and nothing after it.
+    if (size_t l = ure_source_len(v); l && l + outer.size() + inner.size() != t.s.size()) { JS_FreeValue(c, v); v = JS_ThrowSyntaxError(c, "Unexpected token '}'"); }
   } else v = ure_closure(c, v);   // the cache holds the function itself
   if (JS_IsException(v)) { in.iso->sources[file] = Val(c, val(s->source_string)); in.iso->failed(c); return {}; }
   remember(in.iso, file, Val(c, val(s->source_string)));
   return make<Function>(in.iso, v);
 }
 v8::ScriptOrigin v8::Function::GetScriptOrigin() const {
-  JSContext* c = cur(); Iso* i = Iso::current(); JSValue f = get(c, slot(this), "fileName"); std::string url, file = JS_IsString(f) ? text(c, f) : "";
+  JSContext* c = cur(); Iso* i = Iso::current(); JSValue f = ure_file_of(c, slot(this)); std::string url, file = JS_IsString(f) ? text(c, f) : "";
   if (auto k = i->sources.find(file); k != i->sources.end()) url = magic(text(c, k->second.get()), "sourceMappingURL");
   return ScriptOrigin(make<v8::Value>(c, f), 0, 0, false, -1, string_or_undefined(url));
 }
@@ -304,7 +310,7 @@ Local<v8::Message> ure::message(JSContext* c, JSValueConst e) {
   if (!trace->frames.empty()) { auto* k = as<Frame>(trace->frames[0].get()); m->file = k->file; m->line = k->line; m->column = k->column; }
   if (JS_IsError(e) || m->line) {
     const char* file; int line, column;
-    if (ure_syntax(c, e, &file, &line, &column) && strcmp(file, "<input>")) { m->file = file; m->line = line; m->column = column; }
+    if (ure_syntax(c, e, &file, &line, &column) && strcmp(file, "<input>") && strncmp(file, "eval at ", 8)) { m->file = file; m->line = line; m->column = column; }
     source_line(i, c, m);
   }
   if (!JS_IsUninitialized(kept)) JS_Throw(c, kept);

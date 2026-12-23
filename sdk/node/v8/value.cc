@@ -352,6 +352,7 @@ v8::Maybe<bool> v8::Object::SetIntegrityLevel(Local<Context> x, IntegrityLevel l
 v8::Local<v8::String> v8::Object::GetConstructorName() {
   JSContext* c = cur(); std::string s;
   if (Instance* n = instance(THIS); n && !n->made_by.empty()) if (auto name = made_by_name(n); !name.empty()) return make<String>(c, str(c, name));
+  if (JSValue n = ure_class_name(c, THIS); JS_IsString(n)) { Local<String> l = make<String>(c, n); if (JSValue o = JS_GetPrototype(c, THIS); JS_IsNull(o)) return l; else JS_FreeValue(c, o); }
   JSValue o = JS_IsProxy(THIS) ? JS_NULL : JS_GetPrototype(c, THIS), kept = JS_GetException(c);
   if (JS_IsObject(o)) {
     JSValue k = get(c, THIS, "constructor");
@@ -373,8 +374,10 @@ v8::MaybeLocal<v8::Context> v8::Object::GetCreationContext() {
   return i->local(x);
 }
 v8::Local<v8::Context> v8::Object::GetCreationContextChecked() { return GetCreationContext().ToLocalChecked(); }
-v8::Local<v8::Value> v8::Proxy::GetTarget() { JSContext* c = cur(); return make<v8::Value>(c, JS_GetProxyTarget(c, THIS)); }
-v8::Local<v8::Value> v8::Proxy::GetHandler() { JSContext* c = cur(); return make<v8::Value>(c, JS_GetProxyHandler(c, THIS)); }
+// Both are null once it was revoked.
+static JSValue or_null(JSContext* c, JSValue v) { if (!JS_IsException(v)) return v; JS_FreeValue(c, JS_GetException(c)); return JS_NULL; }
+v8::Local<v8::Value> v8::Proxy::GetTarget() { JSContext* c = cur(); return make<v8::Value>(c, or_null(c, JS_GetProxyTarget(c, THIS))); }
+v8::Local<v8::Value> v8::Proxy::GetHandler() { JSContext* c = cur(); return make<v8::Value>(c, or_null(c, JS_GetProxyHandler(c, THIS))); }
 
 int v8::Object::InternalFieldCount() const { Instance* n = instance(THIS); return n ? static_cast<int>(n->fields.size()) : 0; }
 static Field* field(const void* o, int k) { Instance* n = instance(slot(o)); return n && size_t(k) < n->fields.size() ? &n->fields[k] : nullptr; }

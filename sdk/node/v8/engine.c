@@ -106,6 +106,8 @@ void ure_lazy(JSContext *ctx, JSValueConst obj, const char *name, JSValue (*make
 struct UreWeak { JSWeakRefRecord r; };
 /* What is watched lingers: when its last reference goes, the embedder gets that one. */
 void ure_linger(JSRuntime *rt, void (*f)(JSRuntime *, JSValue)) { rt->ure_linger = f; }
+void ure_may_eval(JSRuntime *rt, bool (*may)(JSContext *, JSValueConst)) { rt->ure_may_eval = may; }
+void ure_native(JSRuntime *rt, int (*value)(JSContext *, JSValueConst, JSValueConst, JSValue *)) { rt->ure_native = value; }
 void ure_waits(JSRuntime *rt, void *(*start)(JSContext *, JSValueConst, void *, double, void (**)(void *))) { rt->ure_waits = start; }
 void ure_let_go(JSRuntime *rt) {
   JSValue *v = rt->ure_kept; int n = rt->ure_kept_count;
@@ -288,24 +290,27 @@ int ure_settle(JSContext *ctx, JSValueConst promise, JSValueConst value, bool re
   JS_FreeValue(ctx, f[0]); JS_FreeValue(ctx, f[1]); JS_FreeValue(ctx, r);
   return JS_IsException(r) ? -1 : 0;
 }
+void ure_allow_eval(JSContext *ctx, bool allow) { ctx->ure_no_eval = !allow; }
+JSValue ure_file_of(JSContext *ctx, JSValueConst f) { return js_function_proto_fileName(ctx, f); }
+size_t ure_source_len(JSValueConst v) { JSObject *p = JS_IsObject(v) ? JS_VALUE_GET_OBJ(v) : NULL; return p && js_class_has_bytecode(p->class_id) ? p->u.func.function_bytecode->source_len : 0; }
 void ure_set_global(JSContext *ctx, JSValue global) { set_value(ctx, &ctx->global_obj, global); }
 
 /* Stack traces as V8 has them. An error remembers its frames when it is made; `stack`, an accessor of its own, writes them down when it is first read. */
-typedef struct { JSValue function; JSAtom file; int pc, line, column; bool constructor, async, native; } UreCall;
+typedef struct { JSValue function; JSAtom file; int pc, line, column; bool constructor, async, native; JSValue self; } UreCall;
 typedef struct { JSValue text; JSContext *ctx; bool busy; int n; UreCall call[]; } UreTrace;
 static void ure_stack_header(JSContext *ctx, JSValueConst error, DynBuf *out);
 static void ure_trace_free(JSRuntime *rt, JSValueConst v) {
   UreTrace *t = JS_GetOpaque(v, rt->ure_trace_class);
   if (!t) return;
   JS_FreeValueRT(rt, t->text);
-  for (int i = 0; i < t->n; i++) { JS_FreeValueRT(rt, t->call[i].function); JS_FreeAtomRT(rt, t->call[i].file); }
+  for (int i = 0; i < t->n; i++) { JS_FreeValueRT(rt, t->call[i].self); JS_FreeValueRT(rt, t->call[i].function); JS_FreeAtomRT(rt, t->call[i].file); }
   js_free_rt(rt, t);
 }
 static void ure_trace_mark(JSRuntime *rt, JSValueConst v, JS_MarkFunc *mark) {
   UreTrace *t = JS_GetOpaque(v, rt->ure_trace_class);
   if (!t) return;
   JS_MarkValue(rt, t->text, mark);
-  for (int i = 0; i < t->n; i++) JS_MarkValue(rt, t->call[i].function, mark);
+  for (int i = 0; i < t->n; i++) { JS_MarkValue(rt, t->call[i].function, mark); JS_MarkValue(rt, t->call[i].self, mark); }
 }
 static JSProperty *ure_data(JSContext *ctx, JSValueConst o, JSAtom a) {
   JSProperty *pr; if (JS_VALUE_GET_TAG(o) != JS_TAG_OBJECT) return NULL;
@@ -320,7 +325,7 @@ static int ure_limit(JSContext *ctx) {
 }
 static void ure_call_of(UreCall *c, JSStackFrame *f, bool async) {
   JSObject *p = JS_VALUE_GET_OBJ(f->cur_func); bool code = js_class_has_bytecode(p->class_id);
-  *c = (UreCall){js_dup(f->cur_func), JS_ATOM_NULL, code && f->cur_pc ? (int)(f->cur_pc - p->u.func.function_bytecode->byte_code_buf) - 1 : -1, 0, 0, f->is_constructor, async, !code};
+  *c = (UreCall){js_dup(f->cur_func), JS_ATOM_NULL, code && f->cur_pc ? (int)(f->cur_pc - p->u.func.function_bytecode->byte_code_buf) - 1 : -1, 0, 0, f->is_constructor, async, !code, js_dup(f->ure_this)};
 }
 /* Who waits for a promise: the async function whose await reacts to it, or the promise that a reaction settles. */
 static JSAsyncFunctionData *ure_waiting(JSValueConst promise) {
@@ -353,21 +358,21 @@ static JSValue ure_capture(JSContext *ctx, JSValueConst after, int skip, const c
   JSValue o = JS_NewObjectProtoClass(ctx, JS_NULL, rt->ure_trace_class);
   if (JS_IsException(o)) { js_free(ctx, t); return o; }
   JSStackFrame *f = rt->current_stack_frame; bool whole = !single;
-  if (file && n < limit) t->call[n++] = (UreCall){JS_UNDEFINED, JS_NewAtom(ctx, file), -1, line, column, false, false, false};
+  if (file && n < limit) t->call[n++] = (UreCall){JS_UNDEFINED, JS_NewAtom(ctx, file), -1, line, column, false, false, false, JS_UNDEFINED};
   if (single) f = NULL;
   if (JS_IsFunction(ctx, after)) { while (f && !js_same_value(ctx, f->cur_func, after)) f = f->prev_frame; if (f) f = f->prev_frame; }
   else while (f && skip-- > 0) f = f->prev_frame;
   for (; f && n < limit; f = f->prev_frame) {
     if (JS_VALUE_GET_TAG(f->cur_func) != JS_TAG_OBJECT) continue;
     JSObject *p = JS_VALUE_GET_OBJ(f->cur_func);
-    if (p->class_id == JS_CLASS_C_FUNCTION && (p->u.cfunc.c_function.generic == js_function_call || p->u.cfunc.c_function.generic_magic == js_function_apply)) continue;
+    if (p->class_id == JS_CLASS_C_FUNCTION && (p->u.cfunc.c_function.generic == js_function_call || p->u.cfunc.c_function.generic == js_reflect_apply || (f->is_constructor && (p->u.cfunc.c_function.generic == js_proxy_constructor || p->u.cfunc.c_function.generic == js_array_constructor)) || p->u.cfunc.c_function.generic_magic == js_function_apply)) continue;
     if (p->class_id == JS_CLASS_ASYNC_FUNCTION_RESOLVE || p->class_id == JS_CLASS_ASYNC_FUNCTION_REJECT) continue;
     ure_call_of(&t->call[n++], f, false);
     if (js_class_has_bytecode(p->class_id) && p->u.func.function_bytecode->backtrace_barrier) { whole = false; break; }
   }
   if (!f && whole) {   /* in a microtask: whoever waits for it */
     JSGCObjectHeader *owner = NULL;
-    for (JSStackFrame *g = rt->current_stack_frame; g; g = g->prev_frame)
+    for (JSStackFrame *g = rt->current_stack_frame; g && g != rt->ure_job_from; g = g->prev_frame)
       if (JS_VALUE_GET_TAG(g->cur_func) == JS_TAG_OBJECT && js_class_has_bytecode(JS_VALUE_GET_OBJ(g->cur_func)->class_id))
         owner = g->cur_gc_obj && JS_GC_TYPE(g->cur_gc_obj) == JS_GC_OBJ_TYPE_ASYNC_FUNCTION ? g->cur_gc_obj : NULL;
     JSValueConst p = owner ? ure_promise_of(((JSAsyncFunctionData *)owner)->resolving_funcs[0]) : rt->ure_job;
@@ -407,37 +412,206 @@ int ure_thrown(JSContext *ctx, UreFrame *out, int most) {
   int n = ctx->rt->ure_trace_class ? ure_trace_frames(ctx, JS_GetOpaque(ctx->error_back_trace, ctx->rt->ure_trace_class), out, most) : 0;
   set_value(ctx, &ctx->error_back_trace, JS_UNDEFINED); return n;
 }
-static void ure_write_call(JSContext *ctx, DynBuf *out, JSValueConst name, JSValueConst file, int line, int column, bool constructor, bool async) {
-  const char *n = JS_IsString(name) ? JS_ToCString(ctx, name) : NULL, *f = JS_IsString(file) ? JS_ToCString(ctx, file) : NULL; bool named = n && *n && strcmp(n, "<eval>");
-  if (named) dbuf_printf(out, "%s%s (", async ? "async " : constructor ? "new " : "", n);
+/* A string that is a property, found without running anything. */
+static const char *ure_string_in(JSContext *ctx, JSObject *p, JSAtom a) {
+  for (JSProperty *pr; p && p->class_id != JS_CLASS_PROXY; p = p->shape->proto) {
+    JSShapeProperty *ps = find_own_property(&pr, p, a);
+    if (ps && (ps->flags & JS_PROP_TMASK) == JS_PROP_AUTOINIT) { JS_FreeValue(ctx, JS_GetProperty(ctx, JS_MKPTR(JS_TAG_OBJECT, p), a)); ps = find_own_property(&pr, p, a); }
+    if (ps) return (ps->flags & JS_PROP_TMASK) == JS_PROP_NORMAL && JS_IsString(pr->u.value) ? JS_ToCString(ctx, pr->u.value) : NULL;
+  }
+  return NULL;
+}
+/* Functions, errors and what has a toString of its own: V8 writes these in messages otherwise than #<Class>. */
+static bool ure_other_text(JSContext *ctx, JSValueConst v, char *out, size_t size) {
+  JSObject *p = JS_VALUE_GET_OBJ(v), *q; JSProperty *pr;
+  if (JS_IsFunction(ctx, v)) {
+    JSValue t = js_function_toString(ctx, v, 0, NULL); const char *s = JS_ToCString(ctx, t);
+    if (s) snprintf(out, size, "%s", s);
+    JS_FreeCString(ctx, s); JS_FreeValue(ctx, t); return s != NULL;
+  }
+  if (p->class_id == JS_CLASS_ERROR) {
+    const char *n = ure_string_in(ctx, p, JS_ATOM_name), *m = ure_string_in(ctx, p, JS_ATOM_message);
+    snprintf(out, size, "%s%s%s", n ? n : "Error", m && *m ? ": " : "", m ? m : ""); JS_FreeCString(ctx, n); JS_FreeCString(ctx, m); return true;
+  }
+  for (q = p; q && q->class_id != JS_CLASS_PROXY; q = q->shape->proto) if (find_own_property(&pr, q, JS_ATOM_toString)) break;
+  if (!q || q->class_id == JS_CLASS_PROXY || !q->shape->proto) return false;
+  const char *tag = ure_string_in(ctx, p, JS_ATOM_Symbol_toStringTag), *c = tag ? NULL : JS_AtomToCString(ctx, ctx->rt->class_array[p->class_id].class_name);
+  snprintf(out, size, "[object %s]", tag ? tag : c ? c : "Object"); JS_FreeCString(ctx, tag); JS_FreeCString(ctx, c); return true;
+}
+static bool ure_top(JSContext *ctx, JSValueConst self) { return JS_IsUndefined(self) || JS_IsNull(self) || JS_IsUninitialized(self) || (JS_IsObject(self) && JS_VALUE_GET_PTR(self) == JS_VALUE_GET_PTR(ctx->global_obj)); }
+/* What V8 calls the type of `this`: the name of a class itself, else of the class it is of. */
+static void ure_type_name(JSContext *ctx, JSValueConst self, char *out, size_t size) {
+  int tag = JS_VALUE_GET_NORM_TAG(self); const char *n = NULL;
+  if (tag != JS_TAG_OBJECT) { snprintf(out, size, "%s", tag == JS_TAG_BOOL ? "Boolean" : tag == JS_TAG_SYMBOL ? "Symbol" : JS_IsString(self) ? "String" : tag == JS_TAG_BIG_INT || tag == JS_TAG_SHORT_BIG_INT ? "BigInt" : "Number"); return; }
+  JSObject *p = JS_VALUE_GET_OBJ(self); JSProperty *pr;
+  if (p->class_id == JS_CLASS_PROXY) { snprintf(out, size, "Proxy"); return; }
+  if (JS_IsFunction(ctx, self)) { n = get_func_name(ctx, self); snprintf(out, size, "%s", n && *n ? n : "Function"); JS_FreeCString(ctx, n); return; }
+JSAtom known = ctx->rt->ure_class_atom; if (known && find_own_property(&pr, p, known)) { n = JS_ToCString(ctx, pr->u.value); snprintf(out, size, "%s", n); JS_FreeCString(ctx, n); return; }
+  for (JSObject *q = p; q && q->class_id != JS_CLASS_PROXY; q = q->shape->proto) {
+    JSShapeProperty *ps = find_own_property(&pr, q, JS_ATOM_constructor);
+    if (!ps) continue;
+    if ((ps->flags & JS_PROP_TMASK) == JS_PROP_NORMAL) n = JS_IsObject(pr->u.value) ? get_func_name(ctx, pr->u.value) : NULL;
+    else if ((ps->flags & JS_PROP_TMASK) == JS_PROP_GETSET && pr->u.getset.getter) {   // V8 knows it otherwise. Node's Module has such a one.
+      JSValue kept = JS_GetException(ctx), k = JS_Call(ctx, JS_MKPTR(JS_TAG_OBJECT, pr->u.getset.getter), self, 0, NULL);
+      if (JS_IsException(k)) JS_FreeValue(ctx, JS_GetException(ctx)); else if (JS_IsObject(k)) n = get_func_name(ctx, k);
+      JS_FreeValue(ctx, k); JS_Throw(ctx, kept);
+    }
+    break;
+  }
+  if (!n || !*n || !strcmp(n, "Object")) { const char *t = ure_string_in(ctx, p, JS_ATOM_Symbol_toStringTag); if (t && *t) { JS_FreeCString(ctx, n); n = t; } else JS_FreeCString(ctx, t); }
+  snprintf(out, size, "%s", n && *n ? n : "Object"); JS_FreeCString(ctx, n);
+}
+/* As V8's CircularStructureMessageBuilder. */
+static void ure_circular_key(JSContext *ctx, DynBuf *out, JSValueConst of, JSValueConst value) {
+  JSObject *p = JS_VALUE_GET_OBJ(of); JSProperty *pr = p->prop; char name[200];
+  if (p->fast_array) for (uint32_t i = 0; i < p->u.array.count; i++) { JSValueConst v = p->u.array.u.values[i]; if (JS_IsObject(v) && JS_VALUE_GET_PTR(v) == JS_VALUE_GET_PTR(value)) { dbuf_printf(out, "index %u", i); return; } }
+  if (p->class_id != JS_CLASS_PROXY) for (int i = 0; i < p->shape->prop_count; i++) {
+    JSShapeProperty *ps = &get_shape_prop(p->shape)[i];
+    if (ps->atom == JS_ATOM_NULL || (ps->flags & JS_PROP_TMASK) != JS_PROP_NORMAL || !(ps->flags & JS_PROP_ENUMERABLE) || !JS_IsObject(pr[i].u.value) || JS_VALUE_GET_PTR(pr[i].u.value) != JS_VALUE_GET_PTR(value)) continue;
+    ure_atom(ctx, name, sizeof name, ps->atom);
+    if (*name) dbuf_printf(out, "property '%s'", name); else dbuf_putstr(out, "<anonymous>");
+    return;
+  }
+  dbuf_putstr(out, "property 'toJSON'");
+}
+static void ure_circular(JSContext *ctx, JSValueConst stack, JSValueConst val) {
+  int64_t n = 0, at = 0; DynBuf out; char type[100];
+  if (js_get_length64(ctx, &n, stack)) return;
+  JSValue *v = js_mallocz(ctx, sizeof(JSValue) * (n + 1)); if (!v) return;
+  for (int64_t i = 0; i < n; i++) { v[i] = JS_GetPropertyInt64(ctx, stack, i); if (JS_IsObject(v[i]) && JS_VALUE_GET_PTR(v[i]) == JS_VALUE_GET_PTR(val)) at = i; }
+  js_dbuf_init(ctx, &out); dbuf_putstr(&out, "\n    --> starting at object with constructor '");
+  ure_type_name(ctx, v[at], type, sizeof type); dbuf_printf(&out, "%s'", type);
+  for (int64_t i = at + 1; i < n; i++) {
+    if (i == at + 3 && n - 1 > i) { dbuf_putstr(&out, "\n    |     ..."); i = n - 1; }
+    dbuf_putstr(&out, "\n    |     "); ure_circular_key(ctx, &out, v[i - 1], v[i]);
+    ure_type_name(ctx, v[i], type, sizeof type); dbuf_printf(&out, " -> object with constructor '%s'", type);
+  }
+  dbuf_putstr(&out, "\n    --- "); ure_circular_key(ctx, &out, v[n - 1], val); dbuf_putstr(&out, " closes the circle"); dbuf_putc(&out, 0);
+  for (int64_t i = 0; i < n; i++) JS_FreeValue(ctx, v[i]);
+  js_free(ctx, v);
+  JSValue text = JS_NewStringLen(ctx, "Converting circular structure to JSON", 37), rest = JS_NewString(ctx, (char *)out.buf); dbuf_free(&out);
+  text = JS_ConcatString(ctx, text, rest); const char *all = JS_ToCString(ctx, text);
+  JS_ThrowTypeError(ctx, "%.100s", all ? all : ""); JS_FreeCString(ctx, all);
+  JSValue e = JS_GetException(ctx); JS_DefinePropertyValue(ctx, e, JS_ATOM_message, text, JS_PROP_WRITABLE | JS_PROP_CONFIGURABLE); JS_Throw(ctx, e);
+}
+static void ure_forget_proto(JSContext *ctx, JSValueConst obj) {
+  char name[100]; ure_type_name(ctx, obj, name, sizeof name);
+  if (!strcmp(name, "Object") || JS_VALUE_GET_OBJ(obj)->class_id == JS_CLASS_PROXY) return;
+  JSRuntime *rt = ctx->rt;
+  if (!rt->ure_class_atom) { JSValue y = JS_NewSymbolFromAtom(ctx, JS_ATOM_constructor, JS_ATOM_TYPE_PRIVATE); if (JS_IsException(y)) { JS_FreeValue(ctx, JS_GetException(ctx)); return; } rt->ure_class_atom = js_get_atom_index(rt, JS_VALUE_GET_PTR(y)); }
+  JSValue n = JS_NewString(ctx, name); if (ure_private_put(ctx, obj, rt->ure_class_atom, n) < 0) JS_FreeValue(ctx, JS_GetException(ctx)); JS_FreeValue(ctx, n);
+}
+JSValue ure_class_name(JSContext *ctx, JSValueConst obj) {
+  JSProperty *pr; JSAtom a = ctx->rt->ure_class_atom; return a && JS_IsObject(obj) && find_own_property(&pr, JS_VALUE_GET_OBJ(obj), a) ? js_dup(pr->u.value) : JS_UNDEFINED;
+}
+/* The name under which `this` has the function, if there is one and only one. */
+static bool ure_method_name(JSContext *ctx, JSValueConst self, JSValueConst function, const char *name, char *out, size_t size) {
+  if (!JS_IsObject(self) || !JS_IsObject(function)) return false;
+  JSObject *f = JS_VALUE_GET_OBJ(function); JSAtom found = JS_ATOM_NULL;
+  if (name && (!strncmp(name, "get ", 4) || !strncmp(name, "set ", 4))) name += 4;
+  for (int by_name = name && *name; by_name >= 0; by_name--) {
+    JSAtom want = by_name ? JS_NewAtom(ctx, name) : JS_ATOM_NULL;
+    for (JSObject *p = JS_VALUE_GET_OBJ(self); p && p->class_id != JS_CLASS_PROXY; p = p->shape->proto) {
+      JSShapeProperty *ps = get_shape_prop(p->shape);
+      for (int i = 0; i < p->shape->prop_count; i++, ps++) {
+        if (ps->atom == JS_ATOM_NULL || (by_name ? ps->atom != want : !(ps->flags & JS_PROP_ENUMERABLE))) continue;
+        JSProperty *pr = &p->prop[i]; int kind = ps->flags & JS_PROP_TMASK;
+        if (kind == JS_PROP_NORMAL ? !JS_IsObject(pr->u.value) || JS_VALUE_GET_OBJ(pr->u.value) != f : kind != JS_PROP_GETSET || (pr->u.getset.getter != f && pr->u.getset.setter != f)) continue;
+        if (found != JS_ATOM_NULL && found != ps->atom) { JS_FreeAtom(ctx, want); return false; }
+        found = ps->atom;
+      }
+    }
+    JS_FreeAtom(ctx, want);
+    if (found != JS_ATOM_NULL) break;
+  }
+  if (found == JS_ATOM_NULL) return false;
+  ure_atom(ctx, out, size, found); return true;
+}
+/* The name of a file that is none: "eval at f (file:1:2)". */
+static bool ure_is_eval(const char *file) { return file && !strncmp(file, "eval at ", 8); }
+static void ure_eval_origin(JSContext *ctx, const char *text, size_t len, DynBuf *out) {
+  static const char mark[] = "//# sourceURL=";
+  if (len > 14) for (const char *p = text + len - 14; p >= text; p--) if (*p == '/' && !memcmp(p, mark, 14)) {
+    size_t n = strcspn(p + 14, " \t\r\n'\""); if (!n) break;
+    dbuf_put(out, p + 14, n); dbuf_putc(out, 0); return;
+  }
+  JSStackFrame *f = ctx->rt->current_stack_frame;
+  while (f && !(JS_IsObject(f->cur_func) && js_class_has_bytecode(JS_VALUE_GET_OBJ(f->cur_func)->class_id))) f = f->prev_frame;
+  if (!f) return;
+  UreCall c; ure_call_of(&c, f, false); ure_place(ctx, &c);
+  const char *n = get_func_name(ctx, c.function), *file = c.file ? JS_AtomToCString(ctx, c.file) : NULL; bool in = ure_is_eval(file);
+  dbuf_printf(out, "eval at %s (", n && *n && strcmp(n, "<eval>") && !(in && !strcmp(n, "anonymous")) ? n : in ? "eval" : "<anonymous>"); dbuf_putstr(out, file ? file : "<anonymous>");
+  if (!in) dbuf_printf(out, ":%d:%d", c.line, c.column);
+  dbuf_putc(out, ')'); dbuf_putc(out, 0);
+  JS_FreeCString(ctx, n); JS_FreeCString(ctx, file); JS_FreeAtom(ctx, c.file); JS_FreeValue(ctx, c.function); JS_FreeValue(ctx, c.self);
+}
+/* As SerializeJSStackFrame in V8. */
+static void ure_write_call(JSContext *ctx, DynBuf *out, JSValueConst name, JSValueConst file, int line, int column, bool constructor, bool async, JSValueConst self, JSValueConst function) {
+  const char *n = JS_IsString(name) ? JS_ToCString(ctx, name) : NULL, *f = JS_IsString(file) ? JS_ToCString(ctx, file) : NULL; bool eval = ure_is_eval(f), named = n && *n && strcmp(n, "<eval>") && !(eval && !strcmp(n, "anonymous")), written = true;
+  if (eval && !named) { JS_FreeCString(ctx, n); n = JS_AtomToCString(ctx, JS_ATOM_eval); named = n; }
+  char type[100], method[100];
+  if (async) dbuf_putstr(out, "async ");
+  if (constructor) dbuf_printf(out, "new %s", named ? n : "<anonymous>");
+  else if (!ure_top(ctx, self)) {
+    ure_type_name(ctx, self, type, sizeof type); bool has = ure_method_name(ctx, self, function, n, method, sizeof method);
+    if (named) {
+      size_t t = strlen(type); bool bare = *n == '#' || !strncmp(n, "get ", 4) || !strncmp(n, "set ", 4);   // V8 leaves the type out there
+      if (!bare && (strncmp(n, type, t) || n[t] != '.')) dbuf_printf(out, "%s.", type);
+      if (bare) has = false;
+      dbuf_putstr(out, n);
+      size_t a = strlen(n), b = has ? strlen(method) : 0;
+      if (has && !(a >= b && !strcmp(n + a - b, method) && (a == b || n[a - b - 1] == '.' || n[a - b - 1] == ' '))) dbuf_printf(out, " [as %s]", method);
+    } else dbuf_printf(out, "%s.%s", type, has ? method : "<anonymous>");
+  } else if (named) dbuf_putstr(out, n);
+  else written = false;
+  if (written) dbuf_putstr(out, " (");
   dbuf_putstr(out, f && *f ? f : "<anonymous>");
+  if (eval) dbuf_putstr(out, ", <anonymous>");
   if (line > 0) dbuf_printf(out, ":%d:%d", line, column);
-  if (named) dbuf_putc(out, ')');
+  if (written) dbuf_putc(out, ')');
   JS_FreeCString(ctx, n); JS_FreeCString(ctx, f);
 }
 static JSValue js_callsite_tostring(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
   JSCallSiteData *d = JS_GetOpaque2(ctx, this_val, JS_CLASS_CALL_SITE); DynBuf b;
   if (!d) return JS_EXCEPTION;
-  js_dbuf_init(ctx, &b); ure_write_call(ctx, &b, d->func_name, d->filename, d->line_num, d->col_num, d->constructor, d->async);
+  js_dbuf_init(ctx, &b); ure_write_call(ctx, &b, d->func_name, d->filename, d->line_num, d->col_num, d->constructor, d->async, d->self, d->method);
   JSValue r = dbuf_error(&b) ? JS_ThrowOutOfMemory(ctx) : JS_NewStringLen(ctx, (char *)b.buf, b.size); dbuf_free(&b); return r;
 }
 /* Those answers of a call site that are the same for all here: what 0 gives undefined, 1 null, 2 false. */
 static JSValue js_callsite_none(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv, int magic) { return magic == 0 ? JS_UNDEFINED : magic == 1 ? JS_NULL : magic == 2 ? JS_FALSE : js_int32(0); }
+static JSValue js_callsite_file(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv, int magic) {   // 0: the file, 1: where text became code, 2: whether it did, 3: the function's name
+  JSCallSiteData *d = JS_GetOpaque2(ctx, this_val, JS_CLASS_CALL_SITE); if (!d) return JS_EXCEPTION;
+  const char *f = JS_IsString(d->filename) ? JS_ToCString(ctx, d->filename) : NULL; bool eval = ure_is_eval(f); JS_FreeCString(ctx, f);
+  if (magic == 3) {   // the name of its function
+    const char *n = JS_IsString(d->func_name) ? JS_ToCString(ctx, d->func_name) : NULL; bool none = eval && (!n || !*n || !strcmp(n, "<eval>") || !strcmp(n, "anonymous")); JS_FreeCString(ctx, n);
+    return none ? JS_AtomToString(ctx, JS_ATOM_eval) : js_dup(d->func_name);
+  }
+  return magic == 2 ? js_bool(eval) : eval == (magic == 1) ? js_dup(d->filename) : JS_UNDEFINED;
+}
 static JSValue js_callsite_isasync(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) { JSCallSiteData *d = JS_GetOpaque2(ctx, this_val, JS_CLASS_CALL_SITE); return d ? js_bool(d->async) : JS_EXCEPTION; }
-static JSValue js_callsite_istoplevel(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) { JSCallSiteData *d = JS_GetOpaque2(ctx, this_val, JS_CLASS_CALL_SITE); return d ? js_bool(!d->constructor) : JS_EXCEPTION; }
+static JSValue js_callsite_istoplevel(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) { JSCallSiteData *d = JS_GetOpaque2(ctx, this_val, JS_CLASS_CALL_SITE); return d ? js_bool(ure_top(ctx, d->self)) : JS_EXCEPTION; }
+static JSValue js_callsite_type(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv, int magic) {
+  JSCallSiteData *d = JS_GetOpaque2(ctx, this_val, JS_CLASS_CALL_SITE); char s[100];
+  if (!d) return JS_EXCEPTION;
+  if (magic == 0) return JS_IsUndefined(d->func) ? JS_UNDEFINED : js_dup(ure_top(ctx, d->self) ? ctx->global_obj : d->self);
+  if (JS_IsUndefined(d->self) || JS_IsNull(d->self)) return JS_NULL;
+  if (magic == 1) { ure_type_name(ctx, d->self, s, sizeof s); return JS_NewString(ctx, s); }
+  const char *n = JS_IsString(d->func_name) ? JS_ToCString(ctx, d->func_name) : NULL; bool has = ure_method_name(ctx, d->self, d->method, n, s, sizeof s); JS_FreeCString(ctx, n); return has ? JS_NewString(ctx, s) : JS_NULL;
+}
 
 static JSValue ure_sites(JSContext *ctx, UreTrace *t) {
-  JSValue a = JS_NewArray(ctx);
+  JSValue a = JS_NewArray(ctx); bool strict = false;
   for (int i = 0; i < t->n && !JS_IsException(a); i++) {
     UreCall *c = &t->call[i]; ure_place(ctx, c); JSCallSiteData d = {0};
     d.constructor = c->constructor; d.async = c->async; d.native = c->native; d.line_num = c->line > 0 ? c->line : -1; d.col_num = c->line > 0 ? c->column : -1;
-    d.filename = c->file != JS_ATOM_NULL ? JS_AtomToString(ctx, c->file) : JS_UNDEFINED; d.func = JS_UNDEFINED; d.func_name = JS_NULL;
+    d.filename = c->file != JS_ATOM_NULL ? JS_AtomToString(ctx, c->file) : JS_UNDEFINED; d.func = JS_UNDEFINED; d.func_name = JS_NULL; d.self = js_dup(c->self); d.method = js_dup(c->function);
     if (JS_VALUE_GET_TAG(c->function) == JS_TAG_OBJECT) {
       JSObject *p = JS_VALUE_GET_OBJ(c->function); const char *name = get_func_name(ctx, c->function);
       if (name && *name && strcmp(name, "<eval>")) d.func_name = JS_NewString(ctx, name);
       JS_FreeCString(ctx, name);
-      /* As in V8, not the functions of strict code; nor those of the engine. */
-      if (p->class_id == JS_CLASS_BYTECODE_FUNCTION && !p->u.func.function_bytecode->is_strict_mode && p->u.func.function_bytecode->func_kind == JS_FUNC_NORMAL) d.func = js_dup(c->function);
+      /* As in V8, not the functions of strict code, nor who called them; nor those of the engine. */
+      if (js_class_has_bytecode(p->class_id) && p->u.func.function_bytecode->is_strict_mode) strict = true;
+      if (p->class_id == JS_CLASS_BYTECODE_FUNCTION && !strict && p->u.func.function_bytecode->func_kind == JS_FUNC_NORMAL) d.func = js_dup(c->function);
     }
     JSValue v = js_new_callsite(ctx, &d);
     if (JS_IsException(v) || JS_DefinePropertyValueUint32(ctx, a, i, v, JS_PROP_C_W_E) < 0) { JS_FreeValue(ctx, a); a = JS_EXCEPTION; }
@@ -455,7 +629,7 @@ static JSValue ure_format(JSContext *ctx, JSValueConst error, UreTrace *t) {
   for (int i = 0; i < t->n; i++) {
     UreCall *c = &t->call[i]; ure_place(ctx, c); const char *n = JS_VALUE_GET_TAG(c->function) == JS_TAG_OBJECT ? get_func_name(ctx, c->function) : NULL;
     JSValue name = n ? JS_NewString(ctx, n) : JS_UNDEFINED, file = c->file != JS_ATOM_NULL ? JS_AtomToString(ctx, c->file) : JS_UNDEFINED;
-    dbuf_putstr(&b, "\n    at "); ure_write_call(ctx, &b, name, file, c->line, c->column, c->constructor, c->async);
+    dbuf_putstr(&b, "\n    at "); ure_write_call(ctx, &b, name, file, c->line, c->column, c->constructor, c->async, c->self, c->function);
     JS_FreeCString(ctx, n); JS_FreeValue(ctx, name); JS_FreeValue(ctx, file);
   }
   JSValue r = dbuf_error(&b) ? JS_ThrowOutOfMemory(ctx) : JS_NewStringLen(ctx, (char *)b.buf, b.size); dbuf_free(&b); return r;
@@ -470,6 +644,7 @@ static JSValue ure_get_stack(JSContext *ctx, JSValueConst self, int argc, JSValu
     JSValue holder = js_dup(JS_MKPTR(JS_TAG_OBJECT, p)), kept = js_dup(pr->u.value);
     t->busy = true; JSValue v = ure_format(ctx, holder, t); t->busy = false;
     if (!JS_IsException(v) && JS_IsUninitialized(t->text)) t->text = js_dup(v);
+    for (int i = 0; i < t->n; i++) set_value(ctx, &t->call[i].self, JS_UNDEFINED);
     JS_FreeValue(ctx, holder); JS_FreeValue(ctx, kept); return v;
   }
   return js_dup(t->text);

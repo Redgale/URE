@@ -30,11 +30,14 @@ bool ure_view(JSValueConst v, UreView *out);
 typedef struct UreWeak UreWeak;
 UreWeak *ure_weak(JSContext *ctx, JSValueConst v, void (*dead)(void *), void *data);
 void ure_linger(JSRuntime *rt, void (*f)(JSRuntime *, JSValue last));   // who gets the last reference to an object that is watched
+JSValue ure_class_name(JSContext *ctx, JSValueConst obj);                // of an object that has lost its prototype, else undefined
 // Waiting on memory, for JavaScript and WebAssembly alike. 0: woken, 1: another value is there, 2: it took longer than ns (< 0: no limit), -1: exception.
 int ure_wait(JSContext *ctx, void *at, int size, int64_t value, int64_t ns);
 int ure_notify(void *at, int count);
 void ure_poke(JSRuntime *rt);                                            // whoever stands still looks at what interrupts it
 // Who settles the promises of Atomics.waitAsync: gets what to call when it is over, and tells what is to be called when it is woken, by any thread.
+void ure_may_eval(JSRuntime *rt, bool (*may)(JSContext *, JSValueConst text));   // is asked where ure_allow_eval does not allow it
+void ure_native(JSRuntime *rt, int (*value)(JSContext *, JSValueConst getter, JSValueConst obj, JSValue *));   // tells which getters stand for a value (1, and the value; -1: exception)
 void ure_waits(JSRuntime *rt, void *(*start)(JSContext *, JSValueConst done, void *waiter, double ms, void (**wake)(void *)));
 bool ure_wait_cancel(void *waiter);                                      // whether it still waited; it is gone afterwards
 bool ure_last(JSRuntime *rt, JSValue v);
@@ -111,6 +114,9 @@ JSValue ure_closure(JSContext *ctx, JSValue code); /* the function of such code 
 /* The context a function belongs to, NULL if `function` is none. */
 JSContext *ure_realm(JSContext *ctx, JSValueConst function);
 void ure_set_global(JSContext *ctx, JSValue global);
+void ure_allow_eval(JSContext *ctx, bool allow);                            // whether eval and Function make code of text
+size_t ure_source_len(JSValueConst function);
+JSValue ure_file_of(JSContext *ctx, JSValueConst function);
 /* A property whose value is made when somebody first asks for it. There is one such property, whatever the context. */
 void ure_lazy(JSContext *ctx, JSValueConst obj, const char *name, JSValue (*make)(JSContext *ctx));
 int ure_bigint_words(JSContext *ctx, JSValueConst v, int *negative, uint64_t *words, int most);

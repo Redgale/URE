@@ -371,7 +371,11 @@ void v8::Isolate::Initialize(Isolate* isolate, const CreateParams& p) {
   JS_SetInterruptHandler(i->rt, on_interrupt, i);
   JS_SetHostPromiseRejectionTracker(i->rt, on_reject, nullptr); ure_prepare_stack(i->rt, prepare_stack);
   ure_linger(i->rt, [](JSRuntime* rt, JSValue v) { static_cast<Iso*>(JS_GetRuntimeOpaque(rt))->lingering.push_back(v); });
-  JS_SetCanBlock(i->rt, true); ure_waits(i->rt, wait_async);
+  JS_SetCanBlock(i->rt, true); ure_waits(i->rt, wait_async); ure_native(i->rt, native_value);
+  ure_may_eval(i->rt, [](JSContext* c, JSValueConst text) {
+    Iso* i = Iso::current(); if (!i->eval) return false;
+    v8::HandleScope h(reinterpret_cast<v8::Isolate*>(i)); auto r = i->eval(share<v8::Context>(i, ctx_of(c)->object), share<v8::Value>(i, text), false); return r.codegen_allowed;
+  });
   define_classes(i); setup_scripts(i);
   Iso* before = t_current; t_current = i;
   // A context of its own for values made before the first one of the embedder.
@@ -517,6 +521,14 @@ void ure::setup_context(Ctx* x) {
   keep(x->regexp, member(c, g, "RegExp")); proto(x->regexp_exec, "RegExp", "exec");
   keep(x->object_ctor, member(c, g, "Object")); keep(x->freeze, member(c, g, "Object", "freeze")); keep(x->seal, member(c, g, "Object", "seal"));
   keep(x->symbol_for, member(c, g, "Symbol", "for"));
+  // V8's own console tells only its inspector.
+  JSValue console = JS_NewObject(c); auto nothing = [](const FunctionCallbackInfo<Value>&) {};
+  for (const char* n : {"debug", "error", "info", "log", "warn", "dir", "dirxml", "table", "trace", "group", "groupCollapsed", "groupEnd", "clear", "count", "countReset", "assert", "profile", "profileEnd", "time", "timeLog", "timeEnd", "timeStamp", "context", "createTask"}) {
+    JSValue f = new_function(x, nothing, JS_UNDEFINED, JS_UNDEFINED, n == std::string("context"), false); JS_DefinePropertyValueStr(c, f, "name", str(c, n), JS_PROP_CONFIGURABLE); put(c, console, n, f);
+  }
+  { JSValue y = member(c, g, "Symbol", "toStringTag"); JSAtom a = JS_ValueToAtom(c, y); JS_DefinePropertyValue(c, console, a, str(c, "console"), JS_PROP_CONFIGURABLE); JS_FreeAtom(c, a); JS_FreeValue(c, y); }
+  JS_DefinePropertyValueStr(c, g, "console", console, JS_PROP_WRITABLE | JS_PROP_CONFIGURABLE);
+  { Atom a(c, "InternalError"); JS_DeleteProperty(c, g, a, 0); }
   keep(x->extras, JS_NewObject(c));
   put(c, x->extras.get(), "isTraceCategoryEnabled", new_function(x, category_enabled, JS_UNDEFINED, JS_UNDEFINED, 1, false)); put(c, x->extras.get(), "getContinuationPreservedEmbedderData", new_function(x, [](const FunctionCallbackInfo<Value>& a) { Iso* i = Iso::current(); a.GetReturnValue().Set(share<Value>(i, ure_preserved(i->rt))); }, JS_UNDEFINED, JS_UNDEFINED, 0, false));
   put(c, x->extras.get(), "setContinuationPreservedEmbedderData", new_function(x, [](const FunctionCallbackInfo<Value>& a) { ure_preserve(cur(), JS_DupValue(cur(), val(a[0]))); }, JS_UNDEFINED, JS_UNDEFINED, 1, false));
@@ -524,13 +536,15 @@ void ure::setup_context(Ctx* x) {
   JS_FreeValue(c, g);
 }
 static std::atomic<bool> expose_gc;
-static void flag(std::string a) { for (char& c : a) if (c == '_') c = '-'; if (a.starts_with("--expose-gc")) expose_gc = true; if (a.starts_with("--no-expose-gc")) expose_gc = false; if (a == "--abort-on-uncaught-exception") abort_flag = true; if (a == "--no-abort-on-uncaught-exception") abort_flag = false; }
+static bool no_eval;
+static void flag(std::string a) { for (char& c : a) if (c == '_') c = '-'; if (a.starts_with("--expose-gc")) expose_gc = true; if (a.starts_with("--no-expose-gc")) expose_gc = false; if (a == "--abort-on-uncaught-exception") abort_flag = true; if (a == "--no-abort-on-uncaught-exception") abort_flag = false; if (a == "--disallow-code-generation-from-strings") no_eval = true; }
 v8::Local<v8::Context> v8::Context::New(Isolate* isolate, ExtensionConfiguration*, MaybeLocal<ObjectTemplate> global, MaybeLocal<Value>, DeserializeInternalFieldsCallback, MicrotaskQueue* queue, DeserializeContextDataCallback, DeserializeAPIWrapperCallback) {
   Iso* i = Iso::of(isolate);
   auto* x = new Ctx(); x->iso = i; x->queue = queue; x->js = JS_NewContext(i->rt);
   JSContext* c = x->js;
   JS_SetContextOpaque(c, x); JS_AddIntrinsicBigInt(c); 
   x->object = carry(i, x); i->all.push_back(x);
+  if (no_eval) { x->eval_allowed = false; ure_allow_eval(c, false); }
   setup_context(x);
   // As in V8, an object of its own is between the global object and Object.prototype.
   JSValue old = JS_GetGlobalObject(c), object = JS_GetPrototype(c, old), proto = JS_NewObjectProto(c, object);
@@ -569,7 +583,7 @@ void v8::Context::SetAlignedPointerInEmbedderData(int n, void* p, EmbedderDataTy
 void* v8::Context::SlowGetAlignedPointerFromEmbedderData(int n, EmbedderDataTypeTag) { Ctx* c = self<Ctx>(this); return size_t(n) < c->pointers.size() ? c->pointers[n] : nullptr; }
 void v8::Context::SetSecurityToken(Local<Value> v) { Ctx* c = self<Ctx>(this); c->token = Val(c->js, val(v)); }
 v8::Local<v8::Value> v8::Context::GetSecurityToken() { Ctx* c = self<Ctx>(this); return share<Value>(c->iso, c->token.get()); }
-void v8::Context::AllowCodeGenerationFromStrings(bool v) { self<Ctx>(this)->eval_allowed = v; }
+void v8::Context::AllowCodeGenerationFromStrings(bool v) { Ctx* x = self<Ctx>(this); x->eval_allowed = v; ure_allow_eval(x->js, v); }
 bool v8::Context::IsCodeGenerationFromStringsAllowed() const { return self<Ctx>(this)->eval_allowed; }
 void v8::Context::SetPromiseHooks(Local<Function> init, Local<Function> before, Local<Function> after, Local<Function> resolve) {
   Ctx* c = self<Ctx>(this); Local<Function> f[] = {init, before, after, resolve};
