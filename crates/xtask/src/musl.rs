@@ -110,7 +110,7 @@ pub fn compiler_cxx() -> Res<PathBuf> {
     let cc = compiler()?;
     let cxx = crate::cxx::linux(&cc)?;
     let at = root().join("target/system/linux-c++");
-    let text = fs::read_to_string(&cc)?.replace("set -- ", "set -- -fwasm-exceptions -nostdinc++ ").replace(" -isystem '", &format!(" -isystem '{}/include/c++/v1' -isystem '", cxx.display()))
+    let text = fs::read_to_string(&cc)?.replace("\nset -- ", "\nset -- -fwasm-exceptions -nostdinc++ ").replace(" -isystem '", &format!(" -isystem '{}/include/c++/v1' -isystem '", cxx.display()))
         .replace("exec clang ", "exec clang++ ").replace("\nclang ", "\nclang++ ").replace(" -x none -L", &format!(" -x none -L'{}/lib' -lc++ -lc++abi -lunwind -L", cxx.display()));
     fs::write(&at, text)?;
     fs::set_permissions(&at, fs::Permissions::from_mode(0o755))?;
