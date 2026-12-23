@@ -1,0 +1,560 @@
+--- a/builtin.c
++++ b/builtin.c
+@@ -9,8 +9,16 @@
+ #ifndef BUILTIN_BINARY_SIZE
+ 
+ #define BUILTIN_LOADED(feature_name, iseq) ((void)0)
++/* A Ruby made by another computer has no binary form of its prelude. It needs RubyGems all the same: from the source. */
++#define URE_GEMS_FROM_SOURCE
+ #include "mini_builtin.c"
+ 
++void
++rb_load_gem_prelude(VALUE box)
++{
++    rb_iseq_eval(builtin_iseq_load("gem_prelude", NULL), (const rb_box_t *)box);
++}
++
+ #else
+ 
+ static const unsigned char *
+@@ -84,6 +92,14 @@
+     load_with_builtin_functions(feature_name, table, rb_root_box());
+ }
+ 
++void
++rb_load_gem_prelude(VALUE box)
++{
++    load_with_builtin_functions("gem_prelude", NULL, (const rb_box_t *)box);
++}
++
++#endif
++
+ VALUE
+ rb_define_gem_modules(VALUE flags_value, VALUE _)
+ {
+@@ -106,14 +122,6 @@
+ }
+ 
+ void
+-rb_load_gem_prelude(VALUE box)
+-{
+-    load_with_builtin_functions("gem_prelude", NULL, (const rb_box_t *)box);
+-}
+-
+-#endif
+-
+-void
+ rb_free_loaded_builtin_table(void)
+ {
+     // do nothing
+@@ -129,12 +137,8 @@
+ Init_builtin_features(void)
+ {
+ 
+-#ifdef BUILTIN_BINARY_SIZE
+-
+     rb_load_gem_prelude((VALUE)rb_root_box());
+ 
+     rb_load_gem_prelude((VALUE)rb_main_box());
+ 
+-#endif
+-
+ }
+--- a/cont.c
++++ b/cont.c
+@@ -1595,7 +1595,7 @@
+             rb_raise(rb_eRuntimeError, "can't call across trace_func");
+         }
+ 
+-#if defined(__wasm__) && !defined(__EMSCRIPTEN__)
++#if defined(__wasi__) && !defined(__EMSCRIPTEN__)
+         if (th->ec->tag != sec->tag) {
+             /* find the lowest common ancestor tag of the current EC and the saved EC */
+ 
+@@ -1895,7 +1895,7 @@
+         return rb_yield(val);
+     }
+ }
+-#ifdef RUBY_ASAN_ENABLED
++#if defined(RUBY_ASAN_ENABLED) || defined(__wasm__) /* URE: nor here, where nobody can copy the stack of calls */
+ /* callcc can't possibly work with ASAN; see bug #20273. Also this function
+  * definition below avoids a "defined and not used" warning. */
+ MAYBE_UNUSED(static void notusing_callcc(void)) { rb_callcc(Qnil); }
+--- a/coroutine/pthread/Context.c
++++ b/coroutine/pthread/Context.c
+@@ -9,6 +9,7 @@
+ #include <stdlib.h>
+ #include <stdio.h>
+ #include <errno.h>
++#include <signal.h>
+ 
+ static const int DEBUG = 0;
+ 
+@@ -91,6 +92,13 @@
+     context->size = size;
+ }
+ 
++/* URE: a child of fork has only the thread that called it. The C library knows the others as lost. */
++static
++int coroutine_lost(struct coroutine_context * context)
++{
++    return pthread_kill(context->id, 0) != 0;
++}
++
+ static
+ int is_locked(pthread_mutex_t * mutex) {
+     int result = pthread_mutex_trylock(mutex);
+@@ -192,6 +200,11 @@
+ {
+     assert(current->shared);
+ 
++    if (target->shared && coroutine_lost(target)) {
++        errno = ESRCH;
++        return NULL;
++    }
++
+     struct coroutine_context * previous = target->from;
+     target->from = current;
+ 
+@@ -240,6 +253,11 @@
+ 
+ static
+ void coroutine_join(struct coroutine_context * context) {
++    if (coroutine_lost(context)) {
++        coroutine_release(context);
++        return;
++    }
++
+     if (DEBUG) fprintf(stderr, "coroutine_join:pthread_cancel\n");
+     int result = pthread_cancel(context->id);
+     if (result == -1 && errno == ESRCH) {
+--- a/eval_intern.h
++++ b/eval_intern.h
+@@ -33,7 +33,7 @@
+ #endif
+ 
+ #include <stdio.h>
+-#if defined(__wasm__) && !defined(__EMSCRIPTEN__)
++#if defined(__wasi__) && !defined(__EMSCRIPTEN__)
+ # include "wasm/setjmp.h"
+ #else
+ # include <setjmp.h>
+--- a/gc.c
++++ b/gc.c
+@@ -19,7 +19,7 @@
+ # include "ruby/ruby.h"
+ #endif
+ 
+-#if defined(__wasm__) && !defined(__EMSCRIPTEN__)
++#if defined(__wasi__) && !defined(__EMSCRIPTEN__)
+ # include "wasm/setjmp.h"
+ # include "wasm/machine.h"
+ #else
+@@ -2564,12 +2564,55 @@
+ #endif
+ #endif
+ #if PREVENT_STACK_OVERFLOW && !defined(__EMSCRIPTEN__)
++/* URE: the browser gives WebAssembly a stack of about 1 MB beside the program's own. A step after linking makes the program's own stack
++   pointer show what is used there too. So Ruby can go on on another of the browser's stacks before one is full (rb_ure_go_on), and
++   what never comes to a place where it could do so ends with the usual SystemStackError. */
++struct ure_stack { char *top; struct ure_stack *before; };
++static RB_THREAD_LOCAL_SPECIFIER struct ure_stack ure_first, *ure_now;
++bool __ure_on_new_stack(void (*f)(void *), void *arg);
++enum { URE_GO_ON = 500 * 1024, URE_FULL = 800 * 1024 };
++
++static size_t
++ure_stack_used(void)
++{
++    char here;
++    if (!ure_now) ure_now = &ure_first;
++    /* A jump may have left the functions that ran on them. */
++    while (ure_now != &ure_first && (char *)ure_now < &here) ure_now = ure_now->before;
++    if (ure_now->top < &here) ure_now->top = &here;
++    return ure_now->top - &here;
++}
++
++struct ure_call { void (*f)(void *); void *arg; };
++
++static void
++ure_begin(void *p)
++{
++    struct ure_call c = *(struct ure_call *)p;
++    struct ure_stack s = { (char *)&s, ure_now };
++    ure_now = &s;
++    c.f(c.arg);
++    ure_now = s.before;
++}
++
++/* Calls f on another stack if it is time for that. False: f was not called. */
++bool
++rb_ure_go_on(void (*f)(void *), void *arg)
++{
++    if (ure_stack_used() < URE_GO_ON) return false;
++    struct ure_call c = { f, arg };
++    return __ure_on_new_stack(ure_begin, &c);
++}
++
+ static int
+ stack_check(rb_execution_context_t *ec, int water_mark)
+ {
+     SET_STACK_END;
++    if (ure_stack_used() > URE_FULL) return TRUE;
+ 
+     size_t length = STACK_LENGTH;
++    /* URE: nothing guards the end of the stack, so more of it is kept for functions of C that do not ask. */
++    if ((size_t)water_mark < STACK_LEVEL_MAX / 8) water_mark = (int)(STACK_LEVEL_MAX / 8);
+     size_t maximum_length = STACK_LEVEL_MAX - water_mark;
+ 
+     return length > maximum_length;
+@@ -2884,7 +2927,7 @@
+     return gc_location_internal(rb_gc_get_objspace(), value);
+ }
+ 
+-#if defined(__wasm__)
++#if defined(__wasi__)
+ 
+ 
+ static VALUE *rb_stack_range_tmp[2];
+@@ -2929,7 +2972,7 @@
+ 
+ # endif
+ 
+-#else // !defined(__wasm__)
++#else // !defined(__wasi__)
+ 
+ void
+ rb_gc_save_machine_context(void)
+--- a/include/ruby/ruby.h
++++ b/include/ruby/ruby.h
+@@ -434,7 +434,7 @@
+     RUBY__ASAN_DEFAULT_OPTIONS \
+     /* RUBY_GLOBAL_SETUP end */
+ 
+-#if defined(__wasm__) && !defined(__EMSCRIPTEN__)
++#if defined(__wasi__) && !defined(__EMSCRIPTEN__)
+ int rb_wasm_rt_start(int (*)(int, char **), int, char **);
+ # define ruby_start_main rb_wasm_rt_start
+ #else
+--- a/marshal.c
++++ b/marshal.c
+@@ -830,9 +830,29 @@
+     st_add_direct(arg->data, obj, arg->num_entries++);
+ }
+ 
++/* URE: it recurses in C alone, so this is where it can go on on another stack (gc.c). */
++bool rb_ure_go_on(void (*f)(void *), void *arg);
++struct ure_w_object { VALUE obj; struct dump_arg *arg; int limit; };
++static void
++w_object_here(VALUE obj, struct dump_arg *arg, int limit);
++static void
++ure_w_object(void *p)
++{
++    struct ure_w_object *c = p;
++    w_object_here(c->obj, c->arg, c->limit);
++}
++
+ static void
+ w_object(VALUE obj, struct dump_arg *arg, int limit)
+ {
++
++    struct ure_w_object c = { obj, arg, limit };
++    if (!rb_ure_go_on(ure_w_object, &c)) w_object_here(obj, arg, limit);
++}
++
++static void
++w_object_here(VALUE obj, struct dump_arg *arg, int limit)
++{
+     struct dump_call_arg c_arg;
+     VALUE ivobj = Qundef;
+     st_data_t num;
+@@ -1881,9 +1901,29 @@
+ 
+ static VALUE r_object_for(struct load_arg *arg, bool partial, int *ivp, VALUE extmod, int type);
+ 
++/* URE: it recurses in C alone, so this is where it can go on on another stack (gc.c). */
++bool rb_ure_go_on(void (*f)(void *), void *arg);
++struct ure_r_object0 { struct load_arg *arg; bool partial; int *ivp; VALUE extmod; VALUE result; };
++static VALUE
++r_object0_here(struct load_arg *arg, bool partial, int *ivp, VALUE extmod);
++static void
++ure_r_object0(void *p)
++{
++    struct ure_r_object0 *c = p;
++    c->result = r_object0_here(c->arg, c->partial, c->ivp, c->extmod);
++}
++
+ static VALUE
+ r_object0(struct load_arg *arg, bool partial, int *ivp, VALUE extmod)
+ {
++
++    struct ure_r_object0 c = { arg, partial, ivp, extmod };
++    return rb_ure_go_on(ure_r_object0, &c) ? c.result : r_object0_here(arg, partial, ivp, extmod);
++}
++
++static VALUE
++r_object0_here(struct load_arg *arg, bool partial, int *ivp, VALUE extmod)
++{
+     int type = r_byte(arg);
+     return r_object_for(arg, partial, ivp, extmod, type);
+ }
+--- a/mini_builtin.c
++++ b/mini_builtin.c
+@@ -103,6 +103,7 @@
+     rb_iseq_eval(iseq, rb_root_box());
+ }
+ 
++#ifndef URE_GEMS_FROM_SOURCE
+ VALUE
+ rb_define_gem_modules(VALUE _a, VALUE _b)
+ {
+@@ -115,3 +116,4 @@
+ {
+     // do nothing - miniruby doesn't support loading RubyGems.
+ }
++#endif
+--- a/prism_compile.c
++++ b/prism_compile.c
+@@ -8632,9 +8632,29 @@
+  *                   need to be added
+  * scope_node - Stores parser and local information
+  */
++/* URE: it recurses in C alone, so this is where it can go on on another stack (gc.c). */
++bool rb_ure_go_on(void (*f)(void *), void *arg);
++struct ure_pm_compile_node { rb_iseq_t *iseq; const pm_node_t *node; LINK_ANCHOR *ret; bool popped; pm_scope_node_t *scope_node; };
++static void
++pm_compile_node_here(rb_iseq_t *iseq, const pm_node_t *node, LINK_ANCHOR *const ret, bool popped, pm_scope_node_t *scope_node);
++static void
++ure_pm_compile_node(void *p)
++{
++    struct ure_pm_compile_node *c = p;
++    pm_compile_node_here(c->iseq, c->node, c->ret, c->popped, c->scope_node);
++}
++
+ static void
+ pm_compile_node(rb_iseq_t *iseq, const pm_node_t *node, LINK_ANCHOR *const ret, bool popped, pm_scope_node_t *scope_node)
+ {
++
++    struct ure_pm_compile_node c = { iseq, node, ret, popped, scope_node };
++    if (!rb_ure_go_on(ure_pm_compile_node, &c)) pm_compile_node_here(iseq, node, ret, popped, scope_node);
++}
++
++static void
++pm_compile_node_here(rb_iseq_t *iseq, const pm_node_t *node, LINK_ANCHOR *const ret, bool popped, pm_scope_node_t *scope_node)
++{
+     const pm_parser_t *parser = scope_node->parser;
+     const pm_node_location_t location = PM_NODE_START_LOCATION(parser, node);
+     int lineno = (int) location.line;
+--- a/prism/node.c
++++ b/prism/node.c
+@@ -112,8 +112,19 @@
+  * using the parser argument, but it's there to allow for the future possibility
+  * of pre-allocating larger memory pools.
+  */
++/* URE: it recurses in C alone, so this is where it can go on on another stack (gc.c). */
++bool rb_ure_go_on(void (*f)(void *), void *arg);
++struct ure_destroy { pm_parser_t *parser; pm_node_t *node; };
++static void pm_node_destroy_here(pm_parser_t *parser, pm_node_t *node);
++static void ure_destroy(void *p) { struct ure_destroy *c = p; pm_node_destroy_here(c->parser, c->node); }
+ PRISM_EXPORTED_FUNCTION void
+ pm_node_destroy(pm_parser_t *parser, pm_node_t *node) {
++    struct ure_destroy c = { parser, node };
++    if (!rb_ure_go_on(ure_destroy, &c)) pm_node_destroy_here(parser, node);
++}
++
++static void
++pm_node_destroy_here(pm_parser_t *parser, pm_node_t *node) {
+     switch (PM_NODE_TYPE(node)) {
+ #line 110 "prism/templates/src/node.c.erb"
+         case PM_ALIAS_GLOBAL_VARIABLE_NODE: {
+--- a/prism/prism.c
++++ b/prism/prism.c
+@@ -21620,8 +21620,27 @@
+  * Consumers of this function should always check parser->recovering to
+  * determine if they need to perform additional cleanup.
+  */
++/* URE: it recurses in C alone, so this is where it can go on on another stack (gc.c). */
++bool rb_ure_go_on(void (*f)(void *), void *arg);
++struct ure_parse_expression { pm_parser_t *parser; pm_binding_power_t binding_power; bool accepts_command_call; bool accepts_label; pm_diagnostic_id_t diag_id; uint16_t depth; pm_node_t *result; };
++static pm_node_t *
++parse_expression_here(pm_parser_t *parser, pm_binding_power_t binding_power, bool accepts_command_call, bool accepts_label, pm_diagnostic_id_t diag_id, uint16_t depth);
++static void
++ure_parse_expression(void *p)
++{
++    struct ure_parse_expression *c = p;
++    c->result = parse_expression_here(c->parser, c->binding_power, c->accepts_command_call, c->accepts_label, c->diag_id, c->depth);
++}
++
+ static pm_node_t *
+ parse_expression(pm_parser_t *parser, pm_binding_power_t binding_power, bool accepts_command_call, bool accepts_label, pm_diagnostic_id_t diag_id, uint16_t depth) {
++
++    struct ure_parse_expression c = { parser, binding_power, accepts_command_call, accepts_label, diag_id, depth };
++    return rb_ure_go_on(ure_parse_expression, &c) ? c.result : parse_expression_here(parser, binding_power, accepts_command_call, accepts_label, diag_id, depth);
++}
++
++static pm_node_t *
++parse_expression_here(pm_parser_t *parser, pm_binding_power_t binding_power, bool accepts_command_call, bool accepts_label, pm_diagnostic_id_t diag_id, uint16_t depth) {
+     if (PRISM_UNLIKELY(depth >= PRISM_DEPTH_MAXIMUM)) {
+         pm_parser_err_current(parser, PM_ERR_NESTING_TOO_DEEP);
+         return UP(pm_missing_node_create(parser, parser->current.start, parser->current.end));
+--- a/thread_none.c
++++ b/thread_none.c
+@@ -15,7 +15,7 @@
+ 
+ #include <time.h>
+ 
+-#if defined(__wasm__) && !defined(__EMSCRIPTEN__)
++#if defined(__wasi__) && !defined(__EMSCRIPTEN__)
+ # include "wasm/machine.h"
+ #endif
+ 
+@@ -146,7 +146,7 @@
+ static int
+ native_thread_init_stack(rb_thread_t *th, void *local_in_parent_frame)
+ {
+-#if defined(__wasm__) && !defined(__EMSCRIPTEN__)
++#if defined(__wasi__) && !defined(__EMSCRIPTEN__)
+     th->ec->machine.stack_start = (VALUE *)rb_wasm_stack_get_base();
+ #endif
+     return 0; // success
+--- a/vm.c
++++ b/vm.c
+@@ -2766,7 +2766,7 @@
+ vm_exec_loop(rb_execution_context_t *ec, enum ruby_tag_type state, struct rb_vm_tag *tag, VALUE result);
+ 
+ // for non-Emscripten Wasm build, use vm_exec with optimized setjmp for runtime performance
+-#if defined(__wasm__) && !defined(__EMSCRIPTEN__)
++#if defined(__wasi__) && !defined(__EMSCRIPTEN__)
+ 
+ struct rb_vm_exec_context {
+     rb_execution_context_t *const ec;
+@@ -2794,16 +2794,33 @@
+ }
+ #endif
+ 
++bool rb_ure_go_on(void (*f)(void *), void *arg);
++struct ure_exec { rb_execution_context_t *ec; VALUE result; };
++static VALUE vm_exec_here(rb_execution_context_t *ec);
++static void
++ure_exec(void *p)
++{
++    struct ure_exec *e = p;
++    e->result = vm_exec_here(e->ec);
++}
++
+ VALUE
+ vm_exec(rb_execution_context_t *ec)
+ {
++    struct ure_exec e = { ec, Qundef };
++    return rb_ure_go_on(ure_exec, &e) ? e.result : vm_exec_here(ec);
++}
++
++static VALUE
++vm_exec_here(rb_execution_context_t *ec)
++{
+     VALUE result = Qundef;
+ 
+     EC_PUSH_TAG(ec);
+ 
+     _tag.retval = Qnil;
+ 
+-#if defined(__wasm__) && !defined(__EMSCRIPTEN__)
++#if defined(__wasi__) && !defined(__EMSCRIPTEN__)
+     struct rb_vm_exec_context ctx = {
+         .ec = ec,
+         .tag = &_tag,
+--- a/vm_core.h
++++ b/vm_core.h
+@@ -102,7 +102,7 @@
+ #define RUBY_ASSERT_CRITICAL_SECTION_LEAVE()
+ #endif
+ 
+-#if defined(__wasm__) && !defined(__EMSCRIPTEN__)
++#if defined(__wasi__) && !defined(__EMSCRIPTEN__)
+ # include "wasm/setjmp.h"
+ #else
+ # include <setjmp.h>
+@@ -848,12 +848,12 @@
+ 
+ #define RUBY_VM_THREAD_VM_STACK_SIZE          ( 128 * 1024 * sizeof(VALUE)) /*  512 KB or 1024 KB */
+ #define RUBY_VM_THREAD_VM_STACK_SIZE_MIN      (   2 * 1024 * sizeof(VALUE)) /*    8 KB or   16 KB */
+-#define RUBY_VM_THREAD_MACHINE_STACK_SIZE     ( 128 * 1024 * sizeof(VALUE)) /*  512 KB or 1024 KB */
++#define RUBY_VM_THREAD_MACHINE_STACK_SIZE (1024 * 1024 * sizeof(VALUE)) /* URE: frames take more, see gc.c */ /*  512 KB or 1024 KB */
+ #define RUBY_VM_THREAD_MACHINE_STACK_SIZE_MIN (  16 * 1024 * sizeof(VALUE)) /*   64 KB or  128 KB */
+ 
+ #define RUBY_VM_FIBER_VM_STACK_SIZE           (  16 * 1024 * sizeof(VALUE)) /*   64 KB or  128 KB */
+ #define RUBY_VM_FIBER_VM_STACK_SIZE_MIN       (   2 * 1024 * sizeof(VALUE)) /*    8 KB or   16 KB */
+-#define RUBY_VM_FIBER_MACHINE_STACK_SIZE      (  64 * 1024 * sizeof(VALUE)) /*  256 KB or  512 KB */
++#define RUBY_VM_FIBER_MACHINE_STACK_SIZE (256 * 1024 * sizeof(VALUE)) /* URE: frames take more, see gc.c */ /*  256 KB or  512 KB */
+ #if defined(__powerpc64__) || defined(__ppc64__) // macOS has __ppc64__
+ #define RUBY_VM_FIBER_MACHINE_STACK_SIZE_MIN  (  32 * 1024 * sizeof(VALUE)) /*  128 KB or  256 KB */
+ #else
+@@ -959,7 +959,7 @@
+   `RB_VM_TAG_JMPBUF_GET` transforms a `rb_vm_tag_jmpbuf_t` into a
+   `rb_jmpbuf_t` to be passed to `rb_setjmp/rb_longjmp`.
+ */
+-#if defined(__wasm__) && !defined(__EMSCRIPTEN__)
++#if defined(__wasi__) && !defined(__EMSCRIPTEN__)
+ /*
+   WebAssembly target with Asyncify-based SJLJ needs
+   to capture the execution context by unwind/rewind-ing
+@@ -2258,9 +2258,15 @@
+ void rb_vm_cond_timedwait(rb_vm_t *vm, rb_nativethread_cond_t *cond, unsigned long msec);
+ 
+ #define RUBY_VM_CHECK_INTS(ec) rb_vm_check_ints(ec)
++#ifdef __wasm__
++void ure_poll_signals(void); /* URE: signals and the timer thread have their turn now and then */
++#else
++# define ure_poll_signals() ((void)0)
++#endif
+ static inline void
+ rb_vm_check_ints(rb_execution_context_t *ec)
+ {
++    ure_poll_signals();
+ #ifdef RUBY_ASSERT_CRITICAL_SECTION
+     VM_ASSERT(ruby_assert_critical_section_entered == 0);
+ #endif
+--- a/vm_eval.c
++++ b/vm_eval.c
+@@ -192,9 +192,31 @@
+ }
+ 
+ /* `ci' should point temporal value (on stack value) */
++bool rb_ure_go_on(void (*f)(void *), void *arg);
++struct ure_call0 { rb_execution_context_t *ec; struct rb_calling_info *calling; const VALUE *argv; VALUE result; };
++static VALUE vm_call0_body_here(rb_execution_context_t *ec, struct rb_calling_info *calling, const VALUE *argv);
++static void
++ure_call0(void *p)
++{
++    struct ure_call0 *c = p;
++    c->result = vm_call0_body_here(c->ec, c->calling, c->argv);
++}
++
+ static VALUE
+ vm_call0_body(rb_execution_context_t *ec, struct rb_calling_info *calling, const VALUE *argv)
+ {
++    /* Not all who come here have asked. Elsewhere the guarded end of the stack raises this. */
++    if (UNLIKELY(rb_ec_stack_check(ec)) && !rb_ec_raised_p(ec, RAISED_STACKOVERFLOW)) {
++        rb_ec_raised_set(ec, RAISED_STACKOVERFLOW);
++        rb_ec_stack_overflow(ec, 0);
++    }
++    struct ure_call0 c = { ec, calling, argv, Qundef };
++    return rb_ure_go_on(ure_call0, &c) ? c.result : vm_call0_body_here(ec, calling, argv);
++}
++
++static VALUE
++vm_call0_body_here(rb_execution_context_t *ec, struct rb_calling_info *calling, const VALUE *argv)
++{
+     const struct rb_callinfo *ci = calling->cd->ci;
+     const struct rb_callcache *cc = calling->cc;
+     VALUE ret;
+--- a/vm_insnhelper.c
++++ b/vm_insnhelper.c
+@@ -3887,6 +3887,8 @@
+ vm_call_cfunc_with_frame_(rb_execution_context_t *ec, rb_control_frame_t *reg_cfp, struct rb_calling_info *calling,
+                           int argc, VALUE *argv, VALUE *stack_bottom)
+ {
++    /* URE: elsewhere the guarded end of the stack raises this. */
++    if (UNLIKELY(rb_ec_stack_check(ec))) rb_ec_stack_overflow(ec, 0);
+     RB_DEBUG_COUNTER_INC(ccf_cfunc_with_frame);
+     const struct rb_callinfo *ci = calling->cd->ci;
+     const struct rb_callcache *cc = calling->cc;

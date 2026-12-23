@@ -42,8 +42,9 @@ fn files() -> Res<PathBuf> {
         patch(&source, "-p1", &ours.join("ure.patch"))?;
         quiet(Command::new("sh").arg(ours.join("gems.sh")).arg(&source), dir)?;
         fs::create_dir(&build)?;
-        // Its garbage collector searches the stack. Its extensions try out hundreds of little programs, with all of Ruby in each.
-        let make = |c: &mut Command| quiet(c.envs([("POINTERS_ON_STACK", "1"), ("STRICT_CALLS", "1"), ("PROBES_ONLY_LINK", "1")]), &build);
+        // Its garbage collector searches the stack. Its extensions try out hundreds of little programs, with all of Ruby in each. Some of its
+        // code calls functions as if they had another type, but never where methods are called, which has to be fast.
+        let make = |c: &mut Command| quiet(c.envs([("POINTERS_ON_STACK", "1"), ("STRICT_IN", "vm_,ractor_safe_call_cfunc_,call_cfunc_"), ("PROBES_ONLY_LINK", "1")]), &build);
         let with = libs.display();
         make(Command::new(source.join("configure")).envs(KNOWN).env("CC", &cc).envs([("AR", "llvm-ar"), ("RANLIB", "llvm-ranlib"), ("NM", "llvm-nm"), ("OBJCOPY", "llvm-objcopy"), ("OBJDUMP", "llvm-objdump"), ("STRIP", "true")])
             .args(["--host=wasm32-unknown-linux-musl", "--build=x86_64-pc-linux-gnu", "--prefix=/usr", "--disable-shared", "--with-static-linked-ext", "--disable-dln", "--disable-yjit", "--disable-zjit", "--disable-install-doc", "--disable-dtrace", "--disable-pie", "--without-gmp"])
@@ -64,7 +65,7 @@ fn files() -> Res<PathBuf> {
         fs::write(usr.join("bin/ruby"), crate::stack::show_frames(&fs::read(build.join("ruby"))?)?)?;
         // What Ruby knows of this computer, it shall know of URE instead.
         let config = usr.join("lib/ruby/4.0.0/wasm32-linux-musl/rbconfig.rb");
-        let text: String = fs::read_to_string(&config)?.lines().filter(|l| !l.contains("CONFIG[\"configure_args\"]")).map(|l| l.replace(&cc.display().to_string(), CC).replace("\"llvm-", "\"") + "\n").collect();
+        let text: String = fs::read_to_string(&config)?.lines().map(options).map(|l| l.replace(&cc.display().to_string(), CC).replace("\"llvm-", "\"") + "\n").collect();
         if text.contains(&root().display().to_string()) { return Err("rbconfig.rb names a folder of this computer".into()); }
         fs::write(&config, text)?;
         for (from, to) in [("COPYING", "COPYING"), ("BSDL", "BSDL"), ("LEGAL", "LEGAL")] { fs::copy(source.join(from), dir.join(to))?; }
@@ -72,6 +73,12 @@ fn files() -> Res<PathBuf> {
         fs::remove_dir_all(&build)?;
         Ok(fs::remove_dir_all(&source)?)
     })
+}
+/// The line that says how Ruby was configured, without the options that name folders of this computer.
+fn options(line: &str) -> String {
+    let Some((before, all)) = line.split_once("CONFIG[\"configure_args\"] = \"") else { return line.into() };
+    let kept: Vec<&str> = all.trim_end_matches('"').split("' '").map(|o| o.trim().trim_matches('\'')).filter(|o| o.starts_with("--") && !o.contains("=/")).collect();
+    format!("{before}CONFIG[\"configure_args\"] = \" '{}'\"", kept.join("' '"))
 }
 pub fn ruby() -> Res<(Manifest, Files)> {
     let dir = files()?;
@@ -86,4 +93,14 @@ pub fn ruby() -> Res<(Manifest, Files)> {
         description: "The Ruby language with its standard library, irb, RubyGems, Bundler, rake, RDoc, minitest and test-unit. Also contains OpenSSL, zlib and libyaml. Gems written in Ruby can be installed. Those with parts in C cannot, except the ones that come with Ruby: programs for Linux cannot load libraries yet.".into(),
         license: "(Ruby OR BSD-2-Clause) AND Apache-2.0 AND Zlib AND MIT".into(), homepage: "https://www.ruby-lang.org".into(), ..Manifest::default()
     }, f))
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn how_ruby_was_configured_names_no_folders() {
+        let line = r#"  CONFIG["configure_args"] = " '--host=wasm32' '--with-baseruby=/home/a/ruby' '--disable-shared' 'LDFLAGS=-Wl,-z' 'CC=/home/a/cc'""#;
+        assert_eq!(super::options(line), r#"  CONFIG["configure_args"] = " '--host=wasm32' '--disable-shared'""#);
+        assert_eq!(super::options("  CONFIG[\"MAJOR\"] = \"4\""), "  CONFIG[\"MAJOR\"] = \"4\"");
+    }
 }

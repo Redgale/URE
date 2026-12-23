@@ -28,6 +28,7 @@ URE has a desktop with files and shortcuts, a file manager, a text editor, an im
 | Python 3.15 with pip | `python3`, `pip` | `python3 -m venv v && . v/bin/activate && pip install pytest` |
 | Lua 5.5 | `lua`, `luac` | `echo 'print("Hello from " .. _VERSION)' > a.lua && lua a.lua` |
 | Perl 5.44. Not inside the HTML file: copy `perl.urepkg` into the folder and double-click it | `perl`, `prove`, `perldoc`, `cpan` | `perl -E 'say "Hello from $^V"'` |
+| Ruby 4.0. Not inside the HTML file: copy `ruby.urepkg` into the folder and double-click it | `ruby`, `irb`, `gem`, `bundle`, `rake` | `ruby -e 'puts "Hello from #{RUBY_VERSION}"'` |
 | Rust, experimental. Not inside the HTML file: copy `rust.urepkg` (59 MB) into the folder and double-click it. Needs `ure-mt.html` | `rustc` | `rustc -O main.rs && ./main` |
 
 The first start in a new folder takes some seconds longer, because it unpacks the compilers and Python there (160 MB).

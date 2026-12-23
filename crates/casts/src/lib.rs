@@ -9,7 +9,7 @@ mod library;
 mod program;
 
 pub use library::forgive as library;
-pub use program::forgive as program;
+pub use program::{forgive as program, forgive_but as program_but, without_names};
 
 use wasm_encoder::ValType;
 pub(crate) type Signature = (Vec<ValType>, Vec<ValType>);

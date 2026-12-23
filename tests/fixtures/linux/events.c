@@ -91,7 +91,9 @@ int main(void) { selects();
   SAY("-- UDP\n");
   int u1 = socket(AF_INET, SOCK_DGRAM, 0), u2 = socket(AF_INET, SOCK_DGRAM, 0); a.sin_port = 0; bind(u1, (void *) &a, sizeof a); n = sizeof a; getsockname(u1, (void *) &a, &n);
   TRY(sendto(u2, "one", 3, 0, (void *) &a, sizeof a)); TRY(sendto(u2, "second", 6, 0, (void *) &a, sizeof a)); n = sizeof p; TRY(recvfrom(u1, b, 64, 0, (void *) &p, &n)); SAY("%.3s from %s\n", b, inet_ntoa(p.sin_addr));
-  TRY(recv(u1, b, 3, MSG_TRUNC)); TRY(recv(u1, b, 3, MSG_DONTWAIT)); close(u1); close(u2);
+  TRY(recv(u1, b, 3, MSG_TRUNC)); TRY(recv(u1, b, 3, MSG_DONTWAIT)); close(u1);
+  TRY(sendto(u2, "lost", 4, 0, (void *) &a, sizeof a)); TRY(recv(u2, b, 3, MSG_DONTWAIT)); /* Only who is connected hears that nobody is there. */
+  TRY(connect(u2, (void *) &a, sizeof a)); TRY(send(u2, "lost", 4, 0)); TRY(recv(u2, b, 3, 0)); TRY(send(u2, "lost", 4, 0)); n = sizeof type; TRY(getsockopt(u2, SOL_SOCKET, SO_ERROR, &type, &n)); SAY("refused %d\n", type == ECONNREFUSED); TRY(recv(u2, b, 3, MSG_DONTWAIT)); close(u2);
 
   SAY("-- names in the file system, and without\n");
   struct sockaddr_un s = { .sun_family = AF_UNIX, .sun_path = "sock" }, t; l = socket(AF_UNIX, SOCK_STREAM, 0); TRY(bind(l, (void *) &s, sizeof s)); listen(l, 1); SAY("there %d\n", access("sock", F_OK) == 0);

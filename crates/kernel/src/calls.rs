@@ -235,6 +235,7 @@ impl Kernel {
             }
             Req::Umask { to } => { let was = p.umask.get(); if let Some(m) = to { p.umask.set(m & 0o777); } Ok(Val::Num(was as u64)) }
             Req::Chmod { at, mode } => {
+                if let (Some(fd), "") = (at.dir, at.path.as_str()) && let File::Node(n) = &p.fd(fd)?.file && v.set_mode_of_unlinked(n, mode) { return Ok(Val::Unit); }
                 let w = p.resolve(v, &at, Last::Follow)?;
                 if is_device(&w.path) || w.path == "/dev/tty" { return Err(Error::new(Code::EPERM, w.path)); }
                 p.check(&w.path, true)?;
@@ -402,7 +403,7 @@ impl Kernel {
             Req::Bind { fd, name } => { let name = self.socket_name(p, name, Last::Itself).await?; unit(p.socket(fd)?.0.bind(&name)) }
             Req::Listen { fd, backlog } => { let r = p.socket(fd)?.0.listen(backlog); self.demand.changed.wake(); unit(r) }
             Req::Connect { fd, name } => { let (s, wait) = p.socket(fd)?; let name = self.may_send(p, name).await?; unit(self.interruptible(p, self.connect(p, &s, &name, wait)).await?) }
-            Req::SocketError { fd } => Ok(Val::Num(if p.datagram(fd)?.is_some() { 0 } else { p.socket(fd)?.0.failed.take().map_or(0, |c| c as u64) })),
+            Req::SocketError { fd } => Ok(Val::Num(if let Some(d) = p.datagram(fd)? { if d.0.refused() { Code::ECONNREFUSED as u64 } else { 0 } } else { p.socket(fd)?.0.failed.take().map_or(0, |c| c as u64) })),
             Req::Accept { fd } => { let (s, wait) = p.socket(fd)?; let c = self.interruptible(p, s.accept(wait)).await??; p.add_fd(self.socket(c)).map(|fd| Val::Num(fd as u64)) }
             Req::SocketName { fd, peer } => p.socket(fd)?.0.name(peer).map(Val::Text),
             Req::Shutdown { fd, read, write } => unit(p.socket(fd)?.0.shutdown(read, write)),
@@ -442,7 +443,7 @@ impl Kernel {
             Req::Ps => Ok(Val::Procs(self.processes())),
             Req::System => Ok(Val::System(Box::new(self.system()))),
             Req::Space => { let (all, free) = self.host.space().await.ok_or(Code::ENOSYS)?; Ok(Val::Span(all as f64, free as f64)) }
-            Req::Times => Ok(Val::Span(p.work.ms(self.clock.now_ms()), p.work.children.get())),
+            Req::Times => Ok(Val::Span(p.work.ms(self.clock.steady_ms()), p.work.children.get())),
             Req::ProcLink { pid, name } => {
                 let q = self.proc(pid).filter(|q| self.listed(q)).ok_or(Code::ENOENT)?;
                 let to = match &*name { "exe" => q.exe.borrow().clone(), "cwd" => q.cwd.borrow().clone(), "root" => "/".into(), _ => return Err(Code::EINVAL.into()) };
@@ -531,7 +532,7 @@ impl Kernel {
                     _ => self.read(p, fd, len, None).await.map(Val::Data),
                 }
             }
-            Req::Keyed { .. } | Req::Interrupt { .. } | Req::SignalsPending | Req::SignalSender { .. } | Req::Priority { .. } | Req::WaitSignal { .. } | Req::Borrow | Req::As { .. } | Req::Fork { .. } | Req::Exec { .. } | Req::CloseOnExec { .. } | Req::DupAbove { .. } | Req::Group { .. } | Req::KillGroup { .. } | Req::Signals { .. } | Req::TakeSignals | Req::Alarm { .. } | Req::WaitFor { .. } | Req::TtyGroup { .. } | Req::TtyMode { .. } | Req::PathOf { .. } | Req::Limit { .. } | Req::MaxFds { .. } => self.process_call(p, req, attached).await,
+            Req::Keyed { .. } | Req::Interrupt { .. } | Req::SignalsPending | Req::SignalSender { .. } | Req::Priority { .. } | Req::WaitSignal { .. } | Req::Borrow | Req::As { .. } | Req::Fork { .. } | Req::Exec { .. } | Req::CloseOnExec { .. } | Req::DupAbove { .. } | Req::Group { .. } | Req::Session { .. } | Req::KillGroup { .. } | Req::Signals { .. } | Req::TakeSignals | Req::Alarm { .. } | Req::WaitFor { .. } | Req::TtyGroup { .. } | Req::TtyMode { .. } | Req::PathOf { .. } | Req::Limit { .. } | Req::MaxFds { .. } => self.process_call(p, req, attached).await,
             Req::Lock { fd, kind, start, len, to, block } => self.lock(p, fd, kind, (start, len), to, block).await,
             Req::LockedBy { fd, kind, start, len, exclusive } => self.locked_by(p, fd, kind, (start, len), exclusive),
             Req::ThreadDone => { p.threads.set(p.threads.get().saturating_sub(1)); Ok(Val::Unit) }
@@ -947,7 +948,7 @@ impl Kernel {
         self.room_for_worker()?;
         self.room_for_process(parent)?;
         let p = self.add(parent.pid, session, argv.clone(), env.clone(), cwd, grants);
-        if parent.ppid != 0 { p.group.set(parent.group.get()); p.umask.set(parent.umask.get()); p.nice.set(parent.nice.get()); p.max_fds.set(parent.max_fds.get()); *p.limits.borrow_mut() = parent.limits.borrow().clone(); *p.terminal.borrow_mut() = parent.terminal.borrow().clone(); }
+        if parent.ppid != 0 { p.group.set(parent.group.get()); p.sid.set(parent.sid.get()); p.umask.set(parent.umask.get()); p.nice.set(parent.nice.get()); p.max_fds.set(parent.max_fds.get()); *p.limits.borrow_mut() = parent.limits.borrow().clone(); *p.terminal.borrow_mut() = parent.terminal.borrow().clone(); }
         *p.program.borrow_mut() = Some((module.clone(), info.clone()));
         *p.exe.borrow_mut() = path;
         {

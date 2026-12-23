@@ -248,9 +248,9 @@ type Letter = (String, Vec<u8>, Vec<Rc<crate::Desc>>);
 /// Names of sockets that have none, because they were made as a pair.
 const PAIR: &str = "@\u{2}pair-";
 fn unless_pair(name: String) -> String { if name.starts_with(PAIR) { String::new() } else { name } }
-pub struct Datagram { pub share: Cell<Share>, pub only_six: Cell<bool>, queue: RefCell<VecDeque<Letter>>, unnamed: String, name: RefCell<Option<String>>, peer: RefCell<Option<String>>, /** What to do when it goes, if it has spoken to the outside. */ end: RefCell<Option<Box<dyn Fn()>>>, pub changed: Waiters, names: Weak<Names> }
+pub struct Datagram { pub share: Cell<Share>, pub only_six: Cell<bool>, /** Nobody was where this one sent something. The next call says so. */ refused: Cell<bool>, queue: RefCell<VecDeque<Letter>>, unnamed: String, name: RefCell<Option<String>>, peer: RefCell<Option<String>>, /** What to do when it goes, if it has spoken to the outside. */ end: RefCell<Option<Box<dyn Fn()>>>, pub changed: Waiters, names: Weak<Names> }
 impl Datagram {
-    pub fn new(names: &Rc<Names>, unnamed: String) -> Rc<Datagram> { Rc::new(Datagram { share: Cell::default(), only_six: Cell::default(), queue: RefCell::default(), unnamed, name: RefCell::default(), peer: RefCell::default(), end: RefCell::default(), changed: Waiters::default(), names: Rc::downgrade(names) }) }
+    pub fn new(names: &Rc<Names>, unnamed: String) -> Rc<Datagram> { Rc::new(Datagram { share: Cell::default(), only_six: Cell::default(), refused: Cell::default(), queue: RefCell::default(), unnamed, name: RefCell::default(), peer: RefCell::default(), end: RefCell::default(), changed: Waiters::default(), names: Rc::downgrade(names) }) }
     pub fn bind(self: &Rc<Self>, name: &str) -> Result<()> {
         let names = self.names.upgrade().ok_or(Code::EINVAL)?;
         if self.name.borrow().is_some() { return Err(Error::new(Code::EINVAL, "the socket has a name already")); }
@@ -292,6 +292,7 @@ impl Datagram {
     }
     pub fn send(self: &Rc<Self>, to: Option<&str>, data: &[u8]) -> Result<usize> { self.pass(to, data, &[]) }
     pub fn pass(self: &Rc<Self>, to: Option<&str>, data: &[u8], fds: &[Rc<crate::Desc>]) -> Result<usize> {
+        if self.refused() { return Err(Code::ECONNREFUSED.into()); }
         let to = match to { Some(t) => t.to_string(), None => self.peer.borrow().clone().ok_or(Code::EDESTADDRREQ)? };
         if data.len() > LARGEST { return Err(Code::EMSGSIZE.into()); }
         let names = self.names.upgrade().ok_or(Code::EINVAL)?;
@@ -309,7 +310,9 @@ impl Datagram {
             d.changed.wake();
             return Ok(data.len());
         }
-        // Nobody there, a full queue, or one that hears only from elsewhere: lost, as on a network.
+        // Who sends to one address only hears when nobody is there, on this computer.
+        if there.is_none() && ["127.", "[::1]", "[::ffff:127."].iter().any(|h| to.starts_with(h)) && self.peer.borrow().as_deref() == Some(&*to) { self.refused.set(true); self.changed.wake(); }
+        // A full queue, or one that hears only from elsewhere: lost, as on a network.
         if let Some(d) = there && d.peer.borrow().as_deref().is_none_or(|p| key(p).ok() == key(&from).ok()) && d.queue.borrow().len() < QUEUED {
             d.queue.borrow_mut().push_back((from, data.to_vec(), vec![]));
             d.changed.wake();
@@ -319,7 +322,7 @@ impl Datagram {
     pub async fn receive(&self, len: usize, peek: bool, wait: bool) -> Result<(Vec<u8>, String)> { self.receive_passed(len, peek, wait).await.map(|(data, from, _)| (data, from)) }
     pub async fn receive_passed(&self, len: usize, peek: bool, wait: bool) -> Result<(Vec<u8>, String, Vec<Rc<crate::Desc>>)> {
         if !wait && !self.readable() { return Err(Code::EAGAIN.into()); }
-        let (from, mut data, fds) = self.changed.until(|| if peek { self.queue.borrow().front().cloned() } else { self.queue.borrow_mut().pop_front() }).await;
+        let (from, mut data, fds) = self.changed.until(|| if self.refused() { Some(Err(Code::ECONNREFUSED)) } else if peek { self.queue.borrow().front().cloned().map(Ok) } else { self.queue.borrow_mut().pop_front().map(Ok) }).await?;
         if !peek { self.changed.wake(); }
         data.truncate(len);
         Ok((data, unless_pair(from), fds))
@@ -328,7 +331,8 @@ impl Datagram {
         if peer { return self.peer.borrow().clone().map(unless_pair).ok_or(Code::ENOTCONN.into()); }
         Ok(self.name.borrow().clone().map(unless_pair).unwrap_or_else(|| self.unnamed.clone()))
     }
-    pub fn readable(&self) -> bool { !self.queue.borrow().is_empty() }
+    pub fn readable(&self) -> bool { self.refused.get() || !self.queue.borrow().is_empty() }
+    pub fn refused(&self) -> bool { self.refused.take() }
     /// Waits until there is room where this one sends. Only names of this computer make anybody wait.
     pub async fn room(&self, to: Option<&str>) {
         let to = to.map(String::from).or_else(|| self.peer.borrow().clone()).and_then(|t| Some((key(&t).ok()?, t)));

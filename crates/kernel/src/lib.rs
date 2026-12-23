@@ -90,7 +90,7 @@ impl Drop for Desc {
 }
 
 struct Proc {
-    pid: Pid, ppid: Pid, /** The process at the top of this terminal or launch. */ session: Pid,
+    pid: Pid, ppid: Pid, /** The process at the top of this terminal or launch. */ session: Pid, /** What programs call their session (`setsid`); at first the same. */ sid: Cell<Pid>,
     argv: RefCell<Vec<String>>, env: RefCell<Vec<(String, String)>>, cwd: RefCell<String>, grants: RefCell<Vec<Grant>>,
     fds: RefCell<BTreeMap<Fd, Rc<Desc>>>, close_on_exec: RefCell<BTreeSet<Fd>>, program: RefCell<Option<(Module, Rc<ModuleInfo>)>>, status: RefCell<Option<ExitStatus>>, changed: Waiters, /** The requests that can be interrupted (`Req::Keyed`), and whether they are. */ keys: RefCell<HashMap<u32, bool>>,
     worker: RefCell<Option<Box<dyn Worker>>>, /** Runs in its parent's memory (`Req::Borrow`). */ borrowing: Cell<bool>, threads: Cell<u32>, next_thread: Cell<u32>,
@@ -128,7 +128,7 @@ pub struct Kernel {
 impl Kernel {
     pub fn new(vfs: Vfs, host: Rc<dyn Host>, clock: Rc<dyn Clock>) -> Rc<Kernel> {
         let (also, later) = (clock.clone(), clock.clone());
-        let k = Rc::new_cyclic(|me| Kernel { regrants: Cell::new(0), me: me.clone(), vfs, machine: host.machine(), net: net::Net::new(host.clone()), clipboard: clipboard::Clipboard::new(host.clone()), host, load: work::Load::new(clock.now_ms()), booted_ms: clock.now_ms(), clock, procs: RefCell::default(), next_pid: Cell::new(1), modules: RefCell::default(), locks: Rc::default(), watchers: inotify::Watchers::new(also), next_pair: Cell::default(), pipes: RefCell::default(), sockets: Rc::default(), demand: demand::Demand::default(), windows: RefCell::default(), next_window: Cell::new(1), key: Cell::default(), sounds: RefCell::default(), next_sound: Cell::new(1) });
+        let k = Rc::new_cyclic(|me| Kernel { regrants: Cell::new(0), me: me.clone(), vfs, machine: host.machine(), net: net::Net::new(host.clone()), clipboard: clipboard::Clipboard::new(host.clone()), host, load: work::Load::new(clock.steady_ms()), booted_ms: clock.steady_ms(), clock, procs: RefCell::default(), next_pid: Cell::new(1), modules: RefCell::default(), locks: Rc::default(), watchers: inotify::Watchers::new(also), next_pair: Cell::default(), pipes: RefCell::default(), sockets: Rc::default(), demand: demand::Demand::default(), windows: RefCell::default(), next_window: Cell::new(1), key: Cell::default(), sounds: RefCell::default(), next_sound: Cell::new(1) });
         let me = Rc::downgrade(&k);
         k.vfs.on_outside(Box::new(move |path, what| if let Some(k) = me.upgrade().filter(|k| k.watchers.any()) && k.watchers.report(path, what) { later.after(0.0, async move { while let Some((path, what)) = k.watchers.reported() { k.outside(path, what).await; } }.boxed_local()); }));
         k
@@ -136,7 +136,7 @@ impl Kernel {
     fn proc(&self, pid: Pid) -> Option<Rc<Proc>> { self.procs.borrow().get(&pid).cloned() }
     fn add(&self, ppid: Pid, session: Option<Pid>, argv: Vec<String>, env: Vec<(String, String)>, cwd: String, grants: Vec<Grant>) -> Rc<Proc> {
         let pid = self.next_pid.replace(self.next_pid.get() + 1);
-        let p = Rc::new(Proc { pid, ppid, session: session.unwrap_or(pid), argv: RefCell::new(argv), env: RefCell::new(env), cwd: RefCell::new(cwd), grants: RefCell::new(grants), fds: RefCell::default(), close_on_exec: RefCell::default(), program: RefCell::default(), group: Cell::new(pid), max_fds: Cell::new(calls::MAX_FDS), umask: Cell::new(0o022), nice: Cell::default(), limits: RefCell::default(), terminal: RefCell::default(), signals: process::Signals::default(), stopped: Cell::default(), news: Cell::default(), reaped: Cell::default(), status: RefCell::default(), changed: Waiters::default(), keys: RefCell::default(), worker: RefCell::default(), borrowing: Cell::default(), threads: Cell::new(1), next_thread: Cell::new(1),
+        let p = Rc::new(Proc { pid, ppid, session: session.unwrap_or(pid), sid: Cell::new(session.unwrap_or(pid)), argv: RefCell::new(argv), env: RefCell::new(env), cwd: RefCell::new(cwd), grants: RefCell::new(grants), fds: RefCell::default(), close_on_exec: RefCell::default(), program: RefCell::default(), group: Cell::new(pid), max_fds: Cell::new(calls::MAX_FDS), umask: Cell::new(0o022), nice: Cell::default(), limits: RefCell::default(), terminal: RefCell::default(), signals: process::Signals::default(), stopped: Cell::default(), news: Cell::default(), reaped: Cell::default(), status: RefCell::default(), changed: Waiters::default(), keys: RefCell::default(), worker: RefCell::default(), borrowing: Cell::default(), threads: Cell::new(1), next_thread: Cell::new(1),
             started_ms: self.clock.now_ms(), ended_ms: Cell::default(), syscalls: Cell::default(), memory_bytes: Cell::default(), exe: RefCell::default(), name: RefCell::default(), work: work::Work::default() });
         self.procs.borrow_mut().insert(pid, p.clone());
         p

@@ -502,8 +502,11 @@ async fn copy(c: &Core, from: Fd, to: Fd, mut from_at: Option<u64>, mut to_at: O
         let data = match c.sys(Req::Read { fd: from, len: left.min(usi::MAX_IO as u32), at: from_at }).await { Err(_) if all > 0 => break, r => r?.data()? };
         if data.is_empty() { break; }
         let read = data.len() as u32;
-        let n = match c.sys(Req::Write { fd: to, data, at: to_at }).await { Err(_) if all > 0 => 0, r => r?.num()? as u32 };
+        let written = c.sys(Req::Write { fd: to, data, at: to_at }).await.and_then(|v| v.num());
+        // What did not go counts as not read.
+        let n = *written.as_ref().unwrap_or(&0) as u32;
         if n < read && from_at.is_none() { c.sys(Req::Seek { fd: from, offset: n as i64 - read as i64, whence: Whence::Cur }).await.ok(); }
+        if all == 0 { written?; }
         from_at = from_at.map(|a| a + n as u64); to_at = to_at.map(|a| a + n as u64);
         all += n; left -= n;
         if n < read { break; }
@@ -774,9 +777,9 @@ async fn answer(c: &Rc<Core>, n: u32, a: [u32; 6]) -> Result<i32> {
         }
         129 => wasi::kill(c, a[0] as i32, a[1]).await,
         154 => { if (a[0] | a[1]) as i32 >= 0 { number(c, Req::Group { pid: a[0], to: Some(a[1]) }).await.map(|_| 0) } else { no(Code::EINVAL) } }
-        155 | 156 => number(c, Req::Group { pid: a[0], to: None }).await,
-        // Everything started from one terminal window is one session, which cannot be left yet.
-        157 => no(Code::EPERM),
+        155 => number(c, Req::Group { pid: a[0], to: None }).await,
+        156 => number(c, Req::Session { pid: a[0], new: false }).await,
+        157 => number(c, Req::Session { pid: 0, new: true }).await,
         221 => {
             let path = at(c, AT_FDCWD as u32, a[0], 0).await?.path;
             let path = link(c, &path).await?.unwrap_or(path);

@@ -120,5 +120,6 @@ pub fn after(ms: f64, f: impl FnOnce() + 'static) { set_timeout(Closure::once_in
 pub struct BrowserClock;
 impl vfs::Clock for BrowserClock {
     fn now_ms(&self) -> f64 { js_sys::Date::now() }
+    fn steady_ms(&self) -> f64 { get(&global("performance"), "timeOrigin").as_f64().unwrap_or(0.0) + performance_now() }
     fn after(&self, ms: f64, f: futures::future::LocalBoxFuture<'static, ()>) { after(ms, move || wasm_bindgen_futures::spawn_local(f)); }
 }

@@ -27,14 +27,14 @@ impl Kernel {
     /// It goes on by itself, unless another of its calls still waits.
     pub(super) fn computes(&self, p: &Proc) {
         if p.work.calls.get() > 0 || p.work.computing() || !p.alive() || p.worker.borrow().is_none() { return; }
-        let now = self.clock.now_ms();
+        let now = self.clock.steady_ms();
         self.load.averages(now);
         self.load.computing.set(self.load.computing.get() + 1);
         p.work.since.set(Some(now));
     }
     pub(super) fn waits(&self, p: &Proc) {
         if !p.work.computing() { return; }
-        let now = self.clock.now_ms();
+        let now = self.clock.steady_ms();
         self.load.averages(now);
         self.load.computing.set(self.load.computing.get() - 1);
         p.work.done.set(p.work.ms(now)); p.work.since.set(None);
@@ -42,10 +42,10 @@ impl Kernel {
     /// The parent has been told how `p` ended, and takes over what it used.
     pub(super) fn reap(&self, p: &Proc) {
         if p.reaped.replace(true) { return; }
-        if let Some(parent) = self.proc(p.ppid) { parent.work.children.set(parent.work.children.get() + p.work.ms(self.clock.now_ms()) + p.work.children.get()); }
+        if let Some(parent) = self.proc(p.ppid) { parent.work.children.set(parent.work.children.get() + p.work.ms(self.clock.steady_ms()) + p.work.children.get()); }
     }
     pub(super) fn system(&self) -> usi::System {
-        let now = self.clock.now_ms();
+        let now = self.clock.steady_ms();
         let procs = self.procs.borrow();
         let alive: Vec<_> = procs.values().filter(|p| p.alive()).collect();
         let used = alive.iter().map(|p| p.memory_bytes.get()).sum();

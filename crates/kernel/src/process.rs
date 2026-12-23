@@ -87,14 +87,22 @@ impl Kernel {
                 num(new as u64)
             }
             Req::Group { pid, to } => {
-                let q = if pid == 0 || pid == p.pid { p.clone() } else { self.proc(pid).filter(|q| q.ppid == p.pid && (q.alive() || !q.reaped.get())).ok_or(Code::ESRCH)? };
+                let q = if pid == 0 || pid == p.pid { p.clone() } else { self.proc(pid).filter(|q| (to.is_none() || q.ppid == p.pid) && (q.alive() || !q.reaped.get())).ok_or(Code::ESRCH)? };
                 if let Some(to) = to {
+                    if q.sid.get() == q.pid || q.sid != p.sid { return Err(Code::EPERM.into()); }
                     let to = if to == 0 { q.pid } else { to };
                     // The group's leader may have ended already.
-                    if to != q.pid && !self.procs.borrow().values().any(|o| o.group.get() == to && o.session == q.session && !o.reaped.get()) { return Err(Code::EPERM.into()); }
+                    if to != q.pid && !self.procs.borrow().values().any(|o| o.group.get() == to && o.sid == q.sid && !o.reaped.get()) { return Err(Code::EPERM.into()); }
                     q.group.set(to);
                 }
                 num(q.group.get() as u64)
+            }
+            Req::Session { pid, new } => {
+                if !new { let q = if pid == 0 { p.clone() } else { self.proc(pid).filter(|q| q.alive() || !q.reaped.get()).ok_or(Code::ESRCH)? }; return num(q.sid.get() as u64); }
+                if self.procs.borrow().values().any(|q| q.group.get() == p.pid && !q.reaped.get()) { return Err(Code::EPERM.into()); }
+                p.sid.set(p.pid); p.group.set(p.pid);
+                drop(p.terminal.take());
+                num(p.pid as u64)
             }
             Req::KillGroup { group, signal } => {
                 let members: Vec<_> = self.group(if group == 0 { p.group.get() } else { group }).into_iter().filter(|q| p.ppid == 0 || q.session == p.session).collect();
@@ -225,6 +233,7 @@ impl Kernel {
         let c = self.add(p.pid, Some(p.session), p.argv.borrow().clone(), p.env.borrow().clone(), p.cwd.borrow().clone(), p.grants.borrow().clone());
         *c.fds.borrow_mut() = p.fds.borrow().clone();
         *c.close_on_exec.borrow_mut() = p.close_on_exec.borrow().clone();
+        c.sid.set(p.sid.get());
         *c.terminal.borrow_mut() = p.terminal.borrow().clone();
         c.group.set(p.group.get());
         *c.exe.borrow_mut() = p.exe.borrow().clone(); *c.name.borrow_mut() = p.name.borrow().clone();

@@ -3,7 +3,7 @@
 // pointer and the place of thread-local variables, set here, and what `ure_thread_enter` swaps.
 // What `aside` below calls itself to URE (ASIDE in lib.rs).
 const ASIDE = 0xffffffff;
-const threads = (x, proc, tls = []) => {
+const threads = (x, proc, tls = [], run = (f, ...args) => f(...args)) => {
   // `aside` runs the signal handlers that no call of the first thread's own brings: they come while it waits or is about to go on, and
   // run above what is on its stack. So the first thread has no turn from their beginning to their end.
   const main = { id: 0, stack: 0 }, aside = { id: ASIDE, stack: 0, begun: false, depth: 0 }, all = new Map([[0, main]]), ready = [], waiting = new Map();
@@ -40,6 +40,8 @@ const threads = (x, proc, tls = []) => {
   return {
     several: () => all.size > 1,
     current: () => turn?.id ?? 0,
+    // Where the used part of the first thread's stack begins.
+    free: () => turn === main ? x().__stack_pointer.value : main.stack,
     during,
     // Runs a signal handler on the stack of the thread whose call has just returned.
     handle: async (id, f) => {
@@ -53,7 +55,7 @@ const threads = (x, proc, tls = []) => {
         const t = { id, stack }; all.set(id, t); proc.by_message();
         (async () => {
           await take(t);
-          try { await WebAssembly.promising(x().ure_thread_run)(id); } catch (e) { proc.crashed(String(e?.message ?? e)); return; }
+          try { await run(WebAssembly.promising(x().ure_thread_run), id); } catch (e) { proc.crashed(String(e?.message ?? e)); return; }
           all.delete(id); leave();
         })();
         return 0;

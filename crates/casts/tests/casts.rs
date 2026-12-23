@@ -86,3 +86,17 @@ fn a_function_that_was_declared_differently_is_called() {
         (func (export "as_two") (call $"signature_mismatch:put" (i32.const 5))) (func (export "as_none") (call $"signature_mismatch:none" (i32.const 1))) (func (export "as_bad") (call $"signature_mismatch:bad" (f64.const 1))))"#;
     assert_eq!(run_as(program, module, "t(m.as_two); t(m.as_none); t(m.as_bad);"), "undefined undefined RuntimeError | 5 9");
 }
+
+/// Functions that make sure themselves what they call keep their calls; what is only for debuggers can go afterwards.
+#[test]
+fn calls_in_functions_that_are_named_stay_strict() {
+    let named = r#"(module
+        (table 1 funcref) (elem (i32.const 0) $nothing) (type $one_r (func (param i32) (result i32)))
+        (func $nothing)
+        (func $vm_call (export "strict") (result i32) (call_indirect (type $one_r) (i32.const 7) (i32.const 0)))
+        (func $other (export "kind") (result i32) (call_indirect (type $one_r) (i32.const 7) (i32.const 0))))"#;
+    let way: Way = |b| casts::program_but(b, &|n| n.starts_with("vm_")).and_then(|b| casts::without_names(&b));
+    assert_eq!(run_as(way, named, "t(() => m.strict()); t(() => m.kind());"), "RuntimeError 0 |");
+    let wasm = wat::parse_str(named).unwrap();
+    assert!(!casts::without_names(&wasm).unwrap().windows(7).any(|w| w == b"vm_call"));
+}

@@ -55,7 +55,11 @@ fn main() {
         // For the compilers of the JavaFX build (javafx.rs): a library as URE's cc leaves it, whose calls through pointers forgive as native ones do.
         Some("finish-library") if args.len() == 2 => fs::read(&args[1]).map_err(Into::into).and_then(|b| casts::library(&b)).and_then(|mut b| { usi::module::own_variables(&mut b); Ok(fs::write(&args[1], b)?) }),
         // The same for programs for Linux (musl.rs).
-        Some("finish-program") if args.len() == 2 => fs::read(&args[1]).map_err(Into::into).and_then(|b| casts::program(&b)).and_then(|b| Ok(fs::write(&args[1], b)?)),
+        Some("finish-program") if args.len() == 2 => fs::read(&args[1]).map_err(Into::into).and_then(|b| match std::env::var("STRICT_IN") {
+            // The beginnings of the names of functions that make sure themselves which functions they call.
+            Ok(sure) => casts::program_but(&b, &|n| sure.split(',').any(|s| n.starts_with(s))).and_then(|b| if std::env::var_os("KEEP_NAMES").is_some() { Ok(b) } else { casts::without_names(&b) }),
+            Err(_) => casts::program(&b),
+        }).and_then(|b| Ok(fs::write(&args[1], b)?)),
         // The last step of `linux-cc-forks`.
         Some("forkable") if args.len() >= 2 => unix::forkable(Path::new(&args[1]), Path::new(&args[1]), &args[2..].iter().map(String::as_str).collect::<Vec<_>>()),
         Some("javafx-tree") if args.len() == 2 => javafx::work_tree(Path::new(&args[1])),

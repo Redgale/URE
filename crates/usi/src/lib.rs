@@ -351,6 +351,9 @@ pub enum Req {
     /// The priority of a process, a group or a user (`which` as in Linux), after setting it if asked: from -20, the first, to 19. It is told
     /// as 20 less that number. Those whom this process starts have the same. It changes nothing: the browser decides who runs when.
     Priority { which: u32, who: Pid, to: Option<i32> },
+    /// The session of a process (0: of the caller), as `getsid`. With `new` the caller begins one, as `setsid`: it leads it and a group in it,
+    /// and has no terminal. Who may do something to whom does not depend on this.
+    Session { pid: Pid, new: bool },
     /// Asks an open `/dev/dsp` for something, and how it is then: `Val::Dsp`. ENOTTY for anything else.
     Dsp { fd: Fd, ask: DspAsk },
     /// Like `Read` at the descriptor's position, for a program that reads a file from front to back. Of a file, `more` bytes behind it come

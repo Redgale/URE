@@ -86,7 +86,7 @@ impl Kernel {
         })
     }
     pub(super) fn proc_text(&self, me: &Proc, n: &Node) -> Result<Vec<u8>> {
-        let now = self.clock.now_ms();
+        let now = self.clock.steady_ms();
         Ok(match n {
             Node::Of(p, "cmdline") => p.argv.borrow().iter().flat_map(|a| a.bytes().chain([0])).collect(),
             Node::Of(_, "mounts") | Node::System("/proc/mounts") => MOUNTS.into(),
@@ -98,7 +98,7 @@ impl Kernel {
                 let pages = p.memory_bytes.get() / 4096;
                 let start = ((p.started_ms - self.booted_ms) / 1000.0 * TICKS).max(0.0) as u64;
                 // Fields 1 to 52 of proc_pid_stat(5); unknown ones are 0.
-                let mut f: Vec<String> = vec![p.pid.to_string(), format!("({})", comm(p)), state.into(), self.parent(p).to_string(), p.group.get().to_string(), p.session.to_string()];
+                let mut f: Vec<String> = vec![p.pid.to_string(), format!("({})", comm(p)), state.into(), self.parent(p).to_string(), p.group.get().to_string(), p.sid.get().to_string()];
                 // The terminal by Linux's number for /dev/tty, and the group in its foreground.
                 f.extend(p.terminal.borrow().as_ref().map_or(["0".into(), "-1".into()], |t| [0x500.to_string(), t.group().to_string()]));
                 f.extend(["4194304", "0", "0", "0", "0", "0", "0", "0", "0"].map(String::from));

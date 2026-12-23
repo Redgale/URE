@@ -97,7 +97,13 @@ hidden void __ure_signals_restore(const struct __ure_signals *from)
 	if (blocked_by_all() != told) tell();
 }
 /* A child has only the thread that made it. */
-hidden void __ure_signals_forked(void) { interval[0] = interval[1] = 0; memset(mine.held, 0, sizeof mine.held); }
+hidden void __ure_signals_forked(void)
+{
+	interval[0] = interval[1] = 0;
+	memset(mine.held, 0, sizeof mine.held);
+	all = mine.next = 0;
+	if (blocked_by_all() != told) tell();
+}
 hidden void __ure_signals_child(void) { if (told != mine.blocked[0]) tell(); }
 
 /* A new thread blocks what the one that makes it blocks. */
@@ -136,7 +142,7 @@ hidden void __ure_thread_gone(void)
 hidden long __ure_signal_self(int n) { learn(); if (actions[n].handler != SIG_IGN) route(n); return 0; }
 hidden long __ure_tkill(int tid, int n)
 {
-	if (n < 0 || n >= _NSIG) return -EINVAL;
+	if (n < 0 || n >= _NSIG || tid <= 0) return -EINVAL;
 	if (__ure_is_child()) return kill_self(n);
 	struct __ure_thread *t = all;
 	while (t && t->of->tid != tid) t = t->next;

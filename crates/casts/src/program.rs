@@ -115,8 +115,13 @@ fn call(f: u32, bytes: usize) -> Option<Vec<u8>> {
 }
 
 /// The program, with calls that are as forgiving as native ones. One that needs nothing comes back as it was.
-pub fn forgive(wasm: &[u8]) -> Result<Vec<u8>, Error> {
+pub fn forgive(wasm: &[u8]) -> Result<Vec<u8>, Error> { forgive_but(wasm, &|_| false) }
+/// The same, except for the calls in the functions that `strict` names. They stay as fast as they were, and are for code that makes sure
+/// itself which functions it calls, like the dispatch of an interpreter. The program needs its names for this.
+pub fn forgive_but(wasm: &[u8], strict: &dyn Fn(&str) -> bool) -> Result<Vec<u8>, Error> {
     let mut p = read(wasm)?;
+    let sure: Vec<Range<usize>> = p.names.iter().filter(|(_, n)| strict(n)).filter_map(|(i, _)| p.bodies.get(i.checked_sub(p.imported)? as usize).cloned()).collect();
+    p.calls.retain(|(at, ..)| !sure.iter().any(|f| f.contains(&at.start)));
     let own = p.types.len();
     let present: BTreeSet<u32> = p.pointed.iter().map(|f| p.functions[*f as usize]).collect();
     // The functions that are added, by what they are for.
@@ -194,6 +199,16 @@ pub fn forgive(wasm: &[u8]) -> Result<Vec<u8>, Error> {
         }
     }
     if !moved { for (name, data) in later { out.section(&wasm_encoder::CustomSection { name: name.into(), data: data.into() }); } }
+    Ok(out.finish())
+}
+/// Without what debuggers know about functions and variables.
+pub fn without_names(wasm: &[u8]) -> Result<Vec<u8>, Error> {
+    let mut out = Module::new();
+    for part in Parser::new(0).parse_all(wasm) {
+        let part = part?;
+        if matches!(&part, Payload::CustomSection(s) if s.name() == "name") { continue; }
+        if let Some((id, range)) = part.as_section() { out.section(&RawSection { id, data: &wasm[range] }); }
+    }
     Ok(out.finish())
 }
 fn leb(n: u32) -> usize { (1..5).find(|i| n >> (7 * i) == 0).unwrap_or(5) }

@@ -66,7 +66,7 @@ pub fn forkable(program: &Path, out: &Path, more: &[&str]) -> Res {
     let ready = out.with_extension("before-asyncify");
     fs::write(&ready, wasm)?;
     let features = ["exception-handling", "bulk-memory", "bulk-memory-opt", "mutable-globals", "sign-ext", "nontrapping-float-to-int", "multivalue", "reference-types"].map(|f| format!("--enable-{f}"));
-    run(Command::new(only_entry(&fetch(&BINARYEN)?)?.join("bin/wasm-opt")).args(features).args(more).args(["-O2", if std::env::var_os("KEEP_NAMES").is_some() { "-g" } else { "--strip-debug" }, "--asyncify", "--pass-arg=asyncify-imports@ure_v0.fork"]).arg(&ready).arg("-o").arg(out))?;
+    run(Command::new(only_entry(&fetch(&BINARYEN)?)?.join("bin/wasm-opt")).args(features).args(more).args(["-O2", if ["KEEP_NAMES", "STRICT_IN"].iter().any(|v| std::env::var_os(v).is_some()) { "-g" } else { "--strip-debug" }, "--asyncify", "--pass-arg=asyncify-imports@ure_v0.fork"]).arg(&ready).arg("-o").arg(out))?;
     Ok(fs::remove_file(&ready)?)
 }
 
