@@ -87,16 +87,16 @@ impl Core {
         let instead = if let Some(r) = &plain {
             let mut ahead = self.ahead.borrow_mut();
             if let Some(v) = ahead.answer(r, wasi::performance_now()) { self.spurious.set(false); return usi::encode(&v); }
-            ahead.instead(r).map(|(r, asked)| (usi::encode(&r), if let Req::Look { at, .. } = r { Some(at) } else { None }, asked))
+            ahead.instead(r).map(|(r, asked)| (usi::encode(&r), r, asked))
         } else { None };
         // What this process's handlers are for waits until it speaks for itself again.
         if !child.is_empty() { return self.exchange(&[&child[..], req].concat(), attached).await.0; }
         loop {
             let thread = self.thread.get();
             let (mut reply, signals) = self.exchange_for(thread, instead.as_ref().map_or(req, |i| &i.0), attached.take()).await;
-            if let Some((_, looked, asked)) = &instead {
+            if let Some((_, asks, asked)) = &instead {
                 let (mut ahead, now) = (self.ahead.borrow_mut(), wasi::performance_now());
-                reply = usi::encode(&usi::decode::<Reply>(&reply).and_then(|r| match looked { Some(at) => ahead.looked(at.clone(), r, now), None => ahead.opened(r, *asked, now) }));
+                reply = usi::encode(&usi::decode::<Reply>(&reply).and_then(|r| match asks { Req::Look { at, .. } => ahead.looked(at.clone(), r, now), Req::ReadOn { .. } => ahead.ran(asks, r, *asked, now), _ => ahead.opened(r, *asked, now) }));
             }
             self.last_call.set(wasi::performance_now());
             self.spurious.set(false);

@@ -9,6 +9,7 @@ mod java;
 mod javafx;
 mod bluej;
 mod jedit;
+mod lua;
 mod maven;
 mod musl;
 mod node;
@@ -55,11 +56,21 @@ fn main() {
         // Prints the path of a compiler for Linux programs, which tests/musl uses.
         Some("linux-openssl") => musl::compiler().and_then(|cc| { let of = std::fs::read(&cc)?; tls::openssl(&(cc, of)) }).map(|p| println!("{}", p.display())),
         Some("linux-cc") => musl::compiler_cxx().map(|p| println!("{}\n{}", p.with_file_name("linux-cc").display(), p.display())),
+        Some("fixture") if args.len() == 2 && args[1] == "lua" => lua_tests().map(|p| println!("{}", p.display())),
         Some("fixture") if args.len() == 2 && args[1] == "fastfetch" => musl::fastfetch().map(|p| println!("{}", p.display())),
         Some("fixture") if args.len() == 2 => FIXTURES.iter().find(|(n, _)| *n == args[1]).ok_or_else(|| format!("no fixture {}", args[1]).into()).and_then(|(_, s)| packages::download(s.url, s.sha256)).map(|p| println!("{}", p.display())),
-        _ => Err("usage: cargo xtask build [--testing] | packages rust|python|java|javafx|maven|jedit|bluej|node | fixture drjava|jgrasp|fastfetch | serve [port]".into()),
+        _ => Err("usage: cargo xtask build [--testing] | packages rust|python|java|javafx|maven|jedit|bluej|node | fixture drjava|jgrasp|fastfetch|lua | serve [port]".into()),
     };
     if let Err(e) = r { eprintln!("error: {e}"); std::process::exit(1); }
+}
+
+/// Lua's official tests, unpacked for tests/browser/lua.test.mjs. URE does not ship them.
+fn lua_tests() -> Res<PathBuf> {
+    const TESTS: packages::Source = packages::Source { url: "https://www.lua.org/tests/lua-5.5.1-tests.tar.gz", sha256: "da07b543872dc0bb2ff12aabd0c248578d78df3eb6b67efdc537a46d455c7f31" };
+    let dir = root().join("target/fixtures");
+    fs::create_dir_all(&dir)?;
+    unix::unpack(&TESTS, &dir)?;
+    Ok(dir.join("lua-5.5.1-tests"))
 }
 
 /// Testing builds export extra functions for the conformance suite, and go to target/testing instead of dist.

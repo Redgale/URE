@@ -83,6 +83,8 @@ for (const build of Object.keys(BUILDS)) describe(`jEdit, ${build}`, { timeout: 
     for (let i = 0; i < 3 && (await consoleShown()) !== 'true'; i++) {
       const n = events(); await front(view); await page.mouse.click(...await at(view, 96, 36));
       await until(() => events() > n, 'jEdit to answer the Console button', 180000); await page.waitForTimeout(1000);
+      // On a busy computer the Console takes longer to show than to say so.
+      for (let j = 0; j < 8 && (await consoleShown()) !== 'true'; j++) await page.waitForTimeout(1000);
     }
     assert.equal(await consoleShown(), 'true');
     const command = async c => { await front(view); await page.mouse.click(...await at(view, 300, 60)); await page.waitForTimeout(1000); await page.keyboard.type(`${c}\n`); };

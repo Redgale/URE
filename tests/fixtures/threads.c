@@ -15,7 +15,7 @@
 #include <unistd.h>
 #define IS(x) do { if (!(x)) { printf("line %d: %s (errno %d)\n", __LINE__, #x, errno); exit(1); } } while (0)
 static pthread_mutex_t m = PTHREAD_MUTEX_INITIALIZER; static pthread_cond_t full = PTHREAD_COND_INITIALIZER, empty = PTHREAD_COND_INITIALIZER;
-static int queue[4], n, sum, freed, onces; static _Thread_local int own = 7; static _Thread_local char text[20]; static pthread_key_t key; static pthread_once_t once = PTHREAD_ONCE_INIT;
+static int queue[4], n, sum, onces; static atomic_int freed; static _Thread_local int own = 7; static _Thread_local char text[20]; static pthread_key_t key; static pthread_once_t once = PTHREAD_ONCE_INIT;
 static void *produce(void *a) { for (int i = 1; i <= 1000; i++) { pthread_mutex_lock(&m); while (n == 4) pthread_cond_wait(&full, &m); queue[n++] = i; pthread_cond_signal(&empty); pthread_mutex_unlock(&m); } return a; }
 static void *consume(void *a) { for (int i = 0; i < 1000; i++) { pthread_mutex_lock(&m); while (!n) pthread_cond_wait(&empty, &m); sum += queue[--n]; pthread_cond_signal(&full); pthread_mutex_unlock(&m); } return a; }
 static int deep(int k) { volatile char b[500]; b[0] = k; if (!k) { usleep(1000); return 0; } return deep(k - 1) + (b[0] == (char)k); }

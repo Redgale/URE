@@ -122,7 +122,7 @@ describe('workspace', { timeout: 240000 }, () => {
     await icon(page, 'brief.md').dblclick(); await win(page, 'terminal').waitFor(); await shut('terminal'); await choose(page, icon(page, 'brief.md'), 'Open with', 'Text Editor'); await win(page, 'editor').waitFor(); await shut('editor');
   });
   test('ZIP archives can be made and unpacked from the menu', async () => {
-    const { page } = b; await choose(page, icon(page, 'photos'), 'Compress to ZIP'); await icon(page, 'photos.zip').waitFor(); await choose(page, icon(page, 'photos.zip'), 'Extract here'); await until(() => has('Desktop/photos (copy)/deep/p.png') || has('Desktop/photos 2/deep/p.png'), 'the unpacked folder'); await until(() => fs.statSync(disk('Desktop/photos 2/big.bin')).size === 3 << 20, 'all of it');
+    const { page } = b; await choose(page, icon(page, 'photos'), 'Compress to ZIP'); await icon(page, 'photos.zip').waitFor(); await choose(page, icon(page, 'photos.zip'), 'Extract here'); await until(() => has('Desktop/photos (copy)/deep/p.png') || has('Desktop/photos 2/deep/p.png'), 'the unpacked folder'); await until(() => has('Desktop/photos 2/big.bin') && fs.statSync(disk('Desktop/photos 2/big.bin')).size === 3 << 20, 'all of it');
   });
   test('the keyboard is enough for the menu', async () => {
     const { page } = b; await icon(page, 'brief.md').click(); await page.keyboard.press('Shift+F10'); await page.locator('.context').waitFor(); await page.keyboard.press('End'); assert.equal(await page.evaluate(() => document.activeElement.querySelector('.label').textContent), 'Properties'); await page.keyboard.press('Escape'); await page.locator('.context').waitFor({ state: 'detached' }); assert.equal(await icon(page, 'brief.md').getAttribute('aria-selected'), 'true');

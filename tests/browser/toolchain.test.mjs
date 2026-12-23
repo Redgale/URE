@@ -112,7 +112,7 @@ for (const build of ['st', 'mt']) describe(`C and C++, ${build}`, { timeout: 400
   after(async () => { await b?.close(); fs.rmSync(folder, { recursive: true, force: true }); });
   afterEach(() => assert.deepEqual(b.errors.splice(0), [], 'the page reported no errors'));
 
-  test('the installed package is complete', async () => { assert.equal(await sh(b.page, 'pkg check; clang --version | head -n 1 | cut -d " " -f 1-3', 60000), 'bash: ok\nclang: ok\njs: ok\nmake: ok\npython: ok\ntoybox: ok\ntzdata: ok\nclang version 22.1.6'); });
+  test('the installed package is complete', async () => { assert.equal(await sh(b.page, 'pkg check; clang --version | head -n 1 | cut -d " " -f 1-3', 60000), 'bash: ok\nclang: ok\njs: ok\nlua: ok\nmake: ok\npython: ok\ntoybox: ok\ntzdata: ok\nclang version 22.1.6'); });
   test('a C project with a static library builds, runs, and reads the keyboard', async () => {
     const { page } = b; put(C, 'rpn'); fs.mkdirSync(disk('home/user/rpn/log'));
     await timed('C project', async () => assert.equal(await sh(page, 'cd rpn; clang -Wall -Werror -O2 -c stack.c && ar rcs libstack.a stack.o && clang -Wall -Werror -O2 rpn.c -L. -lstack -lm -o rpn; echo "built $?"', 60000), 'built 0'));
@@ -228,6 +228,6 @@ int main(void) {
     } finally { await n.close(); fs.rmSync(other, { recursive: true, force: true }); }
   });
   test('removing the package leaves the projects', async () => {
-    assert.match(await sh(b.page, 'pkg remove python make clang js toybox bash tzdata; pkg list; ls rpn/rpn', 60000), /^Removed python\.\nRemoved make\.\nRemoved clang\.\nRemoved js\.\nRemoved toybox\.\nRemoved bash\.\nRemoved tzdata\.\nNo packages are installed\.\nrpn\/rpn$/); await until(() => !fs.existsSync(disk('usr/lib/llvm')), 'the files to be gone from disk', 30000); assert.ok(fs.existsSync(disk('usr/bin')));
+    assert.match(await sh(b.page, 'pkg remove python make lua clang js toybox bash tzdata; pkg list; ls rpn/rpn', 60000), /^Removed python\.\nRemoved make\.\nRemoved lua\.\nRemoved clang\.\nRemoved js\.\nRemoved toybox\.\nRemoved bash\.\nRemoved tzdata\.\nNo packages are installed\.\nrpn\/rpn$/); await until(() => !fs.existsSync(disk('usr/lib/llvm')), 'the files to be gone from disk', 30000); assert.ok(fs.existsSync(disk('usr/bin')));
   });
 });

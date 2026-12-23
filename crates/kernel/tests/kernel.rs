@@ -188,6 +188,16 @@ t!(sound_keeps_the_pace_of_what_is_heard, |t| {
     for _ in 0..16 { open(48000, 1).await.unwrap(); } err!(open(48000, 1), EMFILE);
 });
 
+t!(reading_on_brings_more_of_a_file_than_was_asked_for, |t| {
+    let a = t.spawn(&["/bin/cat"], |_| {}).await.unwrap(); let open = async |p: &str, f| t.k.call(a, Req::Open { at: p.into(), flags: f }).await.unwrap().num().unwrap() as Fd; let f = OpenFlags { read: true, write: true, create: true, ..OpenFlags::default() };
+    let fd = open("/tmp/f", f).await; t.k.call(a, Req::Write { fd, data: b"abcdefghij".to_vec(), at: None }).await.unwrap(); t.k.call(a, Req::Seek { fd, offset: 1, whence: usi::Whence::Set }).await.unwrap();
+    let on = |fd, len, more| t.k.call(a, Req::ReadOn { fd, len, more }); let pos = || t.k.call(a, Req::Seek { fd, offset: 0, whence: usi::Whence::Cur });
+    assert_eq!(on(fd, 2, 4).await, Ok(Val::Ran { data: b"bcdefg".to_vec(), at: 3 })); assert_eq!(pos().await, Ok(Val::Num(3)), "the rest was not read");
+    assert_eq!(on(fd, 5, 100).await, Ok(Val::Ran { data: b"defghij".to_vec(), at: 8 })); assert_eq!(on(fd, 5, 100).await, Ok(Val::Ran { data: b"ij".to_vec(), at: 10 })); assert_eq!(on(fd, 5, 100).await, Ok(Val::Ran { data: vec![], at: 10 }));
+    // Of a pipe nobody takes more than was asked for.
+    let Val::Fds(r, w) = t.k.call(a, Req::Pipe).await.unwrap() else { panic!() }; t.k.call(a, Req::Write { fd: w, data: b"abcdef".to_vec(), at: None }).await.unwrap();
+    assert_eq!(on(r, 2, 100).await, Ok(Val::Data(b"ab".to_vec()))); assert_eq!(on(r, 100, 100).await, Ok(Val::Data(b"cdef".to_vec())));
+});
 t!(dev_dsp_is_a_sound_with_settings, |t| {
     use usi::{DspAsk, DspState};
     let a = t.spawn(&["/bin/cat"], |_| {}).await.unwrap(); let sounds = || std::mem::take(&mut *t.h.sounds.borrow_mut());

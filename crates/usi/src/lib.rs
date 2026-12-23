@@ -353,6 +353,9 @@ pub enum Req {
     Priority { which: u32, who: Pid, to: Option<i32> },
     /// Asks an open `/dev/dsp` for something, and how it is then: `Val::Dsp`. ENOTTY for anything else.
     Dsp { fd: Fd, ask: DspAsk },
+    /// Like `Read` at the descriptor's position, for a program that reads a file from front to back. Of a file, `more` bytes behind it come
+    /// along (`Val::Ran`), which do not count as read.
+    ReadOn { fd: Fd, len: u32, more: u32 },
 }
 /// With `Turns`, what comes is spread over the sockets; with `Latest`, the one bound last gets it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -511,6 +514,8 @@ pub enum Val {
     /// A limit now, and the most it may be.
     Limits(u64, u64),
     Dsp(DspState),
+    /// Bytes of a file, and the position behind those that were asked for.
+    Ran { #[serde(with = "serde_bytes")] data: Vec<u8>, at: u64 },
 }
 pub type Reply = Result<Val>;
 /// Counts what changes in the file system: names (what is there, and folders' times), and what is in files. Every answer to a program says it.

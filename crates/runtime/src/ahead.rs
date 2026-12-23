@@ -3,6 +3,8 @@
 //! Most files are opened, looked at, read to the end and closed, with nothing in between. The kernel sends a small file's bytes along with
 //! its descriptor, and what follows is answered here. That holds only while the program hears nothing else from the kernel: then
 //! nobody can tell that a change made since should have been seen. What the kernel must know goes along with the next request.
+//!
+//! The same goes for a large file that a program reads from front to back in small pieces: from the second piece on, more comes along.
 use std::collections::HashMap;
 use usi::{AHEAD_MAX, At, Changes, Code, Error, Fd, FdInfo, OpenFlags, Reply, Req, Val, Whence};
 
@@ -14,7 +16,13 @@ const SEEN_MAX: usize = 20_000;
 /// How much is gathered of what a program writes byte by byte.
 const GATHERED_MAX: usize = 16 << 10;
 
-struct Near { fd: Fd, info: FdInfo, data: Option<Vec<u8>>, pos: u64, cloexec: bool, until: f64 }
+/// Whoever reads so much at once needs no help.
+const PIECE_MAX: u32 = 64 << 10;
+/// About how much comes along with a piece.
+const RUN: u32 = 256 << 10;
+
+/// The open file that the program is busy with. `data` is what is in it from `from` on, up to its end if it is `whole`.
+struct Near { fd: Fd, info: Option<FdInfo>, data: Option<Vec<u8>>, from: u64, whole: bool, pos: u64, /** Where the kernel believes it is. */ told: u64, cloexec: bool, until: f64 }
 
 struct Seen { found: usi::Result<usi::Stat>, since: Changes, at: f64 }
 
@@ -26,6 +34,8 @@ pub struct Ahead {
     /// What the kernel said last of changes, and when.
     last: (Changes, f64),
     near: Option<Near>,
+    /// The last small read that went to the kernel, and how many events there were before it.
+    run: Option<(Fd, u64)>,
     /// What the kernel has yet to be told, in this order.
     untold: Vec<Req>,
     /// How often something went to the kernel or came from it.
@@ -68,16 +78,18 @@ impl Ahead {
         match req {
             Req::Close { fd } if *fd == n.fd => { self.near = None; self.untold.push(req.clone()); Some(Val::Unit) }
             Req::CloseOnExec { fd, to } if *fd == n.fd => { n.cloexec = to.unwrap_or(n.cloexec); Some(Val::Num(n.cloexec as u64)) }
-            Req::FdInfo { fd } if *fd == n.fd => Some(Val::FdInfo(n.info.clone())),
+            Req::FdInfo { fd } if *fd == n.fd => n.info.clone().map(Val::FdInfo),
             Req::Read { fd, len, at } if *fd == n.fd => {
                 let d = n.data.as_ref()?;
-                let from = at.unwrap_or(n.pos).min(d.len() as u64) as usize;
-                let part = d[from..(from + (*len as usize).min(usi::MAX_IO)).min(d.len())].to_vec();
+                let (from, len) = (at.unwrap_or(n.pos).checked_sub(n.from)?.min(d.len() as u64) as usize, (*len as usize).min(usi::MAX_IO));
+                // Programs take less than they asked for as a file's end.
+                if !n.whole && from + len > d.len() { return None; }
+                let part = d[from..(from + len).min(d.len())].to_vec();
                 if at.is_none() { n.pos += part.len() as u64; }
                 Some(Val::Data(part))
             }
             Req::Seek { fd, offset, whence } if *fd == n.fd => {
-                let base = match whence { Whence::Set => 0, Whence::Cur => n.pos, Whence::End => n.info.size };
+                let base = match whence { Whence::Set => 0, Whence::Cur => n.pos, Whence::End => n.info.as_ref()?.size };
                 n.pos = base.checked_add_signed(*offset).filter(|p| *p <= i64::MAX as u64)?;
                 Some(Val::Num(n.pos))
             }
@@ -85,8 +97,14 @@ impl Ahead {
         }
     }
     /// What to ask instead of this, so that the next answers come along, and what `opened` needs to know.
-    pub fn instead(&self, req: &Req) -> Option<(Req, u64)> {
+    pub fn instead(&mut self, req: &Req) -> Option<(Req, u64)> {
         if self.off { return None; }
+        if let Req::Read { fd, len, at: None } = *req && (1..=PIECE_MAX).contains(&len) {
+            // The one before was the last that anybody heard of the kernel.
+            let runs = self.run.is_some_and(|(f, asked)| f == fd && self.events == asked + 2);
+            self.run = Some((fd, self.events));
+            return runs.then(|| (Req::ReadOn { fd, len, more: (RUN / len - 1) * len }, self.events));
+        }
         match req { Req::Stat { at } => return Some((Req::Look { at: at.clone(), follow: true }, self.events)), Req::LinkStat { at } => return Some((Req::Look { at: at.clone(), follow: false }, self.events)), _ => {} }
         let (at, flags, follow) = match req { Req::Open { at, flags } => (at, flags, true), Req::LinkOpen { at, flags } => (at, flags, false), _ => return None };
         let OpenFlags { read: true, write: false, create: false, truncate: false, directory: false, .. } = flags else { return None };
@@ -95,8 +113,17 @@ impl Ahead {
     /// The answer to that, as the program expects it. It counts only if nothing else went or came meanwhile.
     pub fn opened(&mut self, reply: Reply, asked: u64, now: f64) -> Reply {
         let Val::Opened { fd, info, data } = reply? else { return Err(usi::Code::EIO.into()) };
-        if let Some(info) = info && self.events == asked + 2 && !self.off { self.near = Some(Near { fd, info, data, pos: 0, cloexec: false, until: now + BELIEVED_MS }); }
+        if let Some(info) = info && self.events == asked + 2 && !self.off { self.near = Some(Near { fd, info: Some(info), data, from: 0, whole: true, pos: 0, told: 0, cloexec: false, until: now + BELIEVED_MS }); }
         Ok(Val::Num(fd as u64))
+    }
+    /// The answer to `ReadOn`, as the program expects it.
+    pub fn ran(&mut self, req: &Req, reply: Reply, asked: u64, now: f64) -> Reply {
+        let (Req::ReadOn { fd, len, more }, reply) = (req, reply?) else { return Err(Code::EIO.into()) };
+        let Val::Ran { mut data, at } = reply else { return Ok(reply) };
+        let whole = data.len() < (*len + *more) as usize;
+        let rest = data.split_off(data.len().min(*len as usize));
+        if self.events == asked + 2 && !self.off { self.near = Some(Near { fd: *fd, info: None, data: Some(rest), from: at, whole, pos: at, told: at, cloexec: false, until: now + BELIEVED_MS }); }
+        Ok(Val::Data(data))
     }
     /// The answer to `Look`, as the program expects it.
     pub fn looked(&mut self, at: At, reply: Reply, now: f64) -> Reply {
@@ -111,7 +138,7 @@ impl Ahead {
     fn settle(&mut self) {
         let Some(n) = self.near.take() else { return };
         if n.cloexec { self.untold.push(Req::CloseOnExec { fd: n.fd, to: Some(true) }); }
-        if n.pos > 0 { self.untold.push(Req::Seek { fd: n.fd, offset: n.pos as i64, whence: Whence::Set }); }
+        if n.pos != n.told { self.untold.push(Req::Seek { fd: n.fd, offset: n.pos as i64, whence: Whence::Set }); }
     }
     /// A request goes to the kernel: what it has to be told first.
     pub fn leaves(&mut self) -> Vec<Req> { self.settle(); self.events += 1; std::mem::take(&mut self.untold) }
@@ -138,7 +165,7 @@ mod tests {
     fn data(b: &[u8]) -> Option<Reply> { Some(Ok(Val::Data(b.to_vec()))) }
 
     #[test] fn only_plain_reading_is_opened_ahead() {
-        let a = Ahead::default(); let o = |flags| a.instead(&Req::Open { at: "f".into(), flags }).map(|r| r.0);
+        let mut a = Ahead::default(); let mut o = |flags| a.instead(&Req::Open { at: "f".into(), flags }).map(|r| r.0);
         assert_eq!(o(READ), Some(Req::OpenAhead { at: "f".into(), flags: READ, follow: true }));
         for f in [OpenFlags { write: true, ..READ }, OpenFlags { create: true, ..READ }, OpenFlags { truncate: true, ..READ }, OpenFlags { directory: true, ..READ }] { assert_eq!(o(f), None); }
         assert_eq!(a.instead(&Req::LinkOpen { at: "f".into(), flags: READ }).map(|r| r.0), Some(Req::OpenAhead { at: "f".into(), flags: READ, follow: false }));
@@ -168,6 +195,39 @@ mod tests {
         open(&mut a, None); assert_eq!(a.answer(&Req::FdInfo { fd: 7 }, 1.0), Some(Ok(Val::FdInfo(info(1 << 20))))); assert_eq!(a.answer(&read(3), 1.0), None, "a large file");
         assert_eq!(a.answer(&Req::Seek { fd: 7, offset: -1, whence: Whence::Set }, 1.0), None, "the kernel says what is wrong");
         assert_eq!(a.answer(&Req::Close { fd: 8 }, 1.0), None);
+    }
+    /// Reads a piece as the runtime does, from a kernel whose file is `f`; says whether the kernel was asked, and what it was told first.
+    fn piece(a: &mut Ahead, f: &[u8], pos: &mut u64, len: u32, now: f64) -> (Vec<u8>, Option<Vec<Req>>) {
+        let req = read(len);
+        if let Some(r) = a.answer(&req, now) { return (r.unwrap().data().unwrap(), None); }
+        let instead = a.instead(&req); let told = a.leaves();
+        for t in &told { if let Req::Seek { offset, whence: Whence::Set, .. } = t { *pos = *offset as u64; } }
+        let part = |n: u32| f[(*pos as usize).min(f.len())..(*pos as usize + n as usize).min(f.len())].to_vec();
+        a.came(A, now);
+        let Some((on, asked)) = instead else { let d = part(len); *pos += d.len() as u64; return (d, Some(told)); };
+        let Req::ReadOn { len, more, .. } = on else { panic!("{on:?}") };
+        let data = part(len + more); *pos += (len as u64).min(data.len() as u64); let at = *pos;
+        (a.ran(&on, Ok(Val::Ran { data, at }), asked, now).unwrap().data().unwrap(), Some(told))
+    }
+    #[test] fn a_file_read_from_front_to_back_comes_in_large_pieces() {
+        let f: Vec<u8> = (0..1_000_000u32).map(|i| (i / 7) as u8).collect(); let (mut a, mut pos, mut all, mut asked) = (Ahead::default(), 0, vec![], 0);
+        loop { let (d, k) = piece(&mut a, &f, &mut pos, 8192, 0.0); asked += k.is_some() as u32; if d.is_empty() { break; } assert!(d.len() == 8192 || all.len() + d.len() == f.len(), "no short piece before the end"); all.extend(d); }
+        assert!(all == f); assert_eq!(asked, 5, "one piece, and then four times a quarter of a megabyte, the last with the end");
+    }
+    #[test] fn reading_on_never_hides_anything() {
+        let f = vec![7; 900_000]; let new = || { let (mut a, mut pos) = (Ahead::default(), 0); for _ in 0..3 { piece(&mut a, &f, &mut pos, 100, 0.0); } (a, pos) };
+        // What was read here is told before anything else, and then nothing is known any more.
+        let (mut a, _) = new(); assert_eq!(a.leaves(), [Req::Seek { fd: 7, offset: 300, whence: Whence::Set }]); a.came(A, 0.0); assert_eq!(a.answer(&read(100), 0.0), None);
+        let (mut a, _) = new(); assert_eq!(a.answer(&read(100), 60.0), None, "after a while"); assert_eq!(a.answer(&Req::FdInfo { fd: 7 }, 0.0), None); assert_eq!(a.answer(&Req::Read { fd: 8, len: 100, at: None }, 0.0), None);
+        assert_eq!(a.answer(&Req::Seek { fd: 7, offset: 0, whence: Whence::Cur }, 0.0), Some(Ok(Val::Num(300)))); assert_eq!(a.answer(&Req::Seek { fd: 7, offset: 0, whence: Whence::End }, 0.0), None);
+        // Back to what is not here any more, and beyond it.
+        a.answer(&Req::Seek { fd: 7, offset: 10, whence: Whence::Set }, 0.0); assert_eq!(a.answer(&read(5), 0.0), None); a.answer(&Req::Seek { fd: 7, offset: 800_000, whence: Whence::Set }, 0.0); assert_eq!(a.answer(&read(5), 0.0), None);
+        assert_eq!(a.leaves(), [Req::Seek { fd: 7, offset: 800_000, whence: Whence::Set }]);
+        // Whoever does something else in between is not helped, nor who reads large pieces.
+        let mut a = Ahead::default(); for _ in 0..3 { assert_eq!(a.instead(&read(100)), None); a.leaves(); a.came(A, 0.0); a.leaves(); a.came(A, 0.0); }
+        let mut a = Ahead::default(); for _ in 0..3 { assert_eq!(a.instead(&read(1 << 20)), None); a.leaves(); a.came(A, 0.0); }
+        // From a pipe only what was asked for came.
+        let on = Req::ReadOn { fd: 7, len: 100, more: 100 }; assert_eq!(a.ran(&on, Ok(Val::Data(vec![1])), 0, 0.0), Ok(Val::Data(vec![1]))); assert!(a.near.is_none());
     }
     const A: Changes = Changes { names: 4, contents: 8 };
     fn looked(a: &mut Ahead, path: &str, found: usi::Result<usi::Stat>, now: f64) {

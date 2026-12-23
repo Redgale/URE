@@ -29,7 +29,9 @@ The package `bash` contains [GNU Bash](https://www.gnu.org/software/bash/) 5.3.2
 
 The package `toybox` contains [Toybox](https://landley.net/toybox/) 0.8.15, 0BSD, linked with wasi-libc. URE's patch is in `sdk/toybox`.
 
-[Binaryen](https://github.com/WebAssembly/binaryen) 133, Apache-2.0, prepares both for `fork` while building, and optimises Python. It is not part of URE.
+The package `lua` contains [Lua](https://www.lua.org) 5.5.1, Copyright (C) 1994-2026 Lua.org, PUC-Rio, MIT, linked with musl. It is not changed. The licence is in `/usr/share/licenses/lua`.
+
+[Binaryen](https://github.com/WebAssembly/binaryen) 133, Apache-2.0, prepares Bash and Toybox for `fork` while building, and optimises Python. It is not part of URE.
 
 The package `js` contains [QuickJS-ng](https://github.com/quickjs-ng/quickjs) through [rquickjs](https://github.com/DelSkayn/rquickjs) 0.15.0 (MIT), [oxc](https://github.com/oxc-project/oxc) 0.163.0 with oxc_resolver and oxc_sourcemap (MIT), [url](https://github.com/servo/rust-url) (MIT OR Apache-2.0), and their dependencies. `util.inspect` follows the layout rules of Node.js (MIT). It installs all licence texts in `/usr/share/licenses/js`.
 

@@ -36,6 +36,8 @@ pub struct Installed {
 impl Installed { fn owns(&self, path: &str) -> bool { self.manifest.files.contains_key(path) || self.previous.contains_key(path) } }
 
 type Result<T> = std::result::Result<T, String>;
+/// How much of a package is unpacked only once.
+const KEPT_MAX: usize = 192 << 20;
 pub fn hash(b: &[u8]) -> String { Sha256::digest(b).iter().map(|b| format!("{b:02x}")).collect() }
 fn zip_error(e: zip::result::ZipError) -> String { format!("this is not a usable package: {e}") }
 
@@ -56,7 +58,8 @@ fn manifest<R: Read + Seek>(z: &mut ZipArchive<R>) -> Result<Manifest> {
 }
 fn contents<R: Read + Seek>(z: &mut ZipArchive<R>, path: &str) -> Result<Vec<u8>> {
     let mut f = z.by_name(&format!("files{path}")).map_err(|_| format!("the package is damaged: {path} is missing"))?;
-    let mut b = vec![];
+    // The size only helps: a wrong one is no reason to fail, or to take much memory.
+    let mut b = Vec::with_capacity(f.size().min(KEPT_MAX as u64) as usize);
     f.read_to_end(&mut b).map_err(|e| format!("the package is damaged: {path}: {e}"))?;
     Ok(b)
 }
@@ -104,7 +107,13 @@ impl Store {
         let mut z = ZipArchive::new(package).map_err(zip_error)?;
         let m = manifest(&mut z)?;
         if let Some(extra) = z.file_names().map(|n| n.map_or("an unreadable name".into(), |n| n.into_owned())).find(|n| n != "manifest.json" && !n.ends_with('/') && !n.strip_prefix("files").is_some_and(|p| m.files.contains_key(p))) { return Err(format!("the package is damaged: {extra} is not listed in its manifest")); }
-        for (p, sum) in &m.files { if hash(&contents(&mut z, p)?) != *sum { return Err(format!("the package is damaged: {p} has the wrong contents")); } }
+        // What was unpacked to check it is kept to be written, as far as that is not too much.
+        let (mut ready, mut room) = (BTreeMap::new(), KEPT_MAX);
+        for (p, sum) in &m.files {
+            let b = contents(&mut z, p)?;
+            if hash(&b) != *sum { return Err(format!("the package is damaged: {p} has the wrong contents")); }
+            if b.len() <= room { room -= b.len(); ready.insert(p.clone(), b); }
+        }
 
         let all = self.list()?;
         let (mine, others): (Vec<_>, Vec<_>) = all.into_iter().partition(|i| i.manifest.name == m.name);
@@ -123,7 +132,7 @@ impl Store {
             if current.as_ref() != Some(sum) {
                 // The user's own changes are kept next to the new file.
                 if let Some(c) = &current && now.previous.get(p).is_some_and(|was| was != c) { fs::rename(&at, format!("{}.yours", at.display())).map_err(|e| format!("{p}: {e}"))?; }
-                self.write(&at, &contents(&mut z, p)?)?;
+                self.write(&at, &match ready.remove(p) { Some(b) => b, None => contents(&mut z, p)? })?;
             }
             progress(done + 1, total);
         }

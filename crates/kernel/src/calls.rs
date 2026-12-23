@@ -155,6 +155,18 @@ impl Kernel {
             }
             Req::Close { fd } => { p.close_on_exec.borrow_mut().remove(&fd); let d = p.fds.borrow_mut().remove(&fd).ok_or(Code::EBADF)?; self.closed(p, &d); Ok(Val::Unit) }
             Req::Read { fd, len, at } => self.read(p, fd, (len as usize).min(usi::MAX_IO), at).await.map(Val::Data),
+            Req::ReadOn { fd, len, more } => {
+                let d = p.fd(fd)?;
+                let len = (len as usize).min(usi::MAX_IO);
+                // Who wants to hear that it is read must hear it when it is.
+                let runs = matches!(&d.file, File::Node(n) if !n.path().is_some_and(|p| self.watchers.wanted(&p, inotify::ACCESS)));
+                if !runs { return self.read(p, fd, len, None).await.map(Val::Data); }
+                let from = d.pos.get();
+                let data = self.read(p, fd, (len + more as usize).min(usi::MAX_IO), None).await?;
+                let at = from + data.len().min(len) as u64;
+                d.pos.set(at);
+                Ok(Val::Ran { data, at })
+            }
             Req::Write { fd, data, at } => self.write(p, fd, &data, at).await,
             Req::Seek { fd, offset, whence } => {
                 let d = p.fd(fd)?;

@@ -49,6 +49,11 @@ opt-level = 3
 
 [profile.release.package.lzma-rust2]
 opt-level = 3
+# Packages are unpacked and hashed with these.
+[profile.release.package.sha2]
+opt-level = 3
+[profile.release.package.miniz_oxide]
+opt-level = 3
 
 [profile.release.package.kernel]
 opt-level = 2
