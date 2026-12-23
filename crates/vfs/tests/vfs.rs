@@ -9,7 +9,7 @@ impl Clock for TokioClock {
 }
 /// The memory backend plus the failures a real folder can produce.
 #[derive(Default)]
-struct Disk { mem: MemoryBackend, /** Files being written now, and the most there were. */ writing: Cell<(u32, u32)>, /** Bytes and times that contents were read. */ reads: Rc<Cell<(u64, u32)>>, revoked: Cell<bool>, full: Cell<bool>, slow: Cell<bool>, no_move: Cell<bool>, moves: Cell<u32>, /** The next reading fails, as when a file changed after it was opened. */ stale: Rc<Cell<bool>>, /** What was seen a moment ago: nothing. */ outdated: Cell<bool>, writes: Cell<u32>, /** Questions asked; each is a slow round trip in a browser. */ asked: Cell<u32> }
+struct Disk { mem: MemoryBackend, /** What the browser will not write. */ refused: RefCell<String>, /** Files being written now, and the most there were. */ writing: Cell<(u32, u32)>, /** Bytes and times that contents were read. */ reads: Rc<Cell<(u64, u32)>>, revoked: Cell<bool>, full: Cell<bool>, slow: Cell<bool>, no_move: Cell<bool>, moves: Cell<u32>, /** The next reading fails, as when a file changed after it was opened. */ stale: Rc<Cell<bool>>, /** What was seen a moment ago: nothing. */ outdated: Cell<bool>, writes: Cell<u32>, /** Questions asked; each is a slow round trip in a browser. */ asked: Cell<u32> }
 struct Counted(Rc<dyn Blob>, Rc<Cell<(u64, u32)>>, Rc<Cell<bool>>);
 #[async_trait::async_trait(?Send)]
 impl Blob for Counted { async fn read(&self, a: u64, b: u64) -> Result<Vec<u8>> { if self.2.take() { return Err(Code::EIO.into()); } let r = self.0.read(a, b).await?; let (n, times) = self.1.get(); self.1.set((n + r.len() as u64, times + 1)); Ok(r) } }
@@ -27,6 +27,7 @@ impl Backend for Disk {
     async fn create_file(&self, p: &str) -> Result<BackendStat> { self.check()?; self.asked.set(self.asked.get() + 1); self.mem.create_file(p).await }
     async fn write(&self, p: &str, d: &[u8]) -> Result<BackendStat> {
         self.check()?; if self.full.get() { return Err(Code::ENOSPC.into()); }
+        if *self.refused.borrow() == p { return Err(Error::new(Code::EIO, p)); }
         let (n, most) = self.writing.get(); self.writing.set((n + 1, most.max(n + 1)));
         if self.slow.get() { tokio::time::sleep(Duration::from_millis(10)).await; }
         let (n, most) = self.writing.get(); self.writing.set((n - 1, most));
@@ -88,6 +89,14 @@ t!(external_edit_across_crash_keeps_both, |d, j| { let (a, _) = boot(&d, &j, NEV
 t!(external_edit_while_running_keeps_both, |d, j| { let (v, _) = boot(&d, &j, NEVER).await; put(&v, "/a", "base").await; v.sync().await.unwrap(); put(&v, "/a", "mine").await; d.mem.write("/a", b"theirs").await.unwrap(); v.sync().await.unwrap(); assert_eq!(d.text("/a").await, "mine");
     let l = v.readdir("/.ure/recovered").await.unwrap(); assert_eq!(l.len(), 1); assert_eq!(get(&v, &format!("/.ure/recovered/{}", l[0].name)).await, "theirs"); });
 t!(external_edit_of_clean_file_is_seen, |d, j| { let (v, _) = boot(&d, &j, NEVER).await; put(&v, "/a", "base").await; v.sync().await.unwrap(); d.mem.write("/a", b"changed").await.unwrap(); assert_eq!(get(&v, "/a").await, "changed"); });
+t!(one_refused_file_does_not_keep_the_others_from_being_saved, |d, j| { let (v, _) = boot(&d, &j, NEVER).await; d.refused.replace("/f7".into());
+    for i in 0..300 { put(&v, &format!("/f{i}"), "x").await; } put(&v, "/large", &"y".repeat(1 << 20)).await;
+    err!(v.sync(), EIO); let u = v.unsaved(); assert_eq!(u.files, 1); assert!(u.blocked.unwrap().contains("/f7")); assert_eq!(d.text("/f299").await, "x"); assert_eq!(d.text("/large").await.len(), 1 << 20); assert_eq!(get(&v, "/f7").await, "x");
+    d.refused.take(); v.sync().await.unwrap(); assert_eq!(d.text("/f7").await, "x"); assert_eq!(v.unsaved().files, 0); });
+t!(a_file_refused_for_good_does_not_make_the_journal_grow, |d, j| { let (v, _) = boot(&d, &j, NEVER).await; d.refused.replace("/no".into()); put(&v, "/no", "mine").await;
+    let big = "z".repeat(9 << 20); for i in 0..20 { put(&v, "/big", &format!("{i}{big}")).await; v.sync().await.unwrap_err(); }
+    assert!(j.bytes() < 80 << 20, "{}", j.bytes()); drop(v);
+    let (v, r) = boot(&d, &j, NEVER).await; assert_eq!(r.restored, ["/no"]); assert_eq!(get(&v, "/no").await, "mine"); assert!(get(&v, "/big").await.starts_with("19z")); });
 t!(revoked_permission_keeps_data, |d, j| { let (v, _) = boot(&d, &j, NEVER).await; put(&v, "/a", "keep").await; d.revoked.set(true); err!(v.sync(), EACCES); assert_eq!(v.unsaved().files, 1); assert!(v.unsaved().blocked.unwrap().contains("permission"));
     d.revoked.set(false); v.sync().await.unwrap(); assert_eq!(d.text("/a").await, "keep"); assert_eq!(v.unsaved().blocked, None); });
 t!(full_disk_keeps_data, |d, j| { let (v, _) = boot(&d, &j, NEVER).await; put(&v, "/a", "keep").await; d.full.set(true); err!(v.sync(), ENOSPC); d.full.set(false); v.sync().await.unwrap(); assert_eq!(d.text("/a").await, "keep"); });

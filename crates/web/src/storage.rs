@@ -68,6 +68,7 @@ fn translate(e: JsValue, path: &str, mismatch: Code) -> Error {
         "NoModificationAllowedError" => Error::new(Code::EBUSY, format!("{path} is in use by another program or tab")),
         "InvalidModificationError" => Error::new(Code::ENOTEMPTY, path),
         "TypeError" => Error::new(Code::EINVAL, format!("the browser does not allow the name {:?}", basename(path))),
+        "AbortError" if js::describe(&e).contains("Safe Browsing") => Error::new(Code::EIO, format!("the browser refuses to save {path}, because its protection (Safe Browsing) takes it for dangerous or cannot check it")),
         _ => Error::new(Code::EIO, format!("{path} ({})", js::describe(&e))),
     }
 }

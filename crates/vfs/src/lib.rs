@@ -45,6 +45,8 @@ const OPEN_FILE_DELAY_MS: f64 = 2000.0;
 const PATIENCE: f64 = 20.0;
 /// and not when this much waits already. The journal has it all meanwhile.
 const WAITING_MAX: u64 = 64 << 20;
+/// The journal may get so long before what is saved is taken out of it, if there is a file that the browser will not save.
+const JOURNAL_MAX: u64 = 64 << 20;
 pub const RECOVERED_DIR: &str = "/.ure/recovered";
 
 pub trait Clock {
@@ -90,7 +92,7 @@ pub struct Inner {
     me: Weak<Inner>,
     backend: Rc<dyn Backend>, journal: Rc<dyn JournalStore>, clock: Rc<dyn Clock>, options: Options,
     nodes: RefCell<HashMap<String, NodeRef>>,
-    inos: RefCell<HashMap<String, u64>>, next_ino: Cell<u64>, next_journal: Cell<u64>, part_uses: Cell<u64>, own: Cell<Changes>, changing: Cell<u32>, /** At least how many bytes of closed, unchanged files are in memory. */ spare: Cell<usize>,
+    inos: RefCell<HashMap<String, u64>>, next_ino: Cell<u64>, next_journal: Cell<u64>, /** Bytes in the journal. */ logged: Cell<u64>, part_uses: Cell<u64>, own: Cell<Changes>, changing: Cell<u32>, /** At least how many bytes of closed, unchanged files are in memory. */ spare: Cell<usize>,
     /// How URE left files lately, or how it was told that others did.
     known: RefCell<HashMap<String, Base>>,
     /// Serialises changes to the namespace and node table.
@@ -105,7 +107,7 @@ fn err<T>(code: Code, path: &str) -> Result<T> { Err(Error::new(code, path)) }
 
 impl Vfs {
     pub fn new(backend: Rc<dyn Backend>, journal: Rc<dyn JournalStore>, clock: Rc<dyn Clock>, options: Options) -> Vfs {
-        Vfs(Rc::new_cyclic(|me| Inner { me: me.clone(), backend, journal, clock, options, nodes: Default::default(), inos: Default::default(), next_ino: Cell::new(2), next_journal: Cell::new(1), part_uses: Cell::new(0), own: Default::default(), changing: Default::default(), spare: Cell::new(0),
+        Vfs(Rc::new_cyclic(|me| Inner { me: me.clone(), backend, journal, clock, options, nodes: Default::default(), inos: Default::default(), next_ino: Cell::new(2), next_journal: Cell::new(1), logged: Cell::default(), part_uses: Cell::new(0), own: Default::default(), changing: Default::default(), spare: Cell::new(0),
             known: Default::default(), names: Mutex::new(()), syncing: Mutex::new(()), links: Default::default(), modes: Default::default(), times: Default::default(), timer: Cell::new((0, f64::INFINITY)), last_change: Cell::new(0.0), waiting: Cell::new(None), blocked: RefCell::new(None) }))
     }
 }
@@ -139,13 +141,13 @@ impl Inner {
     fn changed(&self, folder: &str) { self.put_time(folder, Time { ms: self.clock.now_ms(), basis: 0.0, read: None, kept: false }); }
     fn move_ino(&self, from: &str, to: &str) { let i = self.ino(from); let mut m = self.inos.borrow_mut(); m.remove(from); m.insert(to.into(), i); drop(m); self.move_mode(from, to); }
     fn node(&self, path: &str) -> Option<NodeRef> { self.nodes.borrow().get(path).cloned() }
-    fn log(&self, rec: Rec) { self.journal.append(rec.encode()); }
+    fn log(&self, rec: Rec) { let r = rec.encode(); self.logged.set(self.logged.get() + r.len() as u64); self.journal.append(r); }
 
     // ---- Recovery ----
 
     /// Replays unsaved changes left by a crash. Call once, before anything else.
     pub async fn recover(&self) -> Result<RecoveryReport> {
-        let mut report = RecoveryReport::default();
+        let (mut report, mut refused) = (RecoveryReport::default(), vec![]);
         for f in journal::pending(self.journal.load().await?) {
             let (stat, disk) = match self.backend.open(&f.path).await {
                 Ok((s, b)) => (Some(s), b.read(0, s.size).await?),
@@ -158,22 +160,40 @@ impl Inner {
             if stat.is_some() && data == disk { continue; }
             let sum = (crc32(&[&disk]), disk.len() as u64);
             if stat.is_some_and(|s| f.base.matches(&s) || f.prepared.contains(&sum)) {
-                self.backend.write(&f.path, &data).await?;
+                match self.backend.write(&f.path, &data).await { Err(e) if of_folder(&e) => return Err(e), Err(_) => refused.push((f.path.clone(), data)), Ok(_) => {} }
                 report.restored.push(f.path);
-            } else { let saved = self.keep_copy(&f.path, &data).await?; report.conflicts.push((f.path, saved)); }
+            } else {
+                let to = self.place_for_copy(&f.path).await?;
+                match self.backend.write(&to, &data).await { Err(e) if of_folder(&e) => return Err(e), Err(_) => refused.push((to.clone(), data)), Ok(_) => {} }
+                report.conflicts.push((f.path, to));
+            }
         }
-        self.journal.reset();
+        self.journal.reset(); self.logged.set(0);
+        // What the browser will not save stays what it was, unsaved: in the journal at once, and as a changed file below.
+        let mut held = vec![];
+        for (path, data) in &refused {
+            let id = self.next_journal.replace(self.next_journal.get() + 1); held.push(id);
+            self.log(Rec::Begin { id, path: path.clone(), base: Base::none() });
+            self.log(Rec::Truncate { id, size: 0 });
+            self.log(Rec::Write { id, at: 0, data: data.clone() });
+        }
         self.load_links().await?; self.load_modes().await?; self.load_times().await?;
+        for ((path, data), id) in refused.into_iter().zip(held) {
+            let f = self.open(&path, OpenFlags { write: true, create: true, truncate: true, ..OpenFlags::default() }).await?;
+            self.write(&f, Some(0), &data).await?;
+            self.log(Rec::End { id }); self.release(f);
+        }
         Ok(report)
     }
-    async fn keep_copy(&self, path: &str, data: &[u8]) -> Result<String> {
+    async fn keep_copy(&self, path: &str, data: &[u8]) -> Result<()> { let to = self.place_for_copy(path).await?; self.backend.write(&to, data).await?; Ok(()) }
+    async fn place_for_copy(&self, path: &str) -> Result<String> {
         let _change = self.change();
         ignore(self.backend.mkdir("/.ure").await, Code::EEXIST)?;
         ignore(self.backend.mkdir(RECOVERED_DIR).await, Code::EEXIST)?;
         let mut stamp = self.clock.now_ms() as u64;
         loop {
             let to = format!("{RECOVERED_DIR}/{stamp}-{}", path::basename(path));
-            match self.backend.stat(&to).await { Ok(_) => stamp += 1, Err(e) if e.code == Code::ENOENT => { self.backend.write(&to, data).await?; return Ok(to); } Err(e) => return Err(e) }
+            match self.backend.stat(&to).await { Ok(_) => stamp += 1, Err(e) if e.code == Code::ENOENT => return Ok(to), Err(e) => return Err(e) }
         }
     }
 
@@ -594,7 +614,7 @@ impl Inner {
     }
     /// Commits one file now. Used by fsync.
     pub async fn sync_node(&self, node: &Node) -> Result<()> { let _busy = node.busy.lock().await; self.commit(node).await }
-    /// Commits every unsaved file. On failure the data stays in memory and in the journal, and the first error is returned.
+    /// Commits every unsaved file. What cannot be saved stays in memory and in the journal, and the first error is returned.
     pub async fn sync(&self) -> Result<()> {
         let _g = self.syncing.lock().await;
         self.waiting.set(None);
@@ -605,15 +625,32 @@ impl Inner {
         let busy = self.clock.now_ms() - self.last_change.get() < self.options.flush_delay_ms;
         for (files, at_once) in [(small, if busy { SMALL_MEANWHILE } else { SMALL_AT_ONCE }), (large, COMMITS_AT_ONCE)] {
             stream::iter(files).for_each_concurrent(at_once, |n| { let failed = &failed; async move {
-                if failed.borrow().is_some() { return; }
+                // Without permission or space, no other file can be saved either. The browser may also refuse a single file.
+                if failed.borrow().as_ref().is_some_and(of_folder) { return; }
                 if let Err(e) = self.sync_node(&n).await { failed.borrow_mut().get_or_insert(e); }
             } }).await;
         }
         let failed = failed.into_inner().or(links.err()).or(self.save_times().await.err());
         *self.blocked.borrow_mut() = failed.as_ref().map(|e| e.to_string());
-        if self.unsaved().files == 0 { self.journal.reset(); }
+        self.shorten();
         self.evict(); self.notify();
         failed.map_or(Ok(()), Err)
+    }
+    /// The journal without what is saved by now. While something stays unsaved, only once that is most of a long journal.
+    fn shorten(&self) {
+        let left = self.unsaved();
+        if left.files > 0 && (self.logged.get() < JOURNAL_MAX || left.bytes > self.logged.get() / 4) { return; }
+        let nodes = self.nodes.borrow();
+        let dirty: Vec<_> = nodes.values().filter(|n| n.st.borrow().dirty).collect();
+        if dirty.iter().any(|n| n.st.borrow().data.is_none()) { return; }
+        self.journal.reset(); self.logged.set(0);
+        for n in dirty {
+            let s = n.st.borrow();
+            let (Some(path), Some(data)) = (s.path.clone(), s.data.clone()) else { continue };
+            self.log(Rec::Begin { id: s.journal_id, path, base: s.base });
+            self.log(Rec::Truncate { id: s.journal_id, size: 0 });
+            self.log(Rec::Write { id: s.journal_id, at: 0, data });
+        }
     }
     async fn commit(&self, node: &Node) -> Result<()> {
         self.load(node).await?;
@@ -634,6 +671,8 @@ impl Inner {
         Ok(())
     }
 }
+/// Whether nothing at all can be saved to the folder, and not only one file.
+fn of_folder(e: &Error) -> bool { matches!(e.code, Code::EACCES | Code::ENOSPC) }
 fn resize(d: &mut Vec<u8>, size: u64) -> Result<()> {
     let size = usize::try_from(size).ok().filter(|s| *s < 1 << 31).ok_or_else(|| Error::new(Code::EFBIG, "a file being written must fit in memory"))?;
     if size > d.len() { d.try_reserve(size - d.len()).map_err(|_| Error::from(Code::ENOMEM))?; }

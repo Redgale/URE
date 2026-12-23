@@ -72,6 +72,7 @@ pub fn crc32(parts: &[&[u8]]) -> u32 { !parts.iter().flat_map(|p| p.iter()).fold
 pub struct MemoryJournal { records: RefCell<Vec<Vec<u8>>>, /** Test hook: ignore resets, as if the tab died before one. */ pub keep: Cell<bool> }
 impl MemoryJournal {
     pub fn len(&self) -> usize { self.records.borrow().len() }
+    pub fn bytes(&self) -> usize { self.records.borrow().iter().map(Vec::len).sum() }
     pub fn is_empty(&self) -> bool { self.len() == 0 }
     pub fn corrupt(&self, i: usize) { if let Some(b) = self.records.borrow_mut()[i].last_mut() { *b ^= 0xff; } }
     pub fn drop_last(&self) { self.records.borrow_mut().pop(); }
