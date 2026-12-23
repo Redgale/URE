@@ -24,7 +24,7 @@ async fn for_items(d: &Rc<Desktop>, v: &Target, dir: &str) -> Vec<Item> {
     let fixed = chosen.iter().any(|s| ops::is_fixed(&s.path));
     let mut m = vec![item("", "Open", "Enter", { let v = v.clone(); move || v.activate() })];
     if let Some(s) = &one && !s.item.dir {
-        let apps: Vec<Item> = launch::apps(d).await.into_iter().filter(|a| a.opens_files() || !a.path.starts_with("/system/")).filter(|a| a.id != "files").map(|a| {
+        let apps: Vec<Item> = launch::apps(d).await.into_iter().filter(|a| a.offered()).map(|a| {
             let label = a.name.clone();
             item("", &label, "", act(d, v, move |d, _, p| { let a = a.clone(); async move { launch::run(&d, &a.entry, &a.path, p).await } }))
         }).collect();

@@ -554,7 +554,7 @@ async fn answer(c: &Rc<Core>, n: u32, a: [u32; 6]) -> Result<i32> {
         25 => fcntl(c, fd, a[1], a[2]).await,
         29 => ioctl(c, fd, a[1], a[2]).await,
         32 => {
-            let to = match a[1] & 7 { 1 => Some(false), 2 => Some(true), 8 => None, _ => return no(Code::EINVAL) };
+            let to = match a[1] & !4 { 1 => Some(false), 2 => Some(true), 8 => None, _ => return no(Code::EINVAL) };
             c.sys(Req::Lock { fd, kind: LockKind::Flock, start: 0, len: 0, to, block: a[1] & 4 == 0 }).await.map(|_| 0)
         }
         36 => done(c, Req::LinkMake { target: m.c_text(a[0])?, at: at(c, a[1], a[2], 0).await? }).await,

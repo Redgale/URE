@@ -11,7 +11,7 @@ The built HTML files contain the complete licence texts of every linked package.
 | [postcard](https://github.com/jamesmunns/postcard), [serde](https://serde.rs) | 1 | MIT OR Apache-2.0 | Messages and settings |
 | Rust standard library, [wasi-libc](https://github.com/WebAssembly/wasi-libc) | | MIT OR Apache-2.0 (with LLVM exception for wasi-libc) | Linked into programs |
 
-The HTML files also carry seven packages, which URE unpacks into the folder. `tzdata` is the [IANA time zone database](https://www.iana.org/time-zones) 2026f (public domain), as compiled by [jiff-tzdb](https://github.com/BurntSushi/jiff) 0.1.10 (MIT OR Unlicense). `clang` contains these, and installs their licences in `/usr/share/licenses/clang`:
+The HTML files also carry nine packages, which URE unpacks into the folder. `tzdata` is the [IANA time zone database](https://www.iana.org/time-zones) 2026f (public domain), as compiled by [jiff-tzdb](https://github.com/BurntSushi/jiff) 0.1.10 (MIT OR Unlicense). `clang` contains these, and installs their licences in `/usr/share/licenses/clang`:
 
 | Software | Version | Licence |
 |---|---|---|
@@ -26,6 +26,8 @@ One file of LLVM's libunwind 22.1.0 (`Unwind-wasm.c`, unchanged) is compiled aga
 The package `make` contains [GNU make](https://www.gnu.org/software/make/) 4.4.1, **GPL-3.0-or-later**, linked with wasi-libc. Its complete source, URE's configuration and one-line patch, and the build steps are in the package itself (`/usr/src/make`). It is a separate program: its licence does not extend to URE or to projects built with it.
 
 The package `bash` contains [GNU Bash](https://www.gnu.org/software/bash/) 5.3.20, **GPL-3.0-or-later**, linked with wasi-libc. Its source with the 20 official patches (without manuals, translations, examples and tests), URE's patch and the build steps are in the package itself (`/usr/src/bash`). It is a separate program as well.
+
+The package `browser` contains what loads pages in the Browser (`sdk/browser`), **AGPL-3.0**: parts of WispX Browser and the epoxy client of WispX-Rust, both changed (ADR 0048), and [Scramjet](https://github.com/MercuryWorkshop/scramjet) 2.0.67-alpha.2, unchanged from npm. The source of the first two is in the package itself (`/usr/src/browser`), and that of Scramjet at its [commit c26bfc6](https://github.com/MercuryWorkshop/scramjet/tree/c26bfc6d7f7c7f4dac52ce182a2ceab90e851823). The client's own dependencies and their licences are in `/usr/share/licenses/browser/THIRD_PARTY.txt`; one of them is [hyper-util](https://github.com/r58Playz/hyper-util-wasm) (MIT) as changed for WebAssembly, in `sdk/browser/epoxy/hyper-util`. [esbuild](https://esbuild.github.io) 0.28.2 (MIT) puts the parts together and is not shipped.
 
 The package `toybox` contains [Toybox](https://landley.net/toybox/) 0.8.15, 0BSD, linked with wasi-libc. URE's patch is in `sdk/toybox`.
 
@@ -60,6 +62,6 @@ The package `x11.urepkg`, which is made only on request, contains parts of [X.Or
 
 The package `sdl.urepkg`, made only on request, contains [SDL](https://www.libsdl.org) 3.4.22 (Zlib). The package `fltk.urepkg`, made only on request, contains [FLTK](https://www.fltk.org) 1.4.5, unchanged (LGPL-2.0 with exceptions that allow static linking). Both have the X11 libraries that they need inside.
 
-Everything linked into URE itself uses permissive licences. GNU make, GNU Bash and Python are separate programs that the HTML files carry along, together with their source code. `cargo metadata` and the file above are authoritative.
+Everything linked into URE itself uses permissive licences. GNU make, GNU Bash, Python and the Browser's engine are separate programs that the HTML files carry along, together with their source code. `cargo metadata` and the file above are authoritative.
 
 Not shipped: [wasi-testsuite](https://github.com/WebAssembly/wasi-testsuite) (`tests/conformance`, licence included there), playwright-core (Apache-2.0), wabt (Apache-2.0).

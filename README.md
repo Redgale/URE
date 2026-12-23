@@ -32,6 +32,8 @@ URE has a desktop with files and shortcuts, a file manager, a text editor, an im
 
 The first start in a new folder takes some seconds longer, because it unpacks the compilers and Python there (160 MB).
 
+**Browser**, in the programs menu, opens pages of the web through the same server, with tabs, bookmarks, history and an AI chat in the sidebar (Gemini, ChatGPT, Duck.ai or Claude, on their own sites). It rewrites pages instead of being a whole browser, so some sites do not work, and sites are less separate from each other than in the browser around it: do not use it for your bank. See [ADR 0048](Docs/architecture/decisions/0048-browser.md).
+
 Programs reach the internet through a [wisp server](Docs/architecture/decisions/0033-network.md), `wss://anura.pro/` unless you choose another in Settings or turn the network off. There is **no cargo yet**; see the [roadmap](Docs/roadmap.md). Exact status and limits are in the [compatibility matrix](Docs/compatibility/matrix.md).
 
 ## Build and test

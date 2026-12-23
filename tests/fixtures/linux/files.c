@@ -10,6 +10,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/ioctl.h>
+#include <sys/file.h>
 #include <sys/mman.h>
 #include <sys/resource.h>
 #include <sys/stat.h>
@@ -81,4 +82,9 @@ static void times(void) {
   IS(!clock_gettime(CLOCK_BOOTTIME, &a) && !clock_gettime(CLOCK_REALTIME, &b) && b.tv_sec > 1700000000); FAILS(clock_gettime(12345, &a), EINVAL); struct tm t; time_t z = 1000000000; char s[64]; IS(gmtime_r(&z, &t) && strftime(s, sizeof s, "%F %T", &t)); printf("%s ", s);
   unsigned r[2] = {0}; IS(syscall(SYS_getrandom, r, sizeof r, 0) == sizeof r && (r[0] || r[1])); IS(syscall(SYS_getpid) == getpid()); FAILS(syscall(100000), ENOSYS); printf("%.6f %.15Lg %a\n", 1 / 3.0, 1 / 3.0L, 0.1);
 }
-int main(void) { umask(022); numbers(); files(); directories(); descriptors(); memory(); times(); return 0; }
+// Two descriptions of one file: what one holds, the other cannot have, until it lets go.
+static void locks(void) {
+  int a = open("locked", O_RDWR | O_CREAT, 0600), b = open("locked", O_RDONLY); IS(a >= 0 && b >= 0 && !flock(a, LOCK_EX | LOCK_NB)); FAILS(flock(b, LOCK_SH | LOCK_NB), EWOULDBLOCK); IS(!flock(a, LOCK_UN) && !flock(b, LOCK_SH) && !flock(a, LOCK_SH | LOCK_NB)); FAILS(flock(a, LOCK_EX | LOCK_NB), EWOULDBLOCK);
+  IS(!flock(b, LOCK_UN | LOCK_NB) && !flock(a, LOCK_EX | LOCK_NB) && !close(a) && !flock(b, LOCK_EX | LOCK_NB)); FAILS(flock(b, LOCK_NB), EINVAL); FAILS(flock(b, LOCK_EX | LOCK_SH), EINVAL); close(b); puts("locks");
+}
+int main(void) { umask(022); numbers(); files(); directories(); descriptors(); locks(); memory(); times(); return 0; }

@@ -1,0 +1,17 @@
+[workspace]
+resolver = "2"
+members = ["client", "wisp"]
+exclude = ["hyper-util"]
+
+[profile.release]
+lto = true
+panic = "abort"
+codegen-units = 1
+opt-level = 3
+strip = "debuginfo"
+
+[patch.crates-io]
+h2 = { git = "https://github.com/r58Playz/h2-wasm" }
+
+[workspace.lints.clippy]
+pedantic = { level = "warn", priority = -1 }

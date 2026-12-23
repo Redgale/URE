@@ -11,31 +11,32 @@ onmessage = async e => {
   const threaded = needs.some(i => i.module === 'ure_v0' && (shared && linux ? i.name === 'thread_start' : i.name.startsWith('thread_'))), suspend = !shared || (threaded && !!WebAssembly.Suspending);
   // Libraries whose thread-local variables each thread has its own copy of (dl.js, threads.js).
   const tls = [], own = threaded && suspend ? threads(() => x, proc, tls) : null, lone = alone(proc);
-  let x, dl, ffi, gpu, modules, deeper = 0, forking = 0, forked = 0, handling = 0;
+  let x, dl, ffi, gpu, modules, deeper = 0, forking = 0, deepest = 0, forked = 0, handling = 0;
   // Fork: the program's calls return one by one, which Asyncify records at `at`. Then both processes call everything again.
   // Where the program was not built for this (no Asyncify), or a signal handler asks, there is no way back to the same point.
   const fork = at => {
     if (!x.asyncify_start_unwind || !x.__stack_pointer || handling || deeper) return -52;
     if (x.asyncify_get_state() === 2) { x.asyncify_stop_rewind(); return forked; }
-    new Uint32Array(x.memory.buffer, at, 2).set([at + 8, x.__stack_pointer.value]);
+    new Uint32Array(x.memory.buffer, at, 2).set([at + 8, deepest = x.__stack_pointer.value]);
     x.asyncify_start_unwind(forking = at);
     return 0;
   };
   // Memory without the unused part of the stack, and what the runtime knows. Before them: the memory's size, the lengths of the first part and
-  // of what the runtime knows, and where the calls are.
+  // of what the runtime knows, where the calls are, and where the stack pointer is once all calls have returned. For most programs that is
+  // where fork was called; those that see the browser's frames (`xtask frames`) move it on their way back, and again on their way in.
   const pack = (at, stack) => {
-    const all = new Uint8Array(x.memory.buffer), used = new Uint32Array(all.buffer, at, 1)[0], known = proc.known(), b = new Uint8Array(16 + known.length + used + all.length - stack);
-    new Uint32Array(b.buffer, 0, 4).set([all.length, used, at, known.length]);
-    b.set(known, 16); b.set(all.subarray(0, used), 16 + known.length); b.set(all.subarray(stack), 16 + known.length + used);
+    const all = new Uint8Array(x.memory.buffer), used = new Uint32Array(all.buffer, at, 1)[0], known = proc.known(), b = new Uint8Array(20 + known.length + used + all.length - stack);
+    new Uint32Array(b.buffer, 0, 5).set([all.length, used, at, known.length, x.__stack_pointer.value]);
+    b.set(known, 20); b.set(all.subarray(0, used), 20 + known.length); b.set(all.subarray(stack), 20 + known.length + used);
     return b;
   };
   const unpack = (b, stack) => {
-    const [size, used, at, known] = new Uint32Array(b.buffer, 0, 4), from = 16 + known;
-    proc.learn(b.subarray(16, from));
+    const [size, used, at, known, pointer] = new Uint32Array(b.buffer, 0, 5), from = 20 + known;
+    proc.learn(b.subarray(20, from));
     x.memory.grow((size - x.memory.buffer.byteLength) / 65536);
     const all = new Uint8Array(x.memory.buffer);
     all.set(b.subarray(from, from + used)); all.set(b.subarray(from + used), stack);
-    x.__stack_pointer.value = stack;
+    x.__stack_pointer.value = pointer;
     x.asyncify_start_rewind(at);
   };
   const host = (module, name) => {
@@ -83,8 +84,7 @@ onmessage = async e => {
       await run(...(thread ?? []));
       if (!forking) break;
       x.asyncify_stop_unwind();
-      const sp = x.__stack_pointer.value;
-      forked = await proc.fork(sp, pack(forking, sp));
+      forked = await proc.fork(deepest, pack(forking, deepest));
       x.asyncify_start_rewind(forking);
       forking = 0;
     }

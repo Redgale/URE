@@ -1,0 +1,139 @@
+// The Browser: pages through the wisp server, apart from URE (ADR 0048). The test runs the server and the sites, so nothing here leaves this computer. Needs `cargo xtask build`.
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import http from 'node:http';
+import path from 'node:path';
+import { after, afterEach, before, describe, test } from 'node:test';
+import { app, boot, icon, tempFolder, until, win } from './helpers.mjs';
+import { wisp } from './wisp.mjs';
+
+const PAGES = {
+  '/': '<!doctype html><title>First page</title><link rel=icon href=/icon.png><h1>Hello from the web</h1><a id=next href=/second>second</a> <a id=tab target=_blank href=/second>in a tab</a> <a id=get href=/file.bin download>file</a><p id=made></p><img id=pic src=/icon.png><script type=module>import { word } from "/word.js"; const r = await fetch("/data"); made.textContent = word + " " + (await r.json()).n; localStorage.kept = (+localStorage.kept || 0) + 1;</script>',
+  '/second': '<!doctype html><title>Second page</title><h1>Second</h1><form action=/said><input name=q id=q><button>Go</button></form>',
+};
+const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64');
+// What only secure contexts have, which the frame of the Browser is not: URE does the calculations for it.
+const SECRETS = `const hex = b => Array.from(new Uint8Array(b), x => x.toString(16).padStart(2, '0')).join(''), text = new TextEncoder().encode('abc'), s = crypto.subtle, out = { secure: isSecureContext };
+  out.digest = hex(await s.digest('SHA-256', text)); out.uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(crypto.randomUUID());
+  const hmac = await s.importKey('raw', new Uint8Array(32), { name: 'HMAC', hash: 'SHA-256' }, true, ['sign', 'verify']); out.hmac = hex(await s.sign('HMAC', hmac, text)); out.jwk = (await s.exportKey('jwk', hmac)).kty; out.key = [hmac instanceof CryptoKey, hmac.type, hmac.usages.join(), hmac.algorithm.name];
+  const pair = await s.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, false, ['sign', 'verify']), how = { name: 'ECDSA', hash: 'SHA-256' }; out.ecdsa = await s.verify(how, pair.publicKey, await s.sign(how, pair.privateKey, text), text); out.refused = await s.exportKey('pkcs8', pair.privateKey).catch(e => e.name);
+  const [a, b] = await Promise.all([0, 1].map(() => s.generateKey({ name: 'ECDH', namedCurve: 'P-256' }, false, ['deriveKey']))), aes = (k, p) => s.deriveKey({ name: 'ECDH', public: p.publicKey }, k.privateKey, { name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']), iv = new Uint8Array(12);
+  out.ecdh = new TextDecoder().decode(await s.decrypt({ name: 'AES-GCM', iv }, await aes(b, a), await s.encrypt({ name: 'AES-GCM', iv }, await aes(a, b), text)));`;
+
+// Every way to ask for a picture; each asks for one of its own.
+const PICTURES = {
+  'style, text node before': `const e = document.createElement('style'); e.appendChild(document.createTextNode('#§ { background-image: url(/p/§.png) }')); document.head.append(e);`,
+  'style, text node after': `const e = document.createElement('style'); document.head.append(e); e.appendChild(document.createTextNode('#§ { background-image: url(/p/§.png) }'));`,
+  'style, textContent': `const e = document.createElement('style'); document.head.append(e); e.textContent = '#§ { mask-image: url("/p/§.png") }';`,
+  'style, innerHTML': `const e = document.createElement('style'); e.innerHTML = '#§ { background-image: url(/p/§.png) }'; document.head.append(e);`,
+  'style, text node changed': `const e = document.createElement('style'), t = document.createTextNode(''); e.append(t); document.head.append(e); t.data = '#§ { background-image: url(/p/§.png) }';`,
+  'insertRule': `const e = document.createElement('style'); document.head.append(e); e.sheet.insertRule('#§ { background-image: url(/p/§.png) }');`,
+  'adopted sheet': `const c = new CSSStyleSheet(); c.replaceSync('#§ { background-image: url(/p/§.png) }'); document.adoptedStyleSheets = [...document.adoptedStyleSheets, c];`,
+  'style property': `box.style.backgroundImage = 'url(/p/§.png)';`, 'setProperty': `box.style.setProperty('background-image', 'url(/p/§.png)');`, 'cssText': `box.style.cssText = 'height: 9px; background-image: url(/p/§.png)';`, 'style attribute': `box.setAttribute('style', 'height: 9px; background-image: url(/p/§.png)');`,
+  'custom property': `box.style.setProperty('--p', 'url(/p/§.png)'); box.style.backgroundImage = 'var(--p)';`, 'custom property in a sheet': `const e = document.createElement('style'); e.textContent = '#§ { --p: url(/p/§.png); background-image: var(--p) }'; document.head.append(e);`,
+  'image': `const i = new Image(); i.src = '/p/§.png'; box.append(i);`, 'srcset': `const i = new Image(); i.srcset = '/p/§.png 1x'; box.append(i);`, 'innerHTML': `box.innerHTML = '<img src=/p/§.png>';`, 'innerHTML, srcset': `box.innerHTML = '<picture><source srcset=/p/§.png><img></picture>';`,
+  'svg image': `box.innerHTML = '<svg><image href="/p/§.png" width="5" height="5"/></svg>';`, 'cloned template': `const t = document.createElement('template'); t.innerHTML = '<img src=/p/§.png>'; box.append(t.content.cloneNode(true));`, 'shadow root': `box.attachShadow({ mode: 'open' }).innerHTML = '<style>p { height: 9px; background-image: url(/p/§.png) }</style><p></p>';`,
+  'video poster': `box.innerHTML = '<video poster=/p/§.png></video>';`, 'parsed document': `box.append(document.importNode(new DOMParser().parseFromString('<img src=/p/§.png>', 'text/html').body.firstChild, true));`, 'linked sheet': `const l = document.createElement('link'); l.rel = 'stylesheet'; l.href = '/sheet-§.css'; document.head.append(l);`,
+};
+const GALLERY = '<!doctype html><title>Gallery</title><body>gallery' + Object.values(PICTURES).map((js, n) => `<div id=§ style="height: 9px"></div><script>{ const box = document.getElementById('§'); ${js} }</script>`.replaceAll('§', `n${n}`)).join('');
+
+for (const build of ['st', 'mt']) describe(`Browser, ${build}`, { timeout: 300000 }, () => {
+  let b, folder, web, server, asked = [];
+  const user = (...p) => path.join(folder, 'home/user', ...p), w = () => win(b.page, 'browser'), bar = () => w().getByLabel('Address or search'), tabs = () => w().locator('.tab');
+  /** The frame that shows a page with this text: pages are in frames inside the engine's. */
+  const shows = (text, ms = 20000) => until(async () => { for (const f of b.page.frames().slice(1)) { const t = await f.evaluate(() => document.body?.innerText ?? '').catch(() => ''); if (t.includes(text)) return f; } }, `a page with “${text}”`, ms);
+  const go = async to => { await bar().fill(to); await bar().press('Enter'); };
+  const start = async o => { b = await boot({ build, folder, packages: true, online: true, viewport: { width: 1300, height: 850 }, ...o }); fs.mkdirSync(path.join(folder, 'etc'), { recursive: true }); fs.writeFileSync(path.join(folder, 'etc/wisp.conf'), `${server.url}\n`); };
+  before(async () => {
+    web = http.createServer((q, r) => {
+      asked.push([q.url, q.headers.cookie ?? '']); const page = PAGES[q.url];
+      if (page) return r.writeHead(200, { 'content-type': 'text/html', ...(q.url === '/' && { 'set-cookie': 'seen=yes; Max-Age=86400; Path=/' }) }).end(page);
+      if (q.url === '/word.js') return r.writeHead(200, { 'content-type': 'text/javascript' }).end('export const word = "module";');
+      if (q.url === '/data') return r.writeHead(200, { 'content-type': 'application/json' }).end('{"n":42}');
+      if (q.url === '/deep') return r.writeHead(200, { 'content-type': 'text/html' }).end('<!doctype html><title>Deep</title><base href="/some/where/"><p id=at></p><script>at.textContent = "base " + document.baseURI; new Image().src = "by-base.png"; fetch("by-fetch")</script>');
+      if (q.url === '/secrets') return r.writeHead(200, { 'content-type': 'text/html' }).end(`<!doctype html><title>Secrets</title><p id=page></p><p id=worker></p><button id=copy>copy</button><script type=module>${SECRETS} page.textContent = JSON.stringify(out); new Worker('/secrets.js').onmessage = m => worker.textContent = m.data; copy.onclick = () => navigator.clipboard.writeText('from a page').then(() => copy.textContent = 'copied', e => copy.textContent = String(e));</script>`);
+      if (q.url === '/secrets.js') return r.writeHead(200, { 'content-type': 'text/javascript' }).end(`(async () => { ${SECRETS} postMessage(JSON.stringify(out)); })().catch(e => postMessage(String(e)));`);
+      if (q.url === '/gallery') return r.writeHead(200, { 'content-type': 'text/html' }).end(GALLERY);
+      if (q.url.startsWith('/sheet-')) return r.writeHead(200, { 'content-type': 'text/css' }).end(`#${q.url.slice(7, -4)} { background-image: url(p/${q.url.slice(7, -4)}.png) }`);
+      if (q.url === '/icon.png' || q.url.startsWith('/p/')) return r.writeHead(200, { 'content-type': 'image/png' }).end(PNG);
+      if (q.url === '/file.bin') return r.writeHead(200, { 'content-type': 'application/octet-stream' }).end(Buffer.alloc(70000, 7));
+      if (q.url.startsWith('/said')) return r.writeHead(200, { 'content-type': 'text/html' }).end(`<title>Said</title>You said ${new URL(q.url, 'http://x').searchParams.get('q')}`);
+      r.writeHead(404, { 'content-type': 'text/html' }).end('<title>Nothing</title>nothing here');
+    });
+    await new Promise(ok => web.listen(0, '127.0.0.1', ok)); server = await wisp({ tcp: { 'site.test:80': web.address().port, 'localhost:80': web.address().port } });
+    folder = tempFolder(); await start();
+  });
+  after(async () => { await b?.close(); server?.close(); web?.close(); fs.rmSync(folder, { recursive: true, force: true }); });
+  // What pages and refused connections say in the browser's console is not URE's.
+  afterEach(() => assert.deepEqual(b.errors.splice(0).filter(e => !/WebSocket connection to|Content Security Policy|favicon|\[sjl\]|sjl\.invalid|autofocus|^Unsafe attempt to initiate navigation/i.test(e)), [], 'the page reported no errors'));
+
+  test('it is in the menu and not on the desktop, and opens a new tab page', async () => {
+    await until(() => fs.existsSync(path.join(folder, 'var/state/builtin.json')), 'the built-in packages', 90000);
+    assert.equal(await icon(b.page, 'Browser.desktop').count(), 0); await app(b.page, 'Browser'); await w().waitFor(); assert.equal(await tabs().count(), 1); assert.match(await tabs().first().innerText(), /New tab/);
+    await w().getByPlaceholder(/Search with DuckDuckGo or enter address/).first().waitFor(); assert.equal(server.connections, 0, 'nothing connects before a page is asked for');
+  });
+  test('an address opens a page with its scripts, links, forms, back and forward', async () => {
+    await go('http://site.test/'); let f = await shows('module 42'); await until(async () => /First page/.test(await tabs().first().innerText()), 'the title in the tab'); assert.equal(await bar().inputValue(), 'http://site.test/');
+    await until(() => f.evaluate(() => document.getElementById('pic').naturalWidth === 1), 'the picture'); await tabs().first().locator('img').waitFor();
+    await f.click('#next'); f = await shows('Second'); await until(async () => await bar().inputValue() === 'http://site.test/second', 'the new address');
+    await f.fill('#q', 'hi there'); await f.click('button'); await shows('You said hi there');
+    await w().getByLabel('Go back').click(); await shows('Second'); await w().getByLabel('Go back').click(); await shows('Hello from the web'); await w().getByLabel('Go forward').click(); await shows('Second');
+    assert.ok(server.seen.every(s => s === 'tcp site.test:80'), server.seen.join());
+  });
+  test('pages cannot reach URE, and nothing goes around the wisp server', async () => {
+    const f = await shows('Second'), r = f => f.evaluate(async port => {
+      const refuses = g => { try { return String(g()); } catch (e) { return e.name; } }, top = Function('return this')();
+      return [self.origin, refuses(() => top.parent.parent.parent.document), await new Promise(ok => { const i = new Image(); i.onload = () => ok('loaded'); i.onerror = () => ok('refused'); i.src = `http://127.0.0.1:${port}/icon.png`; })];
+    }, web.address().port);
+    const engine = b.page.frames()[1]; asked = []; const [origin, , picture] = await r(engine); assert.deepEqual([origin, picture], ['null', 'refused']); assert.equal(asked.length, 0);
+    assert.equal(await engine.evaluate(() => { try { return parent.document.title; } catch (e) { return e.name; } }), 'SecurityError'); assert.ok(f);
+    // The page that shows URE stays where it is.
+    const at = b.page.url(); await engine.evaluate(() => { try { top.location = 'about:blank'; } catch {} }); await b.page.waitForTimeout(300); assert.equal(b.page.url(), at);
+  });
+  test('tabs: links open them, keys and buttons make and close them', async () => {
+    await go('http://site.test/'); let f = await shows('module 42'); await f.click('#tab'); await until(async () => await tabs().count() === 2, 'a second tab'); await until(async () => await bar().inputValue() === 'http://site.test/second', 'its address');
+    await w().getByLabel('New tab').click(); assert.equal(await tabs().count(), 3); await until(async () => await bar().inputValue() === '', 'an empty address');
+    await tabs().nth(2).getByLabel('Close tab').click(); await b.page.keyboard.press('Alt+w'); await until(async () => await tabs().count() === 1, 'one tab'); assert.match(await tabs().first().innerText(), /First page/);
+  });
+  test('a shortcut to an address opens it in a tab; local files are not offered to the Browser', async () => {
+    fs.writeFileSync(user('Desktop/second.desktop'), '[Desktop Entry]\nType=Link\nName=The second\nURL=http://site.test/second\n'); fs.writeFileSync(user('Desktop/note.txt'), 'x');
+    await w().getByLabel('Minimize').click(); const i = icon(b.page, 'second.desktop'); await i.waitFor({ timeout: 15000 }); await i.dblclick(); await until(async () => await tabs().count() === 2 && await bar().inputValue() === 'http://site.test/second', 'the address in a second tab'); await shows('Second');
+    await tabs().nth(1).getByLabel('Close tab').click(); await w().getByLabel('Minimize').click(); await icon(b.page, 'note.txt').click({ button: 'right' }); await b.page.locator('.context').getByRole('menuitem', { name: 'Open with' }).hover(); await b.page.locator('.context').nth(1).waitFor(); assert.doesNotMatch(await b.page.locator('.context').nth(1).innerText(), /Browser/); await b.page.keyboard.press('Escape'); await b.page.keyboard.press('Escape'); await b.page.click('.taskbar .task:has-text("Browser")');
+  });
+  test('downloads go to the folder; bookmarks and history are kept', async () => {
+    const f = await shows('module 42'); await f.click('#get'); await until(() => fs.existsSync(user('Downloads/file.bin')) && fs.statSync(user('Downloads/file.bin')).size === 70000, 'the file');
+    await w().getByLabel('Bookmark this page').click(); await w().locator('.marks button', { hasText: 'First page' }).waitFor();
+    await w().getByRole('button', { name: 'History' }).click(); const l = w().locator('.side'); await until(async () => /First page[\s\S]*Second page|Second page[\s\S]*First page/.test(await l.innerText()), 'the history'); await w().getByRole('button', { name: 'History' }).click(); await until(async () => !await l.isVisible(), 'the panel closes');
+  });
+  test('pictures arrive in every way that scripts and styles can ask for them', async () => {
+    asked = []; await go('http://site.test/gallery'); await shows('gallery'); const missing = () => Object.keys(PICTURES).filter((_, n) => !asked.some(a => a[0] === `/p/n${n}.png`));
+    await until(() => !missing().length, () => `these pictures: ${missing().join('; ')}`);
+  });
+  test('a page can move the base of its addresses', async () => {
+    await go('http://site.test/deep'); await shows('base http://site.test/some/where/'); await until(() => ['png', 'fetch'].every(k => asked.some(a => a[0] === `/some/where/by-${k === 'png' ? 'base.png' : k}`)), 'requests below the base');
+  });
+  test('pages from secure addresses, and their workers, can encrypt, sign and copy; others cannot', async () => {
+    const right = { secure: true, digest: 'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad', uuid: true, hmac: 'fd7adb152c05ef80dccf50a1fa4c05d5a3ec6da95575fc312ae7c5d091836351', jwk: 'oct', key: [true, 'secret', 'sign,verify', 'HMAC'], ecdsa: true, refused: 'InvalidAccessError', ecdh: 'abc' };
+    await go('http://localhost/secrets'); const f = await until(async () => { for (const f of b.page.frames()) if (await f.locator('#worker').innerText({ timeout: 100 }).catch(() => '')) return f; }, 'the answers');
+    for (const id of ['page', 'worker']) assert.deepEqual(JSON.parse(await f.locator(`#${id}`).innerText()), right, id);
+    await f.click('#copy'); await until(async () => await f.locator('#copy').innerText() === 'copied', () => f.locator('#copy').innerText());
+    await go('http://site.test/'); assert.deepEqual(await (await shows('module 42')).evaluate(() => [isSecureContext, typeof crypto.subtle]), [false, 'undefined']);
+  });
+  test('words are searched for with the engine that was chosen', async () => {
+    await go('two words'); await until(() => server.seen.includes('tcp duckduckgo.com:443'), 'the search engine'); await w().getByText('This page could not be loaded').waitFor();
+    await w().getByLabel('Search engine').click(); await b.page.locator('.context').getByRole('menuitem', { name: 'Bing' }).click(); await go('other words'); await until(() => server.seen.includes('tcp www.bing.com:443'), 'the other one');
+  });
+  test('the AI sidebar asks which assistant, shows it beside the page, and changes it', async () => {
+    await go('http://site.test/'); await shows('module 42'); await w().getByRole('button', { name: 'AI chat' }).click(); const side = w().locator('.side');
+    for (const n of ['ChatGPT', 'Gemini']) await side.getByRole('button', { name: n }).waitFor();
+    await side.getByRole('button', { name: 'ChatGPT' }).click(); await until(() => server.seen.includes('tcp chatgpt.com:443'), 'ChatGPT'); await shows('module 42');
+    await side.getByLabel('Assistant').click(); await b.page.locator('.context').getByRole('menuitem', { name: 'Gemini' }).click(); await until(() => server.seen.includes('tcp gemini.google.com:443'), 'Gemini'); assert.equal(await tabs().count(), 1);
+    await w().getByRole('button', { name: 'AI chat' }).click(); await until(async () => !await side.isVisible(), 'the panel closes');
+  });
+  test('cookies, site data, bookmarks and choices are there again after a restart; the network can be off', async () => {
+    await until(() => fs.existsSync(user('.config/ure/browser/storage.json')) && /kept/.test(fs.readFileSync(user('.config/ure/browser/storage.json'), 'utf8')), 'the site data'); await b.page.waitForTimeout(1500); await b.close(); asked = [];
+    await start(); await app(b.page, 'Browser'); await w().getByPlaceholder(/Search with Bing/).first().waitFor(); await w().locator('.marks button', { hasText: 'First page' }).click(); const f = await shows('module 42');
+    assert.deepEqual(asked.find(a => a[0] === '/'), ['/', 'seen=yes']); assert.ok(+await f.evaluate(() => localStorage.getItem('kept')) > 1);
+    fs.writeFileSync(path.join(folder, 'etc/wisp.conf'), 'off\n'); await b.page.waitForTimeout(3500); await go('http://site.test/second'); await w().getByText('The network is off').waitFor();
+  });
+});

@@ -90,6 +90,8 @@ describe('browsers with fewer features', { timeout: 90000 }, () => {
     await tab.waitForSelector('.boot', { timeout: 30000 }).catch(() => {}); assert.deepEqual(errors, []);
     await dropFolder(tab, '.boot', folder); await tab.waitForSelector('.taskbar');
     fs.writeFileSync(path.join(folder, 'home/user/threads.wasm'), await wat(THREADS, { threads: true })); await terminal(tab);
-    assert.equal(await sh(tab, './threads.wasm'), 'from a thread\njoined'); assert.deepEqual(errors, []);
+    assert.equal(await sh(tab, './threads.wasm'), 'from a thread\njoined');
+    // The Browser's engine runs in a frame of that tab: only it can say that there is no network.
+    fs.writeFileSync(path.join(folder, 'etc/wisp.conf'), 'off\n'); await app(tab, 'Browser'); await tab.getByLabel('Address or search').fill('http://site.test/'); await tab.keyboard.press('Enter'); await tab.getByText('The network is off').waitFor({ timeout: 90000 }); assert.deepEqual(errors, []);
   }));
 });

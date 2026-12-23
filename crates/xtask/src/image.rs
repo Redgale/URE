@@ -123,6 +123,8 @@ pub fn licences_of(krate: &str) -> Res<String> {
     out += &listed(all);
     Ok(out)
 }
+/// Of a program with a workspace of its own.
+pub fn licences_in(manifest: &Path, target: &str, krate: &str) -> Res<String> { let mut all = BTreeMap::new(); collect(manifest, &[], target, &[krate], &mut all)?; Ok(format!("{krate} includes the following software, and the Rust standard library (MIT OR Apache-2.0).\n{}", listed(all))) }
 /// Licence texts of everything compiled into URE and its programs.
 fn licences() -> Res<String> {
     let mut all = BTreeMap::new();
