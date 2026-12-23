@@ -64,7 +64,6 @@ template <class T> static Local<T> typed(JSValueConst b, size_t o, size_t n, JST
 }
 TYPED(Uint8ClampedArray, JS_TYPED_ARRAY_UINT8C) TYPED(Int8Array, JS_TYPED_ARRAY_INT8) TYPED(Uint8Array, JS_TYPED_ARRAY_UINT8) TYPED(Int16Array, JS_TYPED_ARRAY_INT16) TYPED(Uint16Array, JS_TYPED_ARRAY_UINT16) TYPED(Int32Array, JS_TYPED_ARRAY_INT32)
 TYPED(Uint32Array, JS_TYPED_ARRAY_UINT32) TYPED(BigInt64Array, JS_TYPED_ARRAY_BIG_INT64) TYPED(BigUint64Array, JS_TYPED_ARRAY_BIG_UINT64) TYPED(Float16Array, JS_TYPED_ARRAY_FLOAT16) TYPED(Float32Array, JS_TYPED_ARRAY_FLOAT32) TYPED(Float64Array, JS_TYPED_ARRAY_FLOAT64)
-bool v8::Value::IsWasmMemoryObject() const { return false; }
 
 // ---- Conversions
 
@@ -507,7 +506,7 @@ static size_t copy_out(const void* h, size_t from, size_t n) { size_t len = buff
   std::shared_ptr<v8::BackingStore> v8::T::GetBackingStore() { return store_of(THIS); } \
   size_t v8::T::CopyArrayBufferBytes(size_t from, size_t n, Local<T> to, size_t at) const { UreBuffer d = buffer(*to); n = at >= d.len || d.immutable ? 0 : std::min(copy_out(this, from, n), d.len - at); if (n) memmove(d.data + at, buffer(this).data + from, n); return n; }
 BUFFER(ArrayBuffer) BUFFER(SharedArrayBuffer)
-bool v8::ArrayBuffer::IsDetachable() const { UreBuffer b = buffer(this); return !b.immutable; }
+bool v8::ArrayBuffer::IsDetachable() const { UreBuffer b = buffer(this); return !b.immutable && !(b.realloc == store_realloc && store(static_cast<StorePtr*>(b.opaque)->get())->deleter == wasm_memory_gone); }
 bool v8::ArrayBuffer::IsImmutable() const { return buffer(this).immutable; }
 bool v8::ArrayBuffer::WasDetached() const { return buffer(this).detached; }
 // The key itself is not kept: Node sets one so that nothing can detach the buffer, and never detaches with it.

@@ -92,17 +92,8 @@ Locker::~Locker() = default;
 
 std::string SourceLocation::ToString() const { return loc_.line() ? std::string(loc_.function_name()) + "@" + loc_.file_name() + ":" + std::to_string(loc_.line()) : std::string(); }
 
-// WebAssembly inside programs
+// Memory accesses of WebAssembly are not told to programs as signals.
 bool v8::TryHandleWebAssemblyTrapPosix(int, siginfo_t*, void*) { return false; }
-CompiledWasmModule::CompiledWasmModule(std::shared_ptr<internal::wasm::NativeModule> m, std::string s) : native_module_(std::move(m)), source_url_(std::move(s)) {}
-Local<ArrayBuffer> WasmMemoryObject::Buffer() { return {}; }
-CompiledWasmModule WasmModuleObject::GetCompiledModule() { return CompiledWasmModule(nullptr, {}); }
-MaybeLocal<WasmModuleObject> WasmModuleObject::FromCompiledModule(Isolate* i, const CompiledWasmModule&) { refuse(i, "WebAssembly modules"); return {}; }
-std::shared_ptr<WasmStreaming> WasmStreaming::Unpack(Isolate*, Local<Value>) { return nullptr; }
-void WasmStreaming::OnBytesReceived(const uint8_t*, size_t) {}
-void WasmStreaming::Finish(const ModuleCachingCallback&) {}
-void WasmStreaming::Abort(MaybeLocal<Value>) {}
-void WasmStreaming::SetUrl(const char*, size_t) {}
 
 // Abseil comes with V8 and isn't here; Node only turns off a check of its locks.
 namespace absl { inline namespace lts_20260817 { enum class OnDeadlockCycle; void SetMutexDeadlockDetectionMode(OnDeadlockCycle) {} } }

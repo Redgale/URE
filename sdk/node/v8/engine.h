@@ -31,6 +31,7 @@ typedef struct UreWeak UreWeak;
 UreWeak *ure_weak(JSContext *ctx, JSValueConst v, void (*dead)(void *), void *data);
 void ure_linger(JSRuntime *rt, void (*f)(JSRuntime *, JSValue last));   // who gets the last reference to an object that is watched
 bool ure_last(JSRuntime *rt, JSValue v);
+void ure_let_go(JSRuntime *rt); /* the job is over: of what WeakRefs held on to during it */
 void ure_weak_drop(JSRuntime *rt, JSValueConst v, UreWeak *w);
 
 /* The frames of the stack, from the innermost. */
@@ -103,6 +104,8 @@ JSValue ure_closure(JSContext *ctx, JSValue code); /* the function of such code 
 /* The context a function belongs to, NULL if `function` is none. */
 JSContext *ure_realm(JSContext *ctx, JSValueConst function);
 void ure_set_global(JSContext *ctx, JSValue global);
+/* A property whose value is made when somebody first asks for it. There is one such property, whatever the context. */
+void ure_lazy(JSContext *ctx, JSValueConst obj, const char *name, JSValue (*make)(JSContext *ctx));
 int ure_bigint_words(JSContext *ctx, JSValueConst v, int *negative, uint64_t *words, int most);
 JSValue ure_bigint(JSContext *ctx, int negative, const uint64_t *words, int n);
 #ifdef __cplusplus

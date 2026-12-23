@@ -5,7 +5,7 @@ const libraries = (x, host, tls = []) => {
   const libs = [{ symbols: x, base: 0, global: true, needs: [] }], places = new Map(), tags = {}, text = new TextDecoder();
   const table = x.__indirect_function_table;
   let error = '';
-  const bytes = (at, n) => new Uint8Array(x.memory.buffer, at, n), words = (at, list) => new Int32Array(x.memory.buffer, at, list.length).set(list);
+  const bytes = (at, n) => new Uint8Array(x.memory.buffer, at >>> 0, n), words = (at, list) => new Int32Array(x.memory.buffer, at >>> 0, list.length).set(list);
   const attempt = f => { try { return f(); } catch (e) { error = String(e?.message ?? e); return -1; } };
   const put = (s, at, size) => { const b = new TextEncoder().encode(s).subarray(0, size - 1); bytes(at, b.length).set(b); bytes(at + b.length, 1)[0] = 0; return b.length; };
   // A function has one address everywhere, so that comparing addresses works.

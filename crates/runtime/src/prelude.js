@@ -11,7 +11,7 @@ onmessage = async e => {
   const threaded = needs.some(i => i.module === 'ure_v0' && (shared && linux ? i.name === 'thread_start' : i.name.startsWith('thread_'))), suspend = !shared || (threaded && !!WebAssembly.Suspending);
   // Libraries whose thread-local variables each thread has its own copy of (dl.js, threads.js).
   const tls = [], own = threaded && suspend ? threads(() => x, proc, tls) : null, lone = alone(proc);
-  let x, dl, ffi, gpu, forking = 0, forked = 0, handling = 0;
+  let x, dl, ffi, gpu, modules, forking = 0, forked = 0, handling = 0;
   // Fork: the program's calls return one by one, which Asyncify records at `at`. Then both processes call everything again.
   // Where the program was not built for this (no Asyncify), or a signal handler asks, there is no way back to the same point.
   const fork = at => {
@@ -48,6 +48,7 @@ onmessage = async e => {
       return pausing((...args) => { const r = f(...args); return r instanceof Promise && own?.several() ? own.during(r, 10) : r; });
     }
     if (module === 'ure_v0' && name in lone) { const f = (own?.calls ?? lone)[name]; return name === 'thread_start' || name === 'thread_wake' || name === 'thread_interrupt' ? f : pausing(f); }
+    if (module === 'linux' && name.startsWith('embed_')) return (modules ??= embedded(() => x, suspend))[name];
     // A new stack, while the one that asks for it waits (sdk/musl/src/ure/stack.c). Not from handlers that the browser cannot suspend.
     if (module === 'linux' && name === 'deeper') return WebAssembly.promising && WebAssembly.Suspending ? new WebAssembly.Suspending((f, arg) => handling && !suspend ? -1 : WebAssembly.promising(x.__ure_run)(f, arg).then(() => 0)) : () => -1;
     const id = proc.import_id(module, name), patience = PATIENCE[name], waits = module === 'linux' && name === 'syscall' ? n => LINUX_WAITS.has(n) ? 0 : 10 : () => patience;

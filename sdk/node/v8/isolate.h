@@ -82,6 +82,7 @@ struct Ctx : Thing {
   Val function_proto, object_proto, extras, token, map, map_set, set, set_add, date, date_value, regexp, regexp_exec, proxy, object_ctor, freeze, seal, symbol_for, to_detail;
   v8::MicrotaskQueue* queue = nullptr;
   bool eval_allowed = true;
+  Val wasm;                      // of wasm.cc, once the program has asked for `WebAssembly`
   Val hooks[4];
 };
 Ctx* ctx_of(JSContext*);
@@ -153,6 +154,9 @@ class Isolate : public UreIsolateHead {
   int64_t external = 0;
   size_t heap_limit = 0;
   int script_id = 0;
+  int wasm_inside = 0;                    // calls from WebAssembly on the stack
+  v8::WasmStreamingCallback wasm_streaming = nullptr;
+  v8::AllowWasmCodeGenerationCallback wasm_allowed = nullptr;
   std::thread::id thread;
   std::shared_ptr<v8::ArrayBuffer::Allocator> allocator;
 
@@ -212,6 +216,9 @@ int prop_flags(v8::PropertyAttribute a);
 void define_classes(Iso*);
 void setup_context(Ctx*);
 void setup_scripts(Iso*);
+void define_wasm(Ctx*, JSValueConst global);
+bool is_wasm_module(JSValueConst v);
+void wasm_memory_gone(void*, size_t, void*);       // of the buffers on a module's memory
 std::string tmpl_name(JSValueConst function_template);
 JSValue new_function(Ctx* c, v8::FunctionCallback f, JSValueConst data, JSValueConst tmpl, int length, bool constructor);
 JSValue instantiate(Ctx* c, JSValueConst object_template, JSValueConst proto, JSValueConst made_by);

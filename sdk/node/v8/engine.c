@@ -95,9 +95,23 @@ bool ure_view(JSValueConst v, UreView *out) {
   return true;
 }
 
+void ure_lazy(JSContext *ctx, JSValueConst obj, const char *name, JSValue (*make)(JSContext *ctx)) {
+  static JSCFunctionListEntry e;
+  e.def_type = JS_DEF_URE_LAZY; e.u.func.cfunc.generic = (JSCFunction *)(void *)make;
+  JSAtom a = JS_NewAtom(ctx, name);
+  JS_DefineAutoInitProperty(ctx, obj, a, JS_AUTOINIT_ID_PROP, &e, JS_PROP_WRITABLE | JS_PROP_CONFIGURABLE);
+  JS_FreeAtom(ctx, a);
+}
+
 struct UreWeak { JSWeakRefRecord r; };
 /* What is watched lingers: when its last reference goes, the embedder gets that one. */
 void ure_linger(JSRuntime *rt, void (*f)(JSRuntime *, JSValue)) { rt->ure_linger = f; }
+void ure_let_go(JSRuntime *rt) {
+  JSValue *v = rt->ure_kept; int n = rt->ure_kept_count;
+  rt->ure_kept = NULL; rt->ure_kept_count = rt->ure_kept_size = 0;
+  for (int i = 0; i < n; i++) { if (JS_IsObject(v[i])) JS_VALUE_GET_OBJ(v[i])->ure_keeps = false; JS_FreeValueRT(rt, v[i]); }
+  js_free_rt(rt, v);
+}
 bool ure_last(JSRuntime *rt, JSValue v) { /* its safe point: whether it ends now, because nobody took it up again */
   JSObject *p = JS_VALUE_GET_OBJ(v); bool last = JS_REF_COUNT(p) == 1;
   if (last) p->ure_lingers = false;

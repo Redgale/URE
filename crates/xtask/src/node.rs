@@ -44,12 +44,19 @@ fn engine(cc: &Path, cxx: &Path, source: &Path, quickjs: &Path, out: &Path) -> R
     })?;
     Ok(files.iter().map(|f| object(f)).collect())
 }
+/// The rewriter of WebAssembly modules, for C++ (ADR 0043).
+fn embed() -> Res<PathBuf> {
+    let target = root().join("target/guest");
+    run(crate::cargo().env("RUSTFLAGS", crate::remap()).env("CARGO_TARGET_DIR", &target).args(["rustc", "--quiet", "--release", "-p", "embed", "--lib", "--features", "c", "--crate-type", "staticlib", "--target", "wasm32-wasip1"]))?;
+    Ok(target.join("wasm32-wasip1/release/libembed.a"))
+}
 fn node_files() -> Res<PathBuf> {
     let ours = root().join("sdk/node");
     let (cc, cxx) = (musl::compiler()?, musl::compiler_cxx()?);
     let scripts = [fs::read(&cc)?, fs::read(&cxx)?].concat();
     let tls = crate::tls::openssl(&(cc.clone(), fs::read(&cc)?))?;
-    kept("node", &[NODE.sha256.as_bytes(), QUICKJS.sha256.as_bytes(), &contents(&ours)?, &scripts, tls.as_os_str().as_encoded_bytes(), include_bytes!("node.rs")], |dir| {
+    let embed = embed()?;
+    kept("node", &[&fs::read(&embed)?, NODE.sha256.as_bytes(), QUICKJS.sha256.as_bytes(), &contents(&ours)?, &scripts, tls.as_os_str().as_encoded_bytes(), include_bytes!("node.rs")], |dir| {
         unpack(&NODE, dir)?;
         let source = only_entry(dir)?;
         patch(&source, "-p1", &ours.join("node.patch"))?;
@@ -83,7 +90,7 @@ fn node_files() -> Res<PathBuf> {
         libraries.retain(|l| !NOT_LINKED.iter().any(|n| l.to_string_lossy().contains(n)));
         let linked = dir.join("node.wasm");
         quiet(Command::new(&cxx).arg("-o").arg(&linked).args(["obj/src/node.node_main.o", "-Wl,--whole-archive", "obj/libnode_base.a", "obj/libnode.a", "-Wl,--no-whole-archive"]).args(objects).args(libraries)
-            .args([tls.join("lib/libssl.a"), tls.join("lib/libcrypto.a")]), &release)?;
+            .args([&embed, &tls.join("lib/libssl.a"), &tls.join("lib/libcrypto.a")]), &release)?;
         // Otherwise the optimizer takes the place of thread-local variables for a constant.
         let mut wasm = fs::read(&linked)?;
         usi::module::own_variables(&mut wasm);
@@ -101,6 +108,7 @@ fn node_files() -> Res<PathBuf> {
         fs::copy(source.join("LICENSE"), licenses.join("LICENSE"))?;
         fs::copy(quickjs.join("LICENSE"), licenses.join("quickjs-ng.txt"))?;
         fs::copy(tls.join("LICENSE.txt"), licenses.join("openssl.txt"))?;
+        fs::write(licenses.join("webassembly.txt"), crate::image::licences_of("embed")?)?;
         // For tests/node/run.mjs.
         fs::rename(source.join("test"), dir.join("test"))?;
         for d in [&source, &dir.join("quickjs"), &dir.join("engine")] { fs::remove_dir_all(d)?; }

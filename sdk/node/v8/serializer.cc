@@ -120,6 +120,7 @@ struct v8::ValueSerializer::PrivateData {
       return !oom;
     }
     if (JS_IsError(v)) return error(v);
+    if (is_wasm_module(v)) { if (!d) return refuse(v); v8::HandleScope scope(iso->api()); uint32_t k; if (!d->GetWasmModuleTransferId(iso->api(), share<v8::WasmModuleObject>(iso, v)).To(&k)) return iso->api()->HasPendingException() ? false : refuse(v); tag('w'); varint(k); return !oom; }
     if (ure_is(v, URE_SYMBOL_OBJECT) || JS_IsPromise(v) || JS_IsWeakMap(v) || JS_IsWeakSet(v) || JS_IsWeakRef(v) || ure_is(v, URE_GENERATOR) || ure_is(v, URE_MAP_ITERATOR) || ure_is(v, URE_SET_ITERATOR) || thing(v) || ure_is(v, URE_MODULE_NAMESPACE)) return refuse(v);
     uint32_t count = 0; tag('o'); if (!properties(v, &count)) return false; tag('{'); varint(count); return !oom;
   }
@@ -258,6 +259,7 @@ struct v8::ValueDeserializer::PrivateData {
       v8::HandleScope scope(iso->api()); Local<v8::SharedArrayBuffer> s; if (!d || !d->GetSharedArrayBufferFromId(iso->api(), n).ToLocal(&s)) return none; return view(keep(id, JS_DupValue(c, val(s))));
     }
     case 'r': return error();
+    case 'w': { size_t id = reserve(); if (!u32(&n)) return none; v8::HandleScope scope(iso->api()); Local<v8::WasmModuleObject> m; if (!d || !d->GetWasmModuleFromId(iso->api(), n).ToLocal(&m)) return none; return keep(id, JS_DupValue(c, val(m))); }
     case '\\': { size_t id = reserve(); v8::HandleScope scope(iso->api()); Local<v8::Object> o; if (!d || !d->ReadHostObject(iso->api()).ToLocal(&o)) return none; return keep(id, JS_DupValue(c, val(o))); }
     default: return none;
     }

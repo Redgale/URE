@@ -1,0 +1,22 @@
+[package]
+name = "embed"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Rewrites WebAssembly modules so that they live in the memory of the program that loads them"
+
+[features]
+# For programs in C and C++, as a library that brings nothing of Rust's with it (sdk/node/v8/wasm.cc).
+c = []
+
+[dependencies]
+wasm-encoder = { version = "0.245", default-features = false, features = ["wasmparser"] }
+wasmparser = { version = "0.245", default-features = false, features = ["validate", "features", "simd"] }
+
+[dev-dependencies]
+wasmi = { version = "2", features = ["simd"] }
+wat = "1"
+
+[lints]
+workspace = true

@@ -57,7 +57,7 @@ Address* i::Isolate::handle(JSValue v) {
 Address* v8::HandleScope::Extend(Isolate* isolate, Address value) { Iso* i = Iso::of(isolate); return i->handle(JS_DupValueRT(i->rt, unpack(value))); }
 Address* v8::HandleScope::CreateHandleForCurrentIsolate(Address value) { return Extend(Isolate::GetCurrent(), value); }
 // The outermost scope is a moment at which V8 may collect; what died since is cleared here, so nothing is called on it.
-void v8::HandleScope::Enter() { Iso* i = Iso::of(isolate_); prev_next_ = i->next; prev_limit_ = i->limit; if (!i->scopes++ && !i->depth && !(i->dying.empty() && i->lingering.empty())) i->safe_point(); }
+void v8::HandleScope::Enter() { Iso* i = Iso::of(isolate_); prev_next_ = i->next; prev_limit_ = i->limit; i->scopes++; }
 void v8::HandleScope::Leave() {
   Iso::of(isolate_)->scopes--;
   Iso* i = Iso::of(isolate_);
@@ -286,6 +286,7 @@ void i::Isolate::run_microtasks() {
     safe_point();
   }
   microtasks--;
+  ure_let_go(rt);
   safe_point();
   auto copy = completed;
   for (auto& x : copy) x.first(api(), x.second);
@@ -404,10 +405,10 @@ void v8::Isolate::SetHostImportModuleDynamicallyCallback(HostImportModuleDynamic
 void v8::Isolate::SetHostImportModuleWithPhaseDynamicallyCallback(HostImportModuleWithPhaseDynamicallyCallback) {}
 void v8::Isolate::SetHostInitializeImportMetaObjectCallback(HostInitializeImportMetaObjectCallback f) { Iso::of(this)->import_meta = f; }
 void v8::Isolate::SetHostCreateShadowRealmContextCallback(HostCreateShadowRealmContextCallback) {}
-void v8::Isolate::SetAllowWasmCodeGenerationCallback(AllowWasmCodeGenerationCallback) {}
-void v8::Isolate::SetWasmStreamingCallback(WasmStreamingCallback) {}
+void v8::Isolate::SetAllowWasmCodeGenerationCallback(AllowWasmCodeGenerationCallback f) { Iso::of(this)->wasm_allowed = f; }
+void v8::Isolate::SetWasmStreamingCallback(WasmStreamingCallback f) { Iso::of(this)->wasm_streaming = f; }
 void v8::Isolate::SetIdle(bool) {}
-void v8::Isolate::ClearKeptObjects() {}
+void v8::Isolate::ClearKeptObjects() { ure_let_go(Iso::of(this)->rt); }
 void v8::Isolate::DumpAndResetStats() {}
 void v8::Isolate::DateTimeConfigurationChangeNotification(TimeZoneDetection) { tzset(); }
 void v8::Isolate::AddNearHeapLimitCallback(NearHeapLimitCallback, void*) {}
@@ -511,11 +512,14 @@ v8::Local<v8::Context> v8::Context::New(Isolate* isolate, ExtensionConfiguration
   JS_SetContextOpaque(c, x); JS_AddIntrinsicBigInt(c); 
   x->object = carry(i, x); i->all.push_back(x);
   setup_context(x);
+  // As in V8, an object of its own is between the global object and Object.prototype.
+  JSValue old = JS_GetGlobalObject(c), object = JS_GetPrototype(c, old), proto = JS_NewObjectProto(c, object);
+  JS_DefinePropertyValueStr(c, proto, "constructor", JS_DupValue(c, x->object_ctor.get()), JS_PROP_WRITABLE | JS_PROP_CONFIGURABLE); JS_FreeValue(c, object);
   Local<ObjectTemplate> t;
   if (global.ToLocal(&t)) {
     In in(x);
     // The global object is made from the template and takes over what the engine put on its own.
-    JSValue old = JS_GetGlobalObject(c), proto = JS_GetPrototype(c, old), g = instantiate(x, val(t), proto, JS_UNDEFINED);
+    JSValue g = instantiate(x, val(t), proto, JS_UNDEFINED);
     Instance* n = instance(g);
     JSValueConst to = n && !n->real.empty() ? n->real.get() : g;
     JSPropertyEnum* names; uint32_t count;
@@ -529,9 +533,10 @@ v8::Local<v8::Context> v8::Context::New(Isolate* isolate, ExtensionConfiguration
     }
     JS_FreePropertyEnum(c, names, count);
     JS_DefinePropertyValueStr(c, to, "globalThis", JS_DupValue(c, g), JS_PROP_WRITABLE | JS_PROP_CONFIGURABLE);
-    ure_set_global(c, g);
-    JS_FreeValue(c, proto); JS_FreeValue(c, old);
+    define_wasm(x, to); ure_set_global(c, g);
   }
+  else { JS_SetPrototype(c, old, proto); define_wasm(x, old); }
+  JS_FreeValue(c, proto); JS_FreeValue(c, old);
   if (expose_gc) { In in(x); JSValue g = JS_GetGlobalObject(c), f = new_function(x, [](const FunctionCallbackInfo<Value>& a) { a.GetIsolate()->LowMemoryNotification(); }, JS_UNDEFINED, JS_UNDEFINED, 0, false); JS_DefinePropertyValueStr(c, g, "gc", f, JS_PROP_WRITABLE | JS_PROP_CONFIGURABLE); JS_FreeValue(c, g); }
   return i->local(x);
 }
