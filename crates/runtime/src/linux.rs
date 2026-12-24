@@ -770,7 +770,9 @@ pub async fn answer(c: &Rc<Core>, n: u32, a: [u32; 6]) -> Result<i32> {
         413 => { let t = span_ms(c, a[4])?; select(c, a[0], [a[1], a[2], a[3]], t).await }
         414 => { let t = span_ms(c, a[2])?; poll(c, a[0], a[1], t).await }
         403 => { let ns = clock_now(c, a[0]).await?; put_time(c, a[1], ns).map(|_| 0) }
-        406 => { if !computed(c, a[0])? { clock_ns(c, a[0])?; } if a[1] != 0 { put_time(c, a[1], if matches!(a[0], 0 | 5 | 8 | 11) { 1_000_000 } else { 5_000 })?; } Ok(0) }
+        406 => {
+            if !computed(c, a[0])? { clock_ns(c, a[0])?; }
+            if a[1] != 0 { put_time(c, a[1], if matches!(a[0], 0 | 5 | 8 | 11) { 1_000_000 } else { 5_000 })?; } Ok(0) }
         404 => { clock_ns(c, a[0])?; no(Code::EPERM) }
         407 => {
             let mut ms = span_ms(c, a[2])?.ok_or(Code::EFAULT)?;
