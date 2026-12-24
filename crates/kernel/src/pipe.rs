@@ -80,6 +80,8 @@ impl Pipe {
         if n > 0 && !gone && !fds.is_empty() { self.passed.borrow_mut().push_back((from, from + n as u64, fds.to_vec())); }
         Ok(n)
     }
+    /// How much `write_now` takes.
+    pub fn space(&self) -> usize { self.capacity - self.len() }
     /// Until `write_now` takes something of so many bytes.
     pub async fn room(&self, n: usize) { self.changed.until(|| (self.reader_gone() || self.capacity - self.len() >= n.clamp(1, 4096)).then_some(())).await; }
     /// Writes what fits now. Up to 4,096 bytes are never divided.

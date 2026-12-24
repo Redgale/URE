@@ -31,7 +31,7 @@ const RELEASE: &str = usi::LINUX_RELEASE;
 const PAGE: u32 = 4096;
 /// A number that Linux does not use, for sdk/musl/src/ure/signal.c.
 const SIGNAL_SENDER: u32 = 0x10001;
-const UID: u32 = 1000;
+pub const UID: u32 = 1000;
 const AT_FDCWD: i32 = -100;
 const AT_SYMLINK_NOFOLLOW: u32 = 0x100;
 const AT_SYMLINK_FOLLOW: u32 = 0x400;
@@ -64,17 +64,17 @@ fn wide(low: u32, high: u32) -> u64 { low as u64 | (high as u64) << 32 }
 
 /// Numbers in the order in which a structure has them.
 #[derive(Default)]
-struct Out(Vec<u8>);
+pub struct Out(pub Vec<u8>);
 impl Out {
-    fn u16(mut self, v: u16) -> Self { self.0.extend(v.to_le_bytes()); self }
-    fn u32(mut self, v: u32) -> Self { self.0.extend(v.to_le_bytes()); self }
-    fn u64(mut self, v: u64) -> Self { self.0.extend(v.to_le_bytes()); self }
+    pub fn u16(mut self, v: u16) -> Self { self.0.extend(v.to_le_bytes()); self }
+    pub fn u32(mut self, v: u32) -> Self { self.0.extend(v.to_le_bytes()); self }
+    pub fn u64(mut self, v: u64) -> Self { self.0.extend(v.to_le_bytes()); self }
     /// `struct statx_timestamp`.
-    fn time(self, ms: f64) -> Self { let ns = wasi::file_ns(ms); self.u64(ns.div_euclid(1_000_000_000) as u64).u32(ns.rem_euclid(1_000_000_000) as u32).u32(0) }
+    pub fn time(self, ms: f64) -> Self { let ns = wasi::file_ns(ms); self.u64(ns.div_euclid(1_000_000_000) as u64).u32(ns.rem_euclid(1_000_000_000) as u32).u32(0) }
 }
 
 /// What a file is, for `statx`.
-struct Node { mode: u32, size: u64, mtime_ms: f64, atime_ms: f64, ino: u64, links: u32, device: (u32, u32) }
+pub struct Node { pub mode: u32, pub size: u64, pub mtime_ms: f64, pub atime_ms: f64, pub ino: u64, pub links: u32, pub device: (u32, u32) }
 /// The numbers that Linux gives to these devices.
 fn numbers(path: &str) -> (u32, u32) { match path { "/dev/null" => (1, 3), "/dev/zero" => (1, 5), "/dev/full" => (1, 7), "/dev/random" => (1, 8), "/dev/urandom" => (1, 9), "/dev/tty" => (5, 0), "/dev/ptmx" => (5, 2), "/dev/dsp" => (14, 3), _ => path.strip_prefix("/dev/pts/").and_then(|n| n.parse().ok()).map_or((0, 0), |n| (136, n)) } }
 /// Of an open terminal: its path and numbers. Its `ino` is that of Linux's file system for them.
@@ -85,7 +85,7 @@ impl Node {
         let mode = kind | s.mode.unwrap_or(usual) as u32;
         Node { mode, size: s.size, mtime_ms: s.mtime_ms, atime_ms: s.atime_ms, ino: if s.kind == NodeKind::Device && s.ino == u64::MAX { numbers(path).1 as u64 } else { s.ino }, links: s.links, device: numbers(path) }
     }
-    fn open(i: &FdInfo) -> Node {
+    pub fn open(i: &FdInfo) -> Node {
         let mode = match i.kind {
             FdKind::File => 0o100644, FdKind::Dir => 0o40755, FdKind::Tty | FdKind::Null => 0o20666, FdKind::Pipe => 0o10600, FdKind::Socket | FdKind::Datagram => 0o140777,
             // Linux gives these no kind either.
@@ -170,7 +170,7 @@ fn arguments(c: &Core) -> Option<Vec<String>> {
 }
 
 /// Milliseconds since the system started, the same clock for all programs.
-fn uptime_ms(c: &Core) -> f64 { (wasi::time_origin() + wasi::performance_now() - c.init.booted_ms).max(0.0) }
+pub fn uptime_ms(c: &Core) -> f64 { (wasi::time_origin() + wasi::performance_now() - c.init.booted_ms).max(0.0) }
 /// Of the clocks that say how long a program has computed. The system does not know the parts of the threads.
 async fn clock_now(c: &Core, id: u32) -> Result<u64> { if matches!(id, 2 | 3) { Ok((c.sys(Req::Times).await?.span()?.0 * 1e6) as u64) } else { clock_ns(c, id) } }
 fn clock_ns(c: &Core, id: u32) -> Result<u64> {
@@ -253,7 +253,7 @@ async fn at_file(c: &Core, dir: u32, path: u32) -> Result<bool> {
     let head = head?.data()?;
     Ok(head.starts_with(b"#!") || head == b"\0asm")
 }
-async fn node(c: &Core, dir: u32, path: u32, flags: u32) -> Result<Node> {
+pub async fn node(c: &Core, dir: u32, path: u32, flags: u32) -> Result<Node> {
     let mut at = at(c, dir, path, flags).await?;
     if let (Some(fd), true) = (at.dir, at.path.is_empty()) { return Ok(Node::open(&c.info(fd).await?)); }
     if at.dir.is_none() && let Some(to) = link(c, &at.path).await? {
@@ -279,7 +279,7 @@ async fn write(c: &Core, fd: Fd, parts: &[(u32, u32)], place: Option<u64>) -> Re
     if c.synced.borrow().contains_key(&fd) { c.sys(Req::Sync { fd: Some(fd) }).await?; }
     Ok(n)
 }
-async fn seek(c: &Core, fd: Fd, offset: i64, whence: u32) -> Result<u64> {
+pub async fn seek(c: &Core, fd: Fd, offset: i64, whence: u32) -> Result<u64> {
     let whence = match whence { 0 => Whence::Set, 1 => Whence::Cur, 2 => Whence::End, _ => return Err(Code::EINVAL.into()) };
     match c.sys(Req::Seek { fd, offset, whence }).await {
         // The place in a directory is kept here, beside its listing.
@@ -547,14 +547,25 @@ fn about_child(change: Option<(Pid, Change)>) -> Vec<u8> {
 async fn wait(c: &Core, who: Who, flags: u32) -> Result<Option<(Pid, Change)>> {
     c.sys(Req::WaitFor { who, block: flags & 1 == 0, stopped: flags & 2 != 0, continued: flags & 8 != 0, peek: flags & 0x100_0000 != 0 }).await?.change()
 }
+/// What kind of file system it is, its blocks of 4 KiB, and the free ones.
+pub async fn file_system(c: &Core, n: u32, a: [u32; 6]) -> Result<(u32, u64, u64)> {
+    let path = if n == 43 { let at = at(c, AT_FDCWD as u32, a[0], 0).await?; let path = at.path.clone(); c.sys(Req::Stat { at }).await?; path } else {
+        match c.info(a[0]).await?.kind { FdKind::File | FdKind::Dir => c.sys(Req::PathOf { fd: a[0] }).await.and_then(Val::text).unwrap_or_default(), _ => String::new() }
+    };
+    Ok(if path.starts_with("/proc") { (0x9fa0, 0, 0) } else if path.starts_with("/sys/") || path == "/sys" { (0x6265_6572, 0, 0) } else {
+        // The only number there is: how much the browser lets URE store. It does not tell the size of the disk.
+        let (all, free) = match c.sys(Req::Space).await { Err(e) if e.code == Code::ENOSYS => (0.0, 0.0), r => r?.span()? };
+        (0x0055_5245, (all / 4096.0) as u64, (free / 4096.0) as u64)
+    })
+}
 fn list(c: &Core, mut ptr: u32) -> Result<Vec<String>> {
     let mut v = vec![];
     if ptr == 0 { return Ok(v); }
-    loop { let p = c.memory.u32(ptr)?; if p == 0 { return Ok(v); } v.push(c.memory.c_text(p)?); ptr += 4; }
+    loop { let p = c.memory.u32(ptr)?; if p == 0 { return Ok(v); } v.push(c.memory.c_text(p)?); ptr += if c.wide.get() { 8 } else { 4 }; }
 }
 
 pub async fn call(c: &Rc<Core>, n: u32, a: [u32; 6]) -> i32 { c.linux.set(true); answer(c, n, a).await.unwrap_or_else(|e| -errno(e.code)) }
-async fn answer(c: &Rc<Core>, n: u32, a: [u32; 6]) -> Result<i32> {
+pub async fn answer(c: &Rc<Core>, n: u32, a: [u32; 6]) -> Result<i32> {
     let (m, fd) = (&c.memory, a[0]);
     let one = [(a[1], a[2])];
     if matches!(n, 63..=66 | 202 | 206 | 207 | 211 | 212 | 242) { crate::linux_socket::in_time(c, fd, matches!(n, 64 | 66 | 206 | 211)).await?; }
@@ -677,6 +688,13 @@ async fn answer(c: &Rc<Core>, n: u32, a: [u32; 6]) -> Result<i32> {
             let from = if a[2] == 0 { None } else { Some(m.u64(a[2])?) };
             let (n, end, _) = copy(c, a[1], a[0], from, None, a[3]).await?;
             if let Some(e) = end { m.put_u64(a[2], e)?; }
+            Ok(n)
+        }
+        76 => {
+            let place = |p: u32| if p == 0 { Ok(None) } else { m.u64(p).map(Some) };
+            let (from_at, to_at) = (place(a[1])?, place(a[3])?);
+            let n = number(c, Req::Splice { from: a[0], from_at, to: a[2], to_at, len: a[4], now: a[5] & 2 != 0 }).await?;
+            for (p, v) in [(a[1], from_at), (a[3], to_at)] { if let Some(v) = v { m.put_u64(p, v + n as u64)?; } }
             Ok(n)
         }
         285 => {
@@ -846,14 +864,7 @@ async fn answer(c: &Rc<Core>, n: u32, a: [u32; 6]) -> Result<i32> {
             m.put(a[0], &o.0).map(|_| 0)
         }
         43 | 44 => {
-            let path = if n == 43 { let at = at(c, AT_FDCWD as u32, a[0], 0).await?; let path = at.path.clone(); c.sys(Req::Stat { at }).await?; path } else {
-                match c.info(a[0]).await?.kind { FdKind::File | FdKind::Dir => c.sys(Req::PathOf { fd: a[0] }).await.and_then(Val::text).unwrap_or_default(), _ => String::new() }
-            };
-            let (kind, blocks, free) = if path.starts_with("/proc") { (0x9fa0, 0, 0) } else if path.starts_with("/sys/") || path == "/sys" { (0x6265_6572, 0, 0) } else {
-                // The only number there is: how much the browser lets URE store. It does not tell the size of the disk.
-                let (all, free) = match c.sys(Req::Space).await { Err(e) if e.code == Code::ENOSYS => (0.0, 0.0), r => r?.span()? };
-                (0x0055_5245, (all / 4096.0) as u64, (free / 4096.0) as u64)
-            };
+            let (kind, blocks, free) = file_system(c, n, a).await?;
             let o = Out::default().u32(kind).u32(4096).u64(blocks).u64(free).u64(free).u64(0).u64(0).u64(0).u32(255).u32(4096).u32(0);
             m.put(a[2], &[&o.0[..], &[0; 20]].concat()).map(|_| 0)
         }

@@ -68,7 +68,7 @@ onmessage = async e => {
     if (module === 'linux' && name.startsWith('embed_')) return (modules ??= embedded(() => x, suspend))[name];
     // A new stack, while the one that asks for it waits (sdk/musl/src/ure/stack.c). Not from handlers that the browser cannot suspend.
     if (module === 'linux' && name === 'deeper') return WebAssembly.promising && WebAssembly.Suspending ? new WebAssembly.Suspending((f, arg) => handling && !suspend ? -1 : (deeper++, WebAssembly.promising(x.__ure_run)(f, arg).then(() => 0).finally(() => deeper--))) : () => -1;
-    const id = proc.import_id(module, name), patience = PATIENCE[name], waits = module === 'linux' && name === 'syscall' ? n => LINUX_WAITS.has(n) ? 0 : 10 : () => patience;
+    const id = proc.import_id(module, name), patience = PATIENCE[name], waits = module === 'linux' && name.startsWith('syscall') ? n => LINUX_WAITS.has(n) ? 0 : 10 : () => patience;
     if (id < 0) return null;
     if (name === 'fork') return fork;
     if (!own) return pausing((...args) => proc.call(id, 0, args));

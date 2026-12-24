@@ -222,6 +222,7 @@ impl Kernel {
             Req::FdInfo { fd } => self.fd_info(p, fd).await,
             Req::SetFdFlags { fd, append, nonblock } => { let d = p.fd(fd)?; d.flags.set(FdFlags { append, nonblock, ..d.flags.get() }); Ok(Val::Unit) }
             Req::SetRights { fd, rights } => { let d = p.fd(fd)?; let mut f = d.flags.get(); f.read &= rights.0 & usi::RIGHT_READ != 0; f.write &= rights.0 & usi::RIGHT_WRITE != 0; d.flags.set(f); d.rights.set(rights); Ok(Val::Unit) }
+            Req::Splice { from, from_at, to, to_at, len, now } => self.splice(p, (from, from_at), (to, to_at), (len as usize).min(usi::MAX_IO), now).await.map(|n| Val::Num(n as u64)),
             Req::Truncate { fd, size } => { let d = p.fd(fd)?; match &d.file { File::Node(n) if d.flags.get().write => { if size > n.size() { self.room_in_file(p, size - 1)?; } v.truncate(n, size).await?; if let Some(p) = n.path() { self.watchers.tell(&p, inotify::MODIFY); } Ok(Val::Unit) } _ => Err(Code::EINVAL.into()) } }
             Req::Sync { fd: None } => unit(v.sync().await),
             Req::Sync { fd: Some(fd) } => match &p.fd(fd)?.file { File::Node(n) => unit(v.sync_node(n).await), File::Dir { .. } => Ok(Val::Unit), _ => Err(Code::EINVAL.into()) },
@@ -778,6 +779,39 @@ impl Kernel {
             File::Watcher(w) => self.interruptible(p, w.changed.until(|| w.readable().then(|| w.take(len)))).await?,
             File::Epoll(_) => Err(Code::EINVAL.into()),
         }
+    }
+    async fn splice(&self, p: &Proc, (from, from_at): (Fd, Option<u64>), (to, to_at): (Fd, Option<u64>), len: usize, now: bool) -> Result<usize> {
+        let (a, b) = (p.fd(from)?, p.fd(to)?);
+        let (fa, fb) = (a.flags.get(), b.flags.get());
+        if !fa.read || !fb.write { return Err(Code::EBADF.into()); }
+        let pipe = |d: &Desc| match &d.file { File::PipeRead(q) | File::PipeWrite(q) | File::PipeBoth(q) => Some(q.clone()), _ => None };
+        let (source, target) = (pipe(&a), pipe(&b));
+        if source.is_none() && target.is_none() || source.as_ref().zip(target.as_ref()).is_some_and(|(a, b)| Rc::ptr_eq(a, b)) { return Err(Code::EINVAL.into()); }
+        if source.is_some() && from_at.is_some() || target.is_some() && to_at.is_some() { return Err(Code::ESPIPE.into()); }
+        if len == 0 { return Ok(0); }
+        let now = now || fa.nonblock || fb.nonblock;
+        // A socket goes by its own flag alone.
+        let (source, wait_source) = match &a.file { File::Socket(s) => (Some(self.interruptible(p, s.stream(!fa.nonblock)).await??.0), !fa.nonblock), _ => (source, !now) };
+        let (target, wait_target) = match &b.file { File::Socket(s) => (Some(self.interruptible(p, s.stream(!fb.nonblock)).await??.1), !fb.nonblock), _ => (target, !now) };
+        loop {
+            if let Some(s) = &source {
+                if !s.readable() { if !wait_source { return Err(Code::EAGAIN.into()); } self.interruptible(p, s.changed.until(|| s.readable().then_some(()))).await?; }
+                // The end, or why there is one.
+                if s.is_empty() { return self.read(p, from, len, None).await.map(|b| b.len()); }
+            }
+            let Some(t) = &target else { break };
+            if t.reader_gone() || t.writable() { break; }
+            if !wait_target { return Err(Code::EAGAIN.into()); }
+            self.interruptible(p, t.changed.until(|| t.writable().then_some(()))).await?;
+        }
+        // From here nothing waits between looking at the data and taking it, unless it goes to a file.
+        let room = target.as_ref().filter(|t| !t.reader_gone()).map_or(len, |t| len.min(t.space()));
+        let data = match &source { Some(s) => s.peek(room).await, None => self.read(p, from, room, from_at).await? };
+        if data.is_empty() { return Ok(0); }
+        let went = match &target { Some(t) if !t.reader_gone() => t.write_now(&data).map(|n| n as u64), _ => self.write(p, to, &data, to_at).await.and_then(|v| v.num()) };
+        let n = *went.as_ref().unwrap_or(&0) as usize;
+        match &source { Some(s) => { if n > 0 { s.read(n).await; } } None if from_at.is_none() && matches!(a.file, File::Node(_)) => a.pos.set(a.pos.get() - (data.len() - n) as u64), None => {} }
+        went.map(|_| n)
     }
     async fn write(&self, p: &Proc, fd: Fd, data: &[u8], at: Option<u64>) -> Reply { self.write_to(p, fd, data, at, false).await }
     async fn write_to(&self, p: &Proc, fd: Fd, data: &[u8], at: Option<u64>, quiet: bool) -> Reply {

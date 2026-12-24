@@ -10,12 +10,14 @@ mod java;
 mod javafx;
 mod bluej;
 mod jedit;
+mod kotlin;
 mod lua;
 mod maven;
 mod musl;
 mod node;
 mod packages;
 mod perl;
+mod go;
 mod php;
 mod ruby;
 mod python;
@@ -71,10 +73,12 @@ fn main() {
         Some("linux-openssl") => musl::compiler().and_then(|cc| { let of = std::fs::read(&cc)?; tls::openssl(&(cc, of)) }).map(|p| println!("{}", p.display())),
         Some("linux-cc") => musl::compiler_cxx().map(|p| println!("{}\n{}", p.with_file_name("linux-cc").display(), p.display())),
         Some("linux-cc-forks") => musl::compiler_forks().map(|p| println!("{}", p.display())),
+        // Compiles the Go program in a directory for URE.
+        Some("linux-go") if args.len() == 3 => fs::canonicalize(&args[1]).map_err(Into::into).and_then(|from| go::program(&from, &std::path::absolute(&args[2])?)),
         Some("fixture") if args.len() == 2 && args[1] == "lua" => lua_tests().map(|p| println!("{}", p.display())),
         Some("fixture") if args.len() == 2 && args[1] == "fastfetch" => musl::fastfetch().map(|p| println!("{}", p.display())),
         Some("fixture") if args.len() == 2 => FIXTURES.iter().find(|(n, _)| *n == args[1]).ok_or_else(|| format!("no fixture {}", args[1]).into()).and_then(|(_, s)| packages::download(s.url, s.sha256)).map(|p| println!("{}", p.display())),
-        _ => Err("usage: cargo xtask build [--testing] | packages rust|python|java|javafx|maven|jedit|bluej|node|x11|sdl|fltk|perl|ruby|php | fixture drjava|jgrasp|fastfetch|lua|perl|ruby|php | serve [port]".into()),
+        _ => Err("usage: cargo xtask build [--testing] | packages rust|python|java|javafx|maven|jedit|bluej|node|x11|sdl|fltk|perl|ruby|php|go|kotlin | fixture drjava|jgrasp|fastfetch|lua|perl|ruby|php | serve [port]".into()),
     };
     if let Err(e) = r { eprintln!("error: {e}"); std::process::exit(1); }
 }

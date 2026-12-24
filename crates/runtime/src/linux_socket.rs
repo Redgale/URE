@@ -127,21 +127,24 @@ async fn send(c: &Core, fd: Fd, parts: &[(u32, u32)], flags: u32, to: (u32, u32)
     };
     Ok(Ok(n))
 }
+/// The size of `struct cmsghdr`.
+fn head(c: &Core) -> u32 { if c.wide.get() { 16 } else { 12 } }
 /// The descriptors in the extra data of a message.
 fn passed(c: &Core, at: u32, len: u32) -> Result<Vec<Fd>> {
     let b = c.memory.get(at, len)?;
     let n = |i: usize| u32::from_le_bytes(b[i..i + 4].try_into().expect("4 bytes"));
     let (mut out, mut i) = (vec![], 0);
-    while i + 12 <= b.len() {
+    let head = head(c) as usize;
+    while i + head <= b.len() {
         let l = n(i) as usize;
-        if l < 12 || i + l > b.len() { return Err(Code::EINVAL.into()); }
-        match (n(i + 4), n(i + 8)) {
-            (SOL_SOCKET, 1) => out.extend((i + 12..i + l - 3).step_by(4).map(n)),
+        if l < head || i + l > b.len() { return Err(Code::EINVAL.into()); }
+        match (n(i + head - 8), n(i + head - 4)) {
+            (SOL_SOCKET, 1) => out.extend((i + head..i + l - 3).step_by(4).map(n)),
             // Who sends: always the user.
             (SOL_SOCKET, 2) => {}
             _ => return Err(Code::ENOTSUP.into()),
         }
-        i += l.next_multiple_of(4);
+        i += l.next_multiple_of(if head == 16 { 8 } else { 4 });
     }
     if out.len() > 253 { return Err(Code::EINVAL.into()); }
     Ok(out)
@@ -195,7 +198,9 @@ async fn receive(c: &Core, fd: Fd, parts: &[(u32, u32)], flags: u32) -> Result<(
 }
 /// `struct msghdr`: name, its length, parts, their number, extra data, its length, flags.
 async fn message(c: &Core, fd: Fd, at: u32, flags: u32, sending: bool) -> Or<i32> {
-    let f = (0..7).map(|i| c.memory.u32(at + i * 4)).collect::<Result<Vec<_>>>()?;
+    let wide = c.wide.get();
+    let places = if wide { [0, 8, 16, 24, 32, 40, 48] } else { [0, 4, 8, 12, 16, 20, 24] };
+    let f = places.iter().map(|i| c.memory.u32(at + i)).collect::<Result<Vec<_>>>()?;
     let parts = c.iovs(f[2], f[3])?.0;
     if sending {
         let fds = if f[4] != 0 && f[5] != 0 { passed(c, f[4], f[5])? } else { vec![] };
@@ -209,7 +214,7 @@ async fn message(c: &Core, fd: Fd, at: u32, flags: u32, sending: bool) -> Or<i32
         if flags & !(TRUNC | DONTWAIT | WAITALL | NOSIGNAL | CMSG_CLOEXEC | HINTS) != 0 { return Err(Code::ENOTSUP.into()); }
         if flags & DONTWAIT != 0 && would_wait(c, fd, Want::Read).await? { return Err(Code::EAGAIN.into()); }
         let room: usize = parts.iter().map(|p| p.1 as usize).sum();
-        let most = if f[4] == 0 { 0 } else { f[5].saturating_sub(12) / 4 };
+        let most = if f[4] == 0 { 0 } else { f[5].saturating_sub(head(c)) / 4 };
         let Val::Passed { mut data, from, fds, lost } = c.sys(Req::ReceiveWith { fd, len: if datagram { 65536 } else { room.min(usi::MAX_IO) as u32 }, most, cloexec: flags & CMSG_CLOEXEC != 0 }).await? else { return Err(Code::EIO.into()) };
         for fd in &fds { c.forget(*fd); }
         let whole = data.len();
@@ -223,12 +228,12 @@ async fn message(c: &Core, fd: Fd, at: u32, flags: u32, sending: bool) -> Or<i32
         for (p, n) in &parts { let end = (at + *n as usize).min(data.len()); c.memory.put(*p, &data[at..end])?; at = end; }
         (if flags & TRUNC != 0 && datagram { whole } else { data.len() } as i32, if cut { TRUNC } else { 0 } | if lost { CTRUNC } else { 0 }, from, fds)
     } else { let (n, about, from) = receive(c, fd, &parts, flags).await?; (n, about, from, vec![]) };
-    if f[0] != 0 { if from.is_empty() { c.memory.put_u32(at + 4, 0)?; } else { put_address(c, &from, f[0], at + 4)?; } }
+    if f[0] != 0 { if from.is_empty() { c.memory.put_u32(at + places[1], 0)?; } else { put_address(c, &from, f[0], at + places[1])?; } }
     // `struct cmsghdr`: its length, SOL_SOCKET, SCM_RIGHTS.
-    let control = if fds.is_empty() { vec![] } else { [12 + 4 * fds.len() as u32, SOL_SOCKET, 1].iter().chain(&fds).flat_map(|n| n.to_le_bytes()).collect::<Vec<u8>>() };
+    let control = if fds.is_empty() { vec![] } else { let len = head(c) + 4 * fds.len() as u32; if wide { vec![len, 0] } else { vec![len] }.iter().chain(&[SOL_SOCKET, 1]).chain(&fds).flat_map(|n| n.to_le_bytes()).collect::<Vec<u8>>() };
     if !control.is_empty() { c.memory.put(f[4], &control)?; }
-    c.memory.put_u32(at + 20, control.len() as u32)?;
-    c.memory.put_u32(at + 24, about)?;
+    c.memory.put_u32(at + places[5], control.len() as u32)?;
+    c.memory.put_u32(at + places[6], about)?;
     Ok(Ok(n))
 }
 

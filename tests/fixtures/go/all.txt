@@ -1,0 +1,75 @@
+-- language
+linux [one two] 6 3.5 9 8
+recovered: runtime error: invalid memory address or nil pointer dereference
+-- goroutines
+499500 499500
+context deadline exceeded
+-- one that computes lets others run
+stopped true
+-- files
+d drwxr-xr-x
+d/a.txt -rw------- 13 true
+d/e drwxr-xr-x
+d/hard -rw------- 13 true
+d/link Lrwxrwxrwx 5 false
+-rw------- <nil> 2 true 4096
+6 <nil> "ircond" 2 <nil>
+write d/a.txt: file already closed
+open d/none: no such file or directory true
+remove d: directory not empty mkdir d: file exists
+a.txt 3
+openat ../../etc/passwd: path escapes from parent
+"first" <nil>
+stat d: no such file or directory
+/tmp <nil>
+-- memory of files
+"0123456789" <nil>
+"012abc6789"
+-- programs
+child a b,c "input" value
+to standard error
+exit status 7 7
+exec: "no-such-program": executable file not found in $PATH
+fork/exec /etc/passwd: permission denied
+0 signal: killed
+signal: killed true
+line 0
+line 1
+line 2
+<nil>
+8
+"/\n" <nil>
+-- signals
+user defined signal 1
+terminated
+true 0
+context canceled
+write |1: broken pipe
+-- network
+"echo" <nil>
+true
+"datagram" <nil>
+"over a path"
+true
+dial tcp 127.0.0.1:1: connect: connection refused
+true <nil>
+-- web
+200 OK /some/where POST HTTP/1.1 body
+200 OK GET HTTP/2.0  true
+-- the library
+{"a":{"side":2.5},"b":[1,2]} json:"side"
+here at me
+<x><y>
+ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad
+265613988875874769338781322035779626829233452653394495974574961739092490901302182994384699044001
+CN=ure <nil>
+2025-06-15 17:06:40 +0200 CEST
+true [a b]
+level=INFO msg=logged n=1
+-- the runtime
+true true
+100000
+all.go true true true
+true <nil>
+<nil> true <nil>
+x y-

@@ -398,6 +398,9 @@ pub enum Req {
     /// The name that the process goes by in lists, at first that of its program (`PR_SET_NAME`). Sets it, if there is one here, and
     /// its arguments, if it has written over them.
     Comm { to: Option<String>, argv: Option<Vec<String>> },
+    /// Moves what is there now, up to `len` bytes, from one descriptor to another, one of which must be a pipe (`splice`). What does not
+    /// fit stays where it is. The places are for files, whose positions then stay. With `now` it does not wait for the pipe.
+    Splice { from: Fd, from_at: Option<u64>, to: Fd, to_at: Option<u64>, len: u32, now: bool },
 }
 impl Req {
     /// The paths that it names.

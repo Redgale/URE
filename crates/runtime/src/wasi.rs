@@ -43,7 +43,7 @@ imports! {
     93 ure "socket" 94 ure "bind" 95 ure "listen" 96 ure "connect" 97 ure "accept" 98 ure "socket_name" 99 ure "eventfd"
     100 ure "window_create" 101 ure "window_set" 102 ure "window_cursor" 103 ure "choose" 104 ure "sound_open" 105 ure "sound_control"
     106 ure "datagram" 107 ure "send_to" 108 ure "receive_from" 109 ure "socket_error"
-    110 linux "start_size" 111 linux "start" 112 linux "syscall" 113 linux "borrow" 114 ure "limit" 115 ure "chmod" 116 ure "umask" 117 ure "mkfifo" 118 ure "next_mode" 119 ure "priority" 120 ure "cuts" 121 ure "window_pointer" 122 ure "space" 123 ure "chdir" 124 ure "cpu_alarm" 125 ure "await_signal"
+    110 linux "start_size" 111 linux "start" 112 linux "syscall" 126 linux "syscall64" 113 linux "borrow" 114 ure "limit" 115 ure "chmod" 116 ure "umask" 117 ure "mkfifo" 118 ure "next_mode" 119 ure "priority" 120 ure "cuts" 121 ure "window_pointer" 122 ure "space" 123 ure "chdir" 124 ure "cpu_alarm" 125 ure "await_signal"
 }
 
 #[wasm_bindgen]
@@ -73,6 +73,7 @@ pub fn dispatch(c: Rc<Core>, id: u32, a: Vec<i64>) -> Pin<Box<dyn Future<Output 
             110 => return crate::linux::start_size(&c),
             111 => return crate::linux::start(&c, u(&a, 0)).map_or(-1, |_| 0),
             113 => return crate::linux::borrow(&c, u(&a, 0)).await,
+            126 => return crate::linux64::call(&c, u(&a, 0), u(&a, 1)).await,
             112 => return crate::linux::call(&c, u(&a, 0), std::array::from_fn(|i| u(&a, i + 1))).await,
             106..=109 | 114..=125 => return process(&c, id, &a).await.unwrap_or_else(|e| -(e.code as i32)),
             _ => {}
@@ -305,7 +306,7 @@ impl Core {
     /// Scatter list as (pointer, length), and its total length.
     pub fn iovs(&self, ptr: u32, n: u32) -> Result<(Vec<(u32, u32)>, u64)> {
         if n > 1024 { return Err(Code::EINVAL.into()); }
-        let v = (0..n).map(|i| Ok((self.memory.u32(ptr + i * 8)?, self.memory.u32(ptr + i * 8 + 4)?))).collect::<Result<Vec<_>>>()?;
+        let v = (0..n).map(|i| Ok(if self.wide.get() { (self.memory.u32(ptr + i * 16)?, self.memory.u32(ptr + i * 16 + 8)?) } else { (self.memory.u32(ptr + i * 8)?, self.memory.u32(ptr + i * 8 + 4)?) })).collect::<Result<Vec<_>>>()?;
         let total = v.iter().map(|(_, l)| *l as u64).sum();
         Ok((v, total))
     }
