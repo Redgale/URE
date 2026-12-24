@@ -95,6 +95,18 @@ for (const build of ['st', 'mt']) describe(`Browser, ${build}`, { timeout: 30000
     await w().getByLabel('New tab').click(); assert.equal(await tabs().count(), 3); await until(async () => await bar().inputValue() === '', 'an empty address');
     await tabs().nth(2).getByLabel('Close tab').click(); await b.page.keyboard.press('Alt+w'); await until(async () => await tabs().count() === 1, 'one tab'); assert.match(await tabs().first().innerText(), /First page/);
   });
+  test('shortcuts work at every moment while a page loads', async () => {
+    for (let ms = 0; ms < 120; ms += 4) {
+      await w().getByLabel('New tab').click(); await bar().fill('http://site.test/second'); await bar().press('Enter'); await b.page.waitForTimeout(ms); await b.page.keyboard.press('Alt+w');
+      await until(async () => await tabs().count() === 1, `the tab closes ${ms} ms after its address was given`, 5000);
+    }
+  });
+  test('the shortcuts work while a page has the keyboard', async () => {
+    const f = await shows('module 42'), press = async k => { await f.click('h1'); await b.page.keyboard.press(k); };
+    await press('Alt+t'); await until(async () => await tabs().count() === 2, 'Alt+T'); await b.page.keyboard.press('Alt+w'); await until(async () => await tabs().count() === 1, 'Alt+W');
+    for (const k of ['Alt+d', 'F6']) { await press(k); await until(() => bar().evaluate(e => e.getRootNode().activeElement === e), k); }
+    await press('Control+h'); await until(() => w().locator('.side').isVisible(), 'Ctrl+H'); await press('Control+h'); await until(async () => !await w().locator('.side').isVisible(), 'Ctrl+H again');
+  });
   test('a shortcut to an address opens it in a tab; local files are not offered to the Browser', async () => {
     fs.writeFileSync(user('Desktop/second.desktop'), '[Desktop Entry]\nType=Link\nName=The second\nURL=http://site.test/second\n'); fs.writeFileSync(user('Desktop/note.txt'), 'x');
     await w().getByLabel('Minimize').click(); const i = icon(b.page, 'second.desktop'); await i.waitFor({ timeout: 15000 }); await i.dblclick(); await until(async () => await tabs().count() === 2 && await bar().inputValue() === 'http://site.test/second', 'the address in a second tab'); await shows('Second');

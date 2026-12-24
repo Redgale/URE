@@ -51,7 +51,7 @@ impl Epoll {
     fn contains(&self, d: &Rc<Desc>, depth: u32) -> bool { depth == 0 || self.items().iter().filter_map(|i| i.of.upgrade()).any(|o| Rc::ptr_eq(&o, d) || matches!(&o.file, File::Epoll(e) if e.contains(d, depth - 1))) }
     pub fn control(&self, own: &Rc<Desc>, fd: Fd, d: &Rc<Desc>, change: EpollChange) -> Result<()> {
         if Rc::ptr_eq(own, d) { return Err(Code::EINVAL.into()); }
-        if matches!(d.file, File::Node(_) | File::Dir { .. } | File::Made(_)) { return Err(Code::EPERM.into()); }
+        if matches!(d.file, File::Node(_) | File::Dir { .. } | File::Made(_) | File::Null | File::Zero | File::Full | File::Random) { return Err(Code::EPERM.into()); }
         if let (File::Epoll(e), EpollChange::Add(_)) = (&d.file, &change) && e.contains(own, DEEPEST) { return Err(Code::ELOOP.into()); }
         let at = self.items().iter().position(|i| i.fd == fd && std::ptr::eq(i.of.as_ptr(), Rc::as_ptr(d)));
         let mut items = self.items.borrow_mut();
@@ -73,7 +73,7 @@ impl Epoll {
         let mut told = vec![];
         for (n, i) in self.items().iter().enumerate() {
             let Some(d) = i.of.upgrade().filter(|_| i.armed.get()) else { continue };
-            let (is, changes, was) = (k.state(&d) & (i.interest.events | ERR | HUP), d.changes(), i.told.get());
+            let (is, changes, was) = (k.state(&d) & (i.interest.events | ERR | HUP), d.changes(i.interest.events), i.told.get());
             let news = i.interest.events & EDGE == 0 || is & !was.0 != 0 || changes != was.1;
             if is == 0 || !news { if take { i.told.set((is, was.1)); } continue; }
             if out.len() == most { break; }
@@ -91,7 +91,7 @@ impl Desc {
     /// Everything whose changes may make this ready.
     fn sources(&self, mut f: impl FnMut(&Waiters)) {
         match &self.file {
-            File::PipeRead(p) | File::PipeWrite(p) | File::PipeBoth(p) => f(&p.changed), File::Tty(t) => f(&t.changed), File::Window(w) => f(&w.changed), File::Sound(s) => f(&s.changed), File::Event(e) => f(&e.changed), File::Datagram(s) => f(&s.changed),
+            File::PipeRead(p) | File::PipeWrite(p) | File::PipeBoth(p) => f(&p.changed), File::Tty(t) | File::Screen(t) => f(&t.changed), File::Window(w) => f(&w.changed), File::Sound(s) => f(&s.changed), File::Event(e) => f(&e.changed), File::Datagram(s) => f(&s.changed),
             File::Socket(s) => { f(&s.changed); if let Ok((a, b)) = s.pipes() { f(&a.changed); f(&b.changed); } }
             File::Timer { timer, .. } => f(&timer.changed),
             File::Signals(s) => if let Some(p) = s.of.upgrade() { f(&p.changed) },
@@ -103,7 +103,15 @@ impl Desc {
         }
     }
     pub(super) fn watch(&self, cx: &mut Context<'_>) { if let File::Epoll(e) = &self.file { e.watch(cx); } else { self.sources(|w| w.add(cx.waker())); } }
-    fn changes(&self) -> u64 { let mut n = 0; self.sources(|w| n += w.count()); n }
+    /// How often there was something new for one who waits for `events`.
+    fn changes(&self, events: u32) -> u64 {
+        let (reading, writing) = (events & (IN | RDHUP) != 0, events & OUT != 0);
+        match &self.file {
+            File::PipeRead(p) | File::PipeWrite(p) | File::PipeBoth(p) => p.count(reading, writing),
+            File::Socket(s) => s.changed.count() + s.pipes().map_or(0, |(from, to)| from.count(reading, false) + to.count(false, writing)),
+            _ => { let mut n = 0; self.sources(|w| n += w.count()); n }
+        }
+    }
 }
 impl Kernel {
     /// The state of an open file in `epoll`'s terms.

@@ -36,13 +36,21 @@ Timeout::Error
 7
 8
 0
+"typed\r\ngot typed\r\na terminal\r\n30 90\r\n"
+Errno::EIO
+3
+"a\nb"
+true
+"/dev/pts/N"
+[0, 0]
+"x\n"
 4
 "100600"
 ["é"]
 ["d/é"]
 "é"
 true
-all.rb:20: warning: Ractor API is experimental and may change in future versions of Ruby.
+all.rb:23: warning: Ractor API is experimental and may change in future versions of Ruby.
 42
 true
 true
@@ -70,7 +78,7 @@ SystemStackError
 true
 1
 at exit
-all.rb:27:in '<main>': the end (ArgumentError)
+all.rb:30:in '<main>': the end (ArgumentError)
 
 at_exit { puts 'at exit' }; raise ArgumentError, 'the end'
                                   ^^^^^^^^^^^^^^^^^^^^^^^^

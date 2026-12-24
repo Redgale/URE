@@ -8,7 +8,9 @@ const BUFFER: usize = 64 << 10;
 const ANY_PORT: std::ops::Range<u16> = 32768..61000;
 
 enum State { New, /** On its way, while the program does something else. */ Connecting, Listening { waiting: VecDeque<Rc<Socket>>, limit: usize }, Connected { from: Rc<Pipe>, to: Rc<Pipe> } }
-pub struct Socket { pub share: Cell<Share>, pub only_six: Cell<bool>, state: RefCell<State>, unnamed: String, /** None: not bound. */ name: RefCell<Option<String>>, peer: RefCell<String>, /** Why a connection ended, until the program is told. */ pub failed: Rc<Cell<Option<Code>>>, /** The same of the other end, if that is in URE. */ theirs: RefCell<Option<Rc<Cell<Option<Code>>>>>, /** Closing it cuts the connection off. */ pub cuts: Cell<bool>, /** Connected without waiting, and the program has not asked again. */ news: Cell<bool>, /** Connections come and go while it listens. */ pub changed: Waiters, names: Weak<Names> }
+/// By level and name.
+pub type Options = std::collections::BTreeMap<(u32, u32), Vec<u8>>;
+pub struct Socket { pub options: RefCell<Options>, pub share: Cell<Share>, pub only_six: Cell<bool>, state: RefCell<State>, unnamed: String, /** None: not bound. */ name: RefCell<Option<String>>, peer: RefCell<String>, /** Why a connection ended, until the program is told. */ pub failed: Rc<Cell<Option<Code>>>, /** The same of the other end, if that is in URE. */ theirs: RefCell<Option<Rc<Cell<Option<Code>>>>>, /** Closing it cuts the connection off. */ pub cuts: Cell<bool>, /** Connected without waiting, and the program has not asked again. */ news: Cell<bool>, /** Connections come and go while it listens. */ pub changed: Waiters, names: Weak<Names> }
 /// Who has which name, by its `key`. Several may have one if all of them agree, or if their addresses do not meet.
 struct Table<T> { all: RefCell<BTreeMap<String, Vec<(Reach, Weak<T>)>>>, turn: Cell<usize> }
 impl<T> Default for Table<T> { fn default() -> Self { Table { all: RefCell::default(), turn: Cell::default() } } }
@@ -102,7 +104,7 @@ impl Names {
     }
 }
 impl Socket {
-    pub fn new(names: &Rc<Names>, unnamed: String) -> Rc<Socket> { Rc::new(Socket { share: Cell::default(), only_six: Cell::default(), state: RefCell::new(State::New), unnamed, name: RefCell::default(), peer: RefCell::default(), failed: Rc::default(), theirs: RefCell::default(), cuts: Cell::default(), news: Cell::default(), changed: Waiters::default(), names: Rc::downgrade(names) }) }
+    pub fn new(names: &Rc<Names>, unnamed: String) -> Rc<Socket> { Rc::new(Socket { options: RefCell::default(), share: Cell::default(), only_six: Cell::default(), state: RefCell::new(State::New), unnamed, name: RefCell::default(), peer: RefCell::default(), failed: Rc::default(), theirs: RefCell::default(), cuts: Cell::default(), news: Cell::default(), changed: Waiters::default(), names: Rc::downgrade(names) }) }
     pub fn pair(names: &Rc<Names>) -> (Rc<Socket>, Rc<Socket>) { let (a, b) = (Socket::new(names, String::new()), Socket::new(names, String::new())); a.join(&b); (a, b) }
     fn join(&self, other: &Socket) {
         let (x, y) = (Pipe::new(BUFFER), Pipe::new(BUFFER));
@@ -194,6 +196,8 @@ impl Socket {
         let next = || match &mut *self.state.borrow_mut() { State::Listening { waiting, .. } => waiting.pop_front(), _ => None };
         if !wait && !self.readable() { return Err(Code::EAGAIN.into()); }
         let s = self.changed.until(next).await;
+        *s.options.borrow_mut() = self.options.borrow().clone();
+        if self.cuts.get() { s.cuts.set(true); }
         self.changed.wake();
         Ok(s)
     }
@@ -248,9 +252,9 @@ type Letter = (String, Vec<u8>, Vec<Rc<crate::Desc>>);
 /// Names of sockets that have none, because they were made as a pair.
 const PAIR: &str = "@\u{2}pair-";
 fn unless_pair(name: String) -> String { if name.starts_with(PAIR) { String::new() } else { name } }
-pub struct Datagram { pub share: Cell<Share>, pub only_six: Cell<bool>, /** Nobody was where this one sent something. The next call says so. */ refused: Cell<bool>, queue: RefCell<VecDeque<Letter>>, unnamed: String, name: RefCell<Option<String>>, peer: RefCell<Option<String>>, /** What to do when it goes, if it has spoken to the outside. */ end: RefCell<Option<Box<dyn Fn()>>>, pub changed: Waiters, names: Weak<Names> }
+pub struct Datagram { pub options: RefCell<Options>, pub share: Cell<Share>, pub only_six: Cell<bool>, /** Nobody was where this one sent something. The next call says so. */ refused: Cell<bool>, queue: RefCell<VecDeque<Letter>>, unnamed: String, name: RefCell<Option<String>>, peer: RefCell<Option<String>>, /** What to do when it goes, if it has spoken to the outside. */ end: RefCell<Option<Box<dyn Fn()>>>, pub changed: Waiters, names: Weak<Names> }
 impl Datagram {
-    pub fn new(names: &Rc<Names>, unnamed: String) -> Rc<Datagram> { Rc::new(Datagram { share: Cell::default(), only_six: Cell::default(), refused: Cell::default(), queue: RefCell::default(), unnamed, name: RefCell::default(), peer: RefCell::default(), end: RefCell::default(), changed: Waiters::default(), names: Rc::downgrade(names) }) }
+    pub fn new(names: &Rc<Names>, unnamed: String) -> Rc<Datagram> { Rc::new(Datagram { options: RefCell::default(), share: Cell::default(), only_six: Cell::default(), refused: Cell::default(), queue: RefCell::default(), unnamed, name: RefCell::default(), peer: RefCell::default(), end: RefCell::default(), changed: Waiters::default(), names: Rc::downgrade(names) }) }
     pub fn bind(self: &Rc<Self>, name: &str) -> Result<()> {
         let names = self.names.upgrade().ok_or(Code::EINVAL)?;
         if self.name.borrow().is_some() { return Err(Error::new(Code::EINVAL, "the socket has a name already")); }

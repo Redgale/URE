@@ -78,6 +78,8 @@ int main(int argc, char **argv) {
   FILE *p = fopen("/proc/self/stat", "r"); int prio = 0, kind = 0; if (p && fscanf(p, "%*d %*s %*c %*d %*d %*d %*d %*d %*u %*u %*u %*u %*u %*u %*u %*d %*d %d %d", &prio, &kind) == 2) printf("/proc: %d %d\n", prio, kind); if (p) fclose(p);
   TRY(setpriority(PRIO_PROCESS, 0, 99)); printf("%d\n", getpriority(PRIO_PROCESS, 0));
 
+  puts("-- a folder that never was");
+  TRY(open("/no-such-folder/new", O_CREAT | O_RDWR, 0600)); TRY(open("/usr/no-such-folder/new", O_CREAT | O_RDWR, 0600));
   puts("-- a folder that is gone");
   char start[4096]; if (!getcwd(start, sizeof start)) return 1; mkdir("gone", 0700); if (chdir("gone")) return 1; rmdir("../gone"); TRY(getcwd(b, sizeof b) ? 0 : -1); TRY(open("new", O_CREAT | O_WRONLY, 0600)); TRY(mkdir("new", 0700)); TRY(chdir(start)); TRY(getcwd(start, sizeof start) ? 0 : -1);
   return 0;

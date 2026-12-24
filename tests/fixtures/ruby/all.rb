@@ -15,6 +15,9 @@ u = UNIXSocket.pair; u[0] << 'pair'; u[0].close; p u[1].read
 f = Fiber.new { |x| y = Fiber.yield(x * 2); y + 1 }; p f.resume(4), f.resume(10); e = [1, 2, 3].each; p e.next, e.next, e.peek; p 300.times.map { |i| Fiber.new { Fiber.yield i; i * 2 } }.each(&:resume).sum(&:resume)
 def child = (pid = fork { exit!(yield) }; Process.wait pid; $?.exitstatus || $?.termsig)
 old = 20.times.map { |i| Fiber.new { Fiber.yield i } }.each(&:resume); p child { old = nil; GC.start; Fiber.new { 5 }.resume + [6].each.next }, Fiber.new { child { GC.start; 7 } }.resume, Thread.new { child { GC.start; Thread.new { 8 }.value } }.value, fork { }.then { |pid| Process.wait pid; $?.to_i }
+require 'pty'; require 'io/console'
+PTY.spawn('read a; echo "got $a"; test -t 0 && test -t 1 && echo a terminal; stty size; exit 3') { |r, w, pid| r.winsize = [30, 90]; w.puts 'typed'; t = +''; begin; loop { t << r.readpartial(99) }; rescue EOFError, Errno::EIO => e; p t, e.class; end; Process.wait pid; p $?.exitstatus }
+PTY.open { |m, s| s.raw!; m << "a\nb"; p s.readpartial(9), s.tty?, s.path.sub(/\d+/, 'N'), m.winsize; s.puts 'x'; p m.gets }
 Tempfile.create('x') { |t| t << 'text'; t.flush; p File.size(t.path), File.stat(t.path).mode.to_s(8) }
 Dir.mkdir 'd'; File.write 'd/é', 'x'; p Dir.children('d'), Dir.glob('d/*'); File.symlink 'é', 'd/l'; p File.readlink('d/l'), File.realpath('d/l').end_with?('d/é')
 Ractor.new { Ractor.receive * 2 }.then { |a| a << 21; p a.value }

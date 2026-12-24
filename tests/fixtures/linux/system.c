@@ -4,11 +4,13 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <sched.h>
+#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/resource.h>
 #include <sys/statfs.h>
+#include <sys/stat.h>
 #include <sys/statvfs.h>
 #include <sys/sysinfo.h>
 #include <sys/times.h>
@@ -77,5 +79,18 @@ int main(int argc, char **argv)
 	if (!vfork()) { execl("/proc/self/exe", argv[0], "compute", (char *)0); _exit(1); }
 	int st; wait(&st); CHECK(st == 0); CHECK(cpu(RUSAGE_CHILDREN) > 50);
 	struct tms t; CHECK(times(&t) != (clock_t)-1 && t.tms_utime + t.tms_stime >= 5 && t.tms_cutime + t.tms_cstime >= 5);
+	/* A program may keep to some of the processors. Its children do too. */
+	cpu_set_t one, got; int first = 0; while (!CPU_ISSET(first, &set)) first++; CPU_ZERO(&one); CPU_SET(first, &one);
+	CHECK(sched_setaffinity(0, sizeof one, &one) == 0 && sched_getaffinity(0, sizeof got, &got) == 0 && CPU_EQUAL(&one, &got)); CHECK(sysconf(_SC_NPROCESSORS_ONLN) == cpus || sysconf(_SC_NPROCESSORS_ONLN) == 1);
+	fflush(stdout); if (!fork()) _exit(sched_getaffinity(0, sizeof got, &got) || !CPU_EQUAL(&one, &got));
+	CHECK(wait(&st) > 0 && st == 0);
+	CPU_ZERO(&got); errno = 0; CHECK(sched_setaffinity(0, sizeof got, &got) == -1 && errno == EINVAL); errno = 0; CHECK(sched_setaffinity(999999, sizeof one, &one) == -1 && errno == ESRCH); CHECK(sched_setaffinity(0, sizeof set, &set) == 0);
+	/* Only what a program with one thread has for itself anyway. */
+	CHECK(unshare(0) == 0 && unshare(CLONE_FS | CLONE_FILES) == 0); errno = 0; CHECK(unshare(0x1) == -1 && errno == EINVAL); errno = 0; CHECK(unshare(CLONE_NEWNS) == -1 && errno == EPERM);
+	int sig = -1; errno = 0; CHECK(prctl(PR_SET_PDEATHSIG, 99) == -1 && errno == EINVAL); CHECK(prctl(PR_SET_PDEATHSIG, SIGUSR1) == 0 && prctl(PR_GET_PDEATHSIG, &sig) == 0 && sig == SIGUSR1);
+	/* `/proc/self` is the folder of the one who asks. */
+	{ struct stat me, other, again;  CHECK(!stat("/proc/self", &me) && me.st_ino && !stat("/proc/self", &again) && again.st_ino == me.st_ino && !stat("/proc", &other) && other.st_ino != me.st_ino);
+	snprintf(at, sizeof at, "/proc/%d", (int)getpid()); CHECK(!stat(at, &again) && again.st_ino == me.st_ino);
+	int folder = open("/proc/self", O_RDONLY | O_DIRECTORY); CHECK(!fstat(folder, &again) && again.st_ino == me.st_ino); close(folder); }
 	return 0;
 }

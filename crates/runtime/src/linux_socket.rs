@@ -83,7 +83,6 @@ fn put_address(c: &Core, name: &str, to: u32, len: u32) -> Result<()> {
 }
 async fn made(c: &Core, fd: Fd, flags: u32) -> Result<i32> {
     c.forget(fd);
-    c.options.borrow_mut().retain(|k, _| k.0 != fd);
     if flags & O_NONBLOCK != 0 { c.sys(Req::SetFdFlags { fd, append: false, nonblock: true }).await?; }
     keep(c, fd as i32, flags).await
 }
@@ -212,7 +211,7 @@ async fn message(c: &Core, fd: Fd, at: u32, flags: u32, sending: bool) -> Or<i32
         let room: usize = parts.iter().map(|p| p.1 as usize).sum();
         let most = if f[4] == 0 { 0 } else { f[5].saturating_sub(12) / 4 };
         let Val::Passed { mut data, from, fds, lost } = c.sys(Req::ReceiveWith { fd, len: if datagram { 65536 } else { room.min(usi::MAX_IO) as u32 }, most, cloexec: flags & CMSG_CLOEXEC != 0 }).await? else { return Err(Code::EIO.into()) };
-        for fd in &fds { c.forget(*fd); c.options.borrow_mut().retain(|k, _| k.0 != *fd); }
+        for fd in &fds { c.forget(*fd); }
         let whole = data.len();
         if flags & WAITALL != 0 && !datagram && fds.is_empty() && whole > 0 && whole < room && !c.info(fd).await?.flags.nonblock {
             // The rest, as far as it comes without descriptors.
@@ -249,7 +248,7 @@ async fn option(c: &Core, fd: Fd, level: u32, name: u32) -> Or<Vec<u8>> {
     let datagram = socket(c, fd).await?;
     let own = c.sys(Req::SocketName { fd, peer: false }).await?.text()?;
     let family = if own.starts_with(NETLINK) { NETLINK_FAMILY } else if own.is_empty() || own.starts_with(['/', '@']) { UNIX } else if own.starts_with('[') { INET6 } else { INET };
-    let kept = c.options.borrow().get(&(fd, level, name)).cloned();
+    let kept = Some(c.sys(Req::SocketOption { fd, level, name, to: None }).await?.data()?).filter(|v| !v.is_empty());
     let number = |n: u32| Ok(Ok(n.to_le_bytes().to_vec()));
     if level == SOL_SOCKET {
         return match name {
@@ -267,8 +266,10 @@ async fn option(c: &Core, fd: Fd, level: u32, name: u32) -> Or<Vec<u8>> {
         };
     }
     if family == UNIX { return Ok(Err(95)); }
-    // IP_TTL, IP_MULTICAST_TTL and IP_MULTICAST_LOOP; IPV6_UNICAST_HOPS, IPV6_MULTICAST_HOPS and IPV6_MULTICAST_LOOP.
-    let usual: u32 = match (level, name) { (0, 2) | (41, 16) => 64, (0, 33 | 34) | (41, 18 | 19) => 1, _ => 0 };
+    // TCP_CONGESTION.
+    if (level, name) == (6, 13) { return Ok(Ok(kept.unwrap_or(b"cubic\0\0\0\0\0\0\0\0\0\0\0".to_vec()))); }
+    // Those for keeping a connection alive, as Linux has them. IP_TTL, IP_MULTICAST_TTL and IP_MULTICAST_LOOP; IPV6_UNICAST_HOPS, IPV6_MULTICAST_HOPS and IPV6_MULTICAST_LOOP.
+    let usual: u32 = match (level, name) { (6, 4) => 7200, (6, 5) => 75, (6, 6) => 9, (0, 2) | (41, 16) => 64, (0, 33 | 34) | (41, 18 | 19) => 1, _ => 0 };
     Ok(Ok(kept.unwrap_or(usual.to_le_bytes().to_vec())))
 }
 
@@ -324,6 +325,7 @@ async fn calls(c: &Core, n: u32, a: [u32; 6]) -> Result<Option<std::result::Resu
             socket(c, fd).await?;
             let new = number(c, Req::Accept { fd }).await? as Fd;
             let new = made(c, new, if n == 242 { a[3] } else { 0 }).await?;
+            c.same_limits(fd, new as Fd);
             if a[1] != 0 { let name = c.sys(Req::SocketName { fd: new as Fd, peer: true }).await?.text()?; put_address(c, &name, a[1], a[2])?; }
             ok(new)
         }
@@ -379,6 +381,13 @@ async fn calls(c: &Core, n: u32, a: [u32; 6]) -> Result<Option<std::result::Resu
                     if at != [0; 4] && at[0] != 127 { return Ok(Some(Err(EADDRNOTAVAIL))); }
                     value = at.to_vec();
                 }
+                (6, 1) => value = ((n != 0) as u32).to_le_bytes().to_vec(),
+                (6, 4 | 5) if !(1..=32767).contains(&n) => return Err(Code::EINVAL.into()),
+                (6, 6) if !(1..=127).contains(&n) => return Err(Code::EINVAL.into()),
+                (6, 18) if n < 0 => return Err(Code::EINVAL.into()),
+                // TCP_DEFER_ACCEPT counts how often it would ask again: after 1, 3, 7 seconds and so on.
+                (6, 9) => { let (mut span, mut wait, mut times) = (1, 1, 1); while n > span && times < 255 { times += 1; wait = (wait * 2).min(120); span += wait; } value = (if n > 0 { span } else { 0 }).to_le_bytes().to_vec(); }
+                (6, 13) => { value.truncate(15); let name = value.split(|b| *b == 0).next().unwrap_or_default(); if !matches!(name, b"cubic" | b"reno") { return Err(Code::ENOENT.into()); } value = name.to_vec(); value.resize(16, 0); }
                 (41, 17) if n > 1 => return Ok(Some(Err(19))),
                 (41, 26) => {
                     if !c.sys(Req::SocketName { fd, peer: false }).await?.text()?.ends_with(":0") { return Err(Code::EINVAL.into()); }
@@ -386,7 +395,8 @@ async fn calls(c: &Core, n: u32, a: [u32; 6]) -> Result<Option<std::result::Resu
                 }
                 _ => {}
             }
-            c.options.borrow_mut().insert((fd, a[1], a[2]), value);
+            if a[1] == SOL_SOCKET && matches!(a[2], 66 | 67) { c.options.borrow_mut().insert((fd, a[1], a[2]), value.clone()); }
+            c.sys(Req::SocketOption { fd, level: a[1], name: a[2], to: Some(value) }).await?;
             ok(0)
         }
         209 => {

@@ -6,10 +6,15 @@ const OPENSSL: Source = Source { url: "https://github.com/openssl/openssl/releas
 /// Mozilla's list of certificate authorities, as curl's project extracts it.
 const AUTHORITIES: Source = Source { url: "https://curl.se/ca/cacert-2026-12-03.pem", sha256: "e356a5219f234da64b8589947e3a6f1ed9fc0906358c8d354d804bf3c0ff2f12" };
 
-/// Where programs look for them: /etc/ssl/cert.pem as on Alpine and the BSDs, which is OpenSSL's own default too, and Debian's place.
+/// Where programs look for them, and OpenSSL's settings: /etc/ssl/cert.pem as on Alpine and the BSDs, which is OpenSSL's own default too, and Debian's place.
 pub fn authorities() -> Res<Vec<(String, Vec<u8>)>> {
     let pem = fs::read(download(AUTHORITIES.url, AUTHORITIES.sha256)?)?;
-    Ok(["/etc/ssl/cert.pem", "/etc/ssl/certs/ca-certificates.crt"].map(|p| (p.to_string(), pem.clone())).into())
+    let mut all: Vec<_> = ["/etc/ssl/cert.pem", "/etc/ssl/certs/ca-certificates.crt"].map(|p| (p.to_string(), pem.clone())).into();
+    // OpenSSL's own settings, which programs that make keys and certificates read.
+    let conf = Command::new("tar").arg("xOf").arg(download(OPENSSL.url, OPENSSL.sha256)?).arg("openssl-3.5.10/apps/openssl.cnf").output()?.stdout;
+    if conf.is_empty() { return Err("OpenSSL's archive has no openssl.cnf".into()); }
+    all.push(("/etc/ssl/openssl.cnf".into(), conf));
+    Ok(all)
 }
 /// include/, lib/ and LICENSE.txt, made with this compiler. It has no assembly for WebAssembly, and nothing that needs `fork`, engines or modules.
 pub fn openssl(cc: &(PathBuf, Vec<u8>)) -> Res<PathBuf> {

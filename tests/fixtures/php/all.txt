@@ -1,0 +1,67 @@
+== language
+8.6.1 Linux ints Spades 5
+? 1,4,9,16,25
+1got it
+234
+no end: 1
+Division by zero
+finally
+50000
+== fibers
+2 6 done
+600
+in the fiber: thrown in
+out again
+never resumed, but cleaned up
+== text and numbers
+Über Alle Maßen 3 ok
+03.14|ab    |******42|1010|1.234568e+4
+{"a":0.30000000000000004,"ü":[true,null,"\/"]} 2
+100000000000000000000 3.33333 2d711642b726b04401627ca9fbac32f5c8530fb1903cc4db02258717921a4881 891568578 0cc175b9c0f1b6a831c399e269772661
+12 15 169
+2025-03-01T12:00:00+01:00 4 2 4
+4
+== files
+3 14 two locked
+d/e d/e/b.txt d/e/l b.txt
+400 packed
+10000 plain
+"a b","q""q","1,2"
+application/zip
+from a tar
+== databases and XML
+{"a":3,"b":"üü"}{"a":2,"b":"yy"}{"a":1,"b":"xx"}
+SQLSTATE[HY000]: General error: 1 near "nonsense": syntax error
+2 1 there new
+<r k="&lt;v&gt;"/> Opening and ending tag mismatch: b line 1 and a
+== processes and signals
+from a shell
+3 through cat 0
+from the child 7
+a busy loop heard the alarm: yes
+signal 10
+a child of a program with fibers
+9
+not in the child
+a child leaves, though a fiber waits
+4
+a child made in a fiber
+and what it left for its end
+5
+heard in the fiber
+after it
+held
+heard in the script
+again
+heard in the script
+== sockets
+ping
+1 pong
+to myself 1
+127.0.0.1
+1 secret 1
+
+Fatal error: Maximum execution time of 1 second exceeded in /home/user/all/all.php on line 59
+Stack trace:
+#0 {main}
+at the end: Maximum execution time of 1 second exceeded

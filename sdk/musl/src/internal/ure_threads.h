@@ -13,7 +13,7 @@ struct __ure_thread {
 	/* sigaltstack */
 	char *alt; unsigned alt_size;
 	pthread_t of; struct __ure_thread *next;
-};
+/* It only waits for another that goes on in its place (ure_signals_follow). */ int aside; };
 extern hidden _Thread_local struct __ure_thread __ure_mine;
 hidden void __ure_thread_added(pthread_t);
 hidden void __ure_thread_gone(void);

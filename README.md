@@ -29,6 +29,7 @@ URE has a desktop with files and shortcuts, a file manager, a text editor, an im
 | Lua 5.5 | `lua`, `luac` | `echo 'print("Hello from " .. _VERSION)' > a.lua && lua a.lua` |
 | Perl 5.44. Not inside the HTML file: copy `perl.urepkg` into the folder and double-click it | `perl`, `prove`, `perldoc`, `cpan` | `perl -E 'say "Hello from $^V"'` |
 | Ruby 4.0. Not inside the HTML file: copy `ruby.urepkg` into the folder and double-click it | `ruby`, `irb`, `gem`, `bundle`, `rake` | `ruby -e 'puts "Hello from #{RUBY_VERSION}"'` |
+| PHP 8.6 with Composer. Not inside the HTML file: copy `php.urepkg` into the folder and double-click it | `php`, `php -S`, `composer` | `php -r 'echo "Hello from ", PHP_VERSION, "\n";'` |
 | Rust, experimental. Not inside the HTML file: copy `rust.urepkg` (59 MB) into the folder and double-click it. Needs `ure-mt.html` | `rustc` | `rustc -O main.rs && ./main` |
 
 The first start in a new folder takes some seconds longer, because it unpacks the compilers and Python there (160 MB).

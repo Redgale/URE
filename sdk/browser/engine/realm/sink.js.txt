@@ -2148,8 +2148,8 @@ function installDom() {
 	function onKey(e) {
 		const k = e.key;
 		const ctrl = e.ctrlKey || e.metaKey;
-		const interesting = (ctrl && /^[tlwr]$/i.test(k)) || k === "F5" || k === "F12" || k === "Escape" || (e.altKey && (k === "ArrowLeft" || k === "ArrowRight")) || (ctrl && e.shiftKey && /^[tijc]$/i.test(k));
-		if (!interesting) return;
+		// what of these is the Browser's, shortcut() knows
+		if (!ctrl && !e.altKey && !/^(F\d+|Escape)$/.test(k)) return;
 		// Escape is also forwarded (with repeat) so a held Esc can leave our fallback
 		// fullscreen; shortcut() returns false for it otherwise, so the page still gets it
 		if (B.shortcut({ key: k, ctrl, alt: e.altKey, shift: e.shiftKey, meta: e.metaKey, repeat: e.repeat })) e.preventDefault();

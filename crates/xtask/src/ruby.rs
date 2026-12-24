@@ -13,7 +13,7 @@ const KNOWN: [(&str, &str); 10] = [("rb_cv_binary_elf", "yes"), ("ac_cv_header_e
     ("ac_cv_func_sigaltstack", "no"), ("ac_cv_func_getcontext", "no"), ("ac_cv_func_dladdr", "no"), ("ac_cv_func_backtrace", "no")];
 
 /// zlib, libyaml and OpenSSL in one directory, with their licences.
-fn libraries(cc: &Path) -> Res<PathBuf> {
+pub fn libraries(cc: &Path) -> Res<PathBuf> {
     let of = fs::read(cc)?;
     let tls = crate::tls::openssl(&(cc.to_path_buf(), of.clone()))?;
     kept("ruby-libraries", &[crate::python::ZLIB.sha256.as_bytes(), crate::host::LIBYAML.sha256.as_bytes(), tls.as_os_str().as_encoded_bytes(), &of, include_bytes!("ruby.rs")], |dir| {
@@ -49,7 +49,7 @@ fn files() -> Res<PathBuf> {
         make(Command::new(source.join("configure")).envs(KNOWN).env("CC", &cc).envs([("AR", "llvm-ar"), ("RANLIB", "llvm-ranlib"), ("NM", "llvm-nm"), ("OBJCOPY", "llvm-objcopy"), ("OBJDUMP", "llvm-objdump"), ("STRIP", "true")])
             .args(["--host=wasm32-unknown-linux-musl", "--build=x86_64-pc-linux-gnu", "--prefix=/usr", "--disable-shared", "--with-static-linked-ext", "--disable-dln", "--disable-yjit", "--disable-zjit", "--disable-install-doc", "--disable-dtrace", "--disable-pie", "--without-gmp"])
             // Fibers are threads that wait for each other. What functions take on the stack is counted generously (ure.patch).
-            .args(["--with-coroutine=pthread", "--with-out-ext=pty", "LDFLAGS=-Wl,-z,stack-size=67108864", "cppflags=", "debugflags=-g0"])
+            .args(["--with-coroutine=pthread", "LDFLAGS=-Wl,-z,stack-size=67108864", "cppflags=", "debugflags=-g0"])
             .arg(format!("--with-baseruby={}", host.join("ruby").display())).args(["openssl", "zlib", "libyaml"].map(|l| format!("--with-{l}-dir={with}"))))?;
         make(Command::new("make").arg(format!("-j{}", std::thread::available_parallelism()?)))?;
         // RubyGems leaves out gems whose C parts were not built. Those of these are in Ruby itself (gems.sh).

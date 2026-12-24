@@ -39,7 +39,24 @@
          }
      }
  
-@@ -187,12 +185,10 @@
+@@ -165,12 +163,11 @@
+         return self.0.st_nlink.try_into().unwrap();
+         #[cfg(windows)]
+         return self.0.number_of_links();
+-        // WASI: nlink is not available in std::fs::Metadata, return 1
+         #[cfg(target_os = "wasi")]
+-        return 1;
+-    }
+-
+-    #[cfg(unix)]
++        return self.0.st_nlink;
++    }
++
++    #[cfg(any(unix, target_os = "wasi"))]
+     pub fn inode(&self) -> u64 {
+         #[cfg(all(not(any(target_os = "netbsd")), target_pointer_width = "64"))]
+         return self.0.st_ino;
+@@ -187,12 +184,10 @@
      }
  }
  
@@ -53,7 +70,7 @@
      }
  }
  
-@@ -220,8 +216,8 @@
+@@ -220,8 +215,8 @@
          }
          #[cfg(target_os = "wasi")]
          {
@@ -64,8 +81,22 @@
          }
      }
  }
-@@ -464,12 +460,26 @@
- #[cfg(not(unix))]
+@@ -461,15 +456,39 @@
+     Ok(result)
+ }
+ 
+-#[cfg(not(unix))]
++/// For WASI, Rust's library has the mode but shows it only in its text for debugging: `0o100644`.
++#[cfg(target_os = "wasi")]
++pub fn display_permissions(metadata: &fs::Metadata, display_file_type: bool) -> String {
++    let text = format!("{:?}", metadata.permissions());
++    let digits = text.split("0o").nth(1).unwrap_or_default();
++    let end = digits.find(|c: char| !c.is_digit(8)).unwrap_or(digits.len());
++    let usual = if metadata.is_dir() { 0o40755 } else { 0o100644 };
++    display_permissions_unix(u32::from_str_radix(&digits[..end], 8).unwrap_or(usual), display_file_type)
++}
++
++#[cfg(not(any(unix, target_os = "wasi")))]
  /// Display the permissions of a file
  pub fn display_permissions(metadata: &fs::Metadata, display_file_type: bool) -> String {
 +    #[cfg(target_os = "wasi")]
@@ -139,38 +170,6 @@
          _ => Err(CatError::UnknownFiletype {
              ft_debug: format!("{ft:?}"),
          }),
---- a/uucore-0.9.0/src/lib/features/fs.rs
-+++ b/uucore-0.9.0/src/lib/features/fs.rs
-@@ -163,9 +163,8 @@
-         return self.0.st_nlink.try_into().unwrap();
-         #[cfg(windows)]
-         return self.0.number_of_links();
--        // WASI: nlink is not available in std::fs::Metadata, return 1
-         #[cfg(target_os = "wasi")]
--        return 1;
-+        return self.0.st_nlink;
-     }
- 
-     #[cfg(unix)]
-@@ -457,7 +456,17 @@
-     Ok(result)
- }
- 
--#[cfg(not(unix))]
-+/// For WASI, Rust's library has the mode but shows it only in its text for debugging: `0o100644`.
-+#[cfg(target_os = "wasi")]
-+pub fn display_permissions(metadata: &fs::Metadata, display_file_type: bool) -> String {
-+    let text = format!("{:?}", metadata.permissions());
-+    let digits = text.split("0o").nth(1).unwrap_or_default();
-+    let end = digits.find(|c: char| !c.is_digit(8)).unwrap_or(digits.len());
-+    let usual = if metadata.is_dir() { 0o40755 } else { 0o100644 };
-+    display_permissions_unix(u32::from_str_radix(&digits[..end], 8).unwrap_or(usual), display_file_type)
-+}
-+
-+#[cfg(not(any(unix, target_os = "wasi")))]
- /// Display the permissions of a file
- pub fn display_permissions(metadata: &fs::Metadata, display_file_type: bool) -> String {
-     #[cfg(target_os = "wasi")]
 --- a/uu_dd-0.9.0/src/dd.rs
 +++ b/uu_dd-0.9.0/src/dd.rs
 @@ -22,16 +22,19 @@
@@ -452,8 +451,37 @@
      output_thread
          .join()
          .expect("Failed to join with the output thread.");
+--- a/uu_ls-0.9.0/src/config.rs
++++ b/uu_ls-0.9.0/src/config.rs
+@@ -204,7 +204,7 @@
+     pub(crate) size_format: SizeFormat,
+     pub(crate) directory: bool,
+     pub(crate) time: MetadataTimeField,
+-    #[cfg(unix)]
++    #[cfg(any(unix, target_os = "wasi"))]
+     pub(crate) inode: bool,
+     pub(crate) color: Option<LsColors>,
+     pub(crate) long: LongFormat,
+@@ -981,7 +981,7 @@
+             directory: options.get_flag(options::DIRECTORY),
+             time,
+             color,
+-            #[cfg(unix)]
++            #[cfg(any(unix, target_os = "wasi"))]
+             inode: options.get_flag(options::INODE),
+             long,
+             alloc_size: options.get_flag(options::size::ALLOCATION_SIZE),
 --- a/uu_ls-0.9.0/src/display.rs
 +++ b/uu_ls-0.9.0/src/display.rs
+@@ -68,7 +68,7 @@
+ }
+ 
+ pub(crate) struct PaddingCollection {
+-    #[cfg(unix)]
++    #[cfg(any(unix, target_os = "wasi"))]
+     pub(crate) inode: usize,
+     pub(crate) link_count: usize,
+     pub(crate) uname: usize,
 @@ -258,7 +258,9 @@
          };
          #[cfg(unix)]
@@ -465,7 +493,44 @@
          let nlink_len = display_symlink_count(md).len();
          (
              nlink_len,
-@@ -606,12 +608,12 @@
+@@ -341,9 +343,9 @@
+         let padding_collection = calculate_padding_collection(items, config, state);
+ 
+         for item in items {
+-            #[cfg(unix)]
++            #[cfg(any(unix, target_os = "wasi"))]
+             let should_display_leading_info = config.inode || config.alloc_size;
+-            #[cfg(not(unix))]
++            #[cfg(not(any(unix, target_os = "wasi")))]
+             let should_display_leading_info = config.alloc_size;
+ 
+             if should_display_leading_info {
+@@ -373,9 +375,9 @@
+ 
+         let mut names_vec = Vec::with_capacity(items.len());
+ 
+-        #[cfg(unix)]
++        #[cfg(any(unix, target_os = "wasi"))]
+         let should_display_leading_info = config.inode || config.alloc_size;
+-        #[cfg(not(unix))]
++        #[cfg(not(any(unix, target_os = "wasi")))]
+         let should_display_leading_info = config.alloc_size;
+ 
+         for i in items {
+@@ -550,6 +552,12 @@
+         }
+     }
+ 
++    #[cfg(target_os = "wasi")]
++    if config.inode {
++        let inode = padding.inode;
++        write!(out, "{:>inode$} ", inode_of(item))?;
++    }
++
+     if config.alloc_size {
+         let s: Cow<'_, str> = if let Some(md) = item.metadata() {
+             display_size(get_block_size(md, config), config).into()
+@@ -606,12 +614,12 @@
  
  #[cfg(not(unix))]
  fn display_uname(_metadata: &Metadata, _config: &Config, _uid_cache: &mut ()) -> &'static str {
@@ -480,7 +545,7 @@
  }
  
  fn display_date(
-@@ -908,9 +910,13 @@
+@@ -908,9 +916,13 @@
                  .push(alt_access_indicator(item, config, is_acl_set));
          }
          state.display_buf.push(b' ');
@@ -495,11 +560,18 @@
  
          if config.long.owner {
              state.display_buf.push(b' ');
-@@ -1326,7 +1332,14 @@
+@@ -1326,7 +1338,21 @@
      padding_collections
  }
  
 -#[cfg(not(unix))]
++#[cfg(target_os = "wasi")]
++fn inode_of(item: &PathData) -> String {
++    let follow = item.metadata().is_some_and(|m| !m.is_symlink());
++    let info = uucore::fs::FileInformation::from_path(item.path(), follow);
++    info.map_or_else(|_| "?".into(), |i| i.inode().to_string())
++}
++
 +#[cfg(target_os = "wasi")]
 +fn display_symlink_count(item: &PathData) -> String {
 +    let follow = item.metadata().is_some_and(|m| !m.is_symlink());
@@ -511,6 +583,26 @@
  fn display_symlink_count(_metadata: &Metadata) -> String {
      // Currently not sure of how to get this on Windows, so I'm punting.
      // Git Bash looks like it may do the same thing.
+@@ -1340,6 +1366,8 @@
+     state: &mut ListState,
+ ) -> PaddingCollection {
+     let mut padding_collections = PaddingCollection {
++        #[cfg(target_os = "wasi")]
++        inode: 1,
+         link_count: 1,
+         uname: 1,
+         group: 1,
+@@ -1350,6 +1378,10 @@
+     };
+ 
+     for item in items {
++        #[cfg(target_os = "wasi")]
++        if config.inode {
++            padding_collections.inode = inode_of(item).len().max(padding_collections.inode);
++        }
+         if config.alloc_size {
+             if let Some(md) = item.metadata() {
+                 let block_size_len = display_size(get_block_size(md, config), config).len();
 --- a/uu_ls-0.9.0/src/ls.rs
 +++ b/uu_ls-0.9.0/src/ls.rs
 @@ -1567,7 +1567,17 @@
@@ -635,3 +727,20 @@
  
      Ok(copy_debug)
  }
+--- a/uu_tty-0.9.0/src/tty.rs
++++ b/uu_tty-0.9.0/src/tty.rs
+@@ -51,8 +51,12 @@
+     };
+     #[cfg(target_os = "wasi")]
+     let write_result = if std::io::stdin().is_terminal() {
+-        // maximize compatibility
+-        writeln!(stdout, r"/dev/tty")
++        // URE knows its number.
++        #[link(wasm_import_module = "ure_v0")]
++        unsafe extern "C" { fn fd_path(fd: i32, to: *mut u8, size: usize) -> i32; }
++        let mut name = [0; 64];
++        let n = unsafe { fd_path(0, name.as_mut_ptr(), name.len()) };
++        writeln!(stdout, "{}", str::from_utf8(&name[..n.max(0) as usize]).ok().filter(|n| !n.is_empty()).unwrap_or("/dev/tty"))
+     } else {
+         set_exit_code(1);
+         writeln!(stdout, "{}", translate!("tty-not-a-tty"))

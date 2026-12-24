@@ -20,6 +20,12 @@ pub struct Dirent { pub name: Vec<u8>, pub kind: u8, pub ino: u64 }
 
 macro_rules! imports { ($($id:literal $module:ident $name:literal)*) => {
     pub fn import_id(module: &str, name: &str) -> i32 { match (module, name) { $((m, $name) if imports!(@m $module m) => $id,)* _ => -1 } }
+    #[cfg(test)]
+    #[test]
+    fn every_import_has_a_name_and_a_number_of_its_own() {
+        let all = [$(($id, stringify!($module), $name)),*];
+        for (i, a) in all.iter().enumerate() { for b in &all[..i] { assert!(a.0 != b.0 && (a.1, a.2) != (b.1, b.2), "{a:?} {b:?}"); } }
+    }
 }; (@m p1 $m:ident) => { $m == P1 }; (@m wasi $m:ident) => { $m == "wasi" && cfg!(feature = "threads") }; (@m ure $m:ident) => { $m == "ure_v0" }; (@m linux $m:ident) => { $m == "linux" }; }
 imports! {
     0 p1 "args_get" 1 p1 "args_sizes_get" 2 p1 "environ_get" 3 p1 "environ_sizes_get" 4 p1 "clock_res_get" 5 p1 "clock_time_get"
@@ -37,7 +43,7 @@ imports! {
     93 ure "socket" 94 ure "bind" 95 ure "listen" 96 ure "connect" 97 ure "accept" 98 ure "socket_name" 99 ure "eventfd"
     100 ure "window_create" 101 ure "window_set" 102 ure "window_cursor" 103 ure "choose" 104 ure "sound_open" 105 ure "sound_control"
     106 ure "datagram" 107 ure "send_to" 108 ure "receive_from" 109 ure "socket_error"
-    110 linux "start_size" 111 linux "start" 112 linux "syscall" 113 linux "borrow" 114 ure "limit" 115 ure "chmod" 116 ure "umask" 117 ure "mkfifo" 118 ure "next_mode" 119 ure "priority" 120 ure "cuts" 121 ure "window_pointer" 122 ure "space" 123 ure "chdir"
+    110 linux "start_size" 111 linux "start" 112 linux "syscall" 113 linux "borrow" 114 ure "limit" 115 ure "chmod" 116 ure "umask" 117 ure "mkfifo" 118 ure "next_mode" 119 ure "priority" 120 ure "cuts" 121 ure "window_pointer" 122 ure "space" 123 ure "chdir" 124 ure "cpu_alarm" 125 ure "await_signal"
 }
 
 #[wasm_bindgen]
@@ -68,7 +74,7 @@ pub fn dispatch(c: Rc<Core>, id: u32, a: Vec<i64>) -> Pin<Box<dyn Future<Output 
             111 => return crate::linux::start(&c, u(&a, 0)).map_or(-1, |_| 0),
             113 => return crate::linux::borrow(&c, u(&a, 0)).await,
             112 => return crate::linux::call(&c, u(&a, 0), std::array::from_fn(|i| u(&a, i + 1))).await,
-            106..=109 | 114..=123 => return process(&c, id, &a).await.unwrap_or_else(|e| -(e.code as i32)),
+            106..=109 | 114..=125 => return process(&c, id, &a).await.unwrap_or_else(|e| -(e.code as i32)),
             _ => {}
         }
         wasi(&c, id, &a).await.map_or_else(|e| e.code as i32, |_| 0)
@@ -203,10 +209,11 @@ async fn process(c: &Core, id: u32, a: &[i64]) -> Result<i32> {
         78 => number(c, Req::Signals { set: (u(a, 0) != 0).then(|| (u(a, 1) as u64, u(a, 2) as u64, u(a, 3) as u64)) }).await,
         79 => number(c, Req::TakeSignals).await,
         80 => number(c, Req::Alarm { ms: option(0).map(f64::from) }).await,
+        124 => number(c, Req::CpuAlarm { signal: usi::Signal::from_number(u(a, 0)).ok_or(Code::EINVAL)?, ms: option(1).map(f64::from) }).await,
         81 => number(c, Req::TtyGroup { fd: u(a, 0), to: option(1) }).await,
         82 => {
             let (p, flag) = (u(a, 2), |b: u8| b != 0);
-            let to = if u(a, 1) != 0 { let b = c.memory.get(p, 7)?; Some(usi::TtyMode { echo: flag(b[0]), canonical: flag(b[1]), signals: flag(b[2]), cr_to_nl: flag(b[3]), nl_to_crnl: flag(b[4]), min: b[5], time: b[6] }) } else { None };
+            let to = if u(a, 1) != 0 { let b = c.memory.get(p, 7)?; Some(usi::TtyMode { echo: flag(b[0]), canonical: flag(b[1]), signals: flag(b[2]), cr_to_nl: flag(b[3]), nl_to_crnl: flag(b[4]), min: b[5], time: b[6], ..c.sys(Req::TtyMode { fd: u(a, 0), to: None }).await?.tty_mode()? }) } else { None };
             let m = c.sys(Req::TtyMode { fd: u(a, 0), to }).await?.tty_mode()?;
             c.memory.put(p, &[m.echo as u8, m.canonical as u8, m.signals as u8, m.cr_to_nl as u8, m.nl_to_crnl as u8, m.min, m.time]).map(|_| 0)
         }
@@ -258,6 +265,7 @@ async fn process(c: &Core, id: u32, a: &[i64]) -> Result<i32> {
             Ok(l.pid as i32)
         }
         85 => c.sys(Req::Poll { subs: vec![], timeout_ms: None }).await.map(|_| 0),
+        125 => c.sys(Req::AwaitSignal).await.map(|_| 0),
         86 => Ok(c.sys(Req::Ps).await?.procs()?.iter().find(|p| p.pid == c.init.pid).map_or(1, |p| p.ppid) as i32),
         70 => { let Val::Fds(r, w) = c.sys(Req::Pipe).await? else { return Err(Code::EIO.into()) }; c.memory.put_u32(u(a, 0), r)?; c.memory.put_u32(u(a, 0) + 4, w)?; Ok(0) }
         _ => { let to = Some(u(a, 1)).filter(|t| *t != u32::MAX); if let Some(t) = to.filter(|t| *t != u(a, 0)) { c.forget(t); } Ok(c.sys(Req::Dup { fd: u(a, 0), to }).await?.num()? as i32) }
@@ -285,7 +293,9 @@ fn u(a: &[i64], i: usize) -> u32 { a.get(i).copied().unwrap_or_default() as u32 
 
 impl Core {
     pub async fn info(&self, fd: Fd) -> Result<FdInfo> { self.sys(Req::FdInfo { fd }).await?.fd_info() }
-    pub fn forget(&self, fd: Fd) { self.listings.borrow_mut().remove(&fd); self.places.borrow_mut().remove(&fd); self.synced.borrow_mut().remove(&fd); }
+    pub fn forget(&self, fd: Fd) { self.listings.borrow_mut().remove(&fd); self.places.borrow_mut().remove(&fd); self.options.borrow_mut().retain(|k, _| k.0 != fd); self.synced.borrow_mut().remove(&fd); }
+    /// How long calls may wait is known here: what `new` shares with `old`, or has from it.
+    pub fn same_limits(&self, old: Fd, new: Fd) { let mut all = self.options.borrow_mut(); let more: Vec<_> = all.iter().filter(|(k, _)| k.0 == old).map(|(k, v)| ((new, k.1, k.2), v.clone())).collect(); all.extend(more); }
     fn at(&self, dir: Fd, ptr: u32, len: u32) -> Result<At> { let path = self.memory.text(ptr, len)?; if path.is_empty() { return Err(Code::ENOENT.into()); } Ok(At { dir: Some(dir), path }) }
     fn strings(&self, items: &[String], mut table: u32, mut buf: u32) -> Result<()> {
         for s in items { let s = usi::bytes_of(s); self.memory.put_u32(table, buf)?; self.memory.put(buf, &s)?; self.memory.put(buf + s.len() as u32, &[0])?; table += 4; buf += s.len() as u32 + 1; }

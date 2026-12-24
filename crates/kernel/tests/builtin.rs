@@ -86,3 +86,10 @@ async fn waits<F: Future + Unpin>(f: &mut F) -> bool { tokio::time::timeout(Dura
     // If they never arrive, they are not there.
     b.settled(); assert_eq!(m.await.unwrap_err().code, Code::ENOENT); assert_eq!(b.list("/usr/bin").await.unwrap().len(), 2);
 }
+/// Who opens the menu waits for all shortcuts, so they come before what else a package has.
+#[tokio::test] async fn shortcuts_of_programs_come_first() {
+    let s = set("1", &[("a", &[("/usr/bin/a", "x"), ("/usr/lib/a.css", "x"), ("/usr/share/applications/a.desktop", "x"), ("/usr/lib/b", "x")])]);
+    let b = MemoryBackend::default(); let order = RefCell::new(vec![]);
+    builtin::place(&b, &s[..], &|_| false, &|step| if let builtin::Step::Here(p) = step { order.borrow_mut().push(p); }).await.unwrap();
+    assert_eq!(order.borrow()[0], "/usr/share/applications/a.desktop");
+}

@@ -9,6 +9,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/prctl.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
@@ -47,8 +48,19 @@ static void threads(void) {
   pthread_mutex_unlock(&held); SAY("the other thread: %d\n", pthread_join(w, 0));
 }
 
+/* A child hears of its parent's end, and its own children do not. */
+static void orphaned(void) {
+  int tells[2], none; char how = 0, more = 0; pipe(tells); pid_t p;
+  if (!(p = fork())) {
+    signal(SIGUSR1, note); prctl(PR_SET_PDEATHSIG, SIGUSR1); pid_t parent = getpid();
+    if (!fork()) { prctl(PR_GET_PDEATHSIG, &none); how = none ? 'i' : 'n'; prctl(PR_SET_PDEATHSIG, SIGUSR1); write(tells[1], &how, 1); while (getppid() == parent && !got) usleep(5000); for (int i = 0; i < 100 && !got; i++) usleep(10000); how = got == SIGUSR1 ? 'y' : 'n'; write(tells[1], &how, 1); _exit(0); }
+    read(tells[0], &how, 1); _exit(how);
+  }
+  int s = ended(p); close(tells[1]); read(tells[0], &more, 1); SAY("the signal at the parent's end: inherited %c, came %c\n", s, more); close(tells[0]);
+}
 int main(void) {
   pid_t p; char b[64]; int down[2], up[2];
+  orphaned();
   if (!(p = split())) { value = 2; exit(3); }
   SAY("returned from a function: %d, value %d\n", ended(p), value);
   if (!(p = deep(50))) { value = 9; exit(4); }

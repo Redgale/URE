@@ -257,6 +257,8 @@ impl Process {
         #[cfg(feature = "threads")]
         self.core.shared.take();
     }
+    /// Whether no thread of the program has anything to do, though none waits for an answer.
+    pub fn idle(&self, all: bool) { self.core.post(0, Some(&usi::encode(&Req::Idle(all))), None); }
     /// Ends what a thread of a Linux program waits for, because it has to handle a signal.
     pub fn interrupt(&self, thread: u32) {
         let key = self.core.active.borrow().get(&thread).copied();

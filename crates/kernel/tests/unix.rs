@@ -59,6 +59,22 @@ t!(what_was_written_before_a_signal_is_counted, |t| { let p = t.spawn(&["/bin/ca
 t!(broken_pipes_are_only_an_error_for_those_who_ask, |t| { let (r, w) = t.pipe().await; let p = t.spawn(&["/bin/cat"], |s| s.stdio = Some([r, w, w])).await.unwrap(); t.c(Req::Close { fd: r }).await.unwrap(); t.p(p, Req::Close { fd: 0 }).await.unwrap(); t.handle(p, 0, bit(Signal::Pipe), 0).await; err!(t.p(p, Req::Write { fd: 1, data: b"x".to_vec(), at: None }), EPIPE); t.p(p, Req::Getcwd).await.unwrap(); });
 t!(alarms, |t| { let p = t.spawn(&["/bin/cat"], |_| ()).await.unwrap(); t.handle(p, bit(Signal::Alrm), 0, 0).await; t.p(p, Req::Alarm { ms: Some(5.0) }).await.unwrap(); t.p(p, Req::Alarm { ms: Some(20.0) }).await.unwrap(); err!(t.p(p, Req::Read { fd: 0, len: 1, at: None }), EINTR); assert_eq!(t.taken(p).await, bit(Signal::Alrm));
     t.p(p, Req::Alarm { ms: Some(5.0) }).await.unwrap(); t.p(p, Req::Alarm { ms: None }).await.unwrap(); tokio::time::sleep(Duration::from_millis(15)).await; assert_eq!(t.taken(p).await, 0); });
+t!(alarms_of_computing_time_stand_still_while_the_process_waits, |t| {
+    let p = t.spawn(&["/bin/cat"], |_| ()).await.unwrap(); t.handle(p, bit(Signal::Prof) | bit(Signal::Alrm), 0, 0).await; let set = |ms| t.p(p, Req::CpuAlarm { signal: Signal::Prof, ms });
+    // It computes while no call of its own waits.
+    set(Some(30.0)).await.unwrap(); t.p(p, Req::Alarm { ms: Some(80.0) }).await.unwrap(); err!(t.p(p, Req::Read { fd: 0, len: 1, at: None }), EINTR); assert_eq!(t.taken(p).await, bit(Signal::Alrm), "waiting is not computing");
+    assert!(matches!(set(Some(20.0)).await, Ok(Val::Num(1..=30)))); tokio::time::sleep(Duration::from_millis(60)).await; assert_eq!(t.taken(p).await, bit(Signal::Prof)); assert_eq!(set(None).await, Ok(Val::Num(0)));
+    set(Some(10.0)).await.unwrap(); set(None).await.unwrap(); tokio::time::sleep(Duration::from_millis(30)).await; assert_eq!(t.taken(p).await, 0); err!(t.p(p, Req::CpuAlarm { signal: Signal::Term, ms: None }), EINVAL);
+});
+t!(a_program_with_threads_computes_unless_all_of_them_wait, |t| {
+    let p = t.spawn(&["/bin/cat"], |_| ()).await.unwrap(); let rest = |ms| tokio::time::sleep(Duration::from_millis(ms)); let used = async || t.p(p, Req::Times).await.unwrap().span().unwrap().0;
+    // One of its threads waits for another, and listens for signals meanwhile. That one computes.
+    let mut listens = Box::pin(t.p(p, Req::Keyed { key: 1, req: Box::new(Req::AwaitSignal) })); assert!(futures::poll!(&mut listens).is_pending());
+    let a = used().await; rest(40).await; let b = used().await; assert!(b - a >= 35.0, "{}", b - a);
+    // Now that one waits as well, for time to pass.
+    t.p(p, Req::Idle(true)).await.unwrap(); let b = used().await; rest(40).await; assert_eq!(used().await, b); t.p(p, Req::Idle(false)).await.unwrap(); rest(20).await; assert!(used().await - b >= 15.0);
+    t.handle(p, bit(Signal::Usr1), 0, 0).await; t.kill(p, Signal::Usr1).await; assert_eq!(listens.await.unwrap_err().code, Code::EINTR);
+});
 t!(stopping_and_continuing_is_reported_to_the_parent, |t| { let p = t.spawn(&["/bin/cat"], |_| ()).await.unwrap(); t.handle(p, bit(Signal::Chld), 0, 0).await; let c = t.fork(p).await.unwrap(); let (r, w) = t.pipe().await; let q = t.spawn(&["/bin/cat"], |s| s.stdio = Some([r, w, w])).await.unwrap(); let _ = q;
     let mut read = Box::pin(t.p(c, Req::Read { fd: 0, len: 9, at: None })); assert!(blocked(&mut read).await); t.p(p, Req::Kill { pid: c, signal: Signal::Tstp }).await.unwrap(); assert_eq!(t.wait(p, Who::Any, true).await.unwrap(), Some((c, Change::Stopped(Signal::Tstp)))); assert_eq!(t.wait(p, Who::Any, false).await.unwrap(), None, "told once"); assert_eq!(t.taken(p).await, bit(Signal::Chld));
     let mut other = Box::pin(t.p(c, Req::Getcwd)); assert!(blocked(&mut other).await, "a stopped process gets no answers"); t.p(p, Req::Kill { pid: c, signal: Signal::Cont }).await.unwrap(); other.await.unwrap(); assert_eq!(t.wait(p, Who::Pid(c), true).await.unwrap(), Some((c, Change::Continued)));
@@ -72,9 +88,20 @@ t!(the_terminal_belongs_to_one_group, |t| { let out = Rc::new(RefCell::new(vec![
     let mut r = Box::pin(t.p(b, Req::Read { fd: 0, len: 9, at: None })); assert!(blocked(&mut r).await); assert_eq!(t.wait(p, Who::Pid(b), true).await.unwrap(), Some((b, Change::Stopped(Signal::Ttin))), "a background process may not read"); t.p(p, Req::TtyGroup { fd: 0, to: Some(b) }).await.unwrap(); t.kill(b, Signal::Cont).await; term.tty.input(b"hi\r"); assert_eq!(r.await.unwrap().data().unwrap(), b"hi\n");
     t.p(p, Req::TtyGroup { fd: 0, to: Some(p) }).await.unwrap(); term.tty.input(b"\x03"); assert_eq!(t.taken(p).await & bit(Signal::Int), bit(Signal::Int)); });
 t!(terminal_modes, |t| { let out = Rc::new(RefCell::new(vec![])); let o = out.clone(); let term: Terminal = t.k.open_terminal((80, 24), Box::new(move |b| o.borrow_mut().extend_from_slice(b))); let p = term.spawn(SpawnArgs { argv: strs(&["/bin/cat"]), ..Default::default() }).await.unwrap(); let read = async || t.p(p, Req::Read { fd: 0, len: 9, at: None }).await.unwrap().data().unwrap();
-    let fd = t.fd(p, "/proc/self/stat", R).await.unwrap(); let stat = String::from_utf8(t.p(p, Req::Read { fd, len: 999, at: None }).await.unwrap().data().unwrap()).unwrap(); assert_eq!(stat.split(' ').collect::<Vec<_>>()[4..8], [&*p.to_string(), &p.to_string(), "1280", &p.to_string()], "the terminal and who has it");
+    let fd = t.fd(p, "/proc/self/stat", R).await.unwrap(); let stat = String::from_utf8(t.p(p, Req::Read { fd, len: 999, at: None }).await.unwrap().data().unwrap()).unwrap(); assert_eq!(stat.split(' ').collect::<Vec<_>>()[4..8], [&*p.to_string(), &p.to_string(), "34816", &p.to_string()], "the terminal and who has it");
     let cooked = t.p(p, Req::TtyMode { fd: 0, to: None }).await.unwrap().tty_mode().unwrap(); assert_eq!(cooked, TtyMode::COOKED); t.p(p, Req::TtyMode { fd: 0, to: Some(TtyMode { echo: false, ..cooked }) }).await.unwrap(); term.tty.input(b"secret\r"); assert_eq!(read().await, b"secret\n"); assert_eq!(*out.borrow(), b"\r\n"[..0]);
     t.handle(p, bit(Signal::Int), 0, 0).await; t.p(p, Req::TtyMode { fd: 0, to: Some(TtyMode { echo: false, canonical: false, cr_to_nl: false, ..cooked }) }).await.unwrap(); term.tty.input(b"a"); assert_eq!(read().await, b"a"); term.tty.input(b"\r"); assert_eq!(read().await, b"\r"); term.tty.input(b"\x03"); assert_eq!(t.taken(p).await, bit(Signal::Int), "keys still make signals"); });
+t!(a_pseudo_terminal_joins_two_programs, |t| {
+    let p = t.spawn(&["/bin/cat"], |_| ()).await.unwrap(); let ask = |p, fd, ask| t.p(p, Req::Tty { fd, ask }); let read = async |p, fd| t.p(p, Req::Read { fd, len: 99, at: None }).await.and_then(Val::data); let write = async |p, fd, b: &[u8]| t.p(p, Req::Write { fd, data: b.to_vec(), at: None }).await.map(|_| ());
+    let rw = OpenFlags { read: true, write: true, ..R }; let m = t.fd(p, "/dev/ptmx", rw).await.unwrap(); let n = ask(p, m, TtyAsk::Number).await.unwrap().num().unwrap(); let name = format!("/dev/pts/{n}");
+    err!(t.fd(p, &name, rw), EIO); ask(p, m, TtyAsk::Locked(Some(false))).await.unwrap(); let c = t.fork(p).await.unwrap(); t.p(c, Req::Close { fd: m }).await.unwrap(); let s = t.fd(c, &name, rw).await.unwrap();
+    err!(ask(c, s, TtyAsk::Take), EPERM); t.p(c, Req::Session { pid: 0, new: true }).await.unwrap(); ask(c, s, TtyAsk::Take).await.unwrap(); assert_eq!(ask(p, m, TtyAsk::Session).await, Ok(Val::Num(c as u64)));
+    write(p, m, b"ab\x7fc\n").await.unwrap(); assert_eq!(read(c, s).await.unwrap(), b"ac\n"); assert_eq!(read(p, m).await.unwrap(), b"ab\x08 \x08c\r\n");
+    t.handle(c, bit(Signal::Winch) | bit(Signal::Int) | bit(Signal::Hup), 0, 0).await; ask(p, m, TtyAsk::Resize { cols: 9, rows: 8 }).await.unwrap(); write(p, m, b"\x03").await.unwrap(); assert_eq!(t.taken(c).await, bit(Signal::Winch) | bit(Signal::Int));
+    // Somebody of another launch does not find it.
+    let q = t.spawn(&["/bin/cat"], |_| ()).await.unwrap(); err!(t.fd(q, &name, rw), ENOENT);
+    t.p(p, Req::Close { fd: m }).await.unwrap(); assert_eq!(t.taken(c).await, bit(Signal::Hup)); assert_eq!(read(c, s).await.unwrap(), b""); err!(write(c, s, b"x"), EIO); err!(t.fd(c, &name, rw), ENOENT);
+});
 t!(limits_are_passed_on, |t| {
     let p = t.spawn(&["/bin/cat"], |_| ()).await.unwrap(); let limit = async |p, what, to| t.p(p, Req::Limit { what, to }).await;
     assert_eq!(limit(p, 7, None).await, Ok(Val::Limits(1024, 1024))); assert_eq!(limit(p, 7, Some((20, 64))).await, Ok(Val::Limits(20, 64))); assert_eq!(limit(p, 1, Some((5, 9))).await, Ok(Val::Limits(5, 9)));
