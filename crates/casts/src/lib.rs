@@ -7,9 +7,12 @@
 //! more (zeros), or a result dropped or made zero, as a native call would. What fits none of these traps as before.
 mod library;
 mod program;
+mod spill;
 
 pub use library::forgive as library;
 pub use program::{forgive as program, forgive_but as program_but, forgive_only as program_only, without_names};
+
+pub use spill::spill;
 
 use wasm_encoder::ValType;
 pub(crate) type Signature = (Vec<ValType>, Vec<ValType>);

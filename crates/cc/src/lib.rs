@@ -17,13 +17,25 @@ const EMULATED: [(&str, &str); 3] = [("-D_WASI_EMULATED_SIGNAL", "-lwasi-emulate
 /// The lines that `-###` prints before the steps, besides warnings.
 fn is_banner(l: &str) -> bool { ["Target:", "Thread model:", "InstalledDir:", "Build config:", "Configuration file:", " (in-process)"].iter().any(|p| l.starts_with(p)) || l.split_once(" version ").is_some_and(|(a, _)| a.ends_with("clang")) }
 fn is_step(l: &str) -> bool { l.starts_with(" \"") }
+/// What `-v` adds: gems and configure scripts read the target there.
+pub fn about(out: &str, linux: bool) -> String { out.lines().filter(|l| is_banner(l) || is_step(l)).map(|l| if linux && l.starts_with("Target:") { format!("Target: {LINUX}\n") } else { format!("{l}\n") }).collect() }
+pub const LINUX: &str = "wasm32-unknown-linux-musl";
+/// Whether the only question is what programs are made for. Clang itself was told WASI (`take_linux`).
+pub fn asks_target(args: &[String]) -> bool { args.iter().any(|a| matches!(a.as_str(), "-dumpmachine" | "--print-target-triple" | "-print-target-triple" | "--print-effective-triple" | "-print-effective-triple")) }
+/// What LLVM 22's linker says before it crashes over debugging information (main.rs).
+pub fn crashed_over_debugging(said: &str) -> bool { said.contains("Assertion failed: gotIndex != INVALID_INDEX") }
+/// Libtool looks in what `ld` says of itself for whether it understands GNU's options and makes shared libraries. It does, by way of `for_wasm`.
+pub fn ld_says(args: &[String], out: &str) -> String {
+    let help = args.iter().any(|a| a == "--help");
+    out.lines().map(|l| if l.starts_with("LLD ") && !l.contains("GNU") { format!("{l} (compatible with GNU linkers)\n") } else { format!("{l}\n") }).collect::<String>() + if help { "ld: supported targets: wasm32 (with shared libraries, as for elf)\n" } else { "" }
+}
 pub fn messages(out: &str) -> String { out.lines().filter(|l| !is_banner(l) && !is_step(l)).map(|l| format!("{l}\n")).collect() }
 /// The commands to run, each with the tool's name first.
 pub fn steps(out: &str) -> Result<Vec<Vec<String>>, String> {
     out.lines().filter(|l| is_step(l)).map(|l| {
         let words = unquote(l).ok_or_else(|| format!("cannot read this step: {l}"))?;
         // Being one program with many names, LLVM writes its path (or nothing), then the tool's name, then the arguments.
-        if let Some(c) = words.iter().take(3).position(|w| w == "-cc1") { return Ok(["clang".to_string()].into_iter().chain(words[c..].iter().cloned()).collect()); }
+        if let Some(c) = words.iter().take(3).position(|w| matches!(w.as_str(), "-cc1" | "-cc1as")) { return Ok(["clang".to_string()].into_iter().chain(words[c..].iter().cloned()).collect()); }
         let tool = words.first().and_then(|w| w.rsplit('/').next()).filter(|t| !t.is_empty()).ok_or("the compiler named no program to run")?;
         Ok([tool.to_string()].into_iter().chain(words[1..].iter().cloned()).collect())
     }).collect()
@@ -43,11 +55,11 @@ fn unquote(line: &str) -> Option<Vec<String>> {
 /// this target but not how to link for it, so it is told WASI, and the compiler proper Linux.
 pub fn take_linux(args: &mut Vec<String>) -> bool {
     let linux = |t: &str| matches!(t, "wasm32-linux-musl" | "wasm32-unknown-linux-musl" | "wasm32-linux" | "wasm32-unknown-linux");
-    let at = args.iter().position(|a| a.strip_prefix("--target=").is_some_and(linux));
-    if let Some(i) = at { args.remove(i); return true; }
-    let at = args.windows(2).position(|w| w[0] == "-target" && linux(&w[1]));
-    if let Some(i) = at { args.drain(i..i + 2); }
-    at.is_some()
+    let before = args.len();
+    // Libtool says it twice.
+    args.retain(|a| !a.strip_prefix("--target=").is_some_and(linux));
+    while let Some(i) = args.windows(2).position(|w| w[0] == "-target" && linux(&w[1])) { args.drain(i..i + 2); }
+    args.len() != before
 }
 /// Options that go before the user's, so that the user's win. `columns` is the width of the terminal, if output goes to one.
 pub fn defaults(args: &[String], columns: Option<u16>) -> Vec<String> {
@@ -106,6 +118,8 @@ pub fn for_wasm(l: Vec<String>) -> Vec<String> {
 }
 /// A program that loads libraries has all of musl and shows it to them, as nobody knows what they will ask for.
 const LINUX_LOADS: [&str; 11] = ["--export-all", "--export-table", "--growable-table", "--allow-multiple-definition", "--export-if-defined=__c_longjmp", "--export-if-defined=__cpp_exception", "--whole-archive", "-lsetjmp", "-lc", "--no-whole-archive", "-lstart"];
+/// Takes out the option that asks for a library whose functions show a garbage collector what they hold (casts::spill). Ruby's extensions need it.
+pub fn take_pointers(l: &mut Vec<String>) -> bool { let n = l.len(); l.retain(|a| a != "--pointers-on-stack"); l.len() != n }
 /// Completes a linker command that makes a library.
 fn library_line(mut l: Vec<String>) -> Vec<String> {
     // The program that loads it brings the C library, of which there must be only one.

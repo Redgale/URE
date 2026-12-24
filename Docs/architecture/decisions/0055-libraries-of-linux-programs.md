@@ -20,7 +20,7 @@ Languages keep their extensions in shared libraries: most of CRAN, and what Ruby
 - A library is built for URE. Those made for Linux on x86 or ARM say so when they are loaded.
 - A program cannot name a library when it is linked (`cc main.c libfoo.so`); it can load it. Libraries can name libraries.
 - `dladdr` knows the library of a variable, not that of a function, and no names. `dlinfo` and `RTLD_NEXT` are errors.
-- A program that is prepared for `fork` (ADR 0047) and loads libraries has not been made to work: its child would lack them.
+- Programs that are prepared for `fork` (ADR 0047) load libraries too, with one limit: see [ADR 0056](0056-extensions.md).
 - No Fortran: the compiler that builds R is not in URE.
 
 ## Tested

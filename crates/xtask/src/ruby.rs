@@ -1,5 +1,5 @@
 //! Ruby with its standard library, RubyGems, Bundler and the gems that come with it, for Linux (ADR 0032), with a true `fork` (ADR 0047).
-use crate::{Res, packages::{Files, Source, add}, python::quiet, root, unix::{contents, kept, patch, unpack}};
+use crate::{Res, packages::{Files, Source, add}, python::quiet, root, run, unix::{contents, kept, patch, unpack}};
 use pkg::Manifest;
 use std::{fs, path::{Path, PathBuf}, process::Command};
 
@@ -47,7 +47,7 @@ fn files() -> Res<PathBuf> {
         let make = |c: &mut Command| quiet(c.envs([("POINTERS_ON_STACK", "1"), ("STRICT_IN", "vm_,ractor_safe_call_cfunc_,call_cfunc_"), ("PROBES_ONLY_LINK", "1")]), &build);
         let with = libs.display();
         make(Command::new(source.join("configure")).envs(KNOWN).env("CC", &cc).envs([("AR", "llvm-ar"), ("RANLIB", "llvm-ranlib"), ("NM", "llvm-nm"), ("OBJCOPY", "llvm-objcopy"), ("OBJDUMP", "llvm-objdump"), ("STRIP", "true")])
-            .args(["--host=wasm32-unknown-linux-musl", "--build=x86_64-pc-linux-gnu", "--prefix=/usr", "--disable-shared", "--with-static-linked-ext", "--disable-dln", "--disable-yjit", "--disable-zjit", "--disable-install-doc", "--disable-dtrace", "--disable-pie", "--without-gmp"])
+            .args(["--host=wasm32-unknown-linux-musl", "--build=x86_64-pc-linux-gnu", "--prefix=/usr", "--disable-shared", "--with-static-linked-ext", "--disable-yjit", "--disable-zjit", "--disable-install-doc", "--disable-dtrace", "--disable-pie", "--without-gmp"])
             // Fibers are threads that wait for each other. What functions take on the stack is counted generously (ure.patch).
             .args(["--with-coroutine=pthread", "LDFLAGS=-Wl,-z,stack-size=67108864", "cppflags=", "debugflags=-g0"])
             .arg(format!("--with-baseruby={}", host.join("ruby").display())).args(["openssl", "zlib", "libyaml"].map(|l| format!("--with-{l}-dir={with}"))))?;
@@ -62,10 +62,11 @@ fn files() -> Res<PathBuf> {
         }
         make(Command::new("make").arg(format!("DESTDIR={}", dir.display())).arg("install"))?;
         let usr = dir.join("usr");
+        names(&build.join("libruby-static.a"), &usr.join("lib/libruby-static.a"), dir)?;
         fs::write(usr.join("bin/ruby"), crate::stack::show_frames(&fs::read(build.join("ruby"))?)?)?;
         // What Ruby knows of this computer, it shall know of URE instead.
         let config = usr.join("lib/ruby/4.0.0/wasm32-linux-musl/rbconfig.rb");
-        let text: String = fs::read_to_string(&config)?.lines().map(options).map(|l| l.replace(&cc.display().to_string(), CC).replace("\"llvm-", "\"") + "\n").collect();
+        let text: String = fs::read_to_string(&config)?.lines().map(options).map(|l| extensions(&l).unwrap_or(l)).map(|l| l.replace(&cc.display().to_string(), CC).replace("\"llvm-", "\"") + "\n").collect();
         if text.contains(&root().display().to_string()) { return Err("rbconfig.rb names a folder of this computer".into()); }
         fs::write(&config, text)?;
         for (from, to) in [("COPYING", "COPYING"), ("BSDL", "BSDL"), ("LEGAL", "LEGAL")] { fs::copy(source.join(from), dir.join(to))?; }
@@ -73,6 +74,30 @@ fn files() -> Res<PathBuf> {
         fs::remove_dir_all(&build)?;
         Ok(fs::remove_dir_all(&source)?)
     })
+}
+/// `mkmf` links little programs with this library to find out which functions Ruby has. It has their names, and nothing behind them.
+fn names(of: &Path, to: &Path, dir: &Path) -> Res {
+    let out = Command::new("llvm-nm").args(["--defined-only", "--extern-only", "--format=posix"]).arg(of).output()?;
+    // Ruby brings a few functions for systems without them.
+    let libc = Command::new("llvm-nm").args(["--defined-only", "--extern-only", "--format=just-symbols"]).arg(crate::musl::musl()?.join("lib/libc.a")).output()?;
+    let libc: std::collections::HashSet<String> = String::from_utf8(libc.stdout)?.lines().map(String::from).collect();
+    if !libc.contains("memcmp") { return Err("the C library has no memcmp".into()); }
+    let mut all: Vec<(String, bool)> = String::from_utf8(out.stdout)?.lines().filter_map(|l| { let mut w = l.split(' '); Some((w.next()?.to_string(), matches!(w.next()?, "T" | "W"))) }).filter(|(n, _)| !n.contains(':') && n != "main" && !libc.contains(n)).collect();
+    all.sort(); all.dedup_by(|a, b| a.0 == b.0);
+    if all.len() < 2000 { return Err("Ruby's library has too few functions".into()); }
+    let text: String = all.iter().enumerate().map(|(i, (n, f))| if *f { format!("__attribute__((weak)) void f{i}(void) __asm__(\"{n}\"); void f{i}(void) {{ __builtin_trap(); }}\n") } else { format!("__attribute__((weak)) int d{i} __asm__(\"{n}\") = 0;\n") }).collect();
+    let (c, o) = (dir.join("names.c"), dir.join("names.o"));
+    fs::write(&c, text)?; fs::remove_file(to)?;
+    run(Command::new(crate::musl::compiler()?).args(["-c", "-O1", "-ffunction-sections", "-fdata-sections"]).arg(&c).arg("-o").arg(&o))?;
+    run(Command::new("llvm-ar").arg("rcs").arg(to).arg(&o))?;
+    fs::remove_file(c)?; Ok(fs::remove_file(o)?)
+}
+/// What `rbconfig.rb` says about compiling extensions.
+fn extensions(line: &str) -> Option<String> {
+    let (name, _) = line.trim_start().strip_prefix("CONFIG[\"")?.split_once("\"] = ")?;
+    // Its garbage collector sees what an extension holds only on the C stack.
+    let value = match name { "CXX" => "c++ --target=wasm32-linux-musl", "LDFLAGS" => "", "DLDFLAGS" => "-Wl,--pointers-on-stack", _ => return None };
+    Some(format!("  CONFIG[\"{name}\"] = \"{value}\""))
 }
 /// The line that says how Ruby was configured, without the options that name folders of this computer.
 fn options(line: &str) -> String {
@@ -84,19 +109,26 @@ pub fn ruby() -> Res<(Manifest, Files)> {
     let dir = files()?;
     let mut f = Files::new();
     add(&mut f, &dir.join("usr/bin"), "/usr/bin", &|_| true)?;
-    // The headers and the library are for extensions, which cannot be loaded; the two gems would be nothing but that.
+    add(&mut f, &dir.join("usr/include"), "/usr/include", &|_| true)?;
+    f.push(("/usr/lib/libruby-static.a".into(), fs::read(dir.join("usr/lib/libruby-static.a"))?));
+    // One is for Windows; the other needs libffi.
     add(&mut f, &dir.join("usr/lib/ruby"), "/usr/lib/ruby", &|p| !["/cache/", "/fiddle-", "/win32ole-"].iter().any(|n| p.contains(n)))?;
     for l in ["COPYING", "BSDL", "LEGAL"] { f.push((format!("/usr/share/licenses/ruby/{l}"), fs::read(dir.join(l))?)); }
     add(&mut f, &dir.join("licenses"), "/usr/share/licenses/ruby", &|_| true)?;
     Ok((Manifest {
         name: "ruby".into(), version: "4.0.10".into(), title: "Ruby".into(),
-        description: "The Ruby language with its standard library, irb, RubyGems, Bundler, rake, RDoc, minitest and test-unit. Also contains OpenSSL, zlib and libyaml. Gems written in Ruby can be installed. Those with parts in C cannot, except the ones that come with Ruby: programs for Linux cannot load libraries yet.".into(),
+        description: "The Ruby language with its standard library, irb, RubyGems, Bundler, rake, RDoc, minitest and test-unit. Also contains OpenSSL, zlib and libyaml. Gems can be installed; their parts in C are compiled in URE.".into(),
         license: "(Ruby OR BSD-2-Clause) AND Apache-2.0 AND Zlib AND MIT".into(), homepage: "https://www.ruby-lang.org".into(), ..Manifest::default()
     }, f))
 }
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn extensions_are_compiled_in_ure() {
+        assert_eq!(super::extensions("  CONFIG[\"LDFLAGS\"] = \"-L. -rdynamic\"").unwrap(), "  CONFIG[\"LDFLAGS\"] = \"\"");
+        assert_eq!(super::extensions("  CONFIG[\"MAJOR\"] = \"4\""), None);
+    }
     #[test]
     fn how_ruby_was_configured_names_no_folders() {
         let line = r#"  CONFIG["configure_args"] = " '--host=wasm32' '--with-baseruby=/home/a/ruby' '--disable-shared' 'LDFLAGS=-Wl,-z' 'CC=/home/a/cc'""#;

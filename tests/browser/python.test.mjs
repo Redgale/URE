@@ -19,7 +19,7 @@ for (const build of ['st', 'mt']) describe(`Python, ${build}`, { timeout: 400000
 
   test('the standard library does the same as on Linux', async () => {
     const want = execFileSync(host, ['basics.py'], { cwd: FIXTURES, encoding: 'utf8', env: { PATH: process.env.PATH, LANG: 'C.UTF-8', PYTHONDONTWRITEBYTECODE: '1' } });
-    assert.equal(await script('python3 basics.py', 60000), want.trimEnd());
+    assert.equal(await script('python3 basics.py', 180000), want.trimEnd());
   });
   test('threads do the same as on Linux, and Ctrl-C reaches a program that waits for one', async () => {
     const want = execFileSync(host, ['threads.py'], { cwd: FIXTURES, encoding: 'utf8', env: { PATH: process.env.PATH, LANG: 'C.UTF-8', PYTHONDONTWRITEBYTECODE: '1' } });

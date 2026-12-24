@@ -20,6 +20,8 @@ The functions that make calls through pointers of another type work (ADR 0032) a
 
 **Limits.** `mmap` with `MAP_SHARED` and no file is not shared after `fork`. In a program with threads the child has only the one that called, as on Linux. `cc` inside URE cannot build such programs.
 
+**Libraries.** A child has those that its parent loaded (ADR 0056).
+
 **Tested.** `tests/fixtures/linux/forks.c` prints the same as on Linux, in both builds: children that return from the function that called `fork`, from 50 calls deep and from `main`; that answer their parent through pipes; that jump away; children of children; what each has for itself; a program with threads, whose first or another thread calls `fork`. It also runs built as Ruby is, with the browser's frames on its own stack (`xtask frames`).
 
 **Changed 2026-12-23.** Threads: the child's C library forgets the others and frees their locks as musl's does, and the runtime goes on with whichever thread called.

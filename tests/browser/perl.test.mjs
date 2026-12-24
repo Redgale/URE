@@ -64,4 +64,57 @@ for (const build of Object.keys(BUILDS)) describe(`Perl, ${build}`, { timeout: 3
     fs.writeFileSync(user('module.sh'), '(cd Hello && perl Makefile.PL && make && make test && make install) > log 2>&1; echo $?\nperl -MHello -e "print Hello::world, chr 10, Hello->VERSION, chr 10"; sync\n');
     assert.equal(await sh(b.page, 'bash module.sh', 90000), '0\nhello from a module\n1.0', fs.existsSync(user('log')) ? fs.readFileSync(user('log'), 'utf8') : ''); assert.doesNotMatch(fs.readFileSync(user('log'), 'utf8'), /WARNING/);
   });
+  test('a module with C is compiled in URE and loaded; its code throws, calls Perl, and is there in children', async () => {
+    const at = (...p) => user('Fast', ...p); fs.mkdirSync(at('lib'), { recursive: true }); fs.mkdirSync(at('t'));
+    fs.writeFileSync(at('Makefile.PL'), "use ExtUtils::MakeMaker; WriteMakefile(NAME => 'Fast', VERSION_FROM => 'lib/Fast.pm');\n"); fs.writeFileSync(at('MANIFEST'), 'MANIFEST\nMakefile.PL\nFast.xs\nlib/Fast.pm\nt/a.t\n');
+    fs.writeFileSync(at('lib/Fast.pm'), "package Fast;\nour $VERSION = '1.0';\nrequire XSLoader; XSLoader::load('Fast', $VERSION); 1;\n\n=head1 NAME\n\nFast - computes\n\n=cut\n");
+    fs.writeFileSync(at('Fast.xs'), String.raw`#define PERL_NO_GET_CONTEXT
+#include "EXTERN.h"
+#include "perl.h"
+#include "XSUB.h"
+static int calls;
+MODULE = Fast  PACKAGE = Fast
+
+int
+add(int a, int b)
+  CODE:
+    calls++; RETVAL = a + b;
+  OUTPUT:
+    RETVAL
+
+int
+calls()
+  CODE:
+    RETVAL = calls;
+  OUTPUT:
+    RETVAL
+
+void
+fails(char *why)
+  CODE:
+    croak("no: %s", why);
+
+void
+each_of(SV *code, ...)
+  PPCODE:
+    {
+      I32 i, n = 0;
+      for (i = 1; i < items; i++) {
+        dSP; int count;
+        ENTER; SAVETMPS; PUSHMARK(SP); XPUSHs(ST(i)); PUTBACK;
+        count = call_sv(code, G_SCALAR); SPAGAIN; if (count == 1) n += POPi; PUTBACK; FREETMPS; LEAVE;
+      }
+      SPAGAIN; XSRETURN_IV(n);
+    }
+`);
+    fs.writeFileSync(at('t/a.t'), `use strict; use Test::More; use Fast;
+is Fast::add(2, 3), 5; eval { Fast::fails('why') }; like $@, qr/^no: why at /; is Fast::each_of(sub { $_[0] * 2 }, 1, 2, 3), 12;
+eval { Fast::each_of(sub { die "inside\\n" }, 1) }; is $@, "inside\\n";
+my $pid = open my $child, '-|'; die unless defined $pid; if (!$pid) { Fast::add(1, 1); print Fast::calls(), Fast::each_of(sub { $_[0] }, 7); exit } is <$child>, '27'; close $child; is Fast::calls(), 1;
+is Fast::each_of(sub { my $said = \`echo $_[0]\`; $said + 1 }, 4), 5;
+done_testing;
+`);
+    fs.writeFileSync(user('fast.sh'), "(cd Fast && perl Makefile.PL && make && make test && make install) > log2 2>&1; echo $?; perl -MFast -e 'print Fast::add(20, 22), chr 10'; sync\n");
+    assert.equal(await sh(b.page, 'bash fast.sh', 120000), '0\n42', fs.readFileSync(user('log2'), 'utf8')); assert.doesNotMatch(fs.readFileSync(user('log2'), 'utf8'), /WARNING/i);
+  });
 });

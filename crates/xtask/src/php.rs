@@ -82,7 +82,17 @@ fn files() -> Res<PathBuf> {
             .args(["--disable-opcache-jit", "--without-pcre-jit", "--disable-gcc-global-regs", "--disable-huge-code-pages"])
             .args(["bcmath", "calendar", "exif", "ftp", "mbstring", "pcntl", "sockets", "soap", "mysqlnd"].map(|e| format!("--enable-{e}")))
             .args(["mysqli", "pdo-mysql=mysqlnd", "pdo-sqlite", "sqlite3", "openssl", "zlib", "zip", "curl"].map(|e| format!("--with-{e}"))))?;
-        make(Command::new("make").arg(format!("-j{}", available_parallelism()?)))?;
+        // How it was configured is in the program and in a header. Nobody needs the folders of this computer.
+        let defs = build.join("main/build-defs.h");
+        fs::write(&defs, fs::read_to_string(&defs)?.replace(&root().display().to_string(), "/ure"))?;
+        // Extensions use its functions (ADR 0055).
+        make(Command::new("make").arg(format!("-j{}", available_parallelism()?)).arg("PHP_RPATHS=-rdynamic"))?;
+        make(Command::new("make").args(["PHP_RPATHS=-rdynamic", "install-headers", "install-build", "install-programs"]).arg(format!("INSTALL_ROOT={}", dir.join("installed").display())))?;
+        for f in ["phpize", "php-config"] {
+            let at = dir.join("installed/usr/bin").join(f);
+            let text: String = fs::read_to_string(&at)?.lines().map(|l| if l.starts_with("configure_options=") { "configure_options=\"\"" } else if l.starts_with("ldflags=") { "ldflags=\"\"" } else if l.starts_with("libs=") { "libs=\"\"" } else { l }).map(|l| l.to_string() + "\n").collect();
+            fs::write(at, text)?;
+        }
         fs::write(dir.join("php"), crate::stack::show_frames(&fs::read(build.join("sapi/cli/php"))?)?)?;
         for f in ["LICENSE", "README.REDIST.BINS", "php.ini-development", "php.ini-production"] { fs::copy(source.join(f), dir.join(f))?; }
         quiet(Command::new("cp").arg("-r").arg(libs.join("licenses")).arg(dir), dir)?;
@@ -95,11 +105,14 @@ pub fn php() -> Res<(Manifest, Files)> {
     let mut f = Files::new();
     for (to, from) in [("/usr/bin/php", "php"), ("/usr/share/php/php.ini-development", "php.ini-development"), ("/usr/share/php/php.ini-production", "php.ini-production"),
         ("/usr/share/licenses/php/LICENSE", "LICENSE"), ("/usr/share/licenses/php/README.REDIST.BINS", "README.REDIST.BINS")] { f.push((to.into(), fs::read(dir.join(from))?)); }
+    for d in ["bin", "lib", "include"] { crate::packages::add(&mut f, &dir.join("installed/usr").join(d), &format!("/usr/{d}"), &|_| true)?; }
+    let here = root().display().to_string();
+    if let Some((n, _)) = f.iter().find(|(n, d)| (n.starts_with("/usr/bin/php") || n.starts_with("/usr/include")) && n != "/usr/bin/php" && d.windows(here.len()).any(|w| w == here.as_bytes())) { return Err(format!("{n} names a folder of this computer").into()); }
     f.push(("/usr/bin/composer".into(), fs::read(download(COMPOSER.url, COMPOSER.sha256)?)?));
     crate::packages::add(&mut f, &dir.join("licenses"), "/usr/share/licenses/php", &|p| !p.ends_with("/libyaml.txt"))?;
     Ok((Manifest {
         name: "php".into(), version: "8.6.1".into(), title: "PHP".into(),
-        description: "The PHP language for the command line, with its web server for development (`php -S`), Composer, and the extensions for databases (SQLite, MySQL), XML, curl, OpenSSL, mbstring, sockets, processes and archives. Extensions in C cannot be added: programs for Linux cannot load libraries yet.".into(),
+        description: "The PHP language for the command line, with its web server for development (`php -S`), Composer, and the extensions for databases (SQLite, MySQL), XML, curl, OpenSSL, mbstring, sockets, processes and archives. Extensions in C can be compiled in URE and loaded.".into(),
         license: "BSD-3-Clause AND MIT AND Apache-2.0 AND Zlib AND curl AND BSD-2-Clause".into(), homepage: "https://www.php.net".into(), ..Manifest::default()
     }, f))
 }

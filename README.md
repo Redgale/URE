@@ -30,6 +30,7 @@ URE has a desktop with files and shortcuts, a file manager, a text editor, an im
 | Perl 5.44. Not inside the HTML file: copy `perl.urepkg` into the folder and double-click it | `perl`, `prove`, `perldoc`, `cpan` | `perl -E 'say "Hello from $^V"'` |
 | Ruby 4.0. Not inside the HTML file: copy `ruby.urepkg` into the folder and double-click it | `ruby`, `irb`, `gem`, `bundle`, `rake` | `ruby -e 'puts "Hello from #{RUBY_VERSION}"'` |
 | PHP 8.6 with Composer. Not inside the HTML file: copy `php.urepkg` into the folder and double-click it | `php`, `php -S`, `composer` | `php -r 'echo "Hello from ", PHP_VERSION, "\n";'` |
+| Autoconf, Automake, Libtool, m4 and pkgconf. Not inside the HTML file: they need `autotools.urepkg` and `perl.urepkg` | `autoreconf`, `pkg-config` | `autoreconf -i && ./configure && make` |
 | Go 1.27 with modules. Not inside the HTML file: copy `go.urepkg` into the folder and double-click it | `go`, `gofmt` | `go run hello.go` |
 | .NET 10 with its SDK: C#, F#, Visual Basic, ASP.NET Core, NuGet. Not inside the HTML file: copy `dotnet.urepkg` into the folder and double-click it | `dotnet` | `dotnet new console && dotnet run` |
 | R 4.6, for statistics, with packages from CRAN written in R, C and C++. Not inside the HTML file: copy `r.urepkg` into the folder and double-click it | `R`, `Rscript` | `Rscript -e 'summary(lm(mpg ~ wt, mtcars))'` |

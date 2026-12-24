@@ -1,4 +1,4 @@
-use cc::{defaults, for_wasm, library, linux_program, link_line, linux_defaults, linux_link_line, messages, steps, take_linux, translate};
+use cc::{LINUX, about, asks_target, defaults, ld_says, for_wasm, library, linux_program, link_line, linux_defaults, linux_link_line, messages, steps, take_linux, take_pointers, translate};
 use std::process::exit;
 use ure_sys::{ExitStatus, Fd, Pid, Req, SpawnArgs, Val, close, read_to_end, sys, write_all};
 
@@ -14,9 +14,40 @@ fn start_with(argv: Vec<String>, stdio: [Fd; 3], env: Option<Vec<(String, String
 }
 fn wait(pid: Pid) -> ExitStatus { sys(Req::Wait { pid }).and_then(Val::status).unwrap_or(ExitStatus { code: 1, signal: None, error: None }) }
 
+/// LLVM 22's linker crashes over the debugging information of code compiled with `-g -fPIC` that has a global variable, unless that is in
+/// a library that shows the variable. Then the program does without.
+fn link(line: Vec<String>) -> ExitStatus {
+    let Ok(Val::Fds(r, w)) = sys(Req::Pipe) else { return wait(start(line, [0, 1, 2])) };
+    let pid = start(line.clone(), [0, 1, w]);
+    close(w);
+    let said = read_to_end(r).unwrap_or_default();
+    close(r);
+    let end = wait(pid);
+    if cc::crashed_over_debugging(&String::from_utf8_lossy(&said)) {
+        eprintln!("clang: warning: linked without debugging information, over which the linker crashes");
+        return wait(start(line.into_iter().chain(["--strip-debug".to_string()]).collect(), [0, 1, 2]));
+    }
+    write_all(2, &said).ok();
+    end
+}
+/// The linker under the name that scripts look for.
+fn ld(args: Vec<String>) -> i32 {
+    let line: Vec<String> = for_wasm(["wasm-ld".to_string()].into_iter().chain(args.iter().cloned()).collect());
+    if !args.iter().any(|a| matches!(a.as_str(), "-v" | "-V" | "--version" | "--help")) { return wait(start(line, [0, 1, 2])).code; }
+    let Ok(Val::Fds(r, w)) = sys(Req::Pipe) else { eprintln!("ld: cannot create a pipe"); return 1 };
+    let pid = start(line.into_iter().map(|a| if a == "-V" { "-v".into() } else { a }).collect(), [0, w, 2]);
+    close(w);
+    let out = String::from_utf8_lossy(&read_to_end(r).unwrap_or_default()).into_owned();
+    close(r);
+    let code = wait(pid).code;
+    write_all(1, ld_says(&args, &out).as_bytes()).ok();
+    code
+}
+
 fn main() {
     let mut args: Vec<String> = std::env::args().collect();
     let name = args.first().map_or("clang", |a| a.rsplit('/').next().unwrap_or(a));
+    if name == "ld" { let args = args[1..].to_vec(); exit(ld(args)); }
     let name = if name.ends_with("++") { "clang++" } else { "clang" }.to_string();
     if !args.is_empty() { args.remove(0); }
     let linux = take_linux(&mut args);
@@ -25,7 +56,8 @@ fn main() {
     let command = |extra: &[&str]| -> Vec<String> { [name.clone()].into_iter().chain(extra.iter().map(|s| s.to_string())).chain(if linux { linux_defaults(&args, columns) } else { defaults(&args, columns) }).chain(args.iter().cloned()).collect() };
 
     // The compiler proper, and requests that only print something.
-    if args.first().is_some_and(|a| a == "-cc1") { exit(wait(start([name].into_iter().chain(args).collect(), [0, 1, 2])).code); }
+    if args.first().is_some_and(|a| matches!(a.as_str(), "-cc1" | "-cc1as")) { exit(wait(start([name].into_iter().chain(args).collect(), [0, 1, 2])).code); }
+    if linux && asks_target(&args) { println!("{LINUX}"); return; }
     if args.iter().any(|a| matches!(a.as_str(), "-###" | "--version" | "-help" | "--help" | "--help-hidden") || a.starts_with("-print-") || a.starts_with("--print-") || a.starts_with("-dump")) { exit(wait(start(command(&[]), [0, 1, 2])).code); }
 
     let Ok(Val::Fds(r, w)) = sys(Req::Pipe) else { eprintln!("clang: cannot create a pipe"); exit(1) };
@@ -37,6 +69,7 @@ fn main() {
     close(r);
     let planned = wait(pid);
     write_all(2, messages(&out).as_bytes()).ok();
+    if args.iter().any(|a| a == "-v") { write_all(2, about(&out, linux).as_bytes()).ok(); }
     if planned.code != 0 { exit(planned.code); }
     let todo = steps(&out).unwrap_or_else(|e| { eprintln!("clang: {e}"); exit(1) });
 
@@ -44,13 +77,19 @@ fn main() {
     let temporary: Vec<String> = todo.iter().filter_map(|s| Some(s[s.iter().position(|a| a == "-o")? + 1..].first()?.clone())).filter(|f| f.starts_with("/tmp/") && !args.contains(f)).collect();
     let mut code = 0;
     for s in todo {
-        let s = for_wasm(s);
+        let mut s = for_wasm(s);
+        let pointers = take_pointers(&mut s);
         let s = if linux { linux_link_line(s) } else { link_line(s) };
         let (made, program) = (library(&s).map(String::from), linux_program(&s).filter(|_| linux).map(String::from));
-        let end = wait(start(s, [0, 1, 2]));
+        let end = if s[0] == "wasm-ld" { link(s) } else { wait(start(s, [0, 1, 2])) };
         if let Some(e) = end.error { eprintln!("clang: {e}"); }
         if end.code != 0 { code = end.code; break; }
-        if let Some(f) = made && let Ok(mut b) = std::fs::read(&f) { let before = b.clone(); ure_sys::module::own_variables(&mut b); if b != before && let Err(e) = std::fs::write(&f, b) { eprintln!("clang: {f}: {e}"); code = 1; break; } }
+        if let Some(f) = made && let Ok(mut b) = std::fs::read(&f) {
+            let before = b.clone();
+            ure_sys::module::own_variables(&mut b);
+            if pointers { match casts::spill(&b) { Ok(new) => b = new, Err(e) => { eprintln!("clang: {f}: {e}"); code = 1; break; } } }
+            if b != before && let Err(e) = std::fs::write(&f, b) { eprintln!("clang: {f}: {e}"); code = 1; break; }
+        }
         // Calls through function pointers of another type work on Linux (ADR 0044).
         if let Some(f) = program && let Err(e) = std::fs::read(&f).map_err(casts::Error::from).and_then(|old| { let new = casts::program(&old)?; if new != old { std::fs::write(&f, new)?; } Ok(()) }) { eprintln!("clang: {f}: {e}"); code = 1; break; }
     }

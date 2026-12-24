@@ -40,4 +40,29 @@ for (const build of Object.keys(BUILDS)) describe(`PHP, ${build}`, { timeout: 60
     const [code, out] = await run('cd app; composer -n install 2>&1 | grep -E "Installing ure|Generating"; php a.php; vendor/bin/greet; composer run hi 2>&1; composer validate --no-check-all --no-check-publish 2>&1 | head -1', 120000);
     assert.match(out, /Installing ure\/greets \(1\.2\.0\): Symlinking from \.\.\/greets\nGenerating autoload files\nhello from a package\n1\.2\.0\.0\nhello from a package\n> greet\nhello from a package\n\.\/composer\.json is valid, but with a few warnings\n$/); assert.equal(code, '0');
   });
+  test('an extension in C is compiled in URE and loaded; it calls PHP, throws, and is there in children', async () => {
+    fs.writeFileSync(user('fast.c'), String.raw`#include "php.h"
+#include "zend_exceptions.h"
+static int calls;
+ZEND_BEGIN_ARG_INFO_EX(any, 0, 0, 0) ZEND_END_ARG_INFO()
+PHP_FUNCTION(fast_add) { zend_long a, b; ZEND_PARSE_PARAMETERS_START(2, 2) Z_PARAM_LONG(a) Z_PARAM_LONG(b) ZEND_PARSE_PARAMETERS_END(); calls++; RETURN_LONG(a + b); }
+PHP_FUNCTION(fast_calls) { RETURN_LONG(calls); }
+PHP_FUNCTION(fast_fails) { zend_throw_exception(NULL, "no: thrown", 3); }
+PHP_FUNCTION(fast_each) {
+  zend_fcall_info f; zend_fcall_info_cache c; HashTable *h; zval *v, r;
+  ZEND_PARSE_PARAMETERS_START(2, 2) Z_PARAM_FUNC(f, c) Z_PARAM_ARRAY_HT(h) ZEND_PARSE_PARAMETERS_END();
+  array_init(return_value);
+  ZEND_HASH_FOREACH_VAL(h, v) { f.params = v; f.param_count = 1; f.retval = &r; if (zend_call_function(&f, &c) == FAILURE || Z_ISUNDEF(r)) return; add_next_index_zval(return_value, &r); } ZEND_HASH_FOREACH_END();
+}
+static const zend_function_entry all[] = { PHP_FE(fast_add, any) PHP_FE(fast_calls, any) PHP_FE(fast_fails, any) PHP_FE(fast_each, any) PHP_FE_END };
+zend_module_entry fast_module_entry = { STANDARD_MODULE_HEADER, "fast", all, NULL, NULL, NULL, NULL, NULL, "1.0", STANDARD_MODULE_PROPERTIES };
+ZEND_GET_MODULE(fast)
+`);
+    fs.writeFileSync(user('fast.php'), `<?php echo fast_add(2, 3), " ", phpversion("fast"), "\\n"; try { fast_fails(); } catch (Exception $e) { echo $e->getMessage(), $e->getCode(), "\\n"; }
+echo implode(",", fast_each(fn($a) => $a * 2, [1, 2, 3])), "\\n"; try { fast_each(function ($a) { throw new Error("inside"); }, [1]); } catch (Error $e) { echo $e->getMessage(), "\\n"; }
+$p = pcntl_fork(); if (!$p) { fast_add(1, 1); echo "child ", fast_calls(), "\\n"; exit(0); } pcntl_waitpid($p, $s); echo "parent ", fast_calls(), " ", implode(fast_each(fn($a) => shell_exec("echo $a"), ["below"]));
+`);
+    const [code, out] = await run('cc -shared -fPIC -O2 $(php-config --includes) fast.c -o fast.so --target=wasm32-linux-musl && mkdir -p $(php-config --extension-dir) && cp fast.so $(php-config --extension-dir) && php -d extension=fast fast.php', 90000);
+    assert.equal(out, '5 1.0\nno: thrown3\n2,4,6\ninside\nchild 2\nparent 1 below\n'); assert.equal(code, '0');
+  });
 });

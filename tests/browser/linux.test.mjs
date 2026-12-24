@@ -40,6 +40,13 @@ for (const build of ['st', 'mt']) describe(`Linux programs, ${build}`, { timeout
     execFileSync(cc, ['-D_GNU_SOURCE', '-w', path.join(FIXTURES, `${name}.c`), '-o', p]);
     assert.equal(await sh(b.page, `cd ~/prepared/${name}/work; ../p > ../log 2>&1; echo "ended $?"; cd; sync`, 60000), 'ended 0'); assert.equal(fs.readFileSync(path.join(dir, 'log'), 'utf8'), native(`${name}.c`, ['cc', '-w', '-D_GNU_SOURCE']));
   });
+  test('children have the libraries that their parent loaded', async () => {
+    const [cc, forks] = ['linux-cc', 'linux-cc-forks'].map(n => execFileSync('cargo', ['xtask', n], { cwd: ROOT, encoding: 'utf8' }).trim().split('\n').find(l => l.endsWith(`/${n}`))), dir = disk('home/user/children'), here = tempFolder();
+    const make = (cc, forks, to) => { fs.mkdirSync(to, { recursive: true }); for (const [n, number] of [['one', 100], ['two', 500]]) execFileSync(cc, ['-shared', '-fPIC', '-w', `-DNUMBER=${number}`, path.join(FIXTURES, 'loaded.c'), '-o', path.join(to, `${n}.so`)]); execFileSync(forks, ['-rdynamic', '-w', '-pthread', path.join(FIXTURES, 'children.c'), '-o', path.join(to, 'p')]); };
+    make('cc', 'cc', here); make(cc, forks, dir);
+    assert.equal(await sh(b.page, 'cd ~/children; ./p > log 2>&1; echo "ended $?"; cd; sync', 60000), 'ended 0');
+    assert.equal(fs.readFileSync(path.join(dir, 'log'), 'utf8'), execFileSync('./p', { cwd: here, encoding: 'utf8' })); fs.rmSync(here, { recursive: true });
+  });
   // As Ruby is built: what a function has on the browser's stack also moves the C stack, before the child's memory is cut to size.
   test('a program that sees the frames of the browser has true children as well', async () => {
     const cc = execFileSync('cargo', ['xtask', 'linux-cc-forks'], { cwd: ROOT, encoding: 'utf8' }).trim().split('\n').at(-1), dir = disk('home/user/prepared/frames'), p = path.join(dir, 'p'); fs.mkdirSync(path.join(dir, 'work'), { recursive: true });
@@ -89,5 +96,16 @@ for (const build of ['st', 'mt']) describe(`Linux programs, ${build}`, { timeout
   test('says which system this is', async () => {
     put({ 'u.c': '#include <stdio.h>\n#include <sys/utsname.h>\n#include <unistd.h>\nint main(void) { struct utsname u; if (uname(&u)) return 1; printf("%s %s %s %s|%d %d\\n", u.sysname, u.release, u.machine, u.nodename, getuid(), getpid() > 0); }\n' }, 'uname');
     assert.equal(await sh(b.page, `cd ~/uname; ${LINUX} u.c -o u && ./u`, 60000), 'Linux 6.18.0-ure wasm32 ure|1000 1');
+    assert.equal(await sh(b.page, 'uname -srmn; hostname; nproc'), `Linux ure 6.18.0-ure wasm32\nure\n${await b.page.evaluate(() => navigator.hardwareConcurrency)}`);
+    put({ 'ask.sh': `${LINUX} -dumpmachine; ${LINUX} -v 2>&1 | grep Target; ld -v | grep -c 'compatible with GNU'; ld --help | grep -c 'supported targets:.* elf'; echo $CONFIG_SITE\n` }, 'uname');
+    assert.equal(await sh(b.page, 'bash ~/uname/ask.sh'), 'wasm32-unknown-linux-musl\nTarget: wasm32-unknown-linux-musl\n1\n1\n/etc/config.site');
+  });
+  test('code compiled with -g -fPIC is linked into programs', async () => {
+    put({ 'v.c': 'int v = 3;\n', 'f.c': 'int f(void) { return 7; }\n', 'm.c': '#include <stdio.h>\nint f(void);\nint main(void) { printf("%d\\n", f()); }\n' }, 'pic');
+    assert.match(await sh(b.page, `cd ~/pic; ${LINUX} -g -fPIC -c v.c f.c && ${LINUX} m.c f.o v.o -o m && ./m`, 60000), /^clang: warning: linked without debugging information, over which the linker crashes\s+7$/);
+  });
+  test('assembler is compiled, with and without the preprocessor', async () => {
+    put({ 'a.S': '#define ANSWER 42\n\t.globl f\nf:\n\t.functype f () -> (i32)\n\ti32.const ANSWER\n\tend_function\n', 'b.s': '\t.globl g\ng:\n\t.functype g () -> (i32)\n\ti32.const 1\n\tend_function\n', 'm.c': '#include <stdio.h>\nint f(void), g(void);\nint main(void) { printf("%d\\n", f() + g()); }\n' }, 'asm');
+    assert.equal(await sh(b.page, `cd ~/asm; ${LINUX} a.S b.s m.c -o m && ./m`, 60000), '43');
   });
 });
