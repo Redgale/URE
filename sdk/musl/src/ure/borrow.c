@@ -46,7 +46,7 @@ hidden int __ure_clone_borrowing(int (*f)(void *), void *stack, int flags, void 
 /* vfork() and fork() are macros (unistd.h), because the point to come back to must be in the function that calls them. Threads take
    turns only at system calls, so nothing comes between these steps. */
 static struct __ure_borrow *next;
-struct __jmp_buf_tag *__ure_child_env(void)
+void *__ure_child_env(void)
 {
 	static struct __ure_borrow failed;
 	next = malloc(sizeof *next);

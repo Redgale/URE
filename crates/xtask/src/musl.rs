@@ -8,15 +8,15 @@ const LINUX: Source = Source { url: "https://cdn.kernel.org/pub/linux/kernel/v6.
 pub const TARGET: &str = "--target=wasm32-wasip1 -Xclang -triple -Xclang wasm32-unknown-linux-musl -matomics -mbulk-memory -mllvm -wasm-enable-sjlj -mllvm -wasm-use-legacy-eh=false -mexception-handling";
 
 /// A child runs in its parent's memory and on its stack until it starts a program or ends (sdk/musl/src/ure/borrow.c). To come back
-/// from there, the function that makes it must be the one that calls `setjmp`.
+/// from there, the function that makes it must be the one that calls `setjmp`. Some include this inside a C++ namespace, where a structure
+/// would be another one than <setjmp.h>'s.
 const CHILDREN: &str = "\
-struct __jmp_buf_tag;
-int setjmp(struct __jmp_buf_tag *) __attribute__((__returns_twice__));
-struct __jmp_buf_tag *__ure_child_env(void);
+int __ure_setjmp(void *) __asm__(\"setjmp\") __attribute__((__returns_twice__));
+void *__ure_child_env(void);
 pid_t __ure_fork(int);
 pid_t __ure_vfork(int);
-#define fork() __ure_fork(setjmp(__ure_child_env()))
-#define vfork() __ure_vfork(setjmp(__ure_child_env()))
+#define fork() __ure_fork(__ure_setjmp(__ure_child_env()))
+#define vfork() __ure_vfork(__ure_setjmp(__ure_child_env()))
 
 ";
 
