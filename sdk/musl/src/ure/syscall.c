@@ -14,6 +14,7 @@ FROM_URE("linux", "syscall") long call_ure(long, long, long, long, long, long, l
 FROM_URE("ure_v0", "thread_wait") int wait_thread(int *at, double ms, int signals);
 FROM_URE("ure_v0", "thread_wake") int wake_thread(int *at, int n);
 FROM_URE("ure_v0", "thread_yield") void yield_thread(void);
+FROM_URE("ure_v0", "thread_ms") double computed_ms(void *thread);
 /* Set by URE when a thread has had its turn for long. */
 static volatile int hurry;
 __attribute__((__export_name__("ure_thread_hurry"))) void __ure_thread_hurry(void) { hurry = 1; }
@@ -55,6 +56,18 @@ static long futex(int *at, int op, int value, const long long *time, int *other,
 	}
 	return -ENOSYS;
 }
+/* What a thread or, with all its threads, the process computed. 0: ask the kernel. */
+static int computed(int clock, long long *to)
+{
+	pthread_t self = __pthread_self(), t = self;
+	int number = ~(clock >> 3), one = clock == CLOCK_THREAD_CPUTIME_ID || (clock < 0 && (clock & 7) == 6);
+	if (!one && clock != CLOCK_PROCESS_CPUTIME_ID && !(clock < 0 && (clock & 7) == 2 && (!number || number == call_ure(SYS_getpid, 0, 0, 0, 0, 0, 0)))) return 0;
+	if (one && clock < 0 && number) { while (t->tid != number) if ((t = t->next) == self) return -EINVAL; }
+	double ms = computed_ms(one ? t : 0);
+	if (ms < 0) return 0;
+	to[0] = ms / 1e3; to[1] = (ms - to[0] * 1e3) * 1e6;
+	return 1;
+}
 weak hidden _Noreturn void __ure_borrow_end(struct __ure_borrow *);
 /* What a child in this memory asks. When it has ended or another program runs in its place, its parent goes on. */
 static long as_child(struct __ure_borrow *child, long n, long a, long b, long c, long d, long e, long f)
@@ -83,6 +96,7 @@ static long answer(long n, long a, long b, long c, long d, long e, long f)
 	/* There is no room behind the data to grow into, so the C library takes its memory from mmap. */
 	case SYS_brk: return 0;
 	case SYS_futex_time64: return futex((int *)a, b, c, (void *)d, (int *)e, f);
+	case SYS_clock_gettime64: { int r = (a == CLOCK_PROCESS_CPUTIME_ID || a == CLOCK_THREAD_CPUTIME_ID || a < 0) && b && !__ure_is_child() ? computed(a, (void *)b) : 0; if (r) return r < 0 ? r : 0; break; }
 	case SYS_sched_yield: yield_thread(); return 0;
 	/* URE's kernel only knows processes. */
 	case SYS_gettid: return __pthread_self()->tid;

@@ -19,4 +19,6 @@ Status: accepted, 2026-12-23. Extends ADR 0032 (Linux programs) and 0047 (a true
 
 It still counts as waiting while one of its threads waits in a call to the system (`read`, `sleep`) and another computes: the kernel cannot see the second.
 
+**Clocks of threads** (2026-12-24). Only one thread of a program runs at a time, and `threads.js` hands over the turn, so it can add up each one's turns without its waits. `ure_v0.thread_ms` gives that time, and musl's side of the system calls uses it for `CLOCK_THREAD_CPUTIME_ID`, `CLOCK_PROCESS_CPUTIME_ID` and `pthread_getcpuclockid`; Java uses it for `ThreadMXBean`. For the process's clock it is the sum, so that clock also counts a thread that computes while another reads. `times`, `getrusage` and `top` still ask the kernel and are told too little then. The time is what passed, so a busy computer makes it longer than Linux would say.
+
 **Tested.** `tests/fixtures/linux/pty.c`, `events.c`, `threads.c` print the same on Linux and in URE, in both builds.

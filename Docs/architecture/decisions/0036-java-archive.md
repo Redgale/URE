@@ -22,3 +22,7 @@ Status: accepted, 2026-12-22.
 | a Swing window with tabs, a tree and a table, until it is drawn and closed | 3,270 ms | 1,570 ms |
 
 **Limits.** Java objects are not archived (HotSpot does that only on 64 bits), so the module system is still set up at each start, in about 50 ms. The archive takes 28 MB in the user's folder.
+
+## Archives of other programs (2026-12-24)
+
+Kotlin's compiler starts from an archive of its own classes on top of Java's (`-XX:ArchiveClassesAtExit`, written in URE by `sdk/kotlin/archive.mjs`): 9.3 s instead of 17 s for a small file, for 23 MB more in the package. Java compares the size and the date of each jar with the archive. In URE an installed file has the date of its installation, so for files below `/usr/lib`, which only packages can change, it compares only the size (`aotClassLocation.cpp` in `sdk/java/ure.patch`). The archive fits one build of Java: `cargo xtask packages kotlin` must follow `… java`. With another Java the compiler starts without it, slower.

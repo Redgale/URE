@@ -64,7 +64,7 @@ onmessage = async e => {
       if (name !== 'eglSwapBuffers') return f;
       return pausing((...args) => { const r = f(...args); return r instanceof Promise && own?.several() ? own.during(r, 10) : r; });
     }
-    if (module === 'ure_v0' && name in lone) { const f = (own?.calls ?? lone)[name]; return name === 'thread_start' || name === 'thread_wake' || name === 'thread_interrupt' ? f : pausing(f); }
+    if (module === 'ure_v0' && name in lone) { const f = (own?.calls ?? lone)[name]; return name === 'thread_start' || name === 'thread_wake' || name === 'thread_interrupt' || name === 'thread_ms' ? f : pausing(f); }
     if (module === 'linux' && name.startsWith('embed_')) return (modules ??= embedded(() => x, suspend))[name];
     // A new stack, while the one that asks for it waits (sdk/musl/src/ure/stack.c). Not from handlers that the browser cannot suspend.
     if (module === 'linux' && name === 'deeper') return WebAssembly.promising && WebAssembly.Suspending ? new WebAssembly.Suspending((f, arg) => handling && !suspend ? -1 : (deeper++, WebAssembly.promising(x.__ure_run)(f, arg).then(() => 0).finally(() => deeper--))) : () => -1;
@@ -73,7 +73,7 @@ onmessage = async e => {
     if (name === 'fork') return fork;
     if (!own) return pausing((...args) => proc.call(id, 0, args));
     if (name === 'poll_signals') return pausing((...args) => own.overdue() ? own.calls.thread_yield().then(() => 0) : proc.call(id, own.current(), args));
-    return pausing((...args) => { if (own.overdue()) x.ure_thread_hurry(); const r = proc.call(id, own.current(), args), ms = waits(args[0]); return ms !== undefined && r instanceof Promise && own.several() ? own.during(r, ms) : r; });
+    return pausing((...args) => { if (own.overdue()) x.ure_thread_hurry(); const r = proc.call(id, own.current(), args), ms = waits(args[0]); return !(r instanceof Promise) ? r : !own.several() ? own.still(r) : ms !== undefined ? own.during(r, ms) : r; });
   };
   for (const { module, name, kind } of needs) {
     const f = kind === 'function' ? host(module, name) : kind === 'memory' ? memory : null;

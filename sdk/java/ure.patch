@@ -397,7 +397,26 @@
    int flags = MAP_PRIVATE|MAP_ANONYMOUS|MAP_FIXED;
  
    // For large pages additional flags are required.
-@@ -4848,7 +4880,7 @@
+@@ -4440,11 +4472,18 @@
+   return (*priority_ptr != -1 || errno == 0 ? OS_OK : OS_ERR);
+ }
+ 
++#ifdef __wasm__
++extern "C" double ure_thread_computed(pthread_t); // sdk/libc/threads.c
++#endif
+ jlong os::Linux::thread_cpu_time(clockid_t clockid) {
++#ifdef __wasm__
++  return (jlong)(ure_thread_computed((pthread_t)clockid) * NANOSECS_PER_MILLISEC);
++#else
+   struct timespec tp;
+   int status = clock_gettime(clockid, &tp);
+   assert(status == 0, "clock_gettime error: %s", os::strerror(errno));
+   return (tp.tv_sec * NANOSECS_PER_SEC) + tp.tv_nsec;
++#endif
+ }
+ 
+ // copy data between two file descriptor within the kernel
+@@ -4848,7 +4887,7 @@
    // thread will establish the setting for child threads, which would be
    // most threads in JDK/JVM.
    if (TimerSlack >= 0) {
@@ -406,7 +425,7 @@
        vm_exit_during_initialization("Setting timer slack failed: %s", os::strerror(errno));
      }
    }
-@@ -4858,7 +4890,7 @@
+@@ -4858,7 +4897,7 @@
  
  // older glibc versions don't have this macro (which expands to
  // an optimized bit-counting function) so we have to roll our own
@@ -415,7 +434,7 @@
  
  static int _cpu_count(const cpu_set_t* cpus) {
    int count = 0;
-@@ -4883,6 +4915,9 @@
+@@ -4883,6 +4922,9 @@
  // If anything goes wrong we fallback to returning the number of online
  // processors - which can be greater than the number available to the process.
  static int get_active_processor_count() {
@@ -425,7 +444,7 @@
    // Note: keep this function, with its CPU_xx macros, *outside* the os namespace (see JDK-8289477).
    cpu_set_t cpus;  // can represent at most 1024 (CPU_SETSIZE) processors
    cpu_set_t* cpus_p = &cpus;
-@@ -4953,6 +4988,7 @@
+@@ -4953,6 +4995,7 @@
  
    assert(cpu_count > 0 && cpu_count <= os::processor_count(), "sanity check");
    return cpu_count;
@@ -433,17 +452,19 @@
  }
  
  int os::Linux::active_processor_count() {
-@@ -5188,6 +5224,9 @@
+@@ -5188,6 +5231,11 @@
  // time (as mandated by the POSIX standard POSIX.1-2024/IEEE Std 1003.1-2024
  // §3.90).
  static bool get_thread_clockid(Thread* thread, clockid_t* clockid, bool total) {
 +#ifdef __wasm__
-+  return false; // URE: threads have no clocks of their own.
++  // URE knows each thread's time by its pthread_t, and no part of it as the system's.
++  *clockid = (clockid_t)thread->osthread()->pthread_id();
++  return true;
 +#else
    constexpr clockid_t CLOCK_TYPE_MASK = 3;
    constexpr clockid_t CPUCLOCK_VIRT = 1;
  
-@@ -5206,6 +5245,7 @@
+@@ -5206,6 +5254,7 @@
    }
  
    return true;
@@ -451,33 +472,25 @@
  }
  
  static jlong user_thread_cpu_time(Thread *thread);
-@@ -5225,7 +5265,7 @@
+@@ -5225,7 +5274,7 @@
  // the fast estimate available on the platform.
  
  jlong os::current_thread_cpu_time() {
 -  return os::Linux::thread_cpu_time(CLOCK_THREAD_CPUTIME_ID);
-+  return WASM_ONLY(-1) NOT_WASM(os::Linux::thread_cpu_time(CLOCK_THREAD_CPUTIME_ID));
++  return os::Linux::thread_cpu_time(WASM_ONLY((clockid_t)pthread_self()) NOT_WASM(CLOCK_THREAD_CPUTIME_ID));
  }
  
  jlong os::thread_cpu_time(Thread* thread) {
-@@ -5234,7 +5274,7 @@
+@@ -5234,7 +5283,7 @@
  
  jlong os::current_thread_cpu_time(bool user_sys_cpu_time) {
    if (user_sys_cpu_time) {
 -    return os::Linux::thread_cpu_time(CLOCK_THREAD_CPUTIME_ID);
-+    return WASM_ONLY(-1) NOT_WASM(os::Linux::thread_cpu_time(CLOCK_THREAD_CPUTIME_ID));
++    return os::Linux::thread_cpu_time(WASM_ONLY((clockid_t)pthread_self()) NOT_WASM(CLOCK_THREAD_CPUTIME_ID));
    } else {
      return user_thread_cpu_time(Thread::current());
    }
-@@ -5270,14 +5310,14 @@
- }
- 
- bool os::is_thread_cpu_time_supported() {
--  return true;
-+  return NOT_WASM(true) WASM_ONLY(false);
- }
- 
- // System loadavg support.  Returns -1 if load average cannot be obtained.
+@@ -5277,7 +5326,7 @@
  // Linux doesn't yet have a (official) notion of processor sets,
  // so just return the system wide load average.
  int os::loadavg(double loadavg[], int nelem) {
@@ -543,6 +556,21 @@
    }
  }
  
+--- a/src/hotspot/share/cds/aotClassLocation.cpp
++++ b/src/hotspot/share/cds/aotClassLocation.cpp
+@@ -239,7 +239,12 @@
+       filesize = st.st_size;
+ 
+       // The timestamp of $JAVA_HOME/lib/modules is not checked at runtime.
++#ifdef __wasm__
++      // URE gives a package's files the date of their installation. Nothing but packages can change them.
++      check_time = !is_jrt && strncmp(path, "/usr/lib/", 9) != 0;
++#else
+       check_time = !is_jrt;
++#endif
+     }
+ #ifdef _WINDOWS
+   } else if (errno == ERROR_FILE_NOT_FOUND || errno == ERROR_PATH_NOT_FOUND) {
 --- a/src/hotspot/share/classfile/classLoaderDataGraph.cpp
 +++ b/src/hotspot/share/classfile/classLoaderDataGraph.cpp
 @@ -46,6 +46,9 @@

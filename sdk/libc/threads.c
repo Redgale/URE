@@ -182,6 +182,8 @@ int pthread_detach(pthread_t t) {
   return 0;
 }
 pthread_t pthread_self(void) { return me; }
+/* For Java, as this C library has no clocks for threads. */
+double ure_thread_computed(pthread_t t) { double ms = ure_thread_ms(t); return ms < 0 ? 0 : ms; }
 /* The first thread's number is the process's; the others have numbers no process has, as long as there are fewer than 65,536 processes. */
 pid_t gettid(void) { return me == &first ? getpid() : 0x40000000 | (me->id % 16384) << 16 | (getpid() & 0xffff); }
 int (pthread_equal)(pthread_t a, pthread_t b) { return a == b; }

@@ -20,6 +20,15 @@ for (const build of Object.keys(BUILDS)) describe(`Kotlin, ${build}`, { timeout:
     fs.writeFileSync(user('b.kt'), 'fun main() { val x: Int = "text" }\n');
     let [code, out] = await run('kotlinc a.kt -include-runtime -d a.jar && java -jar a.jar one three', 600000);
     assert.equal(out, '{Square(side=2.0)=4.0, Circle(r=1.0)=3.0}\n[1, 2, 4, 8, 16, 32, 3, 5]\nfrom a thread\njava.lang.IllegalStateException: no\n'); assert.equal(code, '0');
-    [code, out] = await run('kotlinc b.kt -d b.jar', 600000); assert.match(out, /^b\.kt:1:27: error: .*(String|Int)/m); assert.equal(code, '1');
+    [code, out] = await run('kotlinc b.kt -d b.jar', 600000); assert.match(out, /^b\.kt:1:25: error: initializer type mismatch: expected 'Int', actual 'String'\.$/m); assert.equal(code, '1');
+  });
+  test('the compiler starts from the archive of its classes, and says nothing about it', async () => {
+    const [code, out] = await run('JAVA_OPTS=-Xlog:class+load:file=loaded kotlinc -version', 120000); assert.match(out, /^info: kotlinc-jvm 2\.5\.0 \(JRE 25[^\n]*\)\n$/); assert.equal(code, '0');
+    const loaded = fs.readFileSync(user('loaded'), 'utf8').split('\n').filter(l => l.includes(' org.jetbrains.kotlin.')); assert.ok(loaded.length > 20, `${loaded.length} classes`);
+    assert.ok(loaded.filter(l => l.includes('shared objects file (top)')).length > loaded.length / 2, loaded.slice(0, 5).join('\n'));
+  });
+  test('kotlinr runs a script', async () => {
+    fs.writeFileSync(user('s.main.kts'), 'println(args.joinToString("+") + " " + listOf(3, 1, 2).sorted())\n');
+    assert.deepEqual(await run('kotlinr s.main.kts a b', 300000), ['0', 'a+b [1, 2, 3]\n']);
   });
 });

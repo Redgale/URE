@@ -43,6 +43,8 @@ The package `go` contains [Go](https://go.dev) 1.27.5, Copyright 2009 The Go Aut
 
 The package `dotnet` contains [.NET](https://dotnet.microsoft.com) 10.0.16 and its SDK 10.0.405, Copyright (c) .NET Foundation and Contributors, **MIT**, with Mono changed by `sdk/dotnet/ure.patch`; and [ICU](https://icu.unicode.org) 79.1, Copyright Unicode, Inc., **Unicode-3.0**, changed by `sdk/icu/ure.patch`. What .NET contains from others is in `ThirdPartyNotices.txt`. The licences are in `/usr/share/licenses/dotnet`.
 
+The package `kotlin` contains the [Kotlin](https://kotlinlang.org) compiler 2.5.0, Copyright JetBrains s.r.o. and Kotlin Programming Language contributors, **Apache-2.0**, with its script `kotlinc` changed (`crates/xtask/src/kotlin.rs`) and an archive of its classes added. What it contains from others is in its directory `license`, which the package puts into `/usr/share/licenses/kotlin`.
+
 [Binaryen](https://github.com/WebAssembly/binaryen) 133, Apache-2.0, prepares Bash and Toybox for `fork` while building, and optimises Python. It is not part of URE.
 
 The package `js` contains [QuickJS-ng](https://github.com/quickjs-ng/quickjs) through [rquickjs](https://github.com/DelSkayn/rquickjs) 0.15.0 (MIT), [oxc](https://github.com/oxc-project/oxc) 0.163.0 with oxc_resolver and oxc_sourcemap (MIT), [url](https://github.com/servo/rust-url) (MIT OR Apache-2.0), and their dependencies. `util.inspect` follows the layout rules of Node.js (MIT). It installs all licence texts in `/usr/share/licenses/js`.
