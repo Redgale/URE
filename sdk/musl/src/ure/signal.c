@@ -302,14 +302,15 @@ __attribute__((__export_name__("ure_signals"))) int __ure_run_handlers(void)
 		if (!(a.flags & SA_RESTART)) restart = 0;
 		for (int w = 0; w < 3; w++) if (n == timer_signal[w] && !directed && (interval[w][0] || interval[w][1])) set_alarm(w, milliseconds(interval[w]));
 		ucontext_t context = {0};
+		unsigned mask[2] = { a.mask[0], a.mask[1] };
+		if (!(a.flags & SA_NODEFER)) mask[word(n)] |= bit(n);
+		/* Before the first system call here, at whose end the next signal would come first. */
+		__ure_sigprocmask(SIG_BLOCK, mask, (void *)&context.uc_sigmask);
 		siginfo_t info = about(n, directed);
 		/* musl's handler for pthread_cancel looks where the thread is, and sends it elsewhere to end the call. */
 		int cancellable = mine.cancellable;
 		if (cancellable) context.uc_mcontext.MC_PC = (unsigned long)__cp_begin;
 		mine.cancellable = 0;
-		unsigned mask[2] = { a.mask[0], a.mask[1] };
-		if (!(a.flags & SA_NODEFER)) mask[word(n)] |= bit(n);
-		__ure_sigprocmask(SIG_BLOCK, mask, (void *)&context.uc_sigmask);
 		call(&a, n, &info, &context);
 		__ure_sigprocmask(SIG_SETMASK, (void *)&context.uc_sigmask, 0);
 		mine.cancellable = cancellable;

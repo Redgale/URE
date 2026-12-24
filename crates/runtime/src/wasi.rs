@@ -67,9 +67,9 @@ pub fn dispatch(c: Rc<Core>, id: u32, a: Vec<i64>) -> Pin<Box<dyn Future<Output 
             50 => return match c.sys(Req::ThreadSpawn { arg: u(&a, 0) as i32 }).await.and_then(Val::num) { Ok(tid) => tid as i32, Err(e) => -(e.code as i32) },
             60 => { let Ok(req) = c.memory.get(u(&a, 0), u(&a, 1)) else { return -1 }; let r = c.raw(&req).await; let n = r.len() as i32; *c.reply.borrow_mut() = r; return n; }
             61 => { let r = std::mem::take(&mut *c.reply.borrow_mut()); return c.memory.put(u(&a, 0), &r).map_or(-1, |_| 0); }
-            62..=65 => return window(&c, id, &a).await.unwrap_or_else(|e| -(e.code as i32)),
+            62..=65 => return window(&c, id, &a).await.unwrap_or_else(|e| -if c.linux.get() { crate::linux::errno(e.code) } else { e.code as i32 }),
             66..=99 => return process(&c, id, &a).await.unwrap_or_else(|e| -(e.code as i32)),
-            100..=105 => return window(&c, id, &a).await.unwrap_or_else(|e| -(e.code as i32)),
+            100..=105 => return window(&c, id, &a).await.unwrap_or_else(|e| -if c.linux.get() { crate::linux::errno(e.code) } else { e.code as i32 }),
             110 => return crate::linux::start_size(&c),
             111 => return crate::linux::start(&c, u(&a, 0)).map_or(-1, |_| 0),
             113 => return crate::linux::borrow(&c, u(&a, 0)).await,
