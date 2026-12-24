@@ -9,6 +9,7 @@ description = "The clang and clang++ commands of URE: starts the compiler's step
 [dependencies]
 casts = { path = "../casts" }
 ure-sys.workspace = true
+usi.workspace = true
 wasm-encoder = { version = "0.245", default-features = false, features = ["wasmparser"] }
 wasmparser = { version = "0.245", default-features = false, features = ["features", "simd"] }
 

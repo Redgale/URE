@@ -1,6 +1,6 @@
 # ADR 0047: A true `fork` for Linux programs that are prepared for it
 
-Status: accepted, 2026-12-23. Adds to ADR 0016 and 0032.
+Status: accepted, 2026-12-23; replaced for Linux programs by ADR 0058. Adds to ADR 0016 and 0032.
 
 **Problem.** `fork` in a Linux program lets the child run in the parent's memory and on its stack, until it starts another program or ends (ADR 0032). That serves most programs. Perl, and other languages with `fork` of their own, need more: their child leaves the functions in which `fork` was called, talks with its parent while both run, and ends by a jump to where the interpreter began. In URE such a child crashed.
 

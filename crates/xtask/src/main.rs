@@ -64,7 +64,7 @@ fn main() {
         // For the compilers of the JavaFX build (javafx.rs): a library as URE's cc leaves it, whose calls through pointers forgive as native ones do.
         Some("finish-library") if args.len() == 2 => fs::read(&args[1]).map_err(Into::into).and_then(|b| casts::library(&b)).and_then(|mut b| { usi::module::own_variables(&mut b); Ok(fs::write(&args[1], b)?) }),
         // The same for programs for Linux (musl.rs).
-        Some("finish-program") if args.len() == 2 => fs::read(&args[1]).map_err(Into::into).and_then(|b| casts::forkable(&b)).and_then(|b| if let Ok(loose) = std::env::var("LOOSE_IN") {
+        Some("finish-program") if args.len() == 2 => fs::read(&args[1]).map_err(Into::into).map(|mut b| { usi::module::own_variables(&mut b); b }).and_then(|b| if std::env::var_os("POINTERS_ON_STACK").is_some() { casts::spill(&b) } else { Ok(b) }).and_then(|b| casts::forkable(&b)).and_then(|b| if let Ok(loose) = std::env::var("LOOSE_IN") {
             // The other way round: the only functions whose calls are to be forgiving.
             casts::program_only(&b, &|n| loose.split(',').any(|l| n.starts_with(l))).and_then(|b| if std::env::var_os("KEEP_NAMES").is_some() { Ok(b) } else { casts::without_names(&b) })
         } else { match std::env::var("STRICT_IN") {
@@ -72,15 +72,14 @@ fn main() {
             Ok(sure) => casts::program_but(&b, &|n| sure.split(',').any(|s| n.starts_with(s))).and_then(|b| if std::env::var_os("KEEP_NAMES").is_some() { Ok(b) } else { casts::without_names(&b) }),
             Err(_) => casts::program(&b),
         } }).and_then(|b| Ok(fs::write(&args[1], b)?)),
-        // The last step of `linux-cc-forks`.
-        Some("forkable") if args.len() >= 2 => unix::forkable(Path::new(&args[1]), Path::new(&args[1]), &args[2..].iter().map(String::as_str).collect::<Vec<_>>()),
+        // For the tests: a program, optimized as those in packages are.
+        Some("optimize") if args.len() == 3 => fs::read(&args[1]).map_err(Into::into).and_then(|b| unix::optimize(&b)).and_then(|b| Ok(fs::write(&args[2], b)?)),
         Some("javafx-tree") if args.len() == 2 => javafx::work_tree(Path::new(&args[1])),
         Some("serve") => serve::serve(args.get(1).and_then(|p| p.parse().ok()).unwrap_or(8787)),
         // A program that tests run as its makers publish it: its path, downloaded once.
         // Prints the path of a compiler for Linux programs, which tests/musl uses.
         Some("linux-openssl") => musl::compiler().and_then(|cc| { let of = std::fs::read(&cc)?; tls::openssl(&(cc, of)) }).map(|p| println!("{}", p.display())),
         Some("linux-cc") => musl::compiler_cxx().map(|p| println!("{}\n{}", p.with_file_name("linux-cc").display(), p.display())),
-        Some("linux-cc-forks") => musl::compiler_forks().map(|p| println!("{}", p.display())),
         // Compiles the Go program in a directory for URE.
         Some("linux-go") if args.len() == 3 => fs::canonicalize(&args[1]).map_err(Into::into).and_then(|from| go::program(&from, &std::path::absolute(&args[2])?)),
         Some("fixture") if args.len() == 2 && args[1] == "lua" => lua_tests().map(|p| println!("{}", p.display())),

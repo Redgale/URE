@@ -35,21 +35,27 @@ for (const build of ['st', 'mt']) describe(`Linux programs, ${build}`, { timeout
     // On this computer another program may just have the port that one of these gets: then what it did here is no measure.
     const said = fs.readFileSync(disk('home/user', name, 'log'), 'utf8'); assert.equal(said, said === want ? want : native(`${name}.c`));
   });
-  for (const [name, by] of [['forks', 'linux-cc-forks'], ['threads', 'linux-cc-forks'], ['pty', 'linux-cc-forks'], ['forks', 'linux-cc']]) test(`a program prepared for true children by ${by} does the same as on Linux: ${name}.c`, async () => {
-    const cc = execFileSync('cargo', ['xtask', by], { cwd: ROOT, encoding: 'utf8' }).trim().split('\n').find(l => l.endsWith(`/${by}`)), dir = disk('home/user/prepared', by, name), p = path.join(dir, 'p'); fs.mkdirSync(path.join(dir, 'work'), { recursive: true });
+  for (const name of ['forks', 'threads', 'pty']) test(`a program with true children does the same as on Linux: ${name}.c`, async () => {
+    const cc = execFileSync('cargo', ['xtask', 'linux-cc'], { cwd: ROOT, encoding: 'utf8' }).trim().split('\n').find(l => l.endsWith('/linux-cc')), dir = disk('home/user/prepared', name), p = path.join(dir, 'p'); fs.mkdirSync(path.join(dir, 'work'), { recursive: true });
     execFileSync(cc, ['-D_GNU_SOURCE', '-w', path.join(FIXTURES, `${name}.c`), '-o', p]);
-    assert.equal(await sh(b.page, `cd ~/prepared/${by}/${name}/work; ../p > ../log 2>&1; echo "ended $?"; cd; sync`, 60000), 'ended 0'); assert.equal(fs.readFileSync(path.join(dir, 'log'), 'utf8'), native(`${name}.c`, ['cc', '-w', '-D_GNU_SOURCE']));
+    assert.equal(await sh(b.page, `cd ~/prepared/${name}/work; ../p > ../log 2>&1; echo "ended $?"; cd; sync`, 60000), 'ended 0'); assert.equal(fs.readFileSync(path.join(dir, 'log'), 'utf8'), native(`${name}.c`, ['cc', '-w', '-D_GNU_SOURCE']));
   });
   test('children have the libraries that their parent loaded', async () => {
-    const [cc, forks] = ['linux-cc', 'linux-cc-forks'].map(n => execFileSync('cargo', ['xtask', n], { cwd: ROOT, encoding: 'utf8' }).trim().split('\n').find(l => l.endsWith(`/${n}`))), dir = disk('home/user/children'), here = tempFolder();
-    const make = (cc, forks, to) => { fs.mkdirSync(to, { recursive: true }); for (const [n, number] of [['one', 100], ['two', 500]]) execFileSync(cc, ['-shared', '-fPIC', '-w', `-DNUMBER=${number}`, path.join(FIXTURES, 'loaded.c'), '-o', path.join(to, `${n}.so`)]); execFileSync(forks, ['-rdynamic', '-w', '-pthread', path.join(FIXTURES, 'children.c'), '-o', path.join(to, 'p')]); };
-    make('cc', 'cc', here); make(cc, forks, dir);
+    const cc = execFileSync('cargo', ['xtask', 'linux-cc'], { cwd: ROOT, encoding: 'utf8' }).trim().split('\n').find(l => l.endsWith('/linux-cc')), dir = disk('home/user/children'), here = tempFolder();
+    const make = (cc, to) => { fs.mkdirSync(to, { recursive: true }); for (const [n, number] of [['one', 100], ['two', 500]]) execFileSync(cc, ['-shared', '-fPIC', '-w', `-DNUMBER=${number}`, path.join(FIXTURES, 'loaded.c'), '-o', path.join(to, `${n}.so`)]); execFileSync(cc, ['-rdynamic', '-w', '-pthread', path.join(FIXTURES, 'children.c'), '-o', path.join(to, 'p')]); };
+    make('cc', here); make(cc, dir);
     assert.equal(await sh(b.page, 'cd ~/children; ./p > log 2>&1; echo "ended $?"; cd; sync', 60000), 'ended 0');
     assert.equal(fs.readFileSync(path.join(dir, 'log'), 'utf8'), execFileSync('./p', { cwd: here, encoding: 'utf8' })); fs.rmSync(here, { recursive: true });
   });
+  // An optimizer believes what a program says of itself, also which of its globals never change.
+  test('a program can be optimized after it was linked', async () => {
+    const cc = execFileSync('cargo', ['xtask', 'linux-cc'], { cwd: ROOT, encoding: 'utf8' }).trim().split('\n').find(l => l.endsWith('/linux-cc')), dir = disk('home/user/prepared/optimized'), p = path.join(dir, 'p'); fs.mkdirSync(path.join(dir, 'work'), { recursive: true });
+    execFileSync(cc, ['-D_GNU_SOURCE', '-w', path.join(FIXTURES, 'forks.c'), '-o', `${p}1`]); execFileSync('cargo', ['xtask', 'optimize', `${p}1`, p], { cwd: ROOT }); fs.chmodSync(p, 0o755);
+    assert.equal(await sh(b.page, 'cd ~/prepared/optimized/work; timeout 20 ../p > ../log 2>&1; echo "ended $?"; cd; sync', 60000), 'ended 0'); assert.equal(fs.readFileSync(path.join(dir, 'log'), 'utf8'), native('forks.c', ['cc', '-w', '-D_GNU_SOURCE']));
+  });
   // As Ruby is built: what a function has on the browser's stack also moves the C stack, before the child's memory is cut to size.
   test('a program that sees the frames of the browser has true children as well', async () => {
-    const cc = execFileSync('cargo', ['xtask', 'linux-cc-forks'], { cwd: ROOT, encoding: 'utf8' }).trim().split('\n').at(-1), dir = disk('home/user/prepared/frames'), p = path.join(dir, 'p'); fs.mkdirSync(path.join(dir, 'work'), { recursive: true });
+    const cc = execFileSync('cargo', ['xtask', 'linux-cc'], { cwd: ROOT, encoding: 'utf8' }).trim().split('\n').find(l => l.endsWith('/linux-cc')), dir = disk('home/user/prepared/frames'), p = path.join(dir, 'p'); fs.mkdirSync(path.join(dir, 'work'), { recursive: true });
     execFileSync(cc, ['-D_GNU_SOURCE', '-w', '-fstack-protector-all', path.join(FIXTURES, 'forks.c'), '-o', `${p}1`]); execFileSync('cargo', ['xtask', 'frames', `${p}1`, p], { cwd: ROOT }); fs.chmodSync(p, 0o755);
     assert.equal(await sh(b.page, 'cd ~/prepared/frames/work; ../p > ../log 2>&1; echo "ended $?"; cd; sync', 60000), 'ended 0'); assert.equal(fs.readFileSync(path.join(dir, 'log'), 'utf8'), native('forks.c', ['cc', '-w', '-D_GNU_SOURCE']));
   });

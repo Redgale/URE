@@ -111,7 +111,7 @@ fn main() {
             if b != before && let Err(e) = std::fs::write(&f, b) { eprintln!("clang: {f}: {e}"); code = 1; break; }
         }
         // Calls through function pointers of another type work on Linux (ADR 0044).
-        if let Some(f) = program && let Err(e) = std::fs::read(&f).map_err(casts::Error::from).and_then(|old| { let own = casts::forkable(&old).unwrap_or_else(|e| { eprintln!("clang: warning: {f}: `fork` lets a child borrow the memory: {e}"); old.clone() }); let new = casts::program(&own)?; let new = if named.is_empty() { new } else { named.finish(&new)? }; if new != old { std::fs::write(&f, new)?; } Ok(()) }) { eprintln!("clang: {f}: {e}"); code = 1; break; }
+        if let Some(f) = program && let Err(e) = std::fs::read(&f).map_err(casts::Error::from).and_then(|old| { let mut own = casts::forkable(&old).unwrap_or_else(|e| { eprintln!("clang: warning: {f}: `fork` lets a child borrow the memory: {e}"); old.clone() }); usi::module::own_variables(&mut own); let new = casts::program(&own)?; let new = if named.is_empty() { new } else { named.finish(&new)? }; if new != old { std::fs::write(&f, new)?; } Ok(()) }) { eprintln!("clang: {f}: {e}"); code = 1; break; }
     }
     for f in temporary { std::fs::remove_file(f).ok(); }
     exit(code);

@@ -66,3 +66,10 @@ fn run(module: &str, script: &str) -> String {
     let without = r#"(module (import "env" "memory" (memory 1)) (import "env" "gc" (func $gc)) (global $own (mut i32) (i32.const 40)) (export "own" (global $own)) (func (export "f") (param i32) (result i32) (call $gc) (global.set $own (i32.const 41)) (global.get $own)))"#;
     assert_eq!(run(without, "[m.f(2222), m.own.value]"), "41,41 | 2222 | 65536");
 }
+/// A program has the stack pointer itself, and shows it.
+#[test] fn programs_are_treated_as_libraries_are() {
+    let m = MODULE.replace("(import \"env\" \"memory\" (memory 1))", "").replace("(table 1 funcref)", "(memory (export \"memory\") 1) (global $sp (export \"__stack_pointer\") (mut i32) (i32.const 65536)) (table 1 funcref)");
+    let wasm = spill(&wat::parse_str(&m).unwrap()).unwrap(); wasmparser::Validator::new_with_features(wasmparser::WasmFeatures::all()).validate_all(&wasm).unwrap();
+    assert!(!wasm.windows(3).any(|w| w == b"env") || wasmparser::Parser::new(0).parse_all(&wasm).all(|p| match p.unwrap() { wasmparser::Payload::ImportSection(s) => s.into_imports().all(|i| i.unwrap().name != "__stack_pointer"), _ => true }));
+    assert!(wasm.len() > wat::parse_str(&m).unwrap().len() + 50);
+}

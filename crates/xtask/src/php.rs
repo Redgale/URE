@@ -67,9 +67,9 @@ pub fn libraries(cc: &Path) -> Res<PathBuf> {
     })
 }
 fn files() -> Res<PathBuf> {
-    let (cc, ours) = (crate::musl::compiler_forks()?, root().join("sdk/php"));
+    let (cc, ours) = (crate::musl::compiler()?, root().join("sdk/php"));
     let libs = libraries(&cc)?;
-    kept("php", &[PHP.sha256.as_bytes(), libs.as_os_str().as_encoded_bytes(), &contents(&ours)?, &fs::read(&cc)?, include_bytes!("php.rs"), include_bytes!("stack.rs")], |dir| {
+    kept("php", &[PHP.sha256.as_bytes(), libs.as_os_str().as_encoded_bytes(), &contents(&ours)?, &fs::read(&cc)?, include_bytes!("php.rs"), include_bytes!("stack.rs"), crate::musl::LAST_STEPS.as_bytes()], |dir| {
         unpack(&PHP, dir)?;
         let (source, build) = (dir.join("php-8.6.1"), dir.join("build"));
         patch(&source, "-p1", &ours.join("ure.patch"))?;
@@ -93,7 +93,7 @@ fn files() -> Res<PathBuf> {
             let text: String = fs::read_to_string(&at)?.lines().map(|l| if l.starts_with("configure_options=") { "configure_options=\"\"" } else if l.starts_with("ldflags=") { "ldflags=\"\"" } else if l.starts_with("libs=") { "libs=\"\"" } else { l }).map(|l| l.to_string() + "\n").collect();
             fs::write(at, text)?;
         }
-        fs::write(dir.join("php"), crate::stack::show_frames(&fs::read(build.join("sapi/cli/php"))?)?)?;
+        fs::write(dir.join("php"), crate::unix::optimize(&crate::stack::show_frames(&fs::read(build.join("sapi/cli/php"))?)?)?)?;
         for f in ["LICENSE", "README.REDIST.BINS", "php.ini-development", "php.ini-production"] { fs::copy(source.join(f), dir.join(f))?; }
         quiet(Command::new("cp").arg("-r").arg(libs.join("licenses")).arg(dir), dir)?;
         fs::remove_dir_all(&build)?;

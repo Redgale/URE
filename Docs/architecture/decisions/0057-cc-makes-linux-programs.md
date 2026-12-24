@@ -35,7 +35,6 @@ One computer, Chrome 157, multithreaded build. Compiling and linking `hello.c`: 
 - `configure` still gets `enable_shared=no` from `config.site`: Libtool would compile everything twice. `--enable-shared` works for who wants it.
 - The address of a function that the program defines and a library also has is not the same in both: a library uses its own first.
 - Functions are looked for when the program starts, not at the first call. A missing one is reported then.
-- `fork` in programs compiled in URE still needs ADR 0047's preparation, which `cc` does not do.
 
 ## Tested
 

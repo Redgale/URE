@@ -62,6 +62,10 @@ fn module(functions: &str) -> String { format!(r#"(module (import "ure_v0" "fork
         (func (export "f") (param i32) (result i32) (i32.mul (i32.const 2) (call_indirect (type $t) (i32.const 10) (i32.const 20) (local.get 0))))
         (func (export "never") (call_indirect (type $other) (f32.const 0) (i32.const 3)))"#);
     assert_eq!(run(&m, "x.f(1)"), "=62 =60"); assert_eq!(run(&m, "x.f(2)"), "=6");
+    // What such a call gives while the program is left must not take the place of what it needs to be made again.
+    let bare = module(r#"(type $t (func (result i32))) (table 4 funcref) (elem (i32.const 2) $forks) (func $forks (type $t) (call $fork (i32.const 0)))
+        (func (export "f") (result i32) (call_indirect (type $t) (i32.const 2)))"#);
+    assert_eq!(run(&bare, "x.f()"), "=1 =0");
     // What cannot reach it is as it was.
     let before = wat::parse_str(&m).unwrap(); let after = forkable(&before).unwrap();
     let body = |w: &[u8], n: usize| wasmparser::Parser::new(0).parse_all(w).filter_map(|p| match p.unwrap() { wasmparser::Payload::CodeSectionEntry(b) => Some(b.as_bytes().to_vec()), _ => None }).nth(n).unwrap();

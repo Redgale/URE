@@ -10,11 +10,11 @@ const CROSS: Source = Source { url: "https://github.com/arsv/perl-cross/releases
 const TWICE: [&str; 7] = ["add_above_Latin1_folds", "get_ANYOFHbbm_contents", "get_ANYOFM_contents", "populate_anyof_bitmap_from_invlist", "reg_add_data", "release_RExC_state", "set_ANYOF_arg"];
 const ENCODINGS: [&str; 8] = ["Byte", "CN", "EBCDIC", "JP", "KR", "Symbol", "TW", "Unicode"];
 /// How the package says to compile: as `cc` in URE builds for Linux.
-const CC: &str = "cc --target=wasm32-linux-musl";
+const CC: &str = "cc";
 
 fn files() -> Res<PathBuf> {
-    let (cc, libc, readelf) = (crate::musl::compiler_forks()?, crate::musl::musl()?, root().join("tools/perl-readelf.sh"));
-    kept("perl", &[PERL.sha256.as_bytes(), CROSS.sha256.as_bytes(), &contents(&libc)?, &fs::read(&readelf)?, include_bytes!("perl.rs")], |dir| {
+    let (cc, libc, readelf) = (crate::musl::compiler()?, crate::musl::musl()?, root().join("tools/perl-readelf.sh"));
+    kept("perl", &[PERL.sha256.as_bytes(), CROSS.sha256.as_bytes(), &contents(&libc)?, &fs::read(&readelf)?, include_bytes!("perl.rs"), crate::musl::LAST_STEPS.as_bytes()], |dir| {
         unpack(&CROSS, dir)?; unpack(&PERL, dir)?;
         let source = dir.join("perl-5.44.0");
         quiet(Command::new("cp").arg("-r").arg(dir.join("perl-cross-1.6.5/.")).arg(&source), dir)?;

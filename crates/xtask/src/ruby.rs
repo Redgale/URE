@@ -6,7 +6,7 @@ use std::{fs, path::{Path, PathBuf}, process::Command};
 /// The SHA-256 that ruby-lang.org gives.
 pub const RUBY: Source = Source { url: "https://cache.ruby-lang.org/pub/ruby/4.0/ruby-4.0.10.tar.gz", sha256: "b53eef3371fa5d3e3b74340edcd015f06d5d8853968d4e539a5264fce41ed9f1" };
 /// How Ruby says to compile: as `cc` in URE builds for Linux.
-const CC: &str = "cc --target=wasm32-linux-musl";
+const CC: &str = "cc";
 /// What configure would find out by running programs, or believes of a processor it does not know.
 const KNOWN: [(&str, &str); 10] = [("rb_cv_binary_elf", "yes"), ("ac_cv_header_elf_h", "no"), ("ac_cv_header_elf_abi_h", "no"), ("rb_cv_stack_grow_dir_wasm32", "-1"), ("rb_cv_fork_with_pthread", "yes"), ("rb_cv_localtime_overflow", "yes"),
     // They are in musl's headers, but nothing here has another stack to change to, or addresses of code.
@@ -34,9 +34,9 @@ pub fn libraries(cc: &Path) -> Res<PathBuf> {
     })
 }
 fn files() -> Res<PathBuf> {
-    let (cc, ours) = (crate::musl::compiler_forks()?, root().join("sdk/ruby"));
+    let (cc, ours) = (crate::musl::compiler()?, root().join("sdk/ruby"));
     let (libs, host) = (libraries(&cc)?, crate::host::same_ruby(&RUBY)?);
-    kept("ruby", &[RUBY.sha256.as_bytes(), libs.as_os_str().as_encoded_bytes(), &contents(&ours)?, &fs::read(&cc)?, include_bytes!("ruby.rs"), include_bytes!("stack.rs")], |dir| {
+    kept("ruby", &[RUBY.sha256.as_bytes(), libs.as_os_str().as_encoded_bytes(), &contents(&ours)?, &fs::read(&cc)?, include_bytes!("ruby.rs"), include_bytes!("stack.rs"), crate::musl::LAST_STEPS.as_bytes()], |dir| {
         unpack(&RUBY, dir)?;
         let (source, build) = (dir.join("ruby-4.0.10"), dir.join("build"));
         patch(&source, "-p1", &ours.join("ure.patch"))?;
@@ -63,7 +63,7 @@ fn files() -> Res<PathBuf> {
         make(Command::new("make").arg(format!("DESTDIR={}", dir.display())).arg("install"))?;
         let usr = dir.join("usr");
         names(&build.join("libruby-static.a"), &usr.join("lib/libruby-static.a"), dir)?;
-        fs::write(usr.join("bin/ruby"), crate::stack::show_frames(&fs::read(build.join("ruby"))?)?)?;
+        fs::write(usr.join("bin/ruby"), crate::unix::optimize(&crate::stack::show_frames(&fs::read(build.join("ruby"))?)?)?)?;
         // What Ruby knows of this computer, it shall know of URE instead.
         let config = usr.join("lib/ruby/4.0.0/wasm32-linux-musl/rbconfig.rb");
         let text: String = fs::read_to_string(&config)?.lines().map(options).map(|l| extensions(&l).unwrap_or(l)).map(|l| l.replace(&cc.display().to_string(), CC).replace("\"llvm-", "\"") + "\n").collect();
@@ -96,7 +96,7 @@ fn names(of: &Path, to: &Path, dir: &Path) -> Res {
 fn extensions(line: &str) -> Option<String> {
     let (name, _) = line.trim_start().strip_prefix("CONFIG[\"")?.split_once("\"] = ")?;
     // Its garbage collector sees what an extension holds only on the C stack.
-    let value = match name { "CXX" => "c++ --target=wasm32-linux-musl", "LDFLAGS" => "", "DLDFLAGS" => "-Wl,--pointers-on-stack", _ => return None };
+    let value = match name { "CXX" => "c++", "LDFLAGS" => "", "DLDFLAGS" => "-Wl,--pointers-on-stack", _ => return None };
     Some(format!("  CONFIG[\"{name}\"] = \"{value}\""))
 }
 /// The line that says how Ruby was configured, without the options that name folders of this computer.

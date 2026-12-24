@@ -291,9 +291,10 @@ impl<'a> Writer<'_, '_, 'a> {
                     self.put(I::I32Const(k)); self.put(I::LocalSet(self.site));
                     for (n, t) in takes.iter().enumerate() { let s = self.slot(under + n, *t)?; self.put(I::LocalGet(s)); }
                     let call = self.translate(i)?; self.put(call);
-                    for (n, t) in gives.iter().enumerate().rev() { let s = self.slot(under + n, *t)?; self.put(I::LocalSet(s)); }
                     self.put(I::I32Const(0)); self.put(I::LocalSet(self.entering));
                     self.put(I::GlobalGet(self.pass.own.state)); self.put(I::BrIf(self.to(self.unwind)));
+                    // Only now: when the program is left, what the call takes has to stay in these places.
+                    for (n, t) in gives.iter().enumerate().rev() { let s = self.slot(under + n, *t)?; self.put(I::LocalSet(s)); }
                     self.end();
                     stack = [&before[..under], &gives].concat(); i += 1;
                 }
