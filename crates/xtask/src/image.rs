@@ -8,13 +8,15 @@ const COREUTILS: &str = "0.9.0";
 const FILETIME: crate::packages::Source = crate::packages::Source { url: "https://static.crates.io/crates/filetime/filetime-0.2.29.crate", sha256: "5c287a33c7f0a620c38e641e7f60827713987b3c0f26e8ddc9462cc69cf75759" };
 /// Its parts that `tools/coreutils.patch` changes: on WASI they guess where URE knows, as whether two names mean the same file, and refuse symbolic links.
 const SOURCE: crate::packages::Source = crate::packages::Source { url: "https://static.crates.io/crates/coreutils/coreutils-0.9.0.crate", sha256: "b92df9b821533650f3797aadae46e547f72db281c1f8a27f381f36d54284d34b" };
-const PARTS: [(&str, crate::packages::Source); 8] = [("uu_dd", crate::packages::Source { url: "https://static.crates.io/crates/uu_dd/uu_dd-0.9.0.crate", sha256: "a19b526a0e7b919499008f0c754e086051faff397a80e9fc534218b4448697c4" }),
+const PARTS: [(&str, crate::packages::Source); 10] = [("uu_dd", crate::packages::Source { url: "https://static.crates.io/crates/uu_dd/uu_dd-0.9.0.crate", sha256: "a19b526a0e7b919499008f0c754e086051faff397a80e9fc534218b4448697c4" }),
     ("uu_touch", crate::packages::Source { url: "https://static.crates.io/crates/uu_touch/uu_touch-0.9.0.crate", sha256: "6b3a21ec9d6a78317f046aab8b5a40fec9efe98832f2a4c2b67d44f2dd82c774" }),
     ("uu_ls", crate::packages::Source { url: "https://static.crates.io/crates/uu_ls/uu_ls-0.9.0.crate", sha256: "69c715c1f9e3860a0529da09c1cb3f447b039b484645a0871258d5adeff91a4a" }),
     ("uu_mkdir", crate::packages::Source { url: "https://static.crates.io/crates/uu_mkdir/uu_mkdir-0.9.0.crate", sha256: "038c393054ee3931c7e241dedd6f60a7c82a32de2db8d3414a6691b1ed13a64b" }),
     ("uu_cat", crate::packages::Source { url: "https://static.crates.io/crates/uu_cat/uu_cat-0.9.0.crate", sha256: "fa0d90201534fe51276c19d3afe220fd45535358635b8a05d0eba0e4fe18f1f9" }),
     ("uu_tty", crate::packages::Source { url: "https://static.crates.io/crates/uu_tty/uu_tty-0.9.0.crate", sha256: "bc23baaf9a00eb9b59e0967af267c80f915bf1c486ef305a54edbec308c2aabc" }),
     ("uu_cp", crate::packages::Source { url: "https://static.crates.io/crates/uu_cp/uu_cp-0.9.0.crate", sha256: "c0a69a45bfd715ab216312745890e1cca464bdd8d218d86c1e901058b44c1439" }),
+    ("uu_nproc", crate::packages::Source { url: "https://static.crates.io/crates/uu_nproc/uu_nproc-0.9.0.crate", sha256: "8364024e13856211cf80eb45ba0b939efeeb473821f48c0ed610a5ef5388cae5" }),
+    ("platform-info", crate::packages::Source { url: "https://static.crates.io/crates/platform-info/platform-info-2.1.0.crate", sha256: "9368d62437c8cbb7c31ee37fd8c08a7d390e09a3ff75698a674953f46705ffcb" }),
     ("uucore", crate::packages::Source { url: "https://static.crates.io/crates/uucore/uucore-0.9.0.crate", sha256: "069b34217c27f611e1589f540f58118dbf226a9e407d38ab472052ff075a1dc2" })];
 const APPLETS: &str = include_str!("../../../tools/coreutils-applets.txt");
 
@@ -83,7 +85,7 @@ pub fn build(version: &str) -> Res<Image> {
             }
         }
         if texts < 50 { return Err(format!("only {texts} commands of coreutils have texts").into()); }
-        let ours: Vec<String> = PARTS.iter().flat_map(|(name, _)| ["--config".into(), format!("patch.crates-io.{name}.path={:?}", dir.join(format!("{name}-0.9.0")).display().to_string())]).collect();
+        let ours: Vec<String> = PARTS.iter().flat_map(|(name, _)| ["--config".into(), format!("patch.crates-io.{name}.path={:?}", dir.join(format!("{name}-{}", if *name == "platform-info" { "2.1.0" } else { COREUTILS })).display().to_string())]).collect();
         let patch = format!("patch.crates-io.filetime.path={:?}", filetime.display().to_string());
         wasi(cargo().args(["install", "--force", "coreutils", "--version", COREUTILS, "--locked", "--no-default-features", "--features", "feat_wasm", "--config", &patch]).args(&ours).args(["--root"]).arg(&dir), "target/coreutils-build", "s", &wrap)?;
     }
@@ -101,6 +103,7 @@ pub fn build(version: &str) -> Res<Image> {
         ("/etc/resolv.conf".into(), b"nameserver 1.1.1.1\nnameserver 8.8.8.8\n".to_vec()),
         ("/etc/services".into(), fs::read(root().join("sdk/etc/services"))?),
         ("/etc/protocols".into(), fs::read(root().join("sdk/etc/protocols"))?),
+        ("/etc/config.site".into(), fs::read(root().join("sdk/etc/config.site"))?),
         ("/etc/hostname".into(), b"ure\n".to_vec()),
         ("/etc/shells".into(), b"/bin/sh\n/bin/bash\n/usr/bin/bash\n".to_vec()),
         ("/etc/nsswitch.conf".into(), b"passwd: files\ngroup: files\nhosts: files dns\nservices: files\nprotocols: files\n".to_vec()),

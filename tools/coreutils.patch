@@ -744,3 +744,50 @@
      } else {
          set_exit_code(1);
          writeln!(stdout, "{}", translate!("tty-not-a-tty"))
+--- a/uu_nproc-0.9.0/src/nproc.rs
++++ b/uu_nproc-0.9.0/src/nproc.rs
+@@ -135,5 +135,10 @@
+ /// In some cases, [`thread::available_parallelism`]() may return an Err
+ /// In this case, we will return 1 (like GNU)
+ fn available_parallelism() -> usize {
++    // Rust knows of no threads here, and so of one processor. The file says for example 0-15.
++    #[cfg(target_os = "wasi")]
++    if let Some(last) = std::fs::read_to_string("/sys/devices/system/cpu/online").ok().and_then(|s| s.trim().rsplit(['-', ',']).next()?.parse::<usize>().ok()) {
++        return last + 1;
++    }
+     thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get)
+ }
+--- a/platform-info-2.1.0/src/platform/wasi.rs
++++ b/platform-info-2.1.0/src/platform/wasi.rs
+@@ -57,11 +57,16 @@
+     ///
+     /// ref: <https://github.com/WebAssembly/wasi-libc/blob/main/libc-top-half/musl/src/misc/uname.c>
+     fn new() -> Result<Self, PlatformInfoError> {
++        // URE answers as its kernel does to programs for Linux.
++        let is = |file: &str, other: &str| {
++            let text = std::fs::read_to_string(format!("/proc/sys/kernel/{file}"));
++            OsString::from(text.as_deref().map_or(other, str::trim))
++        };
+         Ok(Self {
+-            sysname: OsString::from("wasi"),
+-            nodename: detect_nodename(),
+-            release: OsString::from("0.0.0"),
+-            version: OsString::from("0.0.0"),
++            sysname: is("ostype", "wasi"),
++            nodename: is("hostname", detect_nodename().to_str().unwrap_or("localhost")),
++            release: is("osrelease", "0.0.0"),
++            version: is("version", "0.0.0"),
+             machine: OsString::from(std::env::consts::ARCH),
+             processor: OsString::from(crate::lib_impl::map_processor(std::env::consts::ARCH)),
+             osname: OsString::from(crate::lib_impl::HOST_OS_NAME),
+--- a/platform-info-2.1.0/src/lib_impl.rs
++++ b/platform-info-2.1.0/src/lib_impl.rs
+@@ -106,7 +106,7 @@
+ } else if cfg!(target_os = "cygwin") {
+     "Cygwin"
+ } else if cfg!(target_os = "wasi") {
+-    "WASI"
++    "URE"
+ } else {
+     "unknown"
+ };

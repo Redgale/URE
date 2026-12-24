@@ -71,6 +71,23 @@ Build config: +assertions
     let l = cc::linux_link_line(v("wasm-ld -m wasm32 -shared --entry _initialize -L/usr/lib/wasm32-wasip1 /usr/lib/wasm32-wasip1/crt1-reactor.o a.o -lc++ -lc++abi -lm -lc -o t.so")).join(" ");
     assert_eq!(l, "wasm-ld -L/usr/lib/wasm32-linux-musl --experimental-pic --unresolved-symbols=import-dynamic --export-if-defined=__tls_base --extra-features=extended-const -m wasm32 -shared a.o -lc++ -lc++abi -lunwind -o t.so");
 }
+#[test] fn the_target_may_be_given_twice() {
+    let mut a = v("--target=wasm32-linux-musl -shared --target=wasm32-linux-musl a.o -target wasm32-linux-musl"); assert!(cc::take_linux(&mut a)); assert_eq!(a, v("-shared a.o")); assert!(!cc::take_linux(&mut a));
+}
+#[test] fn assembler_files_are_a_step_too() {
+    assert_eq!(steps(" \"/usr/bin/clang\" \"clang\" \"-cc1as\" \"-triple\" \"wasm32\" \"a.s\"\n").unwrap(), [v("clang -cc1as -triple wasm32 a.s")]);
+}
+#[test] fn the_target_is_told_as_it_is() {
+    assert!(cc::asks_target(&v("-O2 -dumpmachine"))); assert!(!cc::asks_target(&v("-O2 a.c")));
+    assert_eq!(cc::about("clang version 22\nTarget: wasm32-unknown-wasip1\nwarning: x\n", true), "clang version 22\nTarget: wasm32-unknown-linux-musl\n"); assert_eq!(cc::about("Target: x\n", false), "Target: x\n");
+}
+#[test] fn libtool_learns_from_ld_what_it_can_do() {
+    assert_eq!(cc::ld_says(&v("-v"), "LLD 22.1.6\n"), "LLD 22.1.6 (compatible with GNU linkers)\n");
+    assert!(cc::ld_says(&v("--help"), "OVERVIEW\n").contains(": supported targets: wasm32 (with shared libraries, as for elf)"));
+}
+#[test] fn libraries_for_a_garbage_collector_are_asked_for_by_an_option_of_the_linker() {
+    let mut l = v("wasm-ld -shared --pointers-on-stack a.o"); assert!(cc::take_pointers(&mut l)); assert_eq!(l, v("wasm-ld -shared a.o")); assert!(!cc::take_pointers(&mut l));
+}
 #[test] fn linux_programs_in_cxx_have_their_own_library() {
     // The unwinder follows the library that needs it.
     let l = cc::linux_link_line(v("wasm-ld -m wasm32 -L/usr/lib/wasm32-wasip1/eh -L/usr/lib/wasm32-wasip1 /usr/lib/wasm32-wasip1/crt1-command.o a.o -lc++ -lc++abi -lc -o t")).join(" ");

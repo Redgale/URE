@@ -22,3 +22,7 @@ static inline ssize_t xattr_fget(int f, const char *n, void *v, size_t s) { (voi
 static inline ssize_t xattr_flist(int f, char *v, size_t s) { (void)f; (void)v; (void)s; return none(); }
 static inline ssize_t xattr_fset(int f, const char *n, const void *v, size_t s, int o) { (void)f; (void)n; (void)v; (void)s; (void)o; return none(); }
 #define syscall(...) none()
+/* Only root may, and nobody is root in URE. */
+#include <errno.h>
+#include <stddef.h>
+static inline int sethostname(const char *name, size_t n) { (void)name; (void)n; errno = EPERM; return -1; }

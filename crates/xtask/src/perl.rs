@@ -32,6 +32,13 @@ fn files() -> Res<PathBuf> {
         if text.matches(theirs).count() != 1 { return Err("Perl looks for signals in another way than expected".into()); }
         fs::remove_file(&perl)?;
         fs::write(&perl, text.replace(theirs, "#ifdef __wasm__\nvoid ure_poll_signals(void);\n#else\n#define ure_poll_signals() ((void)0) /* For the Perl that builds it, on this computer. */\n#endif\n#define PERL_ASYNC_CHECK() if (ure_poll_signals(), UNLIKELY(0)) {} else if"))?;
+        // Where no true fork is possible, below the code of an extension, the child may not return from the function that calls `fork`. For
+        // `system`, backticks and `open` it need not: they start programs from there.
+        let system = source.join("iperlsys.h");
+        let (text, theirs) = (fs::read_to_string(&system)?, "#  define PerlProc_fork()       my_fork()\n");
+        if text.matches(theirs).count() != 1 { return Err("Perl calls fork in another way than expected".into()); }
+        fs::remove_file(&system)?;
+        fs::write(&system, text.replace(theirs, "#  define PerlProc_fork()       fork()\n"))?;
         // Only the code of extensions would be made, and their modules in Perl forgotten.
         let make = source.join("Makefile");
         let (text, theirs) = (fs::read_to_string(&make)?, "LINKTYPE=static static\n");
@@ -68,8 +75,8 @@ fn files() -> Res<PathBuf> {
         for f in ["Config.pm", "Config_heavy.pl", "CORE/config.h"] {
             let text = fs::read_to_string(lib.join(f))?;
             let text: Vec<String> = text.lines().filter(|l| !l.starts_with("config_arg")).map(|l| {
-                // Programs for Linux cannot load libraries yet: extensions are linked into a Perl of their own.
-                let l = l.replace("usedl='define'", "usedl='undef'").replace("usedl => 'define'", "usedl => 'undef'").replace("d_dlopen='define'", "d_dlopen='undef'");
+                // Its own extensions are part of it (ADR 0055). Those from elsewhere are loaded.
+                let l = l.replace("cccdlflags=' '", "cccdlflags='-fPIC'").replace("ccdlflags='-Wl,-E'", "ccdlflags='-rdynamic'");
                 // As Perl's own Configure calls them.
                 let l = if l.contains("extensions='") || l.starts_with("static_ext='") { l.replace("Scalar/List/Utils", "List/Util").replace("PathTools", "Cwd") } else { l };
                 let l = l.replace(&cc, CC).replace(&readelf.display().to_string(), "readelf");
@@ -89,10 +96,12 @@ pub fn perl() -> Res<(Manifest, Files)> {
     let mut f = Files::new();
     // The manual comes as perldoc reads it, not a second time as pages for `man`.
     for d in ["bin", "lib", "share/perl5"] { add(&mut f, &dir.join("usr").join(d), &format!("/usr/{d}"), &|p| !p.ends_with(".packlist"))?; }
+    // cpan looks whether it may write there, and a package has no empty folders.
+    for (d, what) in [("lib", "with parts in C"), ("share", "written in Perl")] { f.push((format!("/usr/local/{d}/perl5/README.txt"), format!("Modules from CPAN that are {what} are installed here.\n").into_bytes())); }
     for l in ["Copying", "Artistic"] { f.push((format!("/usr/share/licenses/perl/{l}"), fs::read(dir.join(l))?)); }
     Ok((Manifest {
         name: "perl".into(), version: "5.44.0".into(), title: "Perl".into(),
-        description: "The Perl language with its standard modules, cpan, prove and perldoc. Modules written in Perl can be installed from CPAN. Those with parts in C need a Perl that has them inside: programs for Linux cannot load libraries yet.".into(),
+        description: "The Perl language with its standard modules, cpan, prove and perldoc. Modules from CPAN can be installed; their parts in C are compiled in URE.".into(),
         license: "GPL-1.0-or-later OR Artistic-1.0-Perl".into(), homepage: "https://www.perl.org".into(), ..Manifest::default()
     }, f))
 }

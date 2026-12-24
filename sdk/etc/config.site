@@ -1,0 +1,7 @@
+# Every configure script reads this first (CONFIG_SITE). What is not set already is set here.
+# Scripts that guess the computer's name are often too old to know WebAssembly. What they make is for Linux.
+: ${build_alias=wasm32-unknown-linux-musl}
+: ${CC="cc --target=wasm32-linux-musl"}
+: ${CXX="c++ --target=wasm32-linux-musl"}
+# A program cannot name a shared library when it is linked, only load it itself. --enable-shared makes them all the same.
+: ${enable_shared=no}
