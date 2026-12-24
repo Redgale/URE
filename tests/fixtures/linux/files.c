@@ -10,8 +10,10 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/ioctl.h>
+#include <sys/file.h>
 #include <sys/mman.h>
 #include <sys/resource.h>
+#include <sys/sendfile.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
 #include <sys/time.h>
@@ -58,6 +60,7 @@ static void directories(void) {
   IS(getcwd(b, sizeof b) && !chdir("d/e") && getcwd(c, sizeof c)); IS(!strncmp(b, c, strlen(b))); printf("%s ", c + strlen(b)); IS(!access("../inside", F_OK) && !chdir("../..")); IS(realpath("d/../d/./e/..", c)); printf("%s ", c + strlen(b)); IS(!getcwd(c, 1) && errno == ERANGE);
   IS(!fchdir(d) && !access("inside", F_OK) && !chdir("..") && !close(d)); glob_t g; IS(!glob("d/*", 0, NULL, &g)); for (size_t i = 0; i < g.gl_pathc; i++) printf("%s ", g.gl_pathv[i]); globfree(&g); printf("\n");
   struct timespec t[2] = {{.tv_nsec = UTIME_OMIT}, {.tv_sec = 1000000000}}; IS(!utimensat(AT_FDCWD, "d/a", t, 0) && !stat("d/a", &s)); printf("changed %lld\n", (long long)s.st_mtime);
+  struct stat u; f = open("gone", O_RDWR | O_CREAT, 0600); IS(f >= 0 && !unlink("gone") && !fstat(f, &u)); printf("%o, %d names\n", u.st_mode, (int) u.st_nlink); IS(!fchmod(f, 0640) && !fstat(f, &u)); printf("%o\n", u.st_mode); close(f);
   char name[] = "tmpXXXXXX"; f = mkstemp(name); IS(f >= 0 && strcmp(name, "tmpXXXXXX") && !unlink(name) && !close(f)); FILE *h = tmpfile(); IS(h && fputs("kept", h) >= 0); rewind(h); IS(fgets(b, 9, h)); printf("%s\n", b); fclose(h);
 }
 static void descriptors(void) {
@@ -67,6 +70,18 @@ static void descriptors(void) {
   IS(dup2(q, 40) == 40 && dup3(q, 41, O_CLOEXEC) == 41 && fcntl(41, F_GETFD) == FD_CLOEXEC); FAILS(dup3(q, q, 0), EINVAL); IS(fcntl(q, F_DUPFD, 50) == 50); IS(!close(p[1]) && read(p[0], b, 1) == 0 && poll(w, 1, 0) == 1); printf("%x ", w[0].revents); for (int i = 0; i < 3; i++) close((int[]){40, 41, 50}[i]); close(q); close(p[0]);
   FAILS(ioctl(p[0], TIOCGWINSZ, b), EBADF); int f = open("d/a", O_RDONLY); struct winsize z; FAILS(ioctl(f, TIOCGWINSZ, &z), ENOTTY); IS(!isatty(f) && errno == ENOTTY); close(f);
   f = open("/dev/null", O_RDWR); IS(f >= 0 && write(f, b, 5) == 5 && read(f, b, 5) == 0); struct stat s; IS(!fstat(f, &s) && S_ISCHR(s.st_mode)); close(f); struct rlimit r; IS(!getrlimit(RLIMIT_NOFILE, &r) && r.rlim_cur >= 256); printf("null\n");
+}
+/* Into a pipe that is full: what did not go has not been read either. */
+static void copying(void) {
+  enum { SIZE = 300000 }; char *a = malloc(SIZE), *b = malloc(SIZE); for (int i = 0; i < SIZE; i++) a[i] = i * 7 + i / 251;
+  int f = open("much", O_RDWR | O_CREAT, 0644), p[2]; IS(write(f, a, SIZE) == SIZE && lseek(f, 0, SEEK_SET) == 0 && !pipe(p) && !fcntl(p[1], F_SETFL, O_NONBLOCK));
+  int sent = 0, got = 0, full = 0; ssize_t n;
+  while (got < SIZE) {
+    while (sent < SIZE && (n = sendfile(p[1], f, 0, SIZE - sent)) > 0) sent += n;
+    if (sent < SIZE) { full += n == -1 && errno == EAGAIN; if (lseek(f, 0, SEEK_CUR) != sent) { printf("lost: %d are sent, but the file is at %d\n", sent, (int) lseek(f, 0, SEEK_CUR)); break; } }
+    n = read(p[0], b + got, SIZE - got); if (n <= 0) break; got += n;
+  }
+  printf("%d copied, %s, the pipe was full: %d\n", got, memcmp(a, b, SIZE) ? "changed" : "the same", full > 0); close(f); close(p[0]); close(p[1]); free(a); free(b);
 }
 static void memory(void) {
   char *m = mmap(NULL, 10000, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0); IS(m != MAP_FAILED && !((size_t)m & 4095)); for (int i = 0; i < 10000; i++) IS(!m[i]); memset(m, 7, 10000);
@@ -81,4 +96,9 @@ static void times(void) {
   IS(!clock_gettime(CLOCK_BOOTTIME, &a) && !clock_gettime(CLOCK_REALTIME, &b) && b.tv_sec > 1700000000); FAILS(clock_gettime(12345, &a), EINVAL); struct tm t; time_t z = 1000000000; char s[64]; IS(gmtime_r(&z, &t) && strftime(s, sizeof s, "%F %T", &t)); printf("%s ", s);
   unsigned r[2] = {0}; IS(syscall(SYS_getrandom, r, sizeof r, 0) == sizeof r && (r[0] || r[1])); IS(syscall(SYS_getpid) == getpid()); FAILS(syscall(100000), ENOSYS); printf("%.6f %.15Lg %a\n", 1 / 3.0, 1 / 3.0L, 0.1);
 }
-int main(void) { umask(022); numbers(); files(); directories(); descriptors(); memory(); times(); return 0; }
+// Two descriptions of one file: what one holds, the other cannot have, until it lets go.
+static void locks(void) {
+  int a = open("locked", O_RDWR | O_CREAT, 0600), b = open("locked", O_RDONLY); IS(a >= 0 && b >= 0 && !flock(a, LOCK_EX | LOCK_NB)); FAILS(flock(b, LOCK_SH | LOCK_NB), EWOULDBLOCK); IS(!flock(a, LOCK_UN) && !flock(b, LOCK_SH) && !flock(a, LOCK_SH | LOCK_NB)); FAILS(flock(a, LOCK_EX | LOCK_NB), EWOULDBLOCK);
+  IS(!flock(b, LOCK_UN | LOCK_NB) && !flock(a, LOCK_EX | LOCK_NB) && !close(a) && !flock(b, LOCK_EX | LOCK_NB)); FAILS(flock(b, LOCK_NB), EINVAL); FAILS(flock(b, LOCK_EX | LOCK_SH), EINVAL); close(b); puts("locks");
+}
+int main(void) { umask(022); numbers(); files(); directories(); descriptors(); copying(); locks(); memory(); times(); return 0; }

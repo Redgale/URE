@@ -16,7 +16,8 @@
 FROM_URE("signals") int tell_kernel(int set, unsigned handled, unsigned ignored, unsigned blocked);
 FROM_URE("take_signals") int take_signals(void);
 FROM_URE("wait_for") int wait_for(int pid, int options, int *status);
-FROM_URE("alarm") int set_alarm(int ms);
+FROM_URE("alarm") int alarm_real(int ms);
+FROM_URE("cpu_alarm") int alarm_computing(int signal, int ms);
 FROM_URE("pause") int wait_for_signal(void);
 
 /* Those above are the C library's own, between threads. */
@@ -29,20 +30,24 @@ struct table {
 	unsigned handled, ignored;
 	/* The mask that the kernel has: what no thread wants now. */
 	unsigned told;
-	long interval[2];
+	/* Of the timers for time that passes, that the program computes, and the same with the system's part, which URE does not tell apart. */
+	long interval[3][2];
 	int known;
 };
 static struct table process;
 struct saved { struct table table; struct __ure_thread thread; };
 _Static_assert(sizeof(struct saved) <= sizeof(struct __ure_signals), "room for the table");
 static struct table *here(void) { struct __ure_borrow *b = (void *)__pthread_self()->sysinfo; return b ? &((struct saved *)&b->signals)->table : &process; }
-static void copy_table(struct table *to) { *to = *here(); to->interval[0] = to->interval[1] = 0; }
+static void copy_table(struct table *to) { *to = *here(); memset(to->interval, 0, sizeof to->interval); }
 #define actions (here()->actions)
 #define handled (here()->handled)
 #define ignored (here()->ignored)
 #define told (here()->told)
 #define interval (here()->interval)
 #define known (here()->known)
+static const int timer_signal[3] = { SIGALRM, SIGVTALRM, SIGPROF };
+static int set_alarm(int which, int ms) { return which ? alarm_computing(timer_signal[which], ms) : alarm_real(ms); }
+static int milliseconds(const long *t) { return t[0] * 1000 + (t[1] + 999) / 1000; }
 hidden _Thread_local struct __ure_thread __ure_mine;
 #define mine __ure_mine
 static struct __ure_thread *all;
@@ -59,7 +64,7 @@ static void learn(void)
 static unsigned blocked_by_all(void)
 {
 	unsigned b = mine.blocked[0];
-	if (!__ure_is_child()) for (struct __ure_thread *t = all; t; t = t->next) b &= t->blocked[0];
+	if (!__ure_is_child()) for (struct __ure_thread *t = all; t; t = t->next) if (!t->aside) b &= t->blocked[0];
 	return b;
 }
 static void tell(void) { learn(); tell_kernel(1, handled, ignored, told = blocked_by_all()); }
@@ -97,7 +102,13 @@ hidden void __ure_signals_restore(const struct __ure_signals *from)
 	if (blocked_by_all() != told) tell();
 }
 /* A child has only the thread that made it. */
-hidden void __ure_signals_forked(void) { interval[0] = interval[1] = 0; memset(mine.held, 0, sizeof mine.held); }
+hidden void __ure_signals_forked(void)
+{
+	memset(interval, 0, sizeof interval);
+	memset(mine.held, 0, sizeof mine.held);
+	all = mine.next = 0; mine.aside = 0;
+	if (blocked_by_all() != told) tell();
+}
 hidden void __ure_signals_child(void) { if (told != mine.blocked[0]) tell(); }
 
 /* A new thread blocks what the one that makes it blocks. */
@@ -121,7 +132,7 @@ static void hold(struct __ure_thread *t, int n, int directed)
 static void route(int n)
 {
 	struct __ure_thread *t = all ? all : &mine;
-	while (t && t->blocked[word(n)] & bit(n)) t = t->next;
+	while (t && (t->aside || t->blocked[word(n)] & bit(n))) t = t->next;
 	if (t) hold(t, n, 0); else if (n <= LAST) kill_self(n); else hold(all ? all : &mine, n, 0);
 }
 hidden void __ure_thread_gone(void)
@@ -133,10 +144,20 @@ hidden void __ure_thread_gone(void)
 	for (int n = 1; n < _NSIG; n++) if (mine.held[word(n)] & ~mine.directed[word(n)] & bit(n)) route(n);
 	mine.held[0] = mine.held[1] = 0;
 }
+/* For programs whose threads stand for stacks of one thread, of which one runs at a time: `to` goes on instead of the caller, with the
+   same mask, and gets the signals. */
+void ure_signals_follow(pthread_t to)
+{
+	struct __ure_thread *t = all;
+	while (t && t->of != to) t = t->next;
+	if (!t || t == &mine) return;
+	memcpy(t->blocked, mine.blocked, sizeof t->blocked);
+	t->aside = 0; mine.aside = 1;
+}
 hidden long __ure_signal_self(int n) { learn(); if (actions[n].handler != SIG_IGN) route(n); return 0; }
 hidden long __ure_tkill(int tid, int n)
 {
-	if (n < 0 || n >= _NSIG) return -EINVAL;
+	if (n < 0 || n >= _NSIG || tid <= 0) return -EINVAL;
 	if (__ure_is_child()) return kill_self(n);
 	struct __ure_thread *t = all;
 	while (t && t->of->tid != tid) t = t->next;
@@ -278,7 +299,7 @@ __attribute__((__export_name__("ure_signals"))) int __ure_run_handlers(void)
 		any = 1;
 		if (a.flags & SA_RESETHAND) __ure_sigaction(n, &(struct k_sigaction){0}, 0);
 		if (!(a.flags & SA_RESTART)) restart = 0;
-		if (n == SIGALRM && !directed && (interval[0] || interval[1])) set_alarm(interval[0] * 1000 + (interval[1] + 999) / 1000);
+		for (int w = 0; w < 3; w++) if (n == timer_signal[w] && !directed && (interval[w][0] || interval[w][1])) set_alarm(w, milliseconds(interval[w]));
 		ucontext_t context = {0};
 		siginfo_t info = about(n, directed);
 		/* musl's handler for pthread_cancel looks where the thread is, and sends it elsewhere to end the call. */
@@ -301,11 +322,11 @@ __attribute__((__export_name__("ure_signals"))) int __ure_run_handlers(void)
 /* Four numbers: the seconds and microseconds of the interval, and of the time left. */
 hidden long __ure_itimer(int which, const long *set, long *old)
 {
-	if (which) return which < 3 ? -ENOSYS : -EINVAL;
-	int left = set ? set_alarm(set[2] || set[3] ? set[2] * 1000 + (set[3] + 999) / 1000 : NOTHING) : set_alarm(NOTHING);
+	if (which < 0 || which > 2) return -EINVAL;
+	int left = set_alarm(which, set && (set[2] || set[3]) ? milliseconds(set + 2) : NOTHING);
 	if (left < 0) return left;
-	if (!set && left) set_alarm(left);
-	if (old) { long was[4] = { interval[0], interval[1], left / 1000, left % 1000 * 1000 }; memcpy(old, was, sizeof was); }
-	if (set) { interval[0] = set[0]; interval[1] = set[1]; }
+	if (!set && left) set_alarm(which, left);
+	if (old) { long was[4] = { interval[which][0], interval[which][1], left / 1000, left % 1000 * 1000 }; memcpy(old, was, sizeof was); }
+	if (set) memcpy(interval[which], set, sizeof interval[which]);
 	return 0;
 }

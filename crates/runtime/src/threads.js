@@ -3,25 +3,30 @@
 // pointer and the place of thread-local variables, set here, and what `ure_thread_enter` swaps.
 // What `aside` below calls itself to URE (ASIDE in lib.rs).
 const ASIDE = 0xffffffff;
-const threads = (x, proc, tls = []) => {
+const threads = (x, proc, tls = [], run = (f, ...args) => f(...args)) => {
   // `aside` runs the signal handlers that no call of the first thread's own brings: they come while it waits or is about to go on, and
   // run above what is on its stack. So the first thread has no turn from their beginning to their end.
   const main = { id: 0, stack: 0 }, aside = { id: ASIDE, stack: 0, begun: false, depth: 0 }, all = new Map([[0, main]]), ready = [], waiting = new Map();
-  let turn = main, since = performance.now(), listening = false;
+  let turn = main, since = performance.now(), listening = false, outside = 0, resting = 0, idle = false;
+  // The kernel counts a program as computing that has no call open. Threads that wait for each other or for time to pass have none.
+  const rest = () => { if (!resting && !idle && !outside) resting = setTimeout(() => { resting = 0; if (!turn && !outside) { idle = true; proc.idle(true); } }, 5); };
   const enter = t => {
     turn = t; since = performance.now();
+    if (resting) { clearTimeout(resting); resting = 0; } else if (idle) { idle = false; proc.idle(false); }
     if (t === aside && !t.begun) { t.begun = true; t.stack = main.stack; }
     x().__stack_pointer.value = t.stack; const b = x().ure_thread_enter(t === aside ? 0 : t.id); if (x().__tls_base) x().__tls_base.value = b; for (const [g, n] of tls) g.value = x().ure_thread_library(n);
   };
   const may = t => t !== main || !aside.begun;
-  const leave = () => { turn.stack = x().__stack_pointer.value; turn = null; const next = ready.splice(ready.findIndex(r => may(r.thread)) >>> 0, 1)[0]; if (next) { enter(next.thread); next.go(); } };
+  const leave = () => { turn.stack = x().__stack_pointer.value; turn = null; const next = ready.splice(ready.findIndex(r => may(r.thread)) >>> 0, 1)[0]; if (next) { enter(next.thread); next.go(); } else rest(); };
   const take = t => { if (!turn && may(t)) { enter(t); return; } return new Promise(go => ready.push({ thread: t, go })); };
-  // A call that may take long. Others have their turn after `patience` ms.
-  const during = async (call, patience) => {
+  // A call that may take long. Others have their turn after `patience` ms. `own`: it stays in the program.
+  const during = async (call, patience, own) => {
     const me = turn; let gone = !patience, r, failed;
+    if (!own) outside++;
     if (gone) leave(); else me.timer = setTimeout(() => { gone = true; leave(); }, patience);
     try { r = await call; } catch (e) { failed = [e]; }
     clearTimeout(me.timer);
+    if (!own) outside--;
     if (gone) await take(me);
     if (failed) throw failed[0];
     return r;
@@ -32,7 +37,7 @@ const threads = (x, proc, tls = []) => {
   const listen = async () => {
     if (listening) return;
     listening = true;
-    try { await proc.call(proc.import_id('ure_v0', 'pause'), ASIDE, []); } catch (e) { main.thrown = [e]; }
+    try { await proc.call(proc.import_id('ure_v0', 'await_signal'), ASIDE, []); } catch (e) { main.thrown = [e]; }
     listening = false;
     // Other waits go on with the same deadline, as on Linux, unless a handler has been left by a jump.
     for (const w of [...waiting.values()].flat()) if (w.thread === main || !all.has(0)) { if (w.signals || main.thrown) woken(w, 2); else listen(); }
@@ -40,6 +45,8 @@ const threads = (x, proc, tls = []) => {
   return {
     several: () => all.size > 1,
     current: () => turn?.id ?? 0,
+    // Where the used part of the first thread's stack begins.
+    free: () => turn === main ? x().__stack_pointer.value : main.stack,
     during,
     // Runs a signal handler on the stack of the thread whose call has just returned.
     handle: async (id, f) => {
@@ -53,7 +60,7 @@ const threads = (x, proc, tls = []) => {
         const t = { id, stack }; all.set(id, t); proc.by_message();
         (async () => {
           await take(t);
-          try { await WebAssembly.promising(x().ure_thread_run)(id); } catch (e) { proc.crashed(String(e?.message ?? e)); return; }
+          try { await run(WebAssembly.promising(x().ure_thread_run), id); } catch (e) { proc.crashed(String(e?.message ?? e)); return; }
           all.delete(id); leave();
         })();
         return 0;
@@ -68,7 +75,7 @@ const threads = (x, proc, tls = []) => {
           if (ms >= 0) w.timer = setTimeout(() => woken(w, 1), Math.ceil(ms));
           if (list) list.push(w); else waiting.set(at, [w]);
           if (thread === main || thread === aside || !all.has(0)) listen();
-        }), 0);
+        }), 0, true);
         if (thread.thrown) { const [e] = thread.thrown; thread.thrown = null; throw e; }
         return r;
       },
@@ -76,7 +83,7 @@ const threads = (x, proc, tls = []) => {
       // A signal for that thread of a Linux program, whatever it waits for.
       thread_interrupt: id => { for (const w of [...waiting.values()].flat()) if (w.thread === (id ? all.get(id) : main) && w.signals) { woken(w, 2); return; } proc.interrupt(id); },
       // Also lets the browser deliver messages and timers.
-      thread_yield: () => all.size > 1 ? during(new Promise(r => { const c = new MessageChannel(); c.port1.onmessage = () => { c.port1.close(); r(); }; c.port2.postMessage(0); }), 0) : undefined,
+      thread_yield: () => all.size > 1 ? during(new Promise(r => { const c = new MessageChannel(); c.port1.onmessage = () => { c.port1.close(); r(); }; c.port2.postMessage(0); }), 0, true) : undefined,
     },
     overdue,
   };

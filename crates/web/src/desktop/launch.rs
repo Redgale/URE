@@ -1,5 +1,5 @@
 //! Programs of the menu, what opens which file, and starting things.
-use super::{Desktop, editor, files, info::{self, join, language}, monitor, ops, settings, term, viewer};
+use super::{browser, Desktop, editor, files, info::{self, join, language}, monitor, ops, settings, term, viewer};
 use crate::dom::{self, Build, el};
 use shelf::{entry::{Entry, quote}, types::{self, FileType}};
 use std::{collections::BTreeMap, rc::Rc};
@@ -29,7 +29,9 @@ pub async fn apps(d: &Desktop) -> Vec<App> {
     v
 }
 pub async fn read_entry(d: &Desktop, path: &str) -> Result<Entry, String> { Entry::parse(&String::from_utf8_lossy(&d.client.read_file(path).await.map_err(|e| e.to_string())?)) }
-impl App { pub fn shown(&self) -> bool { !self.entry.flag("NoDisplay") } pub fn opens_files(&self) -> bool { self.entry.get("Exec").is_some_and(|e| ["%f", "%F", "%u", "%U"].iter().any(|c| e.contains(c))) } }
+impl App { pub fn shown(&self) -> bool { !self.entry.flag("NoDisplay") } pub fn opens_files(&self) -> bool { self.entry.get("Exec").is_some_and(|e| ["%f", "%F", "%u", "%U"].iter().any(|c| e.contains(c))) }
+    /// Offered for opening files: what says that it takes them, and programs from elsewhere, which may do so without saying it.
+    pub fn offered(&self) -> bool { self.id != "files" && (self.opens_files() || !self.entry.get("Exec").is_some_and(|e| e.starts_with(BUILT_IN))) } }
 
 /// How the user's choice for a kind of file is remembered: by its ending, or by its type when it has none.
 pub fn kind_key(name: &str, t: &FileType) -> String { let e = types::extension(name).to_lowercase(); if e.is_empty() { t.mime.into() } else { format!(".{e}") } }
@@ -65,7 +67,7 @@ pub async fn run_with(d: &Rc<Desktop>, path: &str, files: Vec<String>) {
     match read_entry(d, path).await { Ok(e) => run(d, &e, path, files).await, Err(e) => d.notify(&format!("The shortcut “{}” does not work: {e}.", basename(path)), true) }
 }
 pub async fn run(d: &Rc<Desktop>, e: &Entry, location: &str, files: Vec<String>) {
-    if let Some(u) = e.get("URL") { return d.notify(&format!("URE has no web browser. The shortcut points to {u}"), true); }
+    if let Some(u) = e.get("URL") { return browser::open(d, Some(&u)); }
     let argv = match e.command(&files.iter().map(String::as_str).collect::<Vec<_>>(), location) { Ok(a) => a, Err(why) => return d.notify(&format!("“{}” cannot be started: {why}.", e.name(&language())), true) };
     if let Some(name) = argv[0].strip_prefix(BUILT_IN) { return Box::pin(built_in(d, name, &argv[1..])).await; }
     let cwd = e.get("Path").unwrap_or_else(|| "/home/user".into());
@@ -98,6 +100,8 @@ async fn built_in(d: &Rc<Desktop>, name: &str, args: &[String]) {
         ("viewer", None) => files::open(d, "/home/user/Pictures"),
         ("monitor", _) => monitor::open(d),
         ("settings", _) => settings::open(d),
+        ("browser", None) => browser::open(d, None),
+        ("browser", _) => for a in args { browser::open(d, Some(a)) },
         ("open", Some(p)) => Box::pin(open_path(d, p)).await,
         _ => d.notify(&format!("URE has no program “{name}”."), true),
     }

@@ -21,8 +21,11 @@ const CPUS: &str = "/sys/devices/system/cpu";
 const MOUNTS: &str = "ure / ure rw,noatime 0 0\n";
 
 pub(super) enum Node { Top, Process(Rc<Proc>), Fds(Rc<Proc>), Of(Rc<Proc>, &'static str), /** Of the system, not of a process. */ Folder(String), System(&'static str) }
+pub(super) fn inode(path: &str) -> u64 { 0xf000_0000 | path.bytes().fold(0x811c_9dc5u32, |h, b| (h ^ b as u32).wrapping_mul(0x0100_0193)) as u64 & 0x0fff_ffff }
 impl Node {
     pub(super) fn is_dir(&self) -> bool { matches!(self, Node::Top | Node::Folder(_) | Node::Process(_) | Node::Fds(_)) }
+    /// A number of its own, the same each time, behind those that files get.
+    pub(super) fn ino(&self) -> u64 { inode(&self.path()) }
     /// The path of a directory, which stays the same for those it is handed to: `/proc/self` is the process that opened it.
     pub(super) fn path(&self) -> String {
         match self { Node::Top => "/proc".into(), Node::Process(p) => format!("/proc/{}", p.pid), Node::Fds(p) => format!("/proc/{}/fd", p.pid), Node::Of(p, n) => format!("/proc/{}/{n}", p.pid), Node::Folder(n) => n.clone(), Node::System(n) => n.to_string() }
@@ -34,6 +37,7 @@ impl Kernel {
     pub(super) fn proc_node(&self, me: &Proc, path: &str) -> Option<Result<Node>> {
         let missing = || Error::new(Code::ENOENT, path);
         if path == "/dev" { return Some(Ok(Node::Folder(path.into()))); }
+        if path == "/dev/pts" { return Some(Ok(Node::Folder(path.into()))); }
         if path == "/dev/fd" { return Some(self.proc(me.pid).map(Node::Fds).ok_or_else(missing)); }
         if path.starts_with("/dev/") { return Some(Err(missing())); }
         if path == "/sys" || path.starts_with("/sys/") { return Some(self.system_node(path).ok_or_else(missing)); }
@@ -60,8 +64,9 @@ impl Kernel {
     fn system_list(&self, folder: &str) -> Vec<DirEntry> {
         if folder == "/dev" {
             let of = |names: &[&str], kind| names.iter().map(|n| DirEntry { name: n.to_string(), kind, ino: 0 }).collect::<Vec<_>>();
-            return [of(&["clipboard", "dsp"], NodeKind::Device), of(&["fd"], NodeKind::Link), of(&["full", "null", "random"], NodeKind::Device), of(&["stderr", "stdin", "stdout"], NodeKind::Link), of(&["shm"], NodeKind::Dir), of(&["tty", "urandom", "zero"], NodeKind::Device)].concat();
+            return [of(&["clipboard", "dsp"], NodeKind::Device), of(&["fd"], NodeKind::Link), of(&["full", "null", "ptmx"], NodeKind::Device), of(&["pts"], NodeKind::Dir), of(&["random"], NodeKind::Device), of(&["shm"], NodeKind::Dir), of(&["stderr", "stdin", "stdout"], NodeKind::Link), of(&["tty", "urandom", "zero"], NodeKind::Device)].concat();
         }
+        if folder == "/dev/pts" { return self.ttys.borrow().iter().filter(|(_, t)| t.upgrade().is_some_and(|t| !t.is_hung_up())).map(|(n, _)| DirEntry { name: n.to_string(), kind: NodeKind::Device, ino: *n as u64 + 3 }).collect(); }
         let mut all: Vec<DirEntry> = vec![];
         for rest in SYSTEM.iter().filter_map(|n| n.strip_prefix(folder)?.strip_prefix('/')) {
             let (name, kind) = rest.split_once('/').map_or((rest, NodeKind::File), |(name, _)| (name, NodeKind::Dir));
@@ -86,7 +91,7 @@ impl Kernel {
         })
     }
     pub(super) fn proc_text(&self, me: &Proc, n: &Node) -> Result<Vec<u8>> {
-        let now = self.clock.now_ms();
+        let now = self.clock.steady_ms();
         Ok(match n {
             Node::Of(p, "cmdline") => p.argv.borrow().iter().flat_map(|a| a.bytes().chain([0])).collect(),
             Node::Of(_, "mounts") | Node::System("/proc/mounts") => MOUNTS.into(),
@@ -98,9 +103,9 @@ impl Kernel {
                 let pages = p.memory_bytes.get() / 4096;
                 let start = ((p.started_ms - self.booted_ms) / 1000.0 * TICKS).max(0.0) as u64;
                 // Fields 1 to 52 of proc_pid_stat(5); unknown ones are 0.
-                let mut f: Vec<String> = vec![p.pid.to_string(), format!("({})", comm(p)), state.into(), self.parent(p).to_string(), p.group.get().to_string(), p.session.to_string()];
-                // The terminal by Linux's number for /dev/tty, and the group in its foreground.
-                f.extend(p.terminal.borrow().as_ref().map_or(["0".into(), "-1".into()], |t| [0x500.to_string(), t.group().to_string()]));
+                let mut f: Vec<String> = vec![p.pid.to_string(), format!("({})", comm(p)), state.into(), self.parent(p).to_string(), p.group.get().to_string(), p.sid.get().to_string()];
+                // The terminal by Linux's number, and the group in its foreground.
+                f.extend(p.terminal.borrow().as_ref().map_or(["0".into(), "-1".into()], |t| { let n = t.number.get(); [(n & 0xff | 136 << 8 | (n & !0xff) << 12).to_string(), t.group().to_string()] }));
                 f.extend(["4194304", "0", "0", "0", "0", "0", "0", "0", "0"].map(String::from));
                 f.extend([(20 + p.nice.get()).to_string(), p.nice.get().to_string()]);
                 f.extend([p.threads.get().max(1).to_string(), "0".into(), start.to_string(), p.memory_bytes.get().to_string(), pages.to_string(), u64::MAX.to_string()]);

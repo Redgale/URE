@@ -75,7 +75,7 @@ async fn one(d: &Rc<Desktop>, path: String) {
     let select: HtmlSelectElement = el("select", "").unchecked_into();
     let standard = launch::default_app(&t).and_then(|id| apps.iter().find(|a| a.id == id)).map_or(match t.icon { "program" | "script" => "Runs in a terminal".to_string(), "package" => "Is installed".into(), "archive" if t.mime == "application/zip" => "Is unpacked".into(), _ => "Nothing".into() }, |a| a.name.clone());
     select.append_child(&el("option", "").attr("value", "").text(&format!("{standard} (standard)"))).ok();
-    for a in apps.iter().filter(|a| a.id != "files" && (a.opens_files() || !a.path.starts_with("/system/"))) { let o = el("option", "").attr("value", &a.id).text(&a.name); if chosen.as_ref() == Some(&a.id) { o.set_attribute("selected", "").ok(); } select.append_child(&o).ok(); }
+    for a in apps.iter().filter(|a| a.offered()) { let o = el("option", "").attr("value", &a.id).text(&a.name); if chosen.as_ref() == Some(&a.id) { o.set_attribute("selected", "").ok(); } select.append_child(&o).ok(); }
     let what = if key.starts_with('.') { format!("for all files ending in {key}") } else { "for all files of this type".into() };
     let opens = el("div", "field").with(&[&el("label", "field").with(&[&el("span", "").text("Opens with"), &select]), &el("small", "").text(&what)]);
     let form = el("div", "properties").with(&[&el("div", "head").with(&[&dom::icon(t.icon), &el("div", "names").with(&if dir { vec![&name_row] } else { vec![&name_row, &end_row] })]), &fact("Type", t.label).0, &fact("Place", dirname(&path)).0, &size_row, &fact("Changed", &dom::time_text(s.mtime_ms)).0]);

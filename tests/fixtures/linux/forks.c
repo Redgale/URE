@@ -2,12 +2,14 @@
    prepared for it (ADR 0047). */
 #include <dirent.h>
 #include <errno.h>
+#include <fcntl.h>
 #include <pthread.h>
 #include <setjmp.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/prctl.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
@@ -22,8 +24,43 @@ static volatile sig_atomic_t got; static void note(int s) { got = s; }
 static void bye(void) { SAY("at exit of %s\n", value == 1 ? "the parent" : "a child"); }
 static void before(void) { SAY("prepare\n"); } static void in_parent(void) { own++; } static void in_child(void) { own += 100; }
 
+/* Of a program with threads, the child has only the one that called fork; that one is then its first and last thread. */
+static pthread_mutex_t held = PTHREAD_MUTEX_INITIALIZER; static __thread int mine = 1;
+static void *waits(void *p) { pthread_mutex_lock(&held); pthread_mutex_unlock(&held); return 0; }
+static void *adds(void *p) { ++*(int *) p; return p; }
+static void *splits(void *p) {
+  char on_stack[32]; strcpy(on_stack, "kept"); mine = 5; pid_t c = split();
+  if (!c) { int n = 0; pthread_t t; if (pthread_create(&t, 0, adds, &n) || pthread_join(t, 0)) _exit(1); mine++; _exit(n == 1 && mine == 6 && !strcmp(on_stack, "kept") && gettid() == getpid() ? 21 : 2); }
+  *(int *) p = ended(c); mine++; if (!(c = fork())) return 0; /* The last thread's end is the program's. */
+  ((int *) p)[1] = ended(c); ((int *) p)[2] = mine; return p;
+}
+static void threads(void) {
+  pthread_t w, t; pid_t p; int r[3] = { 0 }; void *back = 0; pthread_mutex_lock(&held); pthread_create(&w, 0, waits, 0); usleep(20000);
+  if (!(p = fork())) { int n = 0; for (int i = 0; i < 3; i++) if (pthread_create(&t, 0, adds, &n) || pthread_join(t, 0)) _exit(1); free(malloc(100000)); _exit(20 + n); }
+  SAY("beside a thread: %d\n", ended(p));
+  if (!(p = fork())) pthread_exit(0);
+  SAY("the child's only thread ended: %d\n", ended(p));
+  /* Nobody is left in the child who would take a signal that this thread blocks. */
+  sigset_t s, before; sigemptyset(&s); sigaddset(&s, SIGUSR1); pthread_sigmask(SIG_BLOCK, &s, &before);
+  if (!(p = fork())) { got = 0; kill(getpid(), SIGUSR1); getppid(); sigemptyset(&s); sigpending(&s); int waits = sigismember(&s, SIGUSR1); pthread_sigmask(SIG_SETMASK, &before, 0); _exit(waits * 10 + (got == SIGUSR1)); }
+  pthread_sigmask(SIG_SETMASK, &before, 0); SAY("a blocked signal waits, then comes: %d\n", ended(p));
+  pthread_create(&t, 0, splits, r); pthread_join(t, &back); SAY("from a thread: %d %d %d %d, here %d\n", r[0], r[1], r[2], back == r, mine);
+  pthread_mutex_unlock(&held); SAY("the other thread: %d\n", pthread_join(w, 0));
+}
+
+/* A child hears of its parent's end, and its own children do not. */
+static void orphaned(void) {
+  int tells[2], none; char how = 0, more = 0; pipe(tells); pid_t p;
+  if (!(p = fork())) {
+    signal(SIGUSR1, note); prctl(PR_SET_PDEATHSIG, SIGUSR1); pid_t parent = getpid();
+    if (!fork()) { prctl(PR_GET_PDEATHSIG, &none); how = none ? 'i' : 'n'; prctl(PR_SET_PDEATHSIG, SIGUSR1); write(tells[1], &how, 1); while (getppid() == parent && !got) usleep(5000); for (int i = 0; i < 100 && !got; i++) usleep(10000); how = got == SIGUSR1 ? 'y' : 'n'; write(tells[1], &how, 1); _exit(0); }
+    read(tells[0], &how, 1); _exit(how);
+  }
+  int s = ended(p); close(tells[1]); read(tells[0], &more, 1); SAY("the signal at the parent's end: inherited %c, came %c\n", s, more); close(tells[0]);
+}
 int main(void) {
   pid_t p; char b[64]; int down[2], up[2];
+  orphaned();
   if (!(p = split())) { value = 2; exit(3); }
   SAY("returned from a function: %d, value %d\n", ended(p), value);
   if (!(p = deep(50))) { value = 9; exit(4); }
@@ -65,6 +102,15 @@ int main(void) {
   /* An orphan gets another parent. */
   pipe(up); if (!(p = fork())) { pid_t me = getpid(); if (!fork()) { for (int i = 0; i < 200 && getppid() == me; i++) usleep(10000); int new = getppid() != me; write(up[1], &new, sizeof new); _exit(0); } _exit(0); }
   ended(p); v = 0; read(up[0], &v, sizeof v); SAY("another parent: %d\n", v);
+  /* A session of its own, as daemons want it: leader of a session and a group, without a terminal. */
+  pipe(up); pipe(down); if (!(p = fork())) {
+    pid_t me = getpid(), sid = setsid(); int fine = (sid == me) + 2 * (getsid(0) == me) + 4 * (getpgrp() == me) + 8 * (setsid() == -1 && errno == EPERM) + 16 * (open("/dev/tty", O_RDWR) == -1 && errno == ENXIO) + 32 * (setpgid(0, 0) == -1 && errno == EPERM) + 64 * (getsid(getppid()) != me);
+    if (!fork()) _exit(getsid(0) == me && getpgrp() == me ? 0 : 1); wait(&v); fine += 128 * (v == 0);
+    write(up[1], &fine, sizeof fine); read(down[0], b, 1); _exit(0);
+  }
+  read(up[0], &v, sizeof v); int seen = (getsid(p) == p) + 2 * (getpgid(p) == p) + 4 * (getsid(0) != p) + 8 * (getpgid(getppid()) > 0) + 16 * (kill(p, 0) == 0); write(down[1], "x", 1);
+  ended(p); SAY("a session: %d, seen from outside: %d, gone: %d\n", v, seen, getsid(p) == -1 && errno == ESRCH);
+  threads();
   atexit(bye); fflush(stdout); if (!(p = fork())) { value = 2; return 8; }
   SAY("returned from main: %d\n", ended(p));
   return 0;

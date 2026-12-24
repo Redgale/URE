@@ -42,8 +42,8 @@ int cfsetspeed(struct termios *t, speed_t s) { t->c_ispeed = t->c_ospeed = s; re
 
 pid_t tcgetpgrp(int fd) { return result(ure_tty_group(fd, UNCHANGED)); }
 int tcsetpgrp(int fd, pid_t group) { return result(ure_tty_group(fd, group)) < 0 ? -1 : 0; }
-int ttyname_r(int fd, char *to, size_t size) { static const char name[] = "/dev/tty"; if (is_terminal(fd) < 0) return errno; if (size < sizeof name) return ERANGE; memcpy(to, name, sizeof name); return 0; }
-char *ttyname(int fd) { static char name[16]; int e = ttyname_r(fd, name, sizeof name); if (e) { errno = e; return NULL; } return name; }
+int ttyname_r(int fd, char *to, size_t size) { char name[32]; if (is_terminal(fd) < 0) return errno; int n = ure_fd_path(fd, name, sizeof name); if (n < 0) return -n; if (size <= (size_t)n) return ERANGE; memcpy(to, name, n); to[n] = 0; return 0; }
+char *ttyname(int fd) { static char name[32]; int e = ttyname_r(fd, name, sizeof name); if (e) { errno = e; return NULL; } return name; }
 char *ctermid(char *to) { static char own[16]; return strcpy(to ? to : own, "/dev/tty"); }
 
 int libc_ioctl(int, int, ...) __asm__("ioctl");

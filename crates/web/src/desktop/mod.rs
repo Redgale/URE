@@ -1,5 +1,6 @@
 //! The desktop: boot screen, window manager, taskbar and built-in apps. Everything it does goes through the kernel.
 mod boot;
+mod browser;
 mod clipboard;
 mod desk;
 mod drop;
@@ -17,6 +18,7 @@ mod properties;
 mod settings;
 mod sound;
 mod start;
+mod subtle;
 mod term;
 mod view;
 mod viewer;

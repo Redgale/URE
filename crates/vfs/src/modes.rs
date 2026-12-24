@@ -68,6 +68,8 @@ impl Inner {
         if mode != seen || program && mode != 0o755 { self.put_mode(path, mode as u32 | if dir { DIR } else { REGULAR }); } else { self.drop_mode(path); }
         self.save_modes().await
     }
+    /// The mode of an open file that nobody can find any more. False: it still has a name.
+    pub fn set_mode_of_unlinked(&self, n: &Node, mode: u16) -> bool { let mut s = n.st.borrow_mut(); if s.path.is_none() { s.last_mode = Some(mode & 0o7777); } s.path.is_none() }
     /// Whether it begins like a program or a script.
     pub async fn is_program(&self, path: &str) -> bool {
         let Ok(n) = self.open(path, OpenFlags { read: true, ..OpenFlags::default() }).await else { return false };

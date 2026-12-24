@@ -286,17 +286,17 @@
  // process match filter for ps: Return 0 to discard, nonzero to keep
 +// `x` without `a`: also without a terminal.
 +static int bsd_own;
-+static long own_session(void)
++static long own_tty(void)
 +{
-+  static long sid = -1;
++  static long own = -1;
 +
-+  if (sid<0 && readfile("/proc/self/stat", toybuf+2048, 1024)) {
++  if (own<0 && readfile("/proc/self/stat", toybuf+2048, 1024)) {
 +    char *s = strrchr(toybuf+2048, ')');
 +
-+    if (!s || sscanf(s+1, " %*c %*d %*d %ld", &sid)!=1) sid = 0;
++    if (!s || sscanf(s+1, " %*c %*d %*d %*d %ld", &own)!=1) own = 0;
 +  }
 +
-+  return sid;
++  return own;
 +}
 +
  static int ps_match_process(long long *slot)
@@ -310,7 +310,7 @@
 -    return 0;
 +  if (bsd_own) return 1;
 +  if (!(FLAG(a)||FLAG(d)||FLAG(A)||FLAG(e))
-+    && (TT.tty!=slot[SLOT_ttynr] || slot[SLOT_sid]!=own_session())) return 0;
++    && TT.tty!=slot[SLOT_ttynr]) return 0;
  
    return 1;
  }
@@ -371,7 +371,7 @@
        // Call no tty "?" rather than "0:0".
        strcpy(buf, "?");
 -      if (rdev) {
-+      if (rdev == 0x500) strcpy(buf, "/dev/tty");
++      if (((rdev>>8)&0xfff) == 136) sprintf(buf, "/dev/pts/%d", (int)((rdev&255)|((rdev>>12)&0xfff00)));
 +      else if (rdev) {
          // Can we readlink() our way to a name?
          for (i = 0; i<3; i++) {
@@ -427,8 +427,8 @@
      struct stat st;
  
 -    if (!fstat(i, &st)) TT.tty = st.st_rdev;
-+    // In URE every terminal is /dev/tty, and the session tells them apart.
-+    if (!fstat(i, &st)) TT.tty = 0x500;
++    // What stat() says has no numbers of devices here.
++    if (!fstat(i, &st)) TT.tty = own_tty();
    }
  
    if (readfile("/proc/sys/kernel/pid_max", buf, 128))

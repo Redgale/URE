@@ -8,11 +8,12 @@ const COREUTILS: &str = "0.9.0";
 const FILETIME: crate::packages::Source = crate::packages::Source { url: "https://static.crates.io/crates/filetime/filetime-0.2.29.crate", sha256: "5c287a33c7f0a620c38e641e7f60827713987b3c0f26e8ddc9462cc69cf75759" };
 /// Its parts that `tools/coreutils.patch` changes: on WASI they guess where URE knows, as whether two names mean the same file, and refuse symbolic links.
 const SOURCE: crate::packages::Source = crate::packages::Source { url: "https://static.crates.io/crates/coreutils/coreutils-0.9.0.crate", sha256: "b92df9b821533650f3797aadae46e547f72db281c1f8a27f381f36d54284d34b" };
-const PARTS: [(&str, crate::packages::Source); 7] = [("uu_dd", crate::packages::Source { url: "https://static.crates.io/crates/uu_dd/uu_dd-0.9.0.crate", sha256: "a19b526a0e7b919499008f0c754e086051faff397a80e9fc534218b4448697c4" }),
+const PARTS: [(&str, crate::packages::Source); 8] = [("uu_dd", crate::packages::Source { url: "https://static.crates.io/crates/uu_dd/uu_dd-0.9.0.crate", sha256: "a19b526a0e7b919499008f0c754e086051faff397a80e9fc534218b4448697c4" }),
     ("uu_touch", crate::packages::Source { url: "https://static.crates.io/crates/uu_touch/uu_touch-0.9.0.crate", sha256: "6b3a21ec9d6a78317f046aab8b5a40fec9efe98832f2a4c2b67d44f2dd82c774" }),
     ("uu_ls", crate::packages::Source { url: "https://static.crates.io/crates/uu_ls/uu_ls-0.9.0.crate", sha256: "69c715c1f9e3860a0529da09c1cb3f447b039b484645a0871258d5adeff91a4a" }),
     ("uu_mkdir", crate::packages::Source { url: "https://static.crates.io/crates/uu_mkdir/uu_mkdir-0.9.0.crate", sha256: "038c393054ee3931c7e241dedd6f60a7c82a32de2db8d3414a6691b1ed13a64b" }),
     ("uu_cat", crate::packages::Source { url: "https://static.crates.io/crates/uu_cat/uu_cat-0.9.0.crate", sha256: "fa0d90201534fe51276c19d3afe220fd45535358635b8a05d0eba0e4fe18f1f9" }),
+    ("uu_tty", crate::packages::Source { url: "https://static.crates.io/crates/uu_tty/uu_tty-0.9.0.crate", sha256: "bc23baaf9a00eb9b59e0967af267c80f915bf1c486ef305a54edbec308c2aabc" }),
     ("uu_cp", crate::packages::Source { url: "https://static.crates.io/crates/uu_cp/uu_cp-0.9.0.crate", sha256: "c0a69a45bfd715ab216312745890e1cca464bdd8d218d86c1e901058b44c1439" }),
     ("uucore", crate::packages::Source { url: "https://static.crates.io/crates/uucore/uucore-0.9.0.crate", sha256: "069b34217c27f611e1589f540f58118dbf226a9e407d38ab472052ff075a1dc2" })];
 const APPLETS: &str = include_str!("../../../tools/coreutils-applets.txt");
@@ -123,6 +124,8 @@ pub fn licences_of(krate: &str) -> Res<String> {
     out += &listed(all);
     Ok(out)
 }
+/// Of a program with a workspace of its own.
+pub fn licences_in(manifest: &Path, target: &str, krate: &str) -> Res<String> { let mut all = BTreeMap::new(); collect(manifest, &[], target, &[krate], &mut all)?; Ok(format!("{krate} includes the following software, and the Rust standard library (MIT OR Apache-2.0).\n{}", listed(all))) }
 /// Licence texts of everything compiled into URE and its programs.
 fn licences() -> Res<String> {
     let mut all = BTreeMap::new();

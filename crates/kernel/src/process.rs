@@ -2,11 +2,11 @@
 use super::*;
 use std::future::poll_fn;
 use std::task::Poll;
-use usi::{Change, Who};
+use usi::{Change, TtyAsk, Who};
 
 /// Masks with bit n - 1 for signal n.
 #[derive(Default)]
-pub struct Signals { handled: Cell<u64>, ignored: Cell<u64>, blocked: Cell<u64>, pending: Cell<u64>, /** Counts alarms, so that an old one does nothing. */ alarm: Cell<u64>, alarm_at: Cell<Option<f64>>, /** Of each signal that has come: which process sent it. */ senders: RefCell<BTreeMap<i32, Pid>> }
+pub struct Signals { handled: Cell<u64>, ignored: Cell<u64>, blocked: Cell<u64>, pending: Cell<u64>, /** Counts alarms, so that an old one does nothing. */ alarm: Cell<u64>, alarm_at: Cell<Option<f64>>, /** The two that count computing: how much the process has done when each rings. */ pub(super) cpu: [Cell<Option<f64>>; 2], /** Somebody will look at those. */ pub(super) looks: Cell<bool>, /** Of each signal that has come: which process sent it. */ senders: RefCell<BTreeMap<i32, Pid>> }
 impl Signals {
     /// The program has a handler to run.
     pub fn waiting(&self) -> bool { self.due() != 0 }
@@ -87,14 +87,22 @@ impl Kernel {
                 num(new as u64)
             }
             Req::Group { pid, to } => {
-                let q = if pid == 0 || pid == p.pid { p.clone() } else { self.proc(pid).filter(|q| q.ppid == p.pid && (q.alive() || !q.reaped.get())).ok_or(Code::ESRCH)? };
+                let q = if pid == 0 || pid == p.pid { p.clone() } else { self.proc(pid).filter(|q| (to.is_none() || q.ppid == p.pid) && (q.alive() || !q.reaped.get())).ok_or(Code::ESRCH)? };
                 if let Some(to) = to {
+                    if q.sid.get() == q.pid || q.sid != p.sid { return Err(Code::EPERM.into()); }
                     let to = if to == 0 { q.pid } else { to };
                     // The group's leader may have ended already.
-                    if to != q.pid && !self.procs.borrow().values().any(|o| o.group.get() == to && o.session == q.session && !o.reaped.get()) { return Err(Code::EPERM.into()); }
+                    if to != q.pid && !self.procs.borrow().values().any(|o| o.group.get() == to && o.sid == q.sid && !o.reaped.get()) { return Err(Code::EPERM.into()); }
                     q.group.set(to);
                 }
                 num(q.group.get() as u64)
+            }
+            Req::Session { pid, new } => {
+                if !new { let q = if pid == 0 { p.clone() } else { self.proc(pid).filter(|q| q.alive() || !q.reaped.get()).ok_or(Code::ESRCH)? }; return num(q.sid.get() as u64); }
+                if self.procs.borrow().values().any(|q| q.group.get() == p.pid && !q.reaped.get()) { return Err(Code::EPERM.into()); }
+                p.sid.set(p.pid); p.group.set(p.pid);
+                drop(p.terminal.take());
+                num(p.pid as u64)
             }
             Req::KillGroup { group, signal } => {
                 let members: Vec<_> = self.group(if group == 0 { p.group.get() } else { group }).into_iter().filter(|q| p.ppid == 0 || q.session == p.session).collect();
@@ -150,6 +158,31 @@ impl Kernel {
                 }
                 num(left as u64)
             }
+            Req::Processors { pid, to } => {
+                let of = if pid == 0 { p.clone() } else { self.proc(pid).filter(|q| q.alive()).ok_or(Code::ESRCH)? };
+                let cores = self.machine.cores as usize;
+                let mut all = vec![0u8; cores.div_ceil(8)];
+                for i in 0..cores { all[i / 8] |= 1 << (i % 8); }
+                if let Some(mut to) = to {
+                    to.resize(all.len(), 0);
+                    for (t, a) in to.iter_mut().zip(&all) { *t &= a; }
+                    if to.iter().all(|b| *b == 0) { return Err(Code::EINVAL.into()); }
+                    *of.processors.borrow_mut() = to;
+                }
+                let kept = of.processors.borrow().clone();
+                Ok(Val::Data(if kept.is_empty() { all } else { kept }))
+            }
+            Req::WhenParentEnds { to } => {
+                if let Some(n) = to { p.parent_ends.set(if n == 0 { None } else { Some(Signal::from_number(n).ok_or(Code::EINVAL)?) }); }
+                num(p.parent_ends.get().map_or(0, |s| s.number()) as u64)
+            }
+            Req::CpuAlarm { signal, ms } => {
+                let at = p.signals.cpu.get(match signal { Signal::Vtalrm => 0, Signal::Prof => 1, _ => return Err(Code::EINVAL.into()) }).expect("two");
+                let now = p.work.ms(self.clock.steady_ms());
+                let left = at.replace(ms.map(|ms| now + ms.max(0.0))).map_or(0.0, |at| (at - now).max(1.0));
+                self.look_at_cpu_alarms(p);
+                num(left as u64)
+            }
             Req::WaitFor { who, block, stopped, continued, peek } => {
                 let wait = poll_fn(|cx| {
                     let mut any = false;
@@ -175,6 +208,35 @@ impl Kernel {
                 }
                 num(t.group() as u64)
             }
+            Req::Tty { fd, ask } => {
+                let (d, t) = (p.fd(fd)?, self.tty(p, fd)?);
+                let screen = matches!(d.file, File::Screen(_));
+                let done = Ok(Val::Unit);
+                match ask {
+                    TtyAsk::Take => {
+                        if p.sid.get() != p.pid { return Err(Code::EPERM.into()); }
+                        if t.session.get() == p.pid { return done; }
+                        if p.terminal.borrow().is_some() || t.session.get() != 0 || screen { return Err(Code::EPERM.into()); }
+                        *p.terminal.borrow_mut() = Some(t.clone());
+                        t.session.set(p.pid); t.set_group(p.group.get());
+                        done
+                    }
+                    TtyAsk::Leave => {
+                        if !p.terminal.borrow().as_ref().is_some_and(|own| Rc::ptr_eq(own, &t)) { return Err(Code::ENOTTY.into()); }
+                        self.leaves_terminal(p);
+                        drop(p.terminal.take());
+                        done
+                    }
+                    TtyAsk::Session => if t.session.get() == 0 || !screen && !p.terminal.borrow().as_ref().is_some_and(|own| Rc::ptr_eq(own, &t)) { Err(Code::ENOTTY.into()) } else { num(t.session.get() as u64) },
+                    TtyAsk::Number if screen => num(t.number.get() as u64),
+                    TtyAsk::Locked(to) if screen => { if let Some(to) = to { t.locked.set(to); } num(t.locked.get() as u64) }
+                    TtyAsk::Other if screen => num(p.add_fd(self.desc(File::Tty(t), FdFlags { read: true, write: true, ..FdFlags::default() }, (0, 0)))? as u64),
+                    TtyAsk::Number | TtyAsk::Locked(_) | TtyAsk::Other => Err(Code::ENOTTY.into()),
+                    TtyAsk::Flush { typed, printed } => { t.flush(typed, printed); done }
+                    TtyAsk::Resize { cols, rows } => { t.resize(cols, rows); done }
+                    TtyAsk::Waiting => num(t.waiting(screen) as u64),
+                }
+            }
             Req::TtyMode { fd, to } => { let t = self.tty(p, fd)?; if let Some(m) = to { t.set_mode(m); } Ok(Val::TtyMode(t.mode())) }
             Req::MaxFds { to } => { let (was, most) = p.limit(calls::NOFILE)?; if let Some(n) = to { if n as u64 > most { return Err(Code::EPERM.into()); } p.set_limit(calls::NOFILE, n as u64, most); } num(was) }
             Req::Limit { what, to } => {
@@ -186,6 +248,7 @@ impl Kernel {
                 }
                 p.limit(what).map(|(now, most)| Val::Limits(now, most))
             }
+            Req::PathOf { fd } if let File::Tty(t) = &p.fd(fd)?.file => Ok(Val::Text(format!("/dev/pts/{}", t.number.get()))),
             Req::PathOf { fd } => p.resolve(&self.vfs, &usi::At { dir: Some(fd), path: String::new() }, calls::Last::Follow).map(|w| Val::Text(w.path)),
             _ => Err(Code::ENOSYS.into()),
         }
@@ -225,10 +288,11 @@ impl Kernel {
         let c = self.add(p.pid, Some(p.session), p.argv.borrow().clone(), p.env.borrow().clone(), p.cwd.borrow().clone(), p.grants.borrow().clone());
         *c.fds.borrow_mut() = p.fds.borrow().clone();
         *c.close_on_exec.borrow_mut() = p.close_on_exec.borrow().clone();
+        c.sid.set(p.sid.get());
         *c.terminal.borrow_mut() = p.terminal.borrow().clone();
         c.group.set(p.group.get());
         *c.exe.borrow_mut() = p.exe.borrow().clone(); *c.name.borrow_mut() = p.name.borrow().clone();
-        c.umask.set(p.umask.get()); c.nice.set(p.nice.get()); c.max_fds.set(p.max_fds.get()); *c.limits.borrow_mut() = p.limits.borrow().clone();
+        c.umask.set(p.umask.get()); c.nice.set(p.nice.get()); *c.processors.borrow_mut() = p.processors.borrow().clone(); c.max_fds.set(p.max_fds.get()); *c.limits.borrow_mut() = p.limits.borrow().clone();
         c.signals.set((p.signals.handled.get(), p.signals.ignored.get(), p.signals.blocked.get()));
         c
     }
@@ -271,6 +335,17 @@ impl Kernel {
         }
         self.host.changed();
         Ok(())
+    }
+
+    /// The leader of a session gives up its terminal, or ends. Nobody in the session has it any more, and those in front hear of it.
+    /// A window of the desktop closes itself (`Terminal::close`).
+    pub(super) fn leaves_terminal(&self, p: &Proc) {
+        let Some(t) = p.terminal.borrow().clone().filter(|t| t.is_pseudo() && t.session.get() == p.pid) else { return };
+        t.session.set(0);
+        for q in self.procs.borrow().values().filter(|q| q.pid != p.pid && q.sid.get() == p.pid) { drop(q.terminal.take()); }
+        let front = t.group();
+        t.set_group(0);
+        if front != 0 { self.signal_group(front, Signal::Hup); self.signal_group(front, Signal::Cont); }
     }
 
     /// Only the foreground may read from a terminal; others are stopped until it is their turn.

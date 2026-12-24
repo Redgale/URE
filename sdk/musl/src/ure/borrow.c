@@ -90,7 +90,7 @@ pid_t __ure_fork(int again)
 		if (__ure_true_fork && !INNERMOST(self) && (r = __ure_true_fork()) != -ENOSYS && r != -ENOTSUP) {
 			free(next);
 			next = 0;
-			if (!r) self->tid = __syscall(SYS_gettid), __ure_signals_forked();
+			if (!r) __ure_signals_forked();
 			r = __syscall_ret(r);
 			goto done;
 		}

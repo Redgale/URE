@@ -2,7 +2,7 @@
 //! the generic table and 64-bit time, as 32-bit RISC-V has. Results are Linux's too: a number, or a negative error number.
 use crate::{Core, unit, wasi::{self, Dirent}};
 use std::{collections::HashMap, rc::Rc};
-use usi::{Signal, At, Change, Code, DspAsk, DspState, Error, Fd, FdInfo, FdKind, LockKind, NodeKind, OpenFlags, Pid, Req, Result, Stat, TtyMode, Val, Want, Whence, Who};
+use usi::{Signal, At, TtyAsk, Change, Code, DspAsk, DspState, Error, Fd, FdInfo, FdKind, LockKind, NodeKind, OpenFlags, Pid, Req, Result, Stat, TtyMode, Val, Want, Whence, Who};
 
 /// A child that runs in this process's memory until it starts a program or ends (sdk/musl/src/ure/borrow.c), and what this process
 /// gets back then.
@@ -46,6 +46,7 @@ const O_DSYNC: u32 = 0o10000;
 const O_DIRECTORY: u32 = 0o200000;
 pub const O_CLOEXEC: u32 = 0o2000000;
 const O_NOFOLLOW: u32 = 0o400000;
+const O_NOCTTY: u32 = 0o400;
 const O_PATH: u32 = 0o10000000;
 
 pub fn errno(c: Code) -> i32 {
@@ -75,12 +76,14 @@ impl Out {
 /// What a file is, for `statx`.
 struct Node { mode: u32, size: u64, mtime_ms: f64, atime_ms: f64, ino: u64, links: u32, device: (u32, u32) }
 /// The numbers that Linux gives to these devices.
-fn numbers(path: &str) -> (u32, u32) { match path { "/dev/null" => (1, 3), "/dev/zero" => (1, 5), "/dev/full" => (1, 7), "/dev/random" => (1, 8), "/dev/urandom" => (1, 9), "/dev/tty" => (5, 0), "/dev/dsp" => (14, 3), _ => (0, 0) } }
+fn numbers(path: &str) -> (u32, u32) { match path { "/dev/null" => (1, 3), "/dev/zero" => (1, 5), "/dev/full" => (1, 7), "/dev/random" => (1, 8), "/dev/urandom" => (1, 9), "/dev/tty" => (5, 0), "/dev/ptmx" => (5, 2), "/dev/dsp" => (14, 3), _ => path.strip_prefix("/dev/pts/").and_then(|n| n.parse().ok()).map_or((0, 0), |n| (136, n)) } }
+/// Of an open terminal: its path and numbers. Its `ino` is that of Linux's file system for them.
+fn terminal(ino: u64) -> (String, (u32, u32)) { match ino { 0 => ("/dev/tty".into(), (5, 0)), 2 => ("/dev/ptmx".into(), (5, 2)), n => (format!("/dev/pts/{}", n - 3), (136, n as u32 - 3)) } }
 impl Node {
     fn of(s: &Stat, path: &str) -> Node {
         let (kind, usual) = match s.kind { NodeKind::File => (0o100000, 0o644), NodeKind::Dir => (0o40000, 0o755), NodeKind::Device => (0o20000, 0o666), NodeKind::Link => (0o120000, 0o777), NodeKind::Pipe => (0o10000, 0o644), NodeKind::Socket => (0o140000, 0o777) };
         let mode = kind | s.mode.unwrap_or(usual) as u32;
-        Node { mode, size: s.size, mtime_ms: s.mtime_ms, atime_ms: s.atime_ms, ino: if s.kind == NodeKind::Device { numbers(path).1 as u64 } else { s.ino }, links: s.links, device: numbers(path) }
+        Node { mode, size: s.size, mtime_ms: s.mtime_ms, atime_ms: s.atime_ms, ino: if s.kind == NodeKind::Device && s.ino == u64::MAX { numbers(path).1 as u64 } else { s.ino }, links: s.links, device: numbers(path) }
     }
     fn open(i: &FdInfo) -> Node {
         let mode = match i.kind {
@@ -89,7 +92,7 @@ impl Node {
             FdKind::Window | FdKind::Event | FdKind::Sound | FdKind::Watcher => 0o600,
         };
         let mode = i.mode.map_or(mode, |m| mode & 0o170000 | m as u32);
-        let device = match i.kind { FdKind::Null => (1, 3), FdKind::Tty => (5, 0), _ => (0, 0) };
+        let device = match i.kind { FdKind::Null => (1, 3), FdKind::Tty => terminal(i.ino).1, _ => (0, 0) };
         Node { mode, size: if i.kind == FdKind::File { i.size } else { 0 }, mtime_ms: i.mtime_ms, atime_ms: i.atime_ms, ino: i.ino, links: i.links, device }
     }
     /// `struct statx`, 256 bytes.
@@ -105,10 +108,12 @@ impl Node {
 
 /// What a terminal does with keys and line ends, as `struct termios` of the kernel (36 bytes).
 fn termios(m: &TtyMode) -> Vec<u8> {
-    const KEYS: [u8; 19] = [3, 28, 127, 21, 4, 0, 1, 0, 17, 19, 26, 0, 18, 15, 23, 22, 0, 0, 0];
-    let flag = |on: bool, bits: u32| if on { bits } else { 0 };
-    let mut b = Out::default().u32(0x4000 | flag(m.cr_to_nl, 0x100)).u32(flag(m.nl_to_crnl, 5)).u32(0xbf).u32(flag(m.signals, 1) | flag(m.canonical, 2) | flag(m.echo, 0xa38) | flag(m.canonical, 0x8000)).0;
-    let mut keys = KEYS;
+    let set = |flags: u32, on: bool, bits: u32| if on { flags | bits } else { flags & !bits };
+    let [input, output, control, local] = m.flags;
+    // Both bits of the output have to be set. When they are not, it is as it was given.
+    let output = if (output & 5 == 5) == m.nl_to_crnl { output } else { set(output, m.nl_to_crnl, 5) };
+    let mut b = Out::default().u32(set(input, m.cr_to_nl, 0x100)).u32(output).u32(control).u32(set(set(set(local, m.signals, 1), m.canonical, 2), m.echo, 8)).0;
+    let mut keys = m.keys;
     keys[5] = m.time; keys[6] = m.min;
     b.push(0); b.extend(keys);
     b
@@ -116,7 +121,8 @@ fn termios(m: &TtyMode) -> Vec<u8> {
 fn tty_mode(b: &[u8]) -> TtyMode {
     let word = |i: usize| u32::from_le_bytes([b[i], b[i + 1], b[i + 2], b[i + 3]]);
     let (input, output, local) = (word(0), word(4), word(12));
-    TtyMode { echo: local & 8 != 0, canonical: local & 2 != 0, signals: local & 1 != 0, cr_to_nl: input & 0x100 != 0, nl_to_crnl: output & 5 == 5, min: b[17 + 6], time: b[17 + 5] }
+    TtyMode { echo: local & 8 != 0, canonical: local & 2 != 0, signals: local & 1 != 0, cr_to_nl: input & 0x100 != 0, nl_to_crnl: output & 5 == 5, min: b[17 + 6], time: b[17 + 5],
+        flags: [input, output, word(8), local], keys: std::array::from_fn(|i| match i { 5 => 0, 6 => 1, _ => b[17 + i] }) }
 }
 
 /// What a program finds on its stack at the start: the number of arguments, the arguments, the environment and the auxiliary vector.
@@ -206,7 +212,7 @@ async fn link(c: &Core, path: &str) -> Result<Option<String>> {
                 let i = c.info(fd).await.map_err(|_| Code::ENOENT)?;
                 Some(match i.kind {
                     FdKind::File | FdKind::Dir => c.sys(Req::PathOf { fd }).await?.text()?,
-                    FdKind::Tty => "/dev/tty".into(), FdKind::Null => "/dev/null".into(),
+                    FdKind::Tty => terminal(i.ino).0, FdKind::Null => "/dev/null".into(),
                     FdKind::Pipe => format!("pipe:[{}]", i.ino), FdKind::Socket | FdKind::Datagram => format!("socket:[{}]", i.ino),
                     FdKind::Event => "anon_inode:[eventfd]".into(), FdKind::Watcher => "anon_inode:inotify".into(), FdKind::Window => "anon_inode:[ure-window]".into(), FdKind::Sound => "anon_inode:[ure-sound]".into(),
                 })
@@ -229,8 +235,11 @@ async fn open(c: &Core, dir: u32, path: u32, flags: u32, mode: u32) -> Result<i3
     if f.directory && f.create { return no(Code::EINVAL); }
     let mut at = at(c, dir, path, 0).await?;
     if at.dir.is_none() && let Some(l) = link(c, &at.path).await? && l.starts_with('/') { at.path = l; }
+    let terminal = at.path.starts_with("/dev/pts/");
     let fd = number(c, if flags & O_NOFOLLOW != 0 { Req::LinkOpen { at, flags: f } } else { Req::Open { at, flags: f } }).await?;
     c.forget(fd as Fd);
+    // The first terminal that the leader of a session without one opens is its own, unless it says no.
+    if flags & O_NOCTTY == 0 && terminal { c.sys(Req::Tty { fd: fd as Fd, ask: TtyAsk::Take }).await.ok(); }
     if flags & O_DSYNC != 0 { c.synced.borrow_mut().insert(fd as Fd, 0); }
     keep(c, fd, flags).await
 }
@@ -385,12 +394,24 @@ async fn ioctl(c: &Core, fd: Fd, request: u32, arg: u32) -> Result<i32> {
         0x5402..=0x5404 => { let b = m.get(arg, 36)?; c.sys(Req::TtyMode { fd, to: Some(tty_mode(&b)) }).await.map(|_| 0) }
         0x5413 => { let Val::Size { cols, rows } = c.sys(Req::TtySize { fd }).await? else { return no(Code::EIO) }; m.put(arg, &Out::default().u16(rows).u16(cols).u32(0).0).map(|_| 0) }
         0x540f => { let g = number(c, Req::TtyGroup { fd, to: None }).await?; m.put_u32(arg, g as u32).map(|_| 0) }
+        0x5414 => { let b = m.get(arg, 8)?; let word = |i: usize| u16::from_le_bytes([b[i], b[i + 1]]); done(c, Req::Tty { fd, ask: TtyAsk::Resize { rows: word(0), cols: word(2) } }).await }
+        0x540e => done(c, Req::Tty { fd, ask: TtyAsk::Take }).await,
+        0x5422 => done(c, Req::Tty { fd, ask: TtyAsk::Leave }).await,
+        0x5429 => { let n = number(c, Req::Tty { fd, ask: TtyAsk::Session }).await?; m.put_u32(arg, n as u32).map(|_| 0) }
+        0x540b => { if arg > 2 { return no(Code::EINVAL); } done(c, Req::Tty { fd, ask: TtyAsk::Flush { typed: arg != 1, printed: arg != 0 } }).await }
+        // Whatever was printed has been, and nobody holds the line.
+        0x5409 | 0x540a | 0x5425 => c.sys(Req::TtyMode { fd, to: None }).await.map(|_| 0),
+        0x8004_5430 => { let n = number(c, Req::Tty { fd, ask: TtyAsk::Number }).await?; m.put_u32(arg, n as u32).map(|_| 0) }
+        0x4004_5431 => { let to = m.u32(arg)? != 0; done(c, Req::Tty { fd, ask: TtyAsk::Locked(Some(to)) }).await }
+        0x8004_5439 => { let n = number(c, Req::Tty { fd, ask: TtyAsk::Locked(None) }).await?; m.put_u32(arg, n as u32).map(|_| 0) }
+        0x5441 => { let fd = number(c, Req::Tty { fd, ask: TtyAsk::Other }).await?; c.forget(fd as Fd); keep(c, fd, arg).await }
         0x5410 => { let g = m.u32(arg)?; number(c, Req::TtyGroup { fd, to: Some(g) }).await.map(|_| 0) }
         0x541b => {
             let i = c.info(fd).await?;
             let n = match i.kind {
                 FdKind::File => i.size.saturating_sub(c.sys(Req::Seek { fd, offset: 0, whence: Whence::Cur }).await?.num()?), FdKind::Pipe | FdKind::Watcher => i.size,
                 FdKind::Socket => match c.sys(Req::Peek { fd, len: usi::MAX_IO as u32 }).await { Ok(v) => v.data()?.len() as u64, Err(e) if e.code == Code::EAGAIN => 0, Err(e) => return Err(e) },
+                FdKind::Tty => c.sys(Req::Tty { fd, ask: TtyAsk::Waiting }).await?.num()?,
                 _ => return no(Code::ENOTTY),
             };
             m.put_u32(arg, n.min(i32::MAX as u64) as u32).map(|_| 0)
@@ -452,8 +473,7 @@ async fn dsp(c: &Core, fd: Fd, request: u32, arg: u32) -> Result<i32> {
 }
 async fn fcntl(c: &Core, fd: Fd, what: u32, arg: u32) -> Result<i32> {
     match what {
-        0 => number(c, Req::DupAbove { fd, least: arg, cloexec: false }).await,
-        1030 => number(c, Req::DupAbove { fd, least: arg, cloexec: true }).await,
+        0 | 1030 => { let new = number(c, Req::DupAbove { fd, least: arg, cloexec: what == 1030 }).await?; c.same_limits(fd, new as Fd); Ok(new) }
         1 => number(c, Req::CloseOnExec { fd, to: None }).await,
         2 => c.sys(Req::CloseOnExec { fd, to: Some(arg & 1 != 0) }).await.map(|_| 0),
         3 => {
@@ -502,8 +522,11 @@ async fn copy(c: &Core, from: Fd, to: Fd, mut from_at: Option<u64>, mut to_at: O
         let data = match c.sys(Req::Read { fd: from, len: left.min(usi::MAX_IO as u32), at: from_at }).await { Err(_) if all > 0 => break, r => r?.data()? };
         if data.is_empty() { break; }
         let read = data.len() as u32;
-        let n = match c.sys(Req::Write { fd: to, data, at: to_at }).await { Err(_) if all > 0 => 0, r => r?.num()? as u32 };
+        let written = c.sys(Req::Write { fd: to, data, at: to_at }).await.and_then(|v| v.num());
+        // What did not go counts as not read.
+        let n = *written.as_ref().unwrap_or(&0) as u32;
         if n < read && from_at.is_none() { c.sys(Req::Seek { fd: from, offset: n as i64 - read as i64, whence: Whence::Cur }).await.ok(); }
+        if all == 0 { written?; }
         from_at = from_at.map(|a| a + n as u64); to_at = to_at.map(|a| a + n as u64);
         all += n; left -= n;
         if n < read { break; }
@@ -544,17 +567,18 @@ async fn answer(c: &Rc<Core>, n: u32, a: [u32; 6]) -> Result<i32> {
             keep(c, fd, a[1]).await
         }
         17 => { let p = c.sys(Req::Getcwd).await?.text()?; let mut b = usi::bytes_of(&p).to_vec(); b.push(0); if b.len() > a[1] as usize { return no(Code::ERANGE); } m.put(a[0], &b)?; Ok(b.len() as i32) }
-        23 => number(c, Req::Dup { fd, to: None }).await,
+        23 => { let new = number(c, Req::Dup { fd, to: None }).await?; c.same_limits(fd, new as Fd); Ok(new) }
         24 => {
             if a[0] == a[1] { return no(Code::EINVAL); }
             c.forget(a[1]);
             let to = number(c, Req::Dup { fd, to: Some(a[1]) }).await?;
+            c.same_limits(fd, a[1]);
             keep(c, to, a[2]).await
         }
         25 => fcntl(c, fd, a[1], a[2]).await,
         29 => ioctl(c, fd, a[1], a[2]).await,
         32 => {
-            let to = match a[1] & 7 { 1 => Some(false), 2 => Some(true), 8 => None, _ => return no(Code::EINVAL) };
+            let to = match a[1] & !4 { 1 => Some(false), 2 => Some(true), 8 => None, _ => return no(Code::EINVAL) };
             c.sys(Req::Lock { fd, kind: LockKind::Flock, start: 0, len: 0, to, block: a[1] & 4 == 0 }).await.map(|_| 0)
         }
         36 => done(c, Req::LinkMake { target: m.c_text(a[0])?, at: at(c, a[1], a[2], 0).await? }).await,
@@ -604,7 +628,7 @@ async fn answer(c: &Rc<Core>, n: u32, a: [u32; 6]) -> Result<i32> {
         49 => done(c, Req::Chdir { path: m.c_text(a[0])? }).await,
         50 => { if c.info(fd).await?.kind != FdKind::Dir { return no(Code::ENOTDIR); } let path = c.sys(Req::PathOf { fd }).await?.text()?; done(c, Req::Chdir { path }).await }
         52 => match c.info(fd).await?.kind {
-            FdKind::File | FdKind::Dir => done(c, Req::Chmod { at: At { dir: Some(fd), path: String::new() }, mode: a[1] as u16 & 0o7777 }).await,
+            FdKind::File | FdKind::Dir | FdKind::Tty => done(c, Req::Chmod { at: At { dir: Some(fd), path: String::new() }, mode: a[1] as u16 & 0o7777 }).await,
             _ => Ok(0),
         },
         53 | 452 => {
@@ -729,6 +753,8 @@ async fn answer(c: &Rc<Core>, n: u32, a: [u32; 6]) -> Result<i32> {
             }
             // Whether others may look into it, which nobody can.
             3 => Ok(0), 4 if a[1] < 2 => Ok(0),
+            1 => c.sys(Req::WhenParentEnds { to: Some(a[1]) }).await.map(|_| 0),
+            2 => { let n = number(c, Req::WhenParentEnds { to: None }).await?; m.put(a[1], &n.to_le_bytes()).map(|_| 0) }
             _ => no(Code::EINVAL),
         },
         173 => { let me = number(c, Req::Getpid).await? as Pid; Ok(c.sys(Req::Ps).await?.procs()?.iter().find(|p| p.pid == me).map_or(1, |p| p.ppid) as i32) }
@@ -774,9 +800,9 @@ async fn answer(c: &Rc<Core>, n: u32, a: [u32; 6]) -> Result<i32> {
         }
         129 => wasi::kill(c, a[0] as i32, a[1]).await,
         154 => { if (a[0] | a[1]) as i32 >= 0 { number(c, Req::Group { pid: a[0], to: Some(a[1]) }).await.map(|_| 0) } else { no(Code::EINVAL) } }
-        155 | 156 => number(c, Req::Group { pid: a[0], to: None }).await,
-        // Everything started from one terminal window is one session, which cannot be left yet.
-        157 => no(Code::EPERM),
+        155 => number(c, Req::Group { pid: a[0], to: None }).await,
+        156 => number(c, Req::Session { pid: a[0], new: false }).await,
+        157 => number(c, Req::Session { pid: 0, new: true }).await,
         221 => {
             let path = at(c, AT_FDCWD as u32, a[0], 0).await?.path;
             let path = link(c, &path).await?.unwrap_or(path);
@@ -831,12 +857,18 @@ async fn answer(c: &Rc<Core>, n: u32, a: [u32; 6]) -> Result<i32> {
             let o = Out::default().u32(kind).u32(4096).u64(blocks).u64(free).u64(free).u64(0).u64(0).u64(0).u32(255).u32(4096).u32(0);
             m.put(a[2], &[&o.0[..], &[0; 20]].concat()).map(|_| 0)
         }
-        // Which processors it may use: all. The browser chooses.
+        // Its own part of what processes share. With one thread it has all of that already; the rest would need privileges.
+        97 => {
+            const OWN: u32 = 0x100 | 0x200 | 0x400 | 0x800 | 0x1_0000 | 0x4_0000;
+            const SPACES: u32 = 0x80 | 0x2_0000 | 0x200_0000 | 0x400_0000 | 0x800_0000 | 0x1000_0000 | 0x2000_0000 | 0x4000_0000;
+            if a[0] & !(OWN | SPACES) != 0 { no(Code::EINVAL) } else if a[0] & SPACES != 0 { no(Code::EPERM) } else { Ok(0) }
+        }
+        122 => { let to = m.get(a[2], a[1].min(1024))?; c.sys(Req::Processors { pid: a[0] as Pid, to: Some(to) }).await.map(|_| 0) }
+        // Which processors it may use. The browser chooses.
         123 => {
             if !a[1].is_multiple_of(4) { return no(Code::EINVAL); }
-            let cores = c.sys(Req::System).await?.system()?.machine.cores as usize;
-            let mut b = vec![0u8; cores.div_ceil(32) * 4];
-            for i in 0..cores { b[i / 8] |= 1 << (i % 8); }
+            let mut b = c.sys(Req::Processors { pid: a[0] as Pid, to: None }).await?.data()?;
+            b.resize(b.len().next_multiple_of(4), 0);
             if (a[1] as usize) < b.len() { return no(Code::EINVAL); }
             m.put(a[2], &b).map(|_| b.len() as i32)
         }

@@ -2,7 +2,7 @@
 export LC_ALL=C TZ=UTC
 echo one > a; ln a b; mkdir d; ln b d/c; stat -c '%h %n' a b d/c; [ a -ef b ] && echo same; echo two >> d/c; cat a
 ln a b 2>/dev/null || echo exists; ln d e 2>/dev/null || echo no folders; ln -f a b && stat -c '%h' b
-ls -l a | cut -c1-12; find . -type f -links 3 | sort; find . -samefile a | sort; rm a; cat b; stat -c '%h %n' b d/c
+ls -l a | cut -c1-12; [ "$(ls -i b)" = "$(stat -c "%i %n" b)" ] && echo the same number; ls -i a b | cut -d" " -f1 | uniq | wc -l; find . -type f -links 3 | sort; find . -samefile a | sort; rm a; cat b; stat -c '%h %n' b d/c
 sed -i s/one/1/ b; cat b d/c; stat -c '%h %n' b d/c; ln d/c x; mv d D; cat D/c x; rm -r D; cat x; stat -c '%h' x
 ln x y; cp x z; [ x -ef z ] || echo a copy; tar cf t.tar x y; mkdir o; tar xf t.tar -C o; stat -c '%h %n' o/x o/y; [ o/x -ef o/y ] && echo linked
 cp -a o o2; cat o2/y; ln -s x s; ln s s2; readlink s2; du -s x > /dev/null && echo du

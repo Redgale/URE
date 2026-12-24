@@ -113,10 +113,13 @@ pub fn time_zone() -> Option<String> { get(&js_sys::Intl::DateTimeFormat::defaul
 pub fn isolated() -> bool { global("crossOriginIsolated").is_truthy() && !global("SharedArrayBuffer").is_undefined() }
 
 /// Runs a closure once after a delay. The closure frees itself.
+/// Waits this long.
+pub async fn sleep(ms: f64) { let p = js_sys::Promise::new(&mut |ok, _| { set_timeout(&ok, ms); }); wasm_bindgen_futures::JsFuture::from(p).await.ok(); }
 pub fn after(ms: f64, f: impl FnOnce() + 'static) { set_timeout(Closure::once_into_js(f).unchecked_ref(), ms); }
 
 pub struct BrowserClock;
 impl vfs::Clock for BrowserClock {
     fn now_ms(&self) -> f64 { js_sys::Date::now() }
+    fn steady_ms(&self) -> f64 { get(&global("performance"), "timeOrigin").as_f64().unwrap_or(0.0) + performance_now() }
     fn after(&self, ms: f64, f: futures::future::LocalBoxFuture<'static, ()>) { after(ms, move || wasm_bindgen_futures::spawn_local(f)); }
 }

@@ -102,10 +102,32 @@ pub struct TtyMode {
     pub echo: bool, /** Whole lines, which can be edited. */ pub canonical: bool, /** Ctrl-C, Ctrl-Z and Ctrl-\ send signals. */ pub signals: bool, pub cr_to_nl: bool, /** Line ends are printed as CR LF. */ pub nl_to_crnl: bool,
     /// Without `canonical`: a read waits for at least this many bytes (only 0 and 1 differ), and for this many tenths of a second when that is 0.
     pub min: u8, pub time: u8,
+    /// The rest of what `tcsetattr` was given, for `tcgetattr`: the four words of flags, and the keys, by Linux's numbers. 0 is no key.
+    pub flags: [u32; 4], pub keys: [u8; 19],
+}
+/// What programs ask of a terminal apart from its mode.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TtyAsk {
+    /// It becomes the caller's own: that of its session, which has none.
+    Take,
+    /// The caller has none any more.
+    Leave,
+    /// Whose it is: the number of the session.
+    Session,
+    /// Of a pseudo-terminal's end for the screen: the number of the other end, whether nobody may open that yet, and a new descriptor for it.
+    Number, Locked(Option<bool>), Other,
+    /// Forgets what was typed, or printed, and not read.
+    Flush { typed: bool, printed: bool },
+    Resize { cols: u16, rows: u16 },
+    /// How many bytes can be read.
+    Waiting,
 }
 impl TtyMode {
-    pub const COOKED: TtyMode = TtyMode { echo: true, canonical: true, signals: true, cr_to_nl: true, nl_to_crnl: true, min: 1, time: 0 };
-    pub const RAW: TtyMode = TtyMode { echo: false, canonical: false, signals: false, cr_to_nl: false, nl_to_crnl: false, min: 1, time: 0 };
+    const FLAGS: [u32; 4] = [0x4100, 5, 0xbf, 0x8a3b];
+    /// Ctrl-C, Ctrl-\, the delete key, Ctrl-U, Ctrl-D and so on.
+    const KEYS: [u8; 19] = [3, 28, 127, 21, 4, 0, 1, 0, 17, 19, 26, 0, 18, 15, 23, 22, 0, 0, 0];
+    pub const COOKED: TtyMode = TtyMode { echo: true, canonical: true, signals: true, cr_to_nl: true, nl_to_crnl: true, min: 1, time: 0, flags: Self::FLAGS, keys: Self::KEYS };
+    pub const RAW: TtyMode = TtyMode { echo: false, canonical: false, signals: false, cr_to_nl: false, nl_to_crnl: false, min: 1, time: 0, flags: [0x4000, 0, 0xbf, 0x8a30], keys: Self::KEYS };
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ExitStatus {
@@ -222,10 +244,17 @@ pub enum Req {
     TakeSignals,
     /// Sends ALRM after this time, instead of any earlier alarm. Returns how many milliseconds that one still had.
     Alarm { ms: Option<f64> },
+    /// The same for time that the process computes, counted as VTALRM or as PROF.
+    CpuAlarm { signal: Signal, ms: Option<f64> },
+    /// Waits for a signal beside other threads of the process, which may compute meanwhile.
+    AwaitSignal,
+    /// Whether all threads of the process wait for each other or for time to pass, without any other call.
+    Idle(bool),
     /// The next change of these children. An ended child is reported once, not counting a `peek`. Without `block`, None when there is nothing new.
     WaitFor { who: Who, block: bool, stopped: bool, continued: bool, peek: bool },
     /// The group that keys like Ctrl-C reach and that may read from the terminal.
     TtyGroup { fd: Fd, to: Option<Pid> },
+    Tty { fd: Fd, ask: TtyAsk },
     TtyMode { fd: Fd, to: Option<TtyMode> },
     /// Where an open file or directory is now.
     PathOf { fd: Fd },
@@ -348,9 +377,19 @@ pub enum Req {
     MakeSocket { at: At, mode: u16 },
     /// Whether closing a socket cuts its connection off (`SO_LINGER` with a time of 0), which the other end sees as ECONNRESET.
     Cuts { fd: Fd, on: bool },
+    /// An option of a socket that only its programs ask for: everybody who has the socket sees the same, and those it accepts start with it.
+    /// Answers what it is now, nothing if it was never set.
+    SocketOption { fd: Fd, level: u32, name: u32, to: Option<Vec<u8>> },
     /// The priority of a process, a group or a user (`which` as in Linux), after setting it if asked: from -20, the first, to 19. It is told
     /// as 20 less that number. Those whom this process starts have the same. It changes nothing: the browser decides who runs when.
     Priority { which: u32, who: Pid, to: Option<i32> },
+    /// The processors that a process keeps to, one bit each, after the change if there is one. The browser chooses all the same.
+    Processors { pid: Pid, to: Option<Vec<u8>> },
+    /// Which signal the caller gets when its parent ends: 0 for none. `to` changes it.
+    WhenParentEnds { to: Option<u32> },
+    /// The session of a process (0: of the caller), as `getsid`. With `new` the caller begins one, as `setsid`: it leads it and a group in it,
+    /// and has no terminal. Who may do something to whom does not depend on this.
+    Session { pid: Pid, new: bool },
     /// Asks an open `/dev/dsp` for something, and how it is then: `Val::Dsp`. ENOTTY for anything else.
     Dsp { fd: Fd, ask: DspAsk },
     /// Like `Read` at the descriptor's position, for a program that reads a file from front to back. Of a file, `more` bytes behind it come
@@ -359,6 +398,18 @@ pub enum Req {
     /// The name that the process goes by in lists, at first that of its program (`PR_SET_NAME`). Sets it, if there is one here, and
     /// its arguments, if it has written over them.
     Comm { to: Option<String>, argv: Option<Vec<String>> },
+}
+impl Req {
+    /// The paths that it names.
+    pub fn places(&self) -> [Option<&At>; 2] {
+        use Req::*;
+        match self {
+            Open { at, .. } | Stat { at } | Mkdir { at } | Rmdir { at } | Unlink { at } | SetTimes { at, .. } | LinkStat { at } | LinkMake { at, .. } | LinkRead { at } | LinkOpen { at, .. } | OpenAhead { at, .. } | Look { at, .. }
+                | Watch { at, .. } | TruncateAt { at, .. } | Chmod { at, .. } | MakeDir { at, .. } | MakePipe { at, .. } | MakeSocket { at, .. } => [Some(at), None],
+            Rename { from, to } | Name { from, to, .. } => [Some(from), Some(to)],
+            _ => [None, None],
+        }
+    }
 }
 /// With `Turns`, what comes is spread over the sockets; with `Latest`, the one bound last gets it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]

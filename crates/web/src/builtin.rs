@@ -13,10 +13,10 @@ const NEWS_MS: f64 = 15.0;
 
 /// Unpacks `compressed` onto storage.
 pub async fn unpack(b: &dyn Backend, compressed: &[u8], say: &dyn Fn(Step)) -> usi::Result<()> {
-    // Of all time zones only the user's own is needed at once.
+    // Of all time zones only the user's own is needed at once; nobody waits for licences and source code.
     const ZONES: &str = "/usr/share/zoneinfo/";
     let own = js::time_zone().unwrap_or_default();
-    place(b, lzma_rust2::XzReader::new(compressed, false), &|p| p.strip_prefix(ZONES).is_some_and(|z| z != own), say).await
+    place(b, lzma_rust2::XzReader::new(compressed, false), &|p| p.strip_prefix(ZONES).is_some_and(|z| z != own) || ["/usr/share/licenses/", "/usr/src/"].iter().any(|d| p.starts_with(d)), say).await
 }
 
 /// Entry point of the worker that sets up a folder. `say` gets each `Arrival`, encoded.

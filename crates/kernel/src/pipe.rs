@@ -3,27 +3,30 @@ use std::{cell::{Cell, RefCell}, collections::VecDeque, rc::Rc};
 use usi::{Code, Result};
 
 /// One-way byte stream with a bounded buffer. Each end closes when its last descriptor goes away.
-pub struct Pipe { buf: RefCell<VecDeque<u8>>, capacity: usize, /** How many have each end open, and how many ever had. */ writers: Cell<u32>, readers: Cell<u32>, wrote: Cell<u32>, did_read: Cell<u32>, /** Its number and mode, if it has a name. */ pub named: Option<(u64, u16)>, /** The next write to nobody seems to succeed, as on a network, which hears of it only by the answer. */ pub unaware: Cell<bool>, pub changed: Waiters, /** How many bytes have been taken out. */ out: Cell<u64>, /** Descriptors that travel with bytes, and with which: from, to. */ passed: RefCell<VecDeque<(u64, u64, Vec<Rc<Desc>>)>> }
+pub struct Pipe { /** How often something came for readers, and for writers. */ filled: Cell<u64>, drained: Cell<u64>, buf: RefCell<VecDeque<u8>>, capacity: usize, /** How many have each end open, and how many ever had. */ writers: Cell<u32>, readers: Cell<u32>, wrote: Cell<u32>, did_read: Cell<u32>, /** Its number and mode, if it has a name. */ pub named: Option<(u64, u16)>, /** The next write to nobody seems to succeed, as on a network, which hears of it only by the answer. */ pub unaware: Cell<bool>, pub changed: Waiters, /** How many bytes have been taken out. */ out: Cell<u64>, /** Descriptors that travel with bytes, and with which: from, to. */ passed: RefCell<VecDeque<(u64, u64, Vec<Rc<Desc>>)>> }
 impl Pipe {
-    pub fn new(capacity: usize) -> Rc<Pipe> { Rc::new(Pipe { buf: RefCell::default(), capacity, writers: Cell::new(1), readers: Cell::new(1), wrote: Cell::new(1), did_read: Cell::new(1), named: None, unaware: Cell::default(), changed: Waiters::default(), out: Cell::default(), passed: RefCell::default() }) }
+    pub fn new(capacity: usize) -> Rc<Pipe> { Rc::new(Pipe { buf: RefCell::default(), capacity, writers: Cell::new(1), readers: Cell::new(1), wrote: Cell::new(1), did_read: Cell::new(1), named: None, unaware: Cell::default(), filled: Cell::default(), drained: Cell::default(), changed: Waiters::default(), out: Cell::default(), passed: RefCell::default() }) }
     /// One with a name (`mkfifo`), which nobody has open yet.
     pub fn with_name(capacity: usize, ino: u64, mode: u16) -> Rc<Pipe> {
         let none = || Cell::new(0);
-        Rc::new(Pipe { buf: RefCell::default(), capacity, writers: none(), readers: none(), wrote: none(), did_read: none(), named: Some((ino, mode)), unaware: Cell::default(), changed: Waiters::default(), out: Cell::default(), passed: RefCell::default() })
+        Rc::new(Pipe { buf: RefCell::default(), capacity, writers: none(), readers: none(), wrote: none(), did_read: none(), named: Some((ino, mode)), unaware: Cell::default(), filled: Cell::default(), drained: Cell::default(), changed: Waiters::default(), out: Cell::default(), passed: RefCell::default() })
     }
-    pub fn open_writer(&self) { self.writers.set(self.writers.get() + 1); self.wrote.set(self.wrote.get().wrapping_add(1)); self.changed.wake(); }
-    pub fn open_reader(&self) { self.readers.set(self.readers.get() + 1); self.did_read.set(self.did_read.get().wrapping_add(1)); self.changed.wake(); }
+    pub fn open_writer(&self) { self.writers.set(self.writers.get() + 1); self.wrote.set(self.wrote.get().wrapping_add(1)); self.news(true, true); }
+    pub fn open_reader(&self) { self.readers.set(self.readers.get() + 1); self.did_read.set(self.did_read.get().wrapping_add(1)); self.news(true, true); }
+    fn news(&self, readers: bool, writers: bool) { self.filled.set(self.filled.get() + readers as u64); self.drained.set(self.drained.get() + writers as u64); self.changed.wake(); }
+    /// How often there was something new for those who read, or write.
+    pub fn count(&self, reading: bool, writing: bool) -> u64 { (if reading { self.filled.get() } else { 0 }) + if writing { self.drained.get() } else { 0 } }
     /// Whoever opens one end waits until somebody has the other one, or had it meanwhile.
     pub async fn meet(&self, writing: bool) {
         let (now, ever) = if writing { (&self.readers, &self.did_read) } else { (&self.writers, &self.wrote) };
         let before = ever.get();
         self.changed.until(|| (now.get() > 0 || ever.get() != before).then_some(())).await;
     }
-    pub fn close_writer(&self) { self.writers.set(self.writers.get().saturating_sub(1)); self.changed.wake(); }
+    pub fn close_writer(&self) { self.writers.set(self.writers.get().saturating_sub(1)); self.news(true, true); }
     pub fn close_reader(&self) {
         self.readers.set(self.readers.get().saturating_sub(1));
         if self.reader_gone() { let never = self.passed.take(); drop(never); }
-        self.changed.wake();
+        self.news(true, true);
     }
     pub fn readable(&self) -> bool { !self.buf.borrow().is_empty() || self.writers.get() == 0 }
     pub fn writable(&self) -> bool { self.buf.borrow().len() < self.capacity || self.reader_gone() }
@@ -52,7 +55,7 @@ impl Pipe {
         // Descriptors that nobody asked for are closed.
         while let Some(unwanted) = self.next_passed(out.len()) { drop(unwanted); }
         self.out.set(self.out.get() + out.len() as u64);
-        self.changed.wake();
+        self.news(false, true);
         out
     }
     /// Descriptors that come with one of the next `n` bytes.
@@ -88,7 +91,7 @@ impl Pipe {
         if n == 0 || n < data.len() && data.len() <= 4096 { return Err(Code::EAGAIN.into()); }
         b.extend(&data[..n]);
         drop(b);
-        self.changed.wake();
+        self.news(true, false);
         Ok(n)
     }
     pub async fn write(&self, data: &[u8]) -> Result<()> { self.write_counting(data, &Cell::default()).await }
@@ -101,7 +104,7 @@ impl Pipe {
             let n = data.len().min(self.capacity - b.len());
             b.extend(&data[..n]); data = &data[n..]; done.set(done.get() + n);
             drop(b);
-            self.changed.wake();
+            self.news(true, false);
         }
         Ok(())
     }

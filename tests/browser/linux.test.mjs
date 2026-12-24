@@ -35,10 +35,16 @@ for (const build of ['st', 'mt']) describe(`Linux programs, ${build}`, { timeout
     // On this computer another program may just have the port that one of these gets: then what it did here is no measure.
     const said = fs.readFileSync(disk('home/user', name, 'log'), 'utf8'); assert.equal(said, said === want ? want : native(`${name}.c`));
   });
-  for (const name of ['forks', 'threads']) test(`a program prepared for true children does the same as on Linux: ${name}.c`, async () => {
+  for (const name of ['forks', 'threads', 'pty']) test(`a program prepared for true children does the same as on Linux: ${name}.c`, async () => {
     const cc = execFileSync('cargo', ['xtask', 'linux-cc-forks'], { cwd: ROOT, encoding: 'utf8' }).trim().split('\n').at(-1), dir = disk('home/user/prepared', name), p = path.join(dir, 'p'); fs.mkdirSync(path.join(dir, 'work'), { recursive: true });
     execFileSync(cc, ['-D_GNU_SOURCE', '-w', path.join(FIXTURES, `${name}.c`), '-o', p]);
     assert.equal(await sh(b.page, `cd ~/prepared/${name}/work; ../p > ../log 2>&1; echo "ended $?"; cd; sync`, 60000), 'ended 0'); assert.equal(fs.readFileSync(path.join(dir, 'log'), 'utf8'), native(`${name}.c`, ['cc', '-w', '-D_GNU_SOURCE']));
+  });
+  // As Ruby is built: what a function has on the browser's stack also moves the C stack, before the child's memory is cut to size.
+  test('a program that sees the frames of the browser has true children as well', async () => {
+    const cc = execFileSync('cargo', ['xtask', 'linux-cc-forks'], { cwd: ROOT, encoding: 'utf8' }).trim().split('\n').at(-1), dir = disk('home/user/prepared/frames'), p = path.join(dir, 'p'); fs.mkdirSync(path.join(dir, 'work'), { recursive: true });
+    execFileSync(cc, ['-D_GNU_SOURCE', '-w', '-fstack-protector-all', path.join(FIXTURES, 'forks.c'), '-o', `${p}1`]); execFileSync('cargo', ['xtask', 'frames', `${p}1`, p], { cwd: ROOT }); fs.chmodSync(p, 0o755);
+    assert.equal(await sh(b.page, 'cd ~/prepared/frames/work; ../p > ../log 2>&1; echo "ended $?"; cd; sync', 60000), 'ended 0'); assert.equal(fs.readFileSync(path.join(dir, 'log'), 'utf8'), native('forks.c', ['cc', '-w', '-D_GNU_SOURCE']));
   });
   test('functions called through pointers of other types run as on Linux', async () => {
     put({ 'casts.c': read('casts.c') }, 'casts');

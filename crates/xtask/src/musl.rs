@@ -116,9 +116,11 @@ pub fn compiler_forks() -> Res<PathBuf> {
     let (link, last) = ("-Wl,--stack-first ", format!("exec '{xtask}' finish-program \"${{out:-a.out}}\""));
     if text.matches(link).count() != 1 || text.matches(&last).count() != 1 { return Err("the compiler for Linux has changed".into()); }
     // Garbage collectors that search the stack for whatever looks like a pointer ask for POINTERS_ON_STACK: WebAssembly keeps variables elsewhere.
+    // The passes before it give every value a variable, also those that only wait on WebAssembly's stack of operands.
+    // A build that only wants to know what links, and never runs its probes, says so by PROBES_ONLY_LINK.
     // Asyncify goes first. It does not know all that crates/casts writes, and need not: those functions only pass a call on, so to leave
     // them and to call them again is the same as with the call that they stand for.
-    let text = text.replace("\n[ \"$STRICT_CALLS\" ]", &format!("\n'{xtask}' forkable \"${{out:-a.out}}\" ${{POINTERS_ON_STACK:+--spill-pointers}} || exit\n[ \"$STRICT_CALLS\" ]"));
+    let text = text.replace("\n[ \"$STRICT_CALLS\" ]", &format!("\n[ \"$PROBES_ONLY_LINK\" ] && case ${{out##*/}} in conftest*) exit;; esac\n'{xtask}' forkable \"${{out:-a.out}}\" ${{POINTERS_ON_STACK:+--flatten --simplify-locals-nonesting --vacuum --coalesce-locals --spill-pointers}} || exit\n[ \"$STRICT_CALLS\" ]"));
     let at = cc.with_file_name("linux-cc-forks");
     fs::write(&at, text.replace(link, &format!("{link}-Wl,-u,__ure_true_fork ")))?;
     fs::set_permissions(&at, fs::Permissions::from_mode(0o755))?;

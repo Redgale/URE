@@ -11,7 +11,7 @@ The built HTML files contain the complete licence texts of every linked package.
 | [postcard](https://github.com/jamesmunns/postcard), [serde](https://serde.rs) | 1 | MIT OR Apache-2.0 | Messages and settings |
 | Rust standard library, [wasi-libc](https://github.com/WebAssembly/wasi-libc) | | MIT OR Apache-2.0 (with LLVM exception for wasi-libc) | Linked into programs |
 
-The HTML files also carry seven packages, which URE unpacks into the folder. `tzdata` is the [IANA time zone database](https://www.iana.org/time-zones) 2026f (public domain), as compiled by [jiff-tzdb](https://github.com/BurntSushi/jiff) 0.1.10 (MIT OR Unlicense). `clang` contains these, and installs their licences in `/usr/share/licenses/clang`:
+The HTML files also carry nine packages, which URE unpacks into the folder. `tzdata` is the [IANA time zone database](https://www.iana.org/time-zones) 2026f (public domain), as compiled by [jiff-tzdb](https://github.com/BurntSushi/jiff) 0.1.10 (MIT OR Unlicense). `clang` contains these, and installs their licences in `/usr/share/licenses/clang`:
 
 | Software | Version | Licence |
 |---|---|---|
@@ -27,11 +27,17 @@ The package `make` contains [GNU make](https://www.gnu.org/software/make/) 4.4.1
 
 The package `bash` contains [GNU Bash](https://www.gnu.org/software/bash/) 5.3.20, **GPL-3.0-or-later**, linked with wasi-libc. Its source with the 20 official patches (without manuals, translations, examples and tests), URE's patch and the build steps are in the package itself (`/usr/src/bash`). It is a separate program as well.
 
+The package `browser` contains what loads pages in the Browser (`sdk/browser`), **AGPL-3.0**: parts of WispX Browser and the epoxy client of WispX-Rust, both changed (ADR 0048), and [Scramjet](https://github.com/MercuryWorkshop/scramjet) 2.0.67-alpha.2, unchanged from npm. The source of the first two is in the package itself (`/usr/src/browser`), and that of Scramjet at its [commit c26bfc6](https://github.com/MercuryWorkshop/scramjet/tree/c26bfc6d7f7c7f4dac52ce182a2ceab90e851823). The client's own dependencies and their licences are in `/usr/share/licenses/browser/THIRD_PARTY.txt`; one of them is [hyper-util](https://github.com/r58Playz/hyper-util-wasm) (MIT) as changed for WebAssembly, in `sdk/browser/epoxy/hyper-util`. [esbuild](https://esbuild.github.io) 0.28.2 (MIT) puts the parts together and is not shipped.
+
 The package `toybox` contains [Toybox](https://landley.net/toybox/) 0.8.15, 0BSD, linked with wasi-libc. URE's patch is in `sdk/toybox`.
 
 The package `lua` contains [Lua](https://www.lua.org) 5.5.1, Copyright (C) 1994-2026 Lua.org, PUC-Rio, MIT, linked with musl. It is not changed. The licence is in `/usr/share/licenses/lua`.
 
 The package `perl` contains [Perl](https://www.perl.org) 5.44.0 with its modules, Copyright (C) 1987-2026 Larry Wall and others, **GPL-1.0-or-later OR Artistic-1.0-Perl**, linked with musl. The licences are in `/usr/share/licenses/perl`. [perl-cross](https://github.com/arsv/perl-cross) 1.6.5, under the same terms, configures its build and is not part of URE.
+
+The package `ruby` contains [Ruby](https://www.ruby-lang.org) 4.0.10 with its standard library and the gems that come with it, Copyright (C) Yukihiro Matsumoto and others, **Ruby OR BSD-2-Clause** (some gems MIT), changed by `sdk/ruby/ure.patch`; linked with musl, [OpenSSL](https://www.openssl.org) 3.5.10 (Apache-2.0), [zlib](https://zlib.net) 1.4 (Zlib) and [libyaml](https://github.com/yaml/libyaml) 0.2.5 (MIT). The licences are in `/usr/share/licenses/ruby` and with each gem.
+
+The package `php` contains [PHP](https://www.php.net) 8.6.1, Copyright (C) The PHP Group and contributors, **BSD-3-Clause**, changed by `sdk/php/ure.patch`, with the libraries it carries (PCRE2, Lexbor, uriparser and others, whose notices are in its source), and [Composer](https://getcomposer.org) 2.11.4 (MIT), unchanged. It is linked with musl, OpenSSL 3.5.10 (Apache-2.0), zlib 1.4 (Zlib), [curl](https://curl.se) 8.24.0 (curl), [libxml2](https://gitlab.gnome.org/GNOME/libxml2) 2.15.4 (MIT), [libzip](https://libzip.org) 1.12.1 (BSD-3-Clause), [Oniguruma](https://github.com/kkos/oniguruma) 6.9.10 (BSD-2-Clause) and SQLite 3.55.0 (public domain). The licences are in `/usr/share/licenses/php`.
 
 [Binaryen](https://github.com/WebAssembly/binaryen) 133, Apache-2.0, prepares Bash and Toybox for `fork` while building, and optimises Python. It is not part of URE.
 
@@ -60,6 +66,6 @@ The package `x11.urepkg`, which is made only on request, contains parts of [X.Or
 
 The package `sdl.urepkg`, made only on request, contains [SDL](https://www.libsdl.org) 3.4.22 (Zlib). The package `fltk.urepkg`, made only on request, contains [FLTK](https://www.fltk.org) 1.4.5, unchanged (LGPL-2.0 with exceptions that allow static linking). Both have the X11 libraries that they need inside.
 
-Everything linked into URE itself uses permissive licences. GNU make, GNU Bash and Python are separate programs that the HTML files carry along, together with their source code. `cargo metadata` and the file above are authoritative.
+Everything linked into URE itself uses permissive licences. GNU make, GNU Bash, Python and the Browser's engine are separate programs that the HTML files carry along, together with their source code. `cargo metadata` and the file above are authoritative.
 
 Not shipped: [wasi-testsuite](https://github.com/WebAssembly/wasi-testsuite) (`tests/conformance`, licence included there), playwright-core (Apache-2.0), wabt (Apache-2.0).

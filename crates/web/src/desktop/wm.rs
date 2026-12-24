@@ -206,12 +206,16 @@ impl Win {
         dom::focus(&f);
         self.keep_focus();
     }
-    /// After a click in this window: the browser may have moved the focus to something in the window, which is right, or nowhere.
+    /// After a click in this window: the browser may have moved the focus to something in the window or to a menu, which is right, or nowhere.
     fn keep_focus(&self) {
         let Some(f) = self.focus.borrow().clone() else { return };
         let root = self.root.clone();
-        crate::js::after(0.0, move || { let at = dom::doc().active_element(); if !root.contains(at.as_ref().map(|e| e.as_ref())) && !root.class_list().contains("minimized") && root.class_list().contains("active") { dom::focus(&f); } });
+        crate::js::after(0.0, move || { let at = dom::doc().active_element(); if !root.contains(at.as_ref().map(|e| e.as_ref())) && !at.is_some_and(|e| e.closest(".context").ok().flatten().is_some()) && !root.class_list().contains("minimized") && root.class_list().contains("active") { dom::focus(&f); } });
     }
+    /// Comes to the front, but leaves the keyboard to the frame in it that has it.
+    pub fn show_quietly(&self) { let Some(wm) = self.wm.upgrade() else { return }; self.lift(); wm.current.set(self.id); wm.refresh(); }
+    /// URE's own keys for windows, that something in this one was given in its place.
+    pub fn shortcut(&self, code: &str) -> bool { self.show_quietly(); self.wm.upgrade().is_some_and(|wm| wm.shortcut(code)) }
     pub fn show(&self) {
         // An owned window comes back with its owner.
         if let Some(o) = self.owner.as_ref().and_then(Weak::upgrade).filter(|o| o.minimized.get()) { o.show(); }

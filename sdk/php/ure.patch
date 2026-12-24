@@ -1,0 +1,241 @@
+--- a/Zend/zend_execute.c
++++ b/Zend/zend_execute.c
+@@ -4343,8 +4343,16 @@
+ 	}
+ }
+ 
++#ifdef __wasm__
++/* URE: nothing interrupts a program that only computes. It asks now and then whether there are signals, which set vm_interrupt. */
++void ure_poll_signals(void);
++# define ZEND_VM_INTERRUPTED() (ure_poll_signals(), UNEXPECTED(zend_atomic_bool_load_ex(&EG(vm_interrupt))))
++#else
++# define ZEND_VM_INTERRUPTED() UNEXPECTED(zend_atomic_bool_load_ex(&EG(vm_interrupt)))
++#endif
++
+ #define ZEND_VM_INTERRUPT_CHECK() do { \
+-		if (UNEXPECTED(zend_atomic_bool_load_ex(&EG(vm_interrupt)))) { \
++		if (ZEND_VM_INTERRUPTED()) { \
+ 			ZEND_VM_INTERRUPT(); \
+ 		} \
+ 	} while (0)
+@@ -4356,14 +4364,14 @@
+ #endif
+ 
+ #define ZEND_VM_LOOP_INTERRUPT_CHECK() do { \
+-		if (UNEXPECTED(zend_atomic_bool_load_ex(&EG(vm_interrupt)))) { \
++		if (ZEND_VM_INTERRUPTED()) { \
+ 			ZEND_VM_KIND_TAILCALL_SAVE_OPLINE(); \
+ 			ZEND_VM_LOOP_INTERRUPT(); \
+ 		} \
+ 	} while (0)
+ 
+ #define ZEND_VM_FCALL_INTERRUPT_CHECK(call) do { \
+-		if (UNEXPECTED(zend_atomic_bool_load_ex(&EG(vm_interrupt)))) { \
++		if (ZEND_VM_INTERRUPTED()) { \
+ 			zend_fcall_interrupt(call); \
+ 		} \
+ 	} while (0)
+--- a/Zend/zend_fibers.c
++++ b/Zend/zend_fibers.c
+@@ -37,6 +37,13 @@
+ # include <valgrind/valgrind.h>
+ #endif
+ 
++#ifdef __wasm__
++/* URE: nothing can change to another stack. Fibers are threads that wait for each other, below. */
++# undef ZEND_FIBER_UCONTEXT
++# define ZEND_URE_STACK (800 * 1024)
++# include <pthread.h>
++#endif
++
+ #ifdef ZEND_FIBER_UCONTEXT
+ # include <ucontext.h>
+ #endif
+@@ -172,9 +179,116 @@
+ } boost_context_data;
+ 
+ /* These functions are defined in assembler files provided by boost.context (located in "Zend/asm"). */
++#ifdef __wasm__
++struct ure_fiber { pthread_t thread; pthread_cond_t change; bool started, turn, over; unsigned process; void *stack; size_t size; void (*fn)(boost_context_data); boost_context_data data; };
++static struct ure_fiber ure_main_fiber = { .change = PTHREAD_COND_INITIALIZER, .started = true }, *ure_fiber_now = &ure_main_fiber;
++static pthread_mutex_t ure_fiber_lock = PTHREAD_MUTEX_INITIALIZER;
++
++/* A child has only the thread that called fork, so of the fibers only the one that ran. This number is another in each generation. */
++static unsigned ure_fiber_process;
++/* All fibers are one thread for signals. */
++void ure_signals_follow(pthread_t);
++static void ure_fiber_forked(void) { ure_fiber_now->process = ++ure_fiber_process; }
++static bool ure_fiber_lost(struct ure_fiber *f) { return f->started && f->process != ure_fiber_process; }
++void php_request_shutdown(void *);
++
++static void *make_fcontext(void *sp, size_t size, void (*fn)(boost_context_data))
++{
++	struct ure_fiber *f = calloc(1, sizeof *f);
++	if (f) {
++		f->stack = (char *) sp - size;
++		f->size = size;
++		f->fn = fn;
++		pthread_cond_init(&f->change, NULL);
++	}
++	return f;
++}
++
++static void *ure_fiber_begin(void *p)
++{
++	struct ure_fiber *f = p;
++	/* Whoever started this one waits by now, or will when it lets go of the lock. */
++	pthread_mutex_lock(&ure_fiber_lock);
++	pthread_mutex_unlock(&ure_fiber_lock);
++	f->fn(f->data);
++	return NULL;
++}
++
++/* The fiber that forked is all that a child has. When it ends, the script does, and what the first one would do then is done here. */
++static ZEND_COLD ZEND_NORETURN void ure_fiber_leave(struct ure_fiber *to, zend_fiber_transfer *transfer)
++{
++	if (to != &ure_main_fiber || transfer->context->status != ZEND_FIBER_STATUS_DEAD) {
++		fprintf(stderr, "PHP Fatal error:  This fiber stayed in the process that forked\n");
++		_exit(255);
++	}
++	EG(current_fiber_context) = EG(main_fiber_context);
++	EG(active_fiber) = NULL;
++	if ((transfer->flags & ZEND_FIBER_TRANSFER_FLAG_ERROR) && !zend_is_unwind_exit(Z_OBJ(transfer->value)) && !zend_is_graceful_exit(Z_OBJ(transfer->value))) {
++		zend_exception_error(Z_OBJ(transfer->value), E_ERROR);
++	}
++	int status = EG(exit_status);
++	php_request_shutdown(NULL);
++	_exit(status);
++}
++
++static boost_context_data jump_fcontext(void *p, zend_fiber_transfer *transfer)
++{
++	struct ure_fiber *me = ure_fiber_now, *to = p;
++	if (ure_fiber_lost(to)) {
++		ure_fiber_leave(to, transfer);
++	}
++	pthread_mutex_lock(&ure_fiber_lock);
++	to->data = (boost_context_data) { .handle = me, .transfer = transfer };
++	me->thread = pthread_self();
++	me->turn = false;
++	to->turn = true;
++	ure_fiber_now = to;
++	if (!to->started) {
++		pthread_attr_t attr;
++		pthread_attr_init(&attr);
++		pthread_attr_setstack(&attr, to->stack, to->size);
++		if (pthread_create(&to->thread, &attr, ure_fiber_begin, to)) {
++			zend_error_noreturn(E_ERROR, "Fiber could not be started: no more threads");
++		}
++		pthread_attr_destroy(&attr);
++		to->started = true;
++		to->process = ure_fiber_process;
++		ure_signals_follow(to->thread);
++	} else {
++		ure_signals_follow(to->thread);
++		pthread_cond_signal(&to->change);
++	}
++	while (!me->turn && !me->over) {
++		pthread_cond_wait(&me->change, &ure_fiber_lock);
++	}
++	pthread_mutex_unlock(&ure_fiber_lock);
++	if (me->over) {
++		pthread_exit(NULL);
++	}
++	return me->data;
++}
++
++/* Before its stack is given back, its thread has to be gone. */
++static void ure_fiber_end(struct ure_fiber *f)
++{
++	if (!f || f == &ure_main_fiber) {
++		return;
++	}
++	/* After a fork there are no threads but the one that called. */
++	if (f->started && !ure_fiber_lost(f)) {
++		pthread_mutex_lock(&ure_fiber_lock);
++		f->over = true;
++		pthread_cond_signal(&f->change);
++		pthread_mutex_unlock(&ure_fiber_lock);
++		pthread_join(f->thread, NULL);
++	}
++	free(f);
++}
++#else
+ extern void *make_fcontext(void *sp, size_t size, void (*fn)(boost_context_data));
+ extern ZEND_INDIRECT_RETURN boost_context_data jump_fcontext(void *to, zend_fiber_transfer *transfer);
+ #endif
++#endif
+ 
+ ZEND_API zend_class_entry *zend_ce_fiber;
+ static zend_class_entry *zend_ce_fiber_error;
+@@ -347,6 +461,13 @@
+ 	reserve = reserve * 2;
+ #endif
+ 
++#ifdef __wasm__
++	/* URE: the browser's own stack, beside this one, is smaller. */
++	if (stack->size > ZEND_URE_STACK) {
++		reserve += stack->size - ZEND_URE_STACK;
++	}
++#endif
++
+ 	/* stack->pointer is the end of the stack */
+ 	return (int8_t*)stack->pointer + reserve;
+ }
+@@ -469,6 +590,9 @@
+ 		context->cleanup(context);
+ 	}
+ 
++#ifdef __wasm__
++	ure_fiber_end(context->handle);
++#endif
+ 	zend_fiber_stack_free(context->stack);
+ }
+ 
+@@ -799,6 +923,11 @@
+ 	if (fiber->context.status != ZEND_FIBER_STATUS_SUSPENDED) {
+ 		return;
+ 	}
++#ifdef __wasm__
++	if (ure_fiber_lost(fiber->context.handle)) {
++		return;
++	}
++#endif
+ 
+ 	zend_object *exception = EG(exception);
+ 	const zend_op *opline_before_exception = EG(opline_before_exception);
+@@ -1154,6 +1283,13 @@
+ void zend_fiber_init(void)
+ {
+ 	zend_fiber_context *context = ecalloc(1, sizeof(zend_fiber_context));
++#ifdef __wasm__
++	static bool told;
++	if (!told) {
++		told = true;
++		pthread_atfork(NULL, NULL, ure_fiber_forked);
++	}
++#endif
+ 
+ #if defined(__SANITIZE_ADDRESS__) || defined(ZEND_FIBER_UCONTEXT)
+ 	// Main fiber stack is only needed if ASan or ucontext is enabled.
+--- a/Zend/zend_call_stack.c
++++ b/Zend/zend_call_stack.c
+@@ -264,6 +264,18 @@
+ 
+ static bool zend_call_stack_get_linux(zend_call_stack *stack)
+ {
++#ifdef __wasm__
++	/* URE: the browser has a stack of about 1 MB beside this one. A step after linking makes this one show what is used there. */
++	pthread_attr_t attr;
++	void *low;
++	size_t size;
++	if (pthread_getattr_np(pthread_self(), &attr) || pthread_attr_getstack(&attr, &low, &size)) {
++		return false;
++	}
++	stack->base = (char *) low + size;
++	stack->max_size = MIN(size, 800 * 1024);
++	return true;
++#endif
+ 	if (zend_call_stack_is_main_thread()) {
+ 		return zend_call_stack_get_linux_proc_maps(stack);
+ 	}

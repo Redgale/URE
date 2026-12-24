@@ -103,20 +103,23 @@ fn caller(call: &Signature, ty: u32, table: u32, others: &[(u32, Signature)]) ->
     out.instruction(&Instruction::CallIndirect { type_index: ty, table_index: table }).instruction(&Instruction::End);
     out
 }
-/// `call f` in exactly this many bytes. LEB128 may be longer than it needs to be, up to five bytes.
-fn call(f: u32, bytes: usize) -> Option<Vec<u8>> {
-    let least = (1..=5).find(|n| *n == 5 || f >> (7 * n) == 0)?;
-    let long = bytes.checked_sub(1)?.min(5);
-    if long < least { return None; }
+/// `call f` in this many bytes if they are enough. LEB128 may be longer than it needs to be, up to five bytes.
+fn call(f: u32, bytes: usize) -> Vec<u8> {
+    let long = leb(f).max(bytes.saturating_sub(1).min(5));
     let mut out = vec![0x10];
     for i in 0..long { out.push((f >> (7 * i)) as u8 & 0x7f | if i + 1 < long { 0x80 } else { 0 }); }
-    out.resize(bytes, 0x01);
-    Some(out)
+    if out.len() < bytes { out.resize(bytes, 0x01); }
+    out
 }
 
 /// The program, with calls that are as forgiving as native ones. One that needs nothing comes back as it was.
-pub fn forgive(wasm: &[u8]) -> Result<Vec<u8>, Error> {
+pub fn forgive(wasm: &[u8]) -> Result<Vec<u8>, Error> { forgive_but(wasm, &|_| false) }
+/// The same, except for the calls in the functions that `strict` names. They stay as fast as they were, and are for code that makes sure
+/// itself which functions it calls, like the dispatch of an interpreter. The program needs its names for this.
+pub fn forgive_but(wasm: &[u8], strict: &dyn Fn(&str) -> bool) -> Result<Vec<u8>, Error> {
     let mut p = read(wasm)?;
+    let sure: Vec<Range<usize>> = p.names.iter().filter(|(_, n)| strict(n)).filter_map(|(i, _)| p.bodies.get(i.checked_sub(p.imported)? as usize).cloned()).collect();
+    p.calls.retain(|(at, ..)| !sure.iter().any(|f| f.contains(&at.start)));
     let own = p.types.len();
     let present: BTreeSet<u32> = p.pointed.iter().map(|f| p.functions[*f as usize]).collect();
     // The functions that are added, by what they are for.
@@ -134,9 +137,7 @@ pub fn forgive(wasm: &[u8]) -> Result<Vec<u8>, Error> {
     let mut changes: Vec<(Range<usize>, Vec<u8>)> = vec![];
     for (at, ty, table) in &p.calls {
         let Some(Some(f)) = callers.get(&(*ty, *table)) else { continue };
-        // A call that is too short for the number of its new target has no room for it.
-        let Some(c) = call(*f, at.len()) else { return crate::library(wasm) };
-        changes.push((at.clone(), c));
+        changes.push((at.clone(), call(*f, at.len())));
     }
     // Functions that are called as if they had another type, by those who know no better.
     let by_name: BTreeMap<&str, u32> = p.names.iter().map(|(i, n)| (n.as_str(), *i)).collect();
@@ -157,7 +158,7 @@ pub fn forgive(wasm: &[u8]) -> Result<Vec<u8>, Error> {
 
     let mut out = Module::new();
     // Where code is changes when a function gets longer, or their number does.
-    let mut moved = !bodies.is_empty();
+    let mut moved = !bodies.is_empty() || changes.iter().any(|(at, c)| at.len() != c.len());
     let mut later: Vec<(&str, &[u8])> = vec![];
     for part in Parser::new(0).parse_all(wasm) {
         let part = part?;
@@ -177,8 +178,9 @@ pub fn forgive(wasm: &[u8]) -> Result<Vec<u8>, Error> {
                 let mut changes = changes.iter().peekable();
                 for (i, at) in p.bodies.iter().enumerate() {
                     if let Some(f) = bodies.get(&i) { code.function(f); continue; }
-                    let mut body = wasm[at.clone()].to_vec();
-                    while let Some((c, new)) = changes.next_if(|(c, _)| c.start < at.end) { body[c.start - at.start..c.end - at.start].copy_from_slice(new); }
+                    let (mut body, mut from) = (vec![], at.start);
+                    while let Some((c, new)) = changes.next_if(|(c, _)| c.start < at.end) { body.extend(&wasm[from..c.start]); body.extend(new); from = c.end; }
+                    body.extend(&wasm[from..at.end]);
                     code.raw(&body);
                 }
                 for (_, f) in &added { code.function(f); }
@@ -194,6 +196,16 @@ pub fn forgive(wasm: &[u8]) -> Result<Vec<u8>, Error> {
         }
     }
     if !moved { for (name, data) in later { out.section(&wasm_encoder::CustomSection { name: name.into(), data: data.into() }); } }
+    Ok(out.finish())
+}
+/// Without what debuggers know about functions and variables.
+pub fn without_names(wasm: &[u8]) -> Result<Vec<u8>, Error> {
+    let mut out = Module::new();
+    for part in Parser::new(0).parse_all(wasm) {
+        let part = part?;
+        if matches!(&part, Payload::CustomSection(s) if s.name() == "name") { continue; }
+        if let Some((id, range)) = part.as_section() { out.section(&RawSection { id, data: &wasm[range] }); }
+    }
     Ok(out.finish())
 }
 fn leb(n: u32) -> usize { (1..5).find(|i| n >> (7 * i) == 0).unwrap_or(5) }

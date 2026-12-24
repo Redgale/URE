@@ -118,12 +118,24 @@ static void *stack_of(void *name)
 	SAY("%s's stack: %d, holds a variable %d, of a true size %d\n", (char *)name, bad, &here >= (char *)low && &here < (char *)low + size, size >= 256 << 10);
 	seven++; return 0;
 }
+/* The time that a program computes, beside a thread that waits for it, and while both wait. */
+static long used(void) { struct timespec t; clock_gettime(CLOCK_PROCESS_CPUTIME_ID, &t); return t.tv_sec * 1000 + t.tv_nsec / 1000000; }
+static long passed(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return t.tv_sec * 1000 + t.tv_nsec / 1000000; }
+static pthread_mutex_t gate = PTHREAD_MUTEX_INITIALIZER; static pthread_cond_t news = PTHREAD_COND_INITIALIZER; static int over;
+static void *waits_at_gate(void *p) { pthread_mutex_lock(&gate); while (!over) pthread_cond_wait(&news, &gate); pthread_mutex_unlock(&gate); return p; }
+static void computing(void)
+{
+	pthread_t t; pthread_create(&t, 0, waits_at_gate, 0); ms(20); long a = used(), from = passed(); while (passed() - from < 200) { } SAY("beside a thread that waits: %d\n", used() - a >= 120);
+	struct timespec until; clock_gettime(CLOCK_REALTIME, &until); until.tv_nsec += 300000000; if (until.tv_nsec >= 1000000000) { until.tv_sec++; until.tv_nsec -= 1000000000; }
+	a = used(); pthread_mutex_lock(&gate); while (pthread_cond_timedwait(&news, &gate, &until) != ETIMEDOUT) { } over = 1; pthread_cond_broadcast(&news); pthread_mutex_unlock(&gate); pthread_join(t, 0); SAY("while all wait: %d\n", used() - a <= 100);
+}
 int main(int argc, char **argv)
 {
 	pthread_t t; int n = 0; void *r;
 	if (argc > 1) { pthread_create(&t, 0, nothing, 0); pthread_join(t, 0); pause(); return 1; }
 	sem_init(&started, 0, 0); sem_init(&never, 0, 0); if (pipe(pipes)) return 1;
 	own(0); pthread_create(&t, 0, own, 0); pthread_join(t, 0); pthread_create(&t, 0, own, 0); pthread_join(t, 0);
+	computing();
 	stack_of("main"); pthread_attr_t apart; pthread_attr_init(&apart); pthread_attr_setstacksize(&apart, 512 << 10);
 	pthread_create(&t, &apart, stack_of, "a thread"); pthread_join(t, 0);
 	/* Nobody waits for the end of this one. Our variables are still ours. */

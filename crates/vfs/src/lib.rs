@@ -51,6 +51,8 @@ pub const RECOVERED_DIR: &str = "/.ure/recovered";
 
 pub trait Clock {
     fn now_ms(&self) -> f64;
+    /// The same, but finer, and it never goes back: for lengths of time.
+    fn steady_ms(&self) -> f64 { self.now_ms() }
     fn after(&self, ms: f64, f: LocalBoxFuture<'static, ()>);
 }
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -67,7 +69,7 @@ pub type NodeRef = Rc<Node>;
 #[derive(Default)]
 struct State {
     /// None once unlinked: still usable through open descriptors, never written back.
-    path: Option<String>,
+    path: Option<String>, /** The mode that it had then, or was given since. */ last_mode: Option<u16>,
     data: Option<Vec<u8>>,
     /// Committed contents not loaded yet. `size` applies while `data` is None.
     blob: Option<Rc<dyn Blob>>, size: u64, /** Parts of a large file by their number, with when they were last used. */ parts: HashMap<u64, (u64, Vec<u8>)>,
@@ -389,7 +391,7 @@ impl Inner {
     pub fn stat_open(&self, n: &Node) -> Stat {
         let set = { let s = n.st.borrow(); if s.dirty { None } else { s.path.as_ref().and_then(|p| self.time(p, s.mtime_ms)) } };
         let (mtime_ms, read) = match set { Some(t) => (t.ms, t.read), None => (n.mtime_ms(), n.st.borrow().read_ms) };
-        Stat { kind: NodeKind::File, size: n.size(), mtime_ms, atime_ms: read.unwrap_or(mtime_ms), ino: n.ino, mode: n.path().and_then(|p| self.mode_of(&p, n)), links: n.path().map_or(0, |p| self.count_names(&p)) }
+        Stat { kind: NodeKind::File, size: n.size(), mtime_ms, atime_ms: read.unwrap_or(mtime_ms), ino: n.ino, mode: match n.path() { Some(p) => self.mode_of(&p, n), None => n.st.borrow().last_mode }, links: n.path().map_or(0, |p| self.count_names(&p)) }
     }
     pub async fn readdir(&self, path: &str) -> Result<Vec<DirEntry>> { let l = self.backend.list(path).await?; self.entries(path, l).await }
     /// What `look` is to `stat`.
@@ -438,7 +440,9 @@ impl Inner {
         Ok(())
     }
     fn detach(&self, n: &Node) {
+        let mode = n.path().and_then(|p| self.mode_of(&p, n));
         let mut s = n.st.borrow_mut();
+        s.last_mode = mode;
         if s.dirty { self.log(Rec::End { id: s.journal_id }); }
         if let Some(p) = s.path.take() { self.nodes.borrow_mut().remove(&p); }
         s.dirty = false;

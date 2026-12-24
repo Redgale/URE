@@ -27,8 +27,8 @@ pub fn pack(packages: Vec<(Manifest, Vec<(String, Vec<u8>)>)>) -> Result<Vec<u8>
     let mut data = vec![];
     let packages = packages.into_iter().map(|(mut m, mut files)| {
         m.files = files.iter().map(|(p, d)| (p.clone(), hash(d))).collect();
-        // Files of one kind next to each other compress better.
-        files.sort_by(|(a, _), (b, _)| { let key = |p: &str| (path::basename(p).rsplit_once('.').map(|e| e.1.to_string()), p.to_string()); key(a).cmp(&key(b)) });
+        // The programs menu waits for all shortcuts. Otherwise, files of one kind next to each other compress better.
+        files.sort_by(|(a, _), (b, _)| { let key = |p: &str| (!p.contains("/share/applications/"), path::basename(p).rsplit_once('.').map(|e| e.1.to_string()), p.to_string()); key(a).cmp(&key(b)) });
         Ok((serde_json::to_string(&m).map_err(json)?, files.into_iter().map(|(p, d)| { data.extend(&d); (p, d.len() as u64) }).collect()))
     }).collect::<Result<_>>()?;
     let header = usi::encode(&Header { packages });

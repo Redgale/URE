@@ -77,7 +77,7 @@ const UNASKED_KEPT: usize = 10_000;
 
 /// What an open descriptor refers to. Shared by every descriptor inherited or duplicated from it.
 struct Desc { file: File, pos: Cell<u64>, flags: Cell<FdFlags>, rights: Cell<(u64, u64)>, vfs: Vfs, locks: Rc<lock::Locks>, watchers: Rc<inotify::Watchers> }
-enum File { Node(NodeRef), Dir { path: String, preopen: Option<String> }, PipeRead(Rc<Pipe>), PipeWrite(Rc<Pipe>), /** One with a name, opened for both. */ PipeBoth(Rc<Pipe>), Tty(Rc<Tty>), Null, Zero, /** Reads like `Zero` and has no room. */ Full, Random, Clipboard(clipboard::Clip), Dsp(dsp::Dsp), Window(Rc<Window>), Sound(Rc<Sound>), Socket(Rc<socket::Socket>), Datagram(Rc<socket::Datagram>), Event(Rc<event::Event>), Epoll(Rc<watch::Epoll>), Timer { timer: Rc<watch::Timer>, since_start: bool }, Signals(watch::SignalFd), Watcher(Rc<inotify::Watcher>), /** Text made when it was opened, like the files in `/proc`. */ Made(Rc<Vec<u8>>) }
+enum File { Node(NodeRef), Dir { path: String, preopen: Option<String> }, PipeRead(Rc<Pipe>), PipeWrite(Rc<Pipe>), /** One with a name, opened for both. */ PipeBoth(Rc<Pipe>), Tty(Rc<Tty>), /** The other end of a pseudo-terminal, for the program that plays the screen. */ Screen(Rc<Tty>), Null, Zero, /** Reads like `Zero` and has no room. */ Full, Random, Clipboard(clipboard::Clip), Dsp(dsp::Dsp), Window(Rc<Window>), Sound(Rc<Sound>), Socket(Rc<socket::Socket>), Datagram(Rc<socket::Datagram>), Event(Rc<event::Event>), Epoll(Rc<watch::Epoll>), Timer { timer: Rc<watch::Timer>, since_start: bool }, Signals(watch::SignalFd), Watcher(Rc<inotify::Watcher>), /** Text made when it was opened, like the files in `/proc`. */ Made(Rc<Vec<u8>>) }
 impl Drop for Desc {
     fn drop(&mut self) {
         self.locks.desc_gone(self);
@@ -85,16 +85,16 @@ impl Drop for Desc {
             let bits = if self.flags.get().write { inotify::CLOSE_WRITE } else { inotify::CLOSE_NOWRITE };
             match &self.file { File::Node(n) => if let Some(p) = n.path() { self.watchers.tell(&p, bits); }, File::Dir { path, .. } => self.watchers.tell(path, bits | inotify::ISDIR), _ => {} }
         }
-        match &self.file { File::Node(n) => self.vfs.release(n.clone()), File::PipeRead(p) => p.close_reader(), File::PipeWrite(p) => p.close_writer(), File::PipeBoth(p) => { p.close_reader(); p.close_writer(); } _ => {} }
+        match &self.file { File::Node(n) => self.vfs.release(n.clone()), File::PipeRead(p) => p.close_reader(), File::PipeWrite(p) => p.close_writer(), File::PipeBoth(p) => { p.close_reader(); p.close_writer(); } File::Tty(t) => t.closed(), File::Screen(t) => t.screen_gone(), _ => {} }
     }
 }
 
 struct Proc {
-    pid: Pid, ppid: Pid, /** The process at the top of this terminal or launch. */ session: Pid,
+    pid: Pid, ppid: Pid, /** The process at the top of this terminal or launch. */ session: Pid, /** What programs call their session (`setsid`); at first the same. */ sid: Cell<Pid>,
     argv: RefCell<Vec<String>>, env: RefCell<Vec<(String, String)>>, cwd: RefCell<String>, grants: RefCell<Vec<Grant>>,
     fds: RefCell<BTreeMap<Fd, Rc<Desc>>>, close_on_exec: RefCell<BTreeSet<Fd>>, program: RefCell<Option<(Module, Rc<ModuleInfo>)>>, status: RefCell<Option<ExitStatus>>, changed: Waiters, /** The requests that can be interrupted (`Req::Keyed`), and whether they are. */ keys: RefCell<HashMap<u32, bool>>,
     worker: RefCell<Option<Box<dyn Worker>>>, /** Runs in its parent's memory (`Req::Borrow`). */ borrowing: Cell<bool>, threads: Cell<u32>, next_thread: Cell<u32>,
-    group: Cell<Pid>, max_fds: Cell<u32>, umask: Cell<u16>, nice: Cell<i32>, /** Limits that were set, by Linux's numbers. */ limits: RefCell<HashMap<u32, (u64, u64)>>, terminal: RefCell<Option<Rc<Tty>>>, signals: process::Signals, /** Set while stopped. */ stopped: Cell<Option<Signal>>, /** Stopped or continued, and the parent has not been told. */ news: Cell<Option<Option<Signal>>>, /** The parent has been told how it ended. */ reaped: Cell<bool>,
+    group: Cell<Pid>, max_fds: Cell<u32>, umask: Cell<u16>, nice: Cell<i32>, /** `Req::Processors`: empty for all. */ processors: RefCell<Vec<u8>>, /** `Req::WhenParentEnds`. */ parent_ends: Cell<Option<usi::Signal>>, /** Limits that were set, by Linux's numbers. */ limits: RefCell<HashMap<u32, (u64, u64)>>, terminal: RefCell<Option<Rc<Tty>>>, signals: process::Signals, /** Set while stopped. */ stopped: Cell<Option<Signal>>, /** Stopped or continued, and the parent has not been told. */ news: Cell<Option<Option<Signal>>>, /** The parent has been told how it ended. */ reaped: Cell<bool>,
     started_ms: f64, ended_ms: Cell<Option<f64>>, syscalls: Cell<u64>, memory_bytes: Cell<u64>,
     /** The file of its program. */ exe: RefCell<String>, /** The name it gave itself. */ name: RefCell<Option<String>>, work: work::Work,
 }
@@ -118,7 +118,7 @@ impl Proc {
 type Compiled = (f64, u64, Module, Rc<ModuleInfo>);
 pub struct Kernel {
     /// How often somebody may see something else than before.
-    regrants: Cell<u32>,
+    regrants: Cell<u32>, /** Terminals by their numbers. */ ttys: RefCell<BTreeMap<u32, Weak<Tty>>>,
     me: Weak<Kernel>, pub vfs: Vfs, host: Rc<dyn Host>, clock: Rc<dyn Clock>, /** When the system started. */ booted_ms: f64,
     procs: RefCell<BTreeMap<Pid, Rc<Proc>>>, next_pid: Cell<Pid>, modules: RefCell<HashMap<String, Compiled>>,
     locks: Rc<lock::Locks>, watchers: Rc<inotify::Watchers>, next_pair: Cell<u64>, /** Those with a name that somebody has open, by their number. */ pipes: RefCell<HashMap<u64, Weak<Pipe>>>, sockets: Rc<socket::Names>, clipboard: Rc<clipboard::Clipboard>, demand: demand::Demand, windows: RefCell<BTreeMap<u32, Weak<Window>>>, next_window: Cell<u32>,
@@ -128,7 +128,7 @@ pub struct Kernel {
 impl Kernel {
     pub fn new(vfs: Vfs, host: Rc<dyn Host>, clock: Rc<dyn Clock>) -> Rc<Kernel> {
         let (also, later) = (clock.clone(), clock.clone());
-        let k = Rc::new_cyclic(|me| Kernel { regrants: Cell::new(0), me: me.clone(), vfs, machine: host.machine(), net: net::Net::new(host.clone()), clipboard: clipboard::Clipboard::new(host.clone()), host, load: work::Load::new(clock.now_ms()), booted_ms: clock.now_ms(), clock, procs: RefCell::default(), next_pid: Cell::new(1), modules: RefCell::default(), locks: Rc::default(), watchers: inotify::Watchers::new(also), next_pair: Cell::default(), pipes: RefCell::default(), sockets: Rc::default(), demand: demand::Demand::default(), windows: RefCell::default(), next_window: Cell::new(1), key: Cell::default(), sounds: RefCell::default(), next_sound: Cell::new(1) });
+        let k = Rc::new_cyclic(|me| Kernel { regrants: Cell::new(0), ttys: RefCell::default(), me: me.clone(), vfs, machine: host.machine(), net: net::Net::new(host.clone()), clipboard: clipboard::Clipboard::new(host.clone()), host, load: work::Load::new(clock.steady_ms()), booted_ms: clock.steady_ms(), clock, procs: RefCell::default(), next_pid: Cell::new(1), modules: RefCell::default(), locks: Rc::default(), watchers: inotify::Watchers::new(also), next_pair: Cell::default(), pipes: RefCell::default(), sockets: Rc::default(), demand: demand::Demand::default(), windows: RefCell::default(), next_window: Cell::new(1), key: Cell::default(), sounds: RefCell::default(), next_sound: Cell::new(1) });
         let me = Rc::downgrade(&k);
         k.vfs.on_outside(Box::new(move |path, what| if let Some(k) = me.upgrade().filter(|k| k.watchers.any()) && k.watchers.report(path, what) { later.after(0.0, async move { while let Some((path, what)) = k.watchers.reported() { k.outside(path, what).await; } }.boxed_local()); }));
         k
@@ -136,7 +136,7 @@ impl Kernel {
     fn proc(&self, pid: Pid) -> Option<Rc<Proc>> { self.procs.borrow().get(&pid).cloned() }
     fn add(&self, ppid: Pid, session: Option<Pid>, argv: Vec<String>, env: Vec<(String, String)>, cwd: String, grants: Vec<Grant>) -> Rc<Proc> {
         let pid = self.next_pid.replace(self.next_pid.get() + 1);
-        let p = Rc::new(Proc { pid, ppid, session: session.unwrap_or(pid), argv: RefCell::new(argv), env: RefCell::new(env), cwd: RefCell::new(cwd), grants: RefCell::new(grants), fds: RefCell::default(), close_on_exec: RefCell::default(), program: RefCell::default(), group: Cell::new(pid), max_fds: Cell::new(calls::MAX_FDS), umask: Cell::new(0o022), nice: Cell::default(), limits: RefCell::default(), terminal: RefCell::default(), signals: process::Signals::default(), stopped: Cell::default(), news: Cell::default(), reaped: Cell::default(), status: RefCell::default(), changed: Waiters::default(), keys: RefCell::default(), worker: RefCell::default(), borrowing: Cell::default(), threads: Cell::new(1), next_thread: Cell::new(1),
+        let p = Rc::new(Proc { processors: RefCell::default(), parent_ends: Cell::default(), pid, ppid, session: session.unwrap_or(pid), sid: Cell::new(session.unwrap_or(pid)), argv: RefCell::new(argv), env: RefCell::new(env), cwd: RefCell::new(cwd), grants: RefCell::new(grants), fds: RefCell::default(), close_on_exec: RefCell::default(), program: RefCell::default(), group: Cell::new(pid), max_fds: Cell::new(calls::MAX_FDS), umask: Cell::new(0o022), nice: Cell::default(), limits: RefCell::default(), terminal: RefCell::default(), signals: process::Signals::default(), stopped: Cell::default(), news: Cell::default(), reaped: Cell::default(), status: RefCell::default(), changed: Waiters::default(), keys: RefCell::default(), worker: RefCell::default(), borrowing: Cell::default(), threads: Cell::new(1), next_thread: Cell::new(1),
             started_ms: self.clock.now_ms(), ended_ms: Cell::default(), syscalls: Cell::default(), memory_bytes: Cell::default(), exe: RefCell::default(), name: RefCell::default(), work: work::Work::default() });
         self.procs.borrow_mut().insert(pid, p.clone());
         p
@@ -180,11 +180,14 @@ impl Kernel {
         let fds = std::mem::take(&mut *p.fds.borrow_mut());
         drop(fds);
         self.locks.ended(p.pid);
+        self.leaves_terminal(p);
         drop(p.terminal.take()); drop(p.program.take());
         p.changed.wake();
         self.demand.changed.wake();
         self.tell_parent(p);
         self.end_borrowers(p);
+        let children: Vec<_> = self.procs.borrow().values().filter(|c| c.ppid == p.pid && c.alive()).cloned().collect();
+        for c in children { if let Some(s) = c.parent_ends.get() { self.signal(&c, s); } }
         let mut procs = self.procs.borrow_mut();
         // A parent may still ask how its child ended.
         let (asked, unasked): (Vec<_>, Vec<_>) = procs.values().filter(|p| !p.alive()).partition(|p| p.reaped.get() || procs.get(&p.ppid).is_none_or(|q| !q.alive() || q.ppid == 0));
@@ -198,8 +201,7 @@ impl Kernel {
     pub fn open_terminal(&self, size: (u16, u16), on_output: Box<dyn Fn(&[u8])>) -> Terminal {
         let k = self.me.clone();
         let tty = Tty::new(size, on_output, Box::new(move |pids| { let Some(k) = k.upgrade() else { return }; for p in k.with_descendants(pids) { k.signal(&p, Signal::Int); } }));
-        let k = self.me.clone();
-        tty.on_signal(Box::new(move |_, group, s| k.upgrade().is_some_and(|k| k.signal_group(group, s))));
+        self.number(&tty);
         Terminal { tty, kernel: self.me.clone(), sessions: RefCell::default() }
     }
 
@@ -219,13 +221,14 @@ impl Kernel {
     pub async fn call_with(&self, pid: Pid, req: Req, attached: Option<Box<dyn Any>>) -> Reply {
         let p = self.proc(pid).filter(|p| p.alive()).ok_or(Code::ESRCH)?;
         p.syscalls.set(p.syscalls.get() + 1);
-        p.work.calls.set(p.work.calls.get() + 1);
-        self.waits(&p);
+        let listens = match &req { Req::AwaitSignal => true, Req::Keyed { req, .. } => matches!(**req, Req::AwaitSignal), _ => false };
+        if let Req::Idle(all) = req { p.work.idle.set(all); if all { self.waits(&p); } else { self.computes(&p); } return Ok(Val::Unit); }
+        if !listens { p.work.calls.set(p.work.calls.get() + 1); self.waits(&p); }
         self.while_stopped(&p).await;
-        let r = self.dispatch(&p, req, attached).await;
+        let up = async { if p.ppid != 0 { for at in req.places().into_iter().flatten().filter(|a| a.path.contains("..")) { self.goes_up(&p, at).await?; } } Ok(()) }.await;
+        let r = match up { Ok(()) => self.dispatch(&p, req, attached).await, Err(e) => Err(e) };
         self.while_stopped(&p).await;
-        p.work.calls.set(p.work.calls.get() - 1);
-        self.computes(&p);
+        if !listens { p.work.calls.set(p.work.calls.get() - 1); self.computes(&p); }
         r
     }
 }
@@ -237,9 +240,9 @@ impl Terminal {
         let k = self.kernel.upgrade().ok_or(Code::ESRCH)?;
         let root = k.proc(1).ok_or(Code::ESRCH)?;
         let flags = FdFlags { read: true, write: true, ..FdFlags::default() };
-        let d = Rc::new(Desc { file: File::Tty(self.tty.clone()), pos: Cell::default(), flags: Cell::new(flags), rights: Cell::default(), vfs: k.vfs.clone(), locks: k.locks.clone(), watchers: k.watchers.clone() });
+        let d = k.desc(File::Tty(self.tty.clone()), flags, (0, 0));
         let pid = k.spawn(&root, args, (0..3).map(|fd| (fd, d.clone())).collect()).await?;
-        if let Some(p) = k.proc(pid).filter(|p| p.alive()) { *p.terminal.borrow_mut() = Some(self.tty.clone()); self.tty.set_group(pid); }
+        if let Some(p) = k.proc(pid).filter(|p| p.alive()) { *p.terminal.borrow_mut() = Some(self.tty.clone()); self.tty.set_group(pid); self.tty.owner.set(p.session); self.tty.session.set(p.sid.get()); }
         self.sessions.borrow_mut().push(pid);
         Ok(pid)
     }
