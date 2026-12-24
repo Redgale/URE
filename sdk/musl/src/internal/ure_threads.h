@@ -17,6 +17,8 @@ struct __ure_thread {
 extern hidden _Thread_local struct __ure_thread __ure_mine;
 hidden void __ure_thread_added(pthread_t);
 hidden void __ure_thread_gone(void);
+/* Only programs that load libraries have it (src/ldso/dlopen.c). */
+weak hidden void __ure_libraries_end(void);
 /* Lets a thread that waits go on, to handle a signal. Only programs that make threads have it. */
 weak hidden void __ure_interrupt(pthread_t);
 hidden long __ure_tkill(int tid, int n);

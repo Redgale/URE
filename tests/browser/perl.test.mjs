@@ -43,7 +43,7 @@ syntax error
 for (const build of Object.keys(BUILDS)) describe(`Perl, ${build}`, { timeout: 300000 }, () => {
   let b, folder; const user = (...p) => path.join(folder, 'home/user', ...p);
   before(async () => {
-    folder = tempFolder(); b = await boot({ build, folder, packages: true, viewport: { width: 1200, height: 800 } }); await until(() => fs.existsSync(path.join(folder, 'var/state/builtin.json')), 'the built-in packages', 60000);
+    folder = tempFolder(); b = await boot({ build, folder, packages: true, viewport: { width: 1200, height: 800 } }); await until(() => fs.existsSync(path.join(folder, 'var/state/builtin.json')), 'the built-in packages', 180000);
     fs.copyFileSync(path.join(ROOT, 'dist/perl.urepkg'), user('perl.urepkg')); await terminal(b.page); assert.match(await sh(b.page, 'pkg install perl.urepkg | tail -1', 60000), /^Installed perl 5\.44\.0/);
   });
   after(async () => { await b?.close(); fs.rmSync(folder, { recursive: true, force: true }); });

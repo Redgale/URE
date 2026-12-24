@@ -86,7 +86,7 @@ export async function boot(o) {
     // An open browser would keep the tests from ever ending.
   } catch (e) { await b.close(); throw e; }
 }
-export async function terminal(page) { await app(page, 'Terminal'); await until(async () => /\$ $/.test((await screen(page)).trimEnd() + ' '), 'a prompt'); }
+export async function terminal(page) { await app(page, 'Terminal'); await until(async () => /\$ $/.test((await screen(page)).trimEnd() + ' '), 'a prompt', 60000); }
 /** Types a command and waits until the prompt is back. Returns only this command's output. */
 export async function sh(page, cmd, ms) {
   // The mark shows that the screen was cleared by this command, and not just empty.

@@ -1,8 +1,9 @@
-/* The compiled code of R's own packages, linked into the program: Linux on WebAssembly has no dlopen in URE yet. Takes the place of src/unix/dynload.c.
-   A file libs/<name>.so stands for each, because R looks for one before it asks for the code. */
+/* The compiled code of R's own packages is part of the program, so that R starts quickly. A file libs/<name>.so stands for each, because R looks for
+   one before it asks for the code. What other packages bring is loaded. Takes the place of src/unix/dynload.c. */
 #include <config.h>
 #include <Defn.h>
 #include <Rdynpriv.h>
+#include <dlfcn.h>
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -30,8 +31,9 @@ static void *loadLibrary(const char *path, int asLocal, int now, const char *sea
     if (home && !strncmp(path, home, strlen(home)))
 	for (size_t i = 0; i < sizeof table / sizeof *table; i++)
 	    if (strlen(table[i].name) == n && !strncmp(table[i].name, base, n)) return (void *) &table[i];
-    snprintf(problem, sizeof problem, "%s: URE cannot load compiled code into a running program yet", path);
-    return NULL;
+    void *h = dlopen(path, (asLocal ? RTLD_LOCAL : RTLD_GLOBAL) | (now ? RTLD_NOW : RTLD_LAZY));
+    if (!h) snprintf(problem, sizeof problem, "%s", dlerror());
+    return h;
 }
 
 static void closeLibrary(void *handle) { }
@@ -40,7 +42,7 @@ static void closeLibrary(void *handle) { }
 static DL_FUNC find(DllInfo *info, char const *name)
 {
     const struct linked *l = info->handle;
-    if (l < table || l >= table + sizeof table / sizeof *table) return NULL;
+    if (l < table || l >= table + sizeof table / sizeof *table) return (DL_FUNC) dlsym(info->handle, name);
     if (*name == '_') name++;
     return !strncmp(name, "R_init_", 7) && !strcmp(name + 7, l->name) ? (DL_FUNC) l->init : NULL;
 }

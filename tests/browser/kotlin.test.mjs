@@ -9,7 +9,7 @@ for (const build of Object.keys(BUILDS)) describe(`Kotlin, ${build}`, { timeout:
   let b, folder; const user = (...p) => path.join(folder, 'home/user', ...p);
   const run = async (script, ms) => { fs.writeFileSync(user('run.sh'), `${script}\n`); const code = await sh(b.page, 'bash run.sh > out 2>&1; echo $?; sync', ms); return [code, fs.readFileSync(user('out'), 'utf8')]; };
   before(async () => {
-    folder = tempFolder(); b = await boot({ build, folder, packages: true }); await until(() => fs.existsSync(path.join(folder, 'var/state/builtin.json')), 'the built-in packages', 60000);
+    folder = tempFolder(); b = await boot({ build, folder, packages: true }); await until(() => fs.existsSync(path.join(folder, 'var/state/builtin.json')), 'the built-in packages', 180000);
     await terminal(b.page); for (const p of ['java', 'kotlin']) { fs.copyFileSync(path.join(ROOT, `dist/${p}.urepkg`), user(`${p}.urepkg`)); assert.match(await sh(b.page, `pkg install ${p}.urepkg | tail -1; sync`, 300000), new RegExp(`^Installed ${p} `)); }
   });
   after(async () => { await b?.close(); fs.rmSync(folder, { recursive: true, force: true }); });

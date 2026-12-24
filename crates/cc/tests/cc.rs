@@ -61,14 +61,20 @@ Build config: +assertions
 }
 #[test] fn linux_programs_are_linked_with_musl() {
     let l = cc::linux_link_line(steps(HASHES).unwrap().remove(1)).join(" ");
-    assert_eq!(l, "wasm-ld -z stack-size=8388608 --stack-first --export=__stack_pointer --export-if-defined=__tls_base -L/usr/lib/wasm32-linux-musl -m wasm32 /usr/lib/wasm32-linux-musl/crt1.o /tmp/a b-1.o -lsetjmp -lc -o t /usr/lib/wasm32-linux-musl/crtn.o");
+    assert_eq!(l, "wasm-ld -z stack-size=8388608 --stack-first --export=__stack_pointer --export-if-defined=__tls_base -L/usr/lib/wasm32-linux-musl -m wasm32 /usr/lib/wasm32-linux-musl/crt1.o /tmp/a b-1.o -lsetjmp -lstart -lc -o t /usr/lib/wasm32-linux-musl/crtn.o");
     let bare = v("wasm-ld --no-entry a.o -o a.wasm"); assert_eq!(cc::linux_link_line(bare.clone()), bare);
 }
 
+#[test] fn linux_programs_load_libraries() {
+    let l = cc::linux_link_line(v("wasm-ld -m wasm32 --export-dynamic -L/usr/lib/wasm32-wasip1 /usr/lib/wasm32-wasip1/crt1-command.o a.o -lc -o t")).join(" ");
+    assert!(l.contains("--export-all --export-table --growable-table ") && l.contains("--whole-archive -lsetjmp -lc --no-whole-archive -lstart"), "{l}");
+    let l = cc::linux_link_line(v("wasm-ld -m wasm32 -shared --entry _initialize -L/usr/lib/wasm32-wasip1 /usr/lib/wasm32-wasip1/crt1-reactor.o a.o -lc++ -lc++abi -lm -lc -o t.so")).join(" ");
+    assert_eq!(l, "wasm-ld -L/usr/lib/wasm32-linux-musl --experimental-pic --unresolved-symbols=import-dynamic --export-if-defined=__tls_base --extra-features=extended-const -m wasm32 -shared a.o -lc++ -lc++abi -lunwind -o t.so");
+}
 #[test] fn linux_programs_in_cxx_have_their_own_library() {
     // The unwinder follows the library that needs it.
     let l = cc::linux_link_line(v("wasm-ld -m wasm32 -L/usr/lib/wasm32-wasip1/eh -L/usr/lib/wasm32-wasip1 /usr/lib/wasm32-wasip1/crt1-command.o a.o -lc++ -lc++abi -lc -o t")).join(" ");
-    assert!(l.contains(" a.o -lc++ -lc++abi -lunwind -lsetjmp -lc ") && !l.contains("wasip1"), "{l}");
+    assert!(l.contains(" a.o -lc++ -lc++abi -lunwind -lsetjmp -lstart -lc ") && !l.contains("wasip1"), "{l}");
     let d = cc::linux_defaults(&v("-nostdinc++ a.cc"), None).join(" ");
     assert!(d.contains("-cxx-isystem /usr/include/wasm32-linux-musl ") && !d.contains("c++/v1"), "{d}");
 }

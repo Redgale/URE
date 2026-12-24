@@ -56,6 +56,11 @@ for (const build of ['st', 'mt']) describe(`Linux programs, ${build}`, { timeout
     assert.equal(await sh(b.page, `cd ~/cxx; c++ --target=wasm32-linux-musl -std=c++20 -pthread -Wl,--as-needed -Wl,--start-group cxx.cc -Wl,--end-group -o p && ./p > log; echo "ended $?"; cd; sync`, 120000), 'ended 0');
     assert.equal(fs.readFileSync(disk('home/user/cxx/log'), 'utf8'), native('cxx.cc', ['c++', '-std=c++20']));
   });
+  test('C++ that includes <unistd.h> inside a namespace', async () => {
+    put({ 'namespace.cc': read('namespace.cc') }, 'namespace');
+    assert.equal(await sh(b.page, `cd ~/namespace; c++ --target=wasm32-linux-musl namespace.cc -o p && ./p > log; echo "ended $?"; cd; sync`, 120000), 'ended 0');
+    assert.equal(fs.readFileSync(disk('home/user/namespace/log'), 'utf8'), native('namespace.cc', ['c++']));
+  });
   test('a program hears what others change in the folder', async () => {
     put({ 'p.c': `#include <stdio.h>\n#include <sys/inotify.h>\n#include <unistd.h>\nint main(void) { char b[4096] __attribute__((aligned(8))); int w = inotify_init(); inotify_add_watch(w, ".", IN_CREATE | IN_CLOSE_WRITE | IN_DELETE); fopen("ready", "w"); alarm(20);
       for (;;) { ssize_t n = read(w, b, sizeof b); for (char *p = b; p < b + n; p += sizeof(struct inotify_event) + ((struct inotify_event *)p)->len) { struct inotify_event *e = (void *)p; if (*e->name == 'x') printf("%x %s\\n", e->mask, e->name); if (e->mask & IN_DELETE) return 0; } } }\n` }, 'heard');

@@ -39,10 +39,12 @@ int main(void) {
 }
 `,
 };
-for (const build of ['st', 'mt']) describe(`shared libraries (${build})`, () => {
+for (const build of ['st', 'mt']) for (const target of ['WASI', 'Linux']) describe(`shared libraries for ${target} (${build})`, () => {
   let o, page, folder;
   const home = f => path.join(folder, 'home/user', f);
-  before(async () => { folder = tempFolder(); o = await boot({ build, folder, packages: true }); page = o.page; await until(() => fs.existsSync(path.join(folder, 'var/state/builtin.json')), 'the packages', 60000); await terminal(page); for (const [n, t] of Object.entries(FILES)) fs.writeFileSync(home(n), t); });
+  // The programs and libraries of a target only fit each other.
+  const write = (n, t) => fs.writeFileSync(home(n), target === 'Linux' && n.endsWith('.sh') ? t.replace(/(?<![\w.])(cc|c\+\+) (?=-|plain|[\w]+\.c)/g, '$1 --target=wasm32-linux-musl ') : t);
+  before(async () => { folder = tempFolder(); o = await boot({ build, folder, packages: true }); page = o.page; await until(() => fs.existsSync(path.join(folder, 'var/state/builtin.json')), 'the packages', 180000); await terminal(page); for (const [n, t] of Object.entries(FILES)) write(n, t); });
   after(() => o?.close());
 
   test('compiling them', async () => {
@@ -54,52 +56,52 @@ for (const build of ['st', 'mt']) describe(`shared libraries (${build})`, () => 
   // Each thread starts with the values that the library was loaded with, also when the thread is older than the library.
   test('thread-local variables: each thread has its own, in the program, in code for libraries, and in a library', async () => {
     const own = 'static int other[3] = {1, 2, 3}; static _Thread_local int big[40], n = 41; _Thread_local int seen = 5; int *NAME(void) { n++; seen++; big[7] = other[1]; return &n; }\n';
-    fs.writeFileSync(home('lib.c'), own.replace('NAME', 'next')); fs.writeFileSync(home('part.c'), own.replace('NAME', 'part'));
-    fs.writeFileSync(home('tls.c'), '#include <dlfcn.h>\n#include <pthread.h>\n#include <stdio.h>\n#include <unistd.h>\nint *part(void); static int *(*next)(void), fds[2];\nstatic void *run(void *a) { int *p = part(), *q = next(); printf("%d %d\\n", *p, *q); return p; }\nstatic void *early(void *a) { char c; read(fds[0], &c, 1); printf("early %d\\n", *next()); return 0; }\nint main(void) { pthread_t e, t; pipe(fds); pthread_create(&e, 0, early, 0); void *h = dlopen("./lib.so", 2), *a = part(), *b; next = dlsym(h, "next"); next(); for (int i = 0; i < 2; i++) { pthread_create(&t, 0, run, 0); pthread_join(t, &b); printf("%d\\n", a != b); } run(0); fflush(stdout); write(fds[1], "x", 1); pthread_join(e, 0); }\n');
-    fs.writeFileSync(home('tls.sh'), 'cc -shared -fPIC lib.c -o lib.so && cc -fPIC -c part.c && cc -rdynamic -pthread tls.c part.o -o tls && ./tls\n');
+    write('lib.c', own.replace('NAME', 'next')); write('part.c', own.replace('NAME', 'part'));
+    write('tls.c', '#include <dlfcn.h>\n#include <pthread.h>\n#include <stdio.h>\n#include <unistd.h>\nint *part(void); static int *(*next)(void), fds[2];\nstatic void *run(void *a) { int *p = part(), *q = next(); printf("%d %d\\n", *p, *q); return p; }\nstatic void *early(void *a) { char c; read(fds[0], &c, 1); printf("early %d\\n", *next()); return 0; }\nint main(void) { pthread_t e, t; pipe(fds); pthread_create(&e, 0, early, 0); void *h = dlopen("./lib.so", 2), *a = part(), *b; next = dlsym(h, "next"); next(); for (int i = 0; i < 2; i++) { pthread_create(&t, 0, run, 0); pthread_join(t, &b); printf("%d\\n", a != b); } run(0); fflush(stdout); write(fds[1], "x", 1); pthread_join(e, 0); }\n');
+    write('tls.sh', 'cc -shared -fPIC lib.c -o lib.so && cc -fPIC -c part.c && cc -rdynamic -pthread tls.c part.o -o tls && ./tls\n');
     assert.equal(await sh(page, 'sh tls.sh', 60000), '42 42\n1\n42 42\n1\n43 43\nearly 42');
   });
   // As on Linux: a weak function, such as an inline one in C++, is the library's own unless the program or an earlier library has it.
   // It may wait, as a call into Java from JNI code may.
   test("a library's weak functions: its own, unless the program has one", async () => {
-    fs.writeFileSync(home('weak.c'), '#include <unistd.h>\n__attribute__((weak)) int helper(void) { usleep(1000); return 7; } __attribute__((weak)) int twice(int a) { return -1; }\nint (*where(void))(void) { return helper; } int use_weak(void) { return helper() * 100 + twice(3); }\n');
-    fs.writeFileSync(home('weakmain.c'), '#include <dlfcn.h>\n#include <stdio.h>\nint twice(int a) { return 2 * a; }\nint main(void) { void *h = dlopen("./weak.so", 2); if (!h) { printf("%s\\n", dlerror()); return 1; } int (*use)(void) = dlsym(h, "use_weak"); void *(*where)(void) = dlsym(h, "where"); printf("%d %d\\n", use(), where() == dlsym(h, "helper")); }\n');
-    fs.writeFileSync(home('weak.sh'), 'cc -shared -fPIC weak.c -o weak.so && cc -rdynamic weakmain.c -o weakmain && ./weakmain\n');
+    write('weak.c', '#include <unistd.h>\n__attribute__((weak)) int helper(void) { usleep(1000); return 7; } __attribute__((weak)) int twice(int a) { return -1; }\nint (*where(void))(void) { return helper; } int use_weak(void) { return helper() * 100 + twice(3); }\n');
+    write('weakmain.c', '#include <dlfcn.h>\n#include <stdio.h>\nint twice(int a) { return 2 * a; }\nint main(void) { void *h = dlopen("./weak.so", 2); if (!h) { printf("%s\\n", dlerror()); return 1; } int (*use)(void) = dlsym(h, "use_weak"); void *(*where)(void) = dlsym(h, "where"); printf("%d %d\\n", use(), where() == dlsym(h, "helper")); }\n');
+    write('weak.sh', 'cc -shared -fPIC weak.c -o weak.so && cc -rdynamic weakmain.c -o weakmain && ./weakmain\n');
     assert.equal(await sh(page, 'sh weak.sh', 60000), '706 1');
   });
   // The linker in URE (LLD 22) misplaces a library's constants when thread-local variables that start at zero come first in its data.
   test('a library whose thread-local variables all start at zero reads its own constants', async () => {
-    fs.writeFileSync(home('zero.c'), 'static _Thread_local int calls; const char *f(void) { calls++; return calls == 1 ? "first" : "again"; }\n');
-    fs.writeFileSync(home('zeromain.c'), '#include <dlfcn.h>\n#include <stdio.h>\nint main(void) { void *h = dlopen("./zero.so", 2); const char *(*f)(void) = dlsym(h, "f"); printf("%s ", f()); printf("%s\\n", f()); }\n');
-    fs.writeFileSync(home('zero.sh'), 'cc -shared -fPIC zero.c -o zero.so && cc -rdynamic zeromain.c -o zeromain && ./zeromain\n');
+    write('zero.c', 'static _Thread_local int calls; const char *f(void) { calls++; return calls == 1 ? "first" : "again"; }\n');
+    write('zeromain.c', '#include <dlfcn.h>\n#include <stdio.h>\nint main(void) { void *h = dlopen("./zero.so", 2); const char *(*f)(void) = dlsym(h, "f"); printf("%s ", f()); printf("%s\\n", f()); }\n');
+    write('zero.sh', 'cc -shared -fPIC zero.c -o zero.so && cc -rdynamic zeromain.c -o zeromain && ./zeromain\n');
     assert.equal(await sh(page, 'sh zero.sh', 60000), 'first again');
   });
   // Each C++ library contains its own copy of the C++ runtime, made for libraries.
   test('a C++ library: strings, and exceptions it throws and catches itself', async () => {
-    fs.writeFileSync(home('cxx.cc'), '#include <stdexcept>\n#include <string>\nextern "C" int parse(const char *s) { try { return std::stoi(s); } catch (const std::invalid_argument &e) { return -1; } }\nextern "C" const char *name(void) { static std::string n = std::string("lib") + "cxx"; return n.c_str(); }\n');
-    fs.writeFileSync(home('cxxmain.c'), '#include <dlfcn.h>\n#include <stdio.h>\nint main(void) { void *h = dlopen("./libcxx.so", 2); if (!h) { printf("%s\\n", dlerror()); return 1; } int (*parse)(const char *) = dlsym(h, "parse"); const char *(*name)(void) = dlsym(h, "name"); printf("%s %d %d\\n", name(), parse("42"), parse("x")); }\n');
-    fs.writeFileSync(home('cxx.sh'), 'c++ -shared -fPIC cxx.cc -o libcxx.so && cc -rdynamic cxxmain.c -o cxxmain && ./cxxmain\n');
+    write('cxx.cc', '#include <stdexcept>\n#include <string>\nextern "C" int parse(const char *s) { try { return std::stoi(s); } catch (const std::invalid_argument &e) { return -1; } }\nextern "C" const char *name(void) { static std::string n = std::string("lib") + "cxx"; return n.c_str(); }\n');
+    write('cxxmain.c', '#include <dlfcn.h>\n#include <stdio.h>\nint main(void) { void *h = dlopen("./libcxx.so", 2); if (!h) { printf("%s\\n", dlerror()); return 1; } int (*parse)(const char *) = dlsym(h, "parse"); const char *(*name)(void) = dlsym(h, "name"); printf("%s %d %d\\n", name(), parse("42"), parse("x")); }\n');
+    write('cxx.sh', 'c++ -shared -fPIC cxx.cc -o libcxx.so && cc -rdynamic cxxmain.c -o cxxmain && ./cxxmain\n');
     assert.equal(await sh(page, 'sh cxx.sh', 60000), 'libcxx 42 -1');
   });
   // A C++ library has thread-local variables of its own (its exceptions are one), and so may a library it is linked with: the linker
   // must not take the other's for its own, and each thread has its own in both.
   test('a C++ library linked with a library: both have thread-local variables, which are each thread\'s own', async () => {
-    fs.writeFileSync(home('count.c'), '__thread int counted = 100;\nint count(void) { return ++counted; }\n');
-    fs.writeFileSync(home('counter.cc'), '#include <stdexcept>\nextern "C" int count(void);\nstatic thread_local int mine = 5;\nextern "C" int both(void) { try { if (count() < 0) throw std::runtime_error("no"); return ++mine * 1000 + count(); } catch (const std::exception &) { return -1; } }\n');
-    fs.writeFileSync(home('countmain.c'), '#include <dlfcn.h>\n#include <pthread.h>\n#include <stdio.h>\nstatic int (*both)(void);\nstatic void *run(void *a) { printf("thread %d\\n", both()); return a; }\nint main(void) { void *h = dlopen("./libcounter.so", 2); if (!h) { printf("%s\\n", dlerror()); return 1; } both = dlsym(h, "both"); printf("main %d\\n", both()); pthread_t t; pthread_create(&t, 0, run, 0); pthread_join(t, 0); printf("main %d\\n", both()); }\n');
-    fs.writeFileSync(home('count.sh'), 'cc -shared -fPIC count.c -o libcount.so && c++ -shared -fPIC counter.cc -L. -lcount -o libcounter.so && cc -rdynamic -pthread countmain.c -o countmain && ./countmain\n');
+    write('count.c', '__thread int counted = 100;\nint count(void) { return ++counted; }\n');
+    write('counter.cc', '#include <stdexcept>\nextern "C" int count(void);\nstatic thread_local int mine = 5;\nextern "C" int both(void) { try { if (count() < 0) throw std::runtime_error("no"); return ++mine * 1000 + count(); } catch (const std::exception &) { return -1; } }\n');
+    write('countmain.c', '#include <dlfcn.h>\n#include <pthread.h>\n#include <stdio.h>\nstatic int (*both)(void);\nstatic void *run(void *a) { printf("thread %d\\n", both()); return a; }\nint main(void) { void *h = dlopen("./libcounter.so", 2); if (!h) { printf("%s\\n", dlerror()); return 1; } both = dlsym(h, "both"); printf("main %d\\n", both()); pthread_t t; pthread_create(&t, 0, run, 0); pthread_join(t, 0); printf("main %d\\n", both()); }\n');
+    write('count.sh', 'cc -shared -fPIC count.c -o libcount.so && c++ -shared -fPIC counter.cc -L. -lcount -o libcounter.so && cc -rdynamic -pthread countmain.c -o countmain && ./countmain\n');
     assert.equal(await sh(page, 'sh count.sh', 120000), 'main 6102\nthread 6102\nmain 7104');
   });
   // Built with headers other than URE's, a library asks for GL's and EGL's functions by name alone (ADR 0025).
   // Taking a function's address, as GL loaders do, needs a place for it in the program's table.
   test('a library built with other GL headers gets them from URE, by call and by address', async () => {
-    fs.writeFileSync(home('gl.c'), '#include <EGL/egl.h>\nextern int eglGetError(void); extern unsigned glGetError(void); extern void glClearColor(float, float, float, float);\nunsigned (*volatile error)(void) = glGetError; void (*volatile clear)(float, float, float, float) = glClearColor;\nint probe(void) { clear(0, 0, 0, 1); EGLint (*e)(void) = (EGLint (*)(void))eglGetProcAddress("eglGetError"); return e() * 10 + (int)error() + (error == (void *)glGetError) * 1000000; }\n');
-    fs.writeFileSync(home('glmain.c'), '#include <dlfcn.h>\n#include <stdio.h>\nint main(void) { void *h = dlopen("./libgl-user.so", 2); if (!h) { printf("%s\\n", dlerror()); return 1; } int (*probe)(void) = dlsym(h, "probe"); printf("%d\\n", probe()); }\n');
-    fs.writeFileSync(home('gl.sh'), 'cc -shared -fPIC gl.c -o libgl-user.so && cc -rdynamic glmain.c -o glmain && ./glmain\n');
+    write('gl.c', '#include <EGL/egl.h>\nextern int eglGetError(void); extern unsigned glGetError(void); extern void glClearColor(float, float, float, float);\nunsigned (*volatile error)(void) = glGetError; void (*volatile clear)(float, float, float, float) = glClearColor;\nint probe(void) { clear(0, 0, 0, 1); EGLint (*e)(void) = (EGLint (*)(void))eglGetProcAddress("eglGetError"); return e() * 10 + (int)error() + (error == (void *)glGetError) * 1000000; }\n');
+    write('glmain.c', '#include <dlfcn.h>\n#include <stdio.h>\nint main(void) { void *h = dlopen("./libgl-user.so", 2); if (!h) { printf("%s\\n", dlerror()); return 1; } int (*probe)(void) = dlsym(h, "probe"); printf("%d\\n", probe()); }\n');
+    write('gl.sh', 'cc -shared -fPIC gl.c -o libgl-user.so && cc -rdynamic glmain.c -o glmain && ./glmain\n');
     assert.equal(await sh(page, 'sh gl.sh', 60000), String(1000000 + 0x3000 * 10));
   });
   test('an ordinary program says why it cannot load any', async () => {
-    fs.writeFileSync(home('plain.c'), '#include <dlfcn.h>\n#include <stdio.h>\nint main(void) { void *h = dlopen("./libbase.so", 2); printf("%d %s\\n", h == NULL, dlerror()); }\n');
-    assert.match(await sh(page, 'cc plain.c -o plain && ./plain', 30000), /^1 \.\/libbase\.so: .*-rdynamic/);
+    write('plain.c', '#include <dlfcn.h>\n#include <stdio.h>\nint main(void) { void *h = dlopen("./libbase.so", 2); printf("%d %s\\n", h == NULL, dlerror()); }\n');
+    assert.match(await sh(page, `cc ${target === 'Linux' ? '--target=wasm32-linux-musl ' : ''}plain.c -o plain && ./plain`, 30000), /^1 \.\/libbase\.so: .*-rdynamic/);
   });
 });

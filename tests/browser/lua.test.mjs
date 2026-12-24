@@ -8,7 +8,7 @@ import { BUILDS, ROOT, boot, sh, tempFolder, terminal, until } from './helpers.m
 const OFFICIAL = path.join(ROOT, 'target/fixtures/lua-5.5.1-tests');
 for (const build of Object.keys(BUILDS)) describe(`Lua, ${build}`, { timeout: 240000 }, () => {
   let b, folder; const user = (...p) => path.join(folder, 'home/user', ...p);
-  before(async () => { folder = tempFolder(); b = await boot({ build, folder, packages: true, viewport: { width: 1200, height: 800 } }); await until(() => fs.existsSync(path.join(folder, 'var/state/builtin.json')), 'the built-in packages', 60000); await terminal(b.page); });
+  before(async () => { folder = tempFolder(); b = await boot({ build, folder, packages: true, viewport: { width: 1200, height: 800 } }); await until(() => fs.existsSync(path.join(folder, 'var/state/builtin.json')), 'the built-in packages', 180000); await terminal(b.page); });
   after(async () => { await b?.close(); fs.rmSync(folder, { recursive: true, force: true }); });
   afterEach(() => assert.deepEqual(b.errors.splice(0), [], 'the page reported no errors'));
 

@@ -137,6 +137,7 @@ static void route(int n)
 }
 hidden void __ure_thread_gone(void)
 {
+	if (__ure_libraries_end) __ure_libraries_end();
 	struct __ure_thread **p = &all;
 	while (*p && *p != &mine) p = &(*p)->next;
 	if (!*p) return;
