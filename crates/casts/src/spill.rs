@@ -10,9 +10,9 @@ use wasm_encoder::{BlockType, CodeSection, Function, GlobalType, ImportSection, 
 use wasmparser::{CompositeInnerType, ContType, FrameKind, FuncType, FunctionBody, ModuleArity, Operator, Parser, Payload, RefType, SubType, TypeRef};
 
 #[derive(Default)]
-struct Facts { types: Vec<SubType>, /** The type of each function. */ functions: Vec<u32>, tags: Vec<u32>, imported: u32, /** Global variables that come from outside. */ globals: u32, stack_pointer: Option<u32>, calls: bool }
+pub(crate) struct Facts { types: Vec<SubType>, /** The type of each function. */ functions: Vec<u32>, tags: Vec<u32>, imported: u32, /** Global variables that come from outside. */ globals: u32, stack_pointer: Option<u32>, calls: bool }
 impl Facts {
-    fn read(wasm: &[u8]) -> Result<Facts, Error> {
+    pub(crate) fn read(wasm: &[u8]) -> Result<Facts, Error> {
         let mut f = Facts::default();
         for p in Parser::new(0).parse_all(wasm) {
             match p? {

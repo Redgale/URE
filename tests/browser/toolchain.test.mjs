@@ -103,7 +103,7 @@ const heard = page => page.evaluate(() => {
 
 for (const build of ['st', 'mt']) describe(`C and C++, ${build}`, { timeout: 400000 }, () => {
   let b, folder;
-  const disk = (...p) => path.join(folder, ...p), put = (files, dir) => { fs.mkdirSync(disk('home/user', dir), { recursive: true }); for (const [n, s] of Object.entries(files)) fs.writeFileSync(disk('home/user', dir, n), s); };
+  const disk = (...p) => path.join(folder, ...p), put = (files, dir) => { for (const [n, s] of Object.entries(files)) { fs.mkdirSync(path.dirname(disk('home/user', dir, n)), { recursive: true }); fs.writeFileSync(disk('home/user', dir, n), s); } };
   const timed = async (what, f) => { const t = Date.now(), r = await f(); console.log(`${build}: ${what}: ${Date.now() - t} ms`); return r; };
   before(async () => {
     folder = tempFolder(); b = await boot({ build, folder, packages: true, viewport: { width: 1500, height: 900 }, init: HEAR }); const { page } = b;
@@ -145,6 +145,12 @@ for (const build of ['st', 'mt']) describe(`C and C++, ${build}`, { timeout: 400
   for (const target of ['', ' --target=wasm32-wasip1']) for (const [name, flags = ''] of [['processes'], ['posix'], ['linux'], ['ffi', '-lffi']]) test(`${name}.c does the same as on Linux${target}`, async () => {
     const { page } = b, source = path.join(ROOT, `tests/fixtures/${name}.c`), dir = tempFolder(); execFileSync('cc', ['-o', path.join(dir, 'p'), source, ...flags.split(' ').filter(Boolean)]); const want = execFileSync('./p', { cwd: dir, encoding: 'utf8' }); fs.rmSync(dir, { recursive: true });
     put({ 'p.c': fs.readFileSync(source, 'utf8') }, name); assert.equal(await sh(page, `cd ${name}; clang${target} -Wall -Werror p.c ${flags} -o p; echo "built $?"`, 60000), 'built 0'); assert.equal(await sh(page, './p > log 2>&1; cd ..; echo; sync', 60000), ''); assert.equal(fs.readFileSync(disk(`home/user/${name}/log`), 'utf8'), want);
+  });
+  // Children that go on beside their parent, from wherever `fork` was called.
+  for (const optimize of ['', ' -O2']) test(`forks.c does the same as on Linux${optimize}`, async () => {
+    const { page } = b, source = path.join(ROOT, 'tests/fixtures/linux/forks.c'), dir = tempFolder(), name = `forks${optimize.trim()}`; execFileSync('cc', ['-w', '-D_GNU_SOURCE', '-o', path.join(dir, 'p'), source]); fs.mkdirSync(path.join(dir, 'work')); const want = execFileSync('../p', { cwd: path.join(dir, 'work'), encoding: 'utf8' }); fs.rmSync(dir, { recursive: true });
+    put({ 'p.c': fs.readFileSync(source, 'utf8'), 'work/none': '' }, name); assert.equal(await sh(page, `cd ~/${name}; cc -w -D_GNU_SOURCE${optimize} p.c -o p; echo "built $?"`, 60000), 'built 0');
+    assert.equal(await sh(page, 'cd work; rm none; ../p > ../log 2>&1; echo "ended $?"; cd; sync', 60000), 'ended 0'); assert.equal(fs.readFileSync(disk(`home/user/${name}/log`), 'utf8'), want);
   });
   for (const target of ['', ' --target=wasm32-wasip1']) for (const [name, native] of [['threads.c', 'cc'], ['threads.cc', 'c++']]) test(`${name} does the same as on Linux${target}`, async () => {
     const { page } = b, source = path.join(ROOT, 'tests/fixtures', name), dir = tempFolder(), sorted = s => s.split('\n').sort().join('\n'); execFileSync(native, ['-w', '-pthread', '-o', path.join(dir, 'p'), source]); const want = execFileSync('./p', { cwd: dir, encoding: 'utf8' }); fs.rmSync(dir, { recursive: true });

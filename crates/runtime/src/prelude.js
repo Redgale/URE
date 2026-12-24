@@ -24,7 +24,9 @@ onmessage = async e => {
     return new Set(calls).size > 1;
   };
   const fork = at => {
-    if (!x.asyncify_start_unwind || !x.__stack_pointer || handling || deeper || dl && among()) return linux ? -38 : -52;
+    // A function that holds a caught exception cannot be left (crates/casts/src/fork.rs). Those that it calls have their place below its own.
+    const held = x.__ure_unforkable?.value >>> 0;
+    if (!x.asyncify_start_unwind || !x.__stack_pointer || held && x.__stack_pointer.value >>> 0 <= held || handling || deeper || dl && among()) return linux ? -38 : -52;
     if (x.asyncify_get_state() === 2) { x.asyncify_stop_rewind(); return forked; }
     new Uint32Array(x.memory.buffer, at, 2).set([at + 8, cut = own?.free() ?? x.__stack_pointer.value]);
     x.asyncify_start_unwind(forking = at);

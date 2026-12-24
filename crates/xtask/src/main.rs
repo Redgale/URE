@@ -64,7 +64,7 @@ fn main() {
         // For the compilers of the JavaFX build (javafx.rs): a library as URE's cc leaves it, whose calls through pointers forgive as native ones do.
         Some("finish-library") if args.len() == 2 => fs::read(&args[1]).map_err(Into::into).and_then(|b| casts::library(&b)).and_then(|mut b| { usi::module::own_variables(&mut b); Ok(fs::write(&args[1], b)?) }),
         // The same for programs for Linux (musl.rs).
-        Some("finish-program") if args.len() == 2 => fs::read(&args[1]).map_err(Into::into).and_then(|b| if let Ok(loose) = std::env::var("LOOSE_IN") {
+        Some("finish-program") if args.len() == 2 => fs::read(&args[1]).map_err(Into::into).and_then(|b| casts::forkable(&b)).and_then(|b| if let Ok(loose) = std::env::var("LOOSE_IN") {
             // The other way round: the only functions whose calls are to be forgiving.
             casts::program_only(&b, &|n| loose.split(',').any(|l| n.starts_with(l))).and_then(|b| if std::env::var_os("KEEP_NAMES").is_some() { Ok(b) } else { casts::without_names(&b) })
         } else { match std::env::var("STRICT_IN") {

@@ -1,6 +1,5 @@
-/* A fork whose child goes on beside its parent, from the same place. Only a program that is prepared for it can do this: Binaryen's
-   Asyncify lets it leave its functions and enter them again (`xtask linux-cc-forks`, ADR 0047). Such a program links with
-   -Wl,-u,__ure_true_fork; in others the child borrows the memory (borrow.c). */
+/* A fork whose child goes on beside its parent, from the same place. The program has to be prepared for it after linking, so that it can
+   leave its functions and enter them again (`casts::forkable`, ADR 0058, or Binaryen's Asyncify, ADR 0047). In others URE says ENOSYS. */
 #include <errno.h>
 #include <signal.h>
 #include <stdint.h>

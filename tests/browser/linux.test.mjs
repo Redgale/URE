@@ -35,10 +35,10 @@ for (const build of ['st', 'mt']) describe(`Linux programs, ${build}`, { timeout
     // On this computer another program may just have the port that one of these gets: then what it did here is no measure.
     const said = fs.readFileSync(disk('home/user', name, 'log'), 'utf8'); assert.equal(said, said === want ? want : native(`${name}.c`));
   });
-  for (const name of ['forks', 'threads', 'pty']) test(`a program prepared for true children does the same as on Linux: ${name}.c`, async () => {
-    const cc = execFileSync('cargo', ['xtask', 'linux-cc-forks'], { cwd: ROOT, encoding: 'utf8' }).trim().split('\n').at(-1), dir = disk('home/user/prepared', name), p = path.join(dir, 'p'); fs.mkdirSync(path.join(dir, 'work'), { recursive: true });
+  for (const [name, by] of [['forks', 'linux-cc-forks'], ['threads', 'linux-cc-forks'], ['pty', 'linux-cc-forks'], ['forks', 'linux-cc']]) test(`a program prepared for true children by ${by} does the same as on Linux: ${name}.c`, async () => {
+    const cc = execFileSync('cargo', ['xtask', by], { cwd: ROOT, encoding: 'utf8' }).trim().split('\n').find(l => l.endsWith(`/${by}`)), dir = disk('home/user/prepared', by, name), p = path.join(dir, 'p'); fs.mkdirSync(path.join(dir, 'work'), { recursive: true });
     execFileSync(cc, ['-D_GNU_SOURCE', '-w', path.join(FIXTURES, `${name}.c`), '-o', p]);
-    assert.equal(await sh(b.page, `cd ~/prepared/${name}/work; ../p > ../log 2>&1; echo "ended $?"; cd; sync`, 60000), 'ended 0'); assert.equal(fs.readFileSync(path.join(dir, 'log'), 'utf8'), native(`${name}.c`, ['cc', '-w', '-D_GNU_SOURCE']));
+    assert.equal(await sh(b.page, `cd ~/prepared/${by}/${name}/work; ../p > ../log 2>&1; echo "ended $?"; cd; sync`, 60000), 'ended 0'); assert.equal(fs.readFileSync(path.join(dir, 'log'), 'utf8'), native(`${name}.c`, ['cc', '-w', '-D_GNU_SOURCE']));
   });
   test('children have the libraries that their parent loaded', async () => {
     const [cc, forks] = ['linux-cc', 'linux-cc-forks'].map(n => execFileSync('cargo', ['xtask', n], { cwd: ROOT, encoding: 'utf8' }).trim().split('\n').find(l => l.endsWith(`/${n}`))), dir = disk('home/user/children'), here = tempFolder();
