@@ -1,13 +1,15 @@
 //! Clang's driver normally starts the compiler and the linker as programs, which WASI cannot do. This reads the steps from
 //! `clang -###` and starts them itself, adding the options that make ordinary Unix sources work in URE.
 
+pub mod shared;
+
 const RESOURCES: &str = "/usr/lib/clang/22";
 /// Headers that add what libure.a has (sdk/libc). They include the C library's own.
 const HEADERS: &str = "/usr/include/ure";
 const LIBRARIES: &str = "/usr/lib/wasm32-wasip1";
 /// musl and the kernel's headers, and musl's libraries (sdk/musl).
 const LINUX_HEADERS: &str = "/usr/include/wasm32-linux-musl";
-const LINUX_LIBRARIES: &str = "/usr/lib/wasm32-linux-musl";
+pub const LINUX_LIBRARIES: &str = "/usr/lib/wasm32-linux-musl";
 /// As on Linux. LLVM's default for WASM is 64 KB, and overflowing it silently corrupts memory.
 const STACK: &str = "stack-size=8388608";
 

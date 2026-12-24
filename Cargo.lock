@@ -140,6 +140,9 @@ version = "0.2.0"
 dependencies = [
  "casts",
  "ure-sys",
+ "wasm-encoder 0.245.1",
+ "wasmparser 0.245.1",
+ "wat",
 ]
 
 [[package]]

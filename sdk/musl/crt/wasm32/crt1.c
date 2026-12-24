@@ -12,7 +12,9 @@ extern char **__ure_argv;
 /* The linker makes one function that runs all constructors. It has to be called from here: musl's own version of this is a weak one
    beside its caller, which wins over any in the library, and without a call the linker runs all constructors at every export. */
 void __wasm_call_ctors(void);
-__attribute__((__visibility__("hidden"))) void __libc_start_init(void) { __wasm_call_ctors(); }
+/* In programs that can load libraries (src/ldso/dlopen.c): those that this one names. Theirs run first. */
+__attribute__((__weak__, __visibility__("hidden"))) void __ure_libraries_begin(void);
+__attribute__((__visibility__("hidden"))) void __libc_start_init(void) { if (__ure_libraries_begin) __ure_libraries_begin(); __wasm_call_ctors(); }
 
 /* Clang names a main after its parameters: __main_void without any, __main_argc_argv with two, main with three. The linker takes
    from the C library whatever leads from the first of these to the one that the program has (src/ure/main*.c). */

@@ -1,8 +1,9 @@
 // Shared libraries, as WebAssembly's tool conventions describe them ("dylink.0"). sdk/libc/dl.c finds, reads and initialises them.
 // They work on the program's memory and table. `x` is the program, `host(module, name)` makes the imports that URE provides.
 // `tls` lists the libraries whose thread-local variables each thread has its own copy of (sdk/libc/threads.c), for threads.js.
-const libraries = (x, host, tls = []) => {
-  const libs = [{ symbols: x, base: 0, global: true, needs: [] }], places = new Map(), tags = {}, text = new TextDecoder();
+// `named` is what a program has that names libraries itself (below).
+const libraries = (x, host, tls = [], named = null) => {
+  const libs = [{ symbols: x, base: 0, global: true, needs: [], needed: named?.needed ?? [], folders: named?.folders ?? [] }], places = new Map(), tags = {}, text = new TextDecoder();
   const table = x.__indirect_function_table;
   let error = '';
   const bytes = (at, n) => new Uint8Array(x.memory.buffer, at >>> 0, n), words = (at, list) => new Int32Array(x.memory.buffer, at >>> 0, list.length).set(list);
@@ -31,9 +32,18 @@ const libraries = (x, host, tls = []) => {
   const address = (lib, name) => { const s = lib.symbols[name]; return typeof s === 'function' ? place(s) : s.value + lib.base; };
   // Where a library looks: in itself, the program, libraries loaded for everyone, and those it names.
   const scope = lib => { const all = new Set([...(lib.symbols ? [lib] : []), ...libs.filter(l => l.global && l.symbols)]), add = l => l.needs.forEach(n => { if (!all.has(n)) { all.add(n); add(n); } }); add(lib); return all; };
-  const find = (lib, name) => { for (const l of scope(lib)) if (has(l, name)) return l; };
+  // A program that names libraries has its own copies of their variables, which everyone uses from then on (crates/cc/src/shared.rs).
+  const copies = new Map(named ? Object.keys(x).filter(n => n.startsWith('__ure_copy.')).map(n => { const [, size, ...name] = n.split('.'); return [name.join('.'), +size]; }) : []);
+  // Its calls go through a table. Where it has such a call's address, the library's function goes too: a function has one address.
+  const open = new Map(named ? Object.keys(named.calls).filter(n => n !== 'table').map((n, i) => [n, i]) : []);
+  const bind = lib => { for (const [name, i] of open) if (has(lib, name) && typeof lib.symbols[name] === 'function') {
+    const f = lib.symbols[name], at = places.get(named.calls[name]);
+    named.calls.table.set(i, f); open.delete(name);
+    if (at !== undefined) { table.set(at, f); places.set(f, at); }
+  } };
+  const find = (lib, name) => { if (copies.has(name)) return libs[0]; for (const l of scope(lib)) if (has(l, name)) return l; };
   const describe = module => {
-    const d = { size: 0, align: 0, table: 0, needed: [], weak: new Set() }, [section] = WebAssembly.Module.customSections(module, 'dylink.0');
+    const d = { size: 0, align: 0, table: 0, needed: [], folders: [], weak: new Set() }, [section] = WebAssembly.Module.customSections(module, 'dylink.0');
     if (!section) throw new Error('this is a program, not a library');
     const b = new Uint8Array(section); let i = 0;
     const leb = () => { let v = 0, s = 0, c; do { c = b[i++]; v |= (c & 127) << s; s += 7; } while (c & 128); return v >>> 0; }, name = () => { const n = leb(); return text.decode(b.subarray(i, i += n)); };
@@ -41,6 +51,7 @@ const libraries = (x, host, tls = []) => {
       const kind = b[i++], end = leb() + i;
       if (kind === 1) { d.size = leb(); d.align = leb(); d.table = leb(); }
       else if (kind === 2) for (let n = leb(); n--;) d.needed.push(name());
+      else if (kind === 5) for (let n = leb(); n--;) d.folders.push(name());
       else if (kind === 4) for (let n = leb(); n--;) { name(); const symbol = name(); if (leb() & 1) d.weak.add(symbol); }
       i = end;
     }
@@ -139,7 +150,7 @@ const libraries = (x, host, tls = []) => {
       }
       old.forEach((l, i) => { if (l) libs[i + 1].needs = l.needs.map(n => libs[n]); });
       for (const [at, lib, name] of added) if (lib === 'gl') { graphics.delete(name); table.set(at, table.get(glAddress(name))); graphics.set(name, at); } else table.set(at, libs[lib].symbols[name]);
-      scan(0, table.length);
+      scan(0, table.length); libs.slice(1).forEach(l => { if (l.symbols) bind(l); });
       return () => { for (const l of libs) { const g = l.symbols && l !== libs[0] && tlsBase(l); if (!g) continue; if (l.number === undefined) g.value += l.base; else { tls.push([g, l.number]); g.value = x.ure_thread_library(l.number); } } };
     },
     dl_error: (at, size) => put(error, at, size),
@@ -154,7 +165,12 @@ const libraries = (x, host, tls = []) => {
       words(out, [d.size, d.align, d.needed.length]);
       return libs.push({ module, bytes: b, ...d, needs: [], global: false, from: {}, selves: [], later: [] }) - 1;
     }),
-    dl_needed: (lib, i, at, size) => put(libs[lib].needed[i], at, size),
+    // The name of a library that this one names, or, for -1 and below, a folder where it says they are. -1: there are no more.
+    dl_needed: (lib, i, at, size) => { const s = i < 0 ? libs[lib].folders[-1 - i] : libs[lib].needed[i]; return s === undefined ? -1 : put(s, at, size); },
+    // The program's copies of a library's variables get their first values.
+    dl_copy: lib => { for (const [name, size] of copies) if (has(libs[lib], name) && !copies.done?.has(name)) { bytes(x[name].value, size).set(bytes(libs[lib].symbols[name].value + libs[lib].base, size)); (copies.done ??= new Set()).add(name); } },
+    // Whether everything that the program calls is there.
+    dl_ready: () => attempt(() => { if (open.size) throw new Error(`undefined symbol: ${[...open.keys()][0]}`); return 0; }),
     dl_needs: (lib, other) => { libs[lib].needs.push(libs[other]); },
     // Links a library whose variables go to `base`. out: addresses of two functions to call, or 0: one that fills in addresses, then its
     // constructors; then where its thread-local variables are, and their size. They lie at the end of the data segment where they start.
@@ -180,7 +196,7 @@ const libraries = (x, host, tls = []) => {
       const fail = () => { if (missing.size) { libs[id] = { needs: [] }; throw new Error(`undefined symbol: ${[...missing].join(', ')}`); } };
       fail();
       lib.slots = lib.selves.length ? table.grow(lib.selves.length) : 0;
-      instantiate(lib);
+      instantiate(lib); bind(lib);
       let tlsAt = 0, tlsSize = 0;
       const tb = tlsBase(lib);
       if (tb) {
@@ -203,9 +219,18 @@ const libraries = (x, host, tls = []) => {
     dl_sym: (id, at, n) => attempt(() => {
       const name = text.decode(bytes(at, n).slice());
       if (places.size === 0 && table) scan(0, table.length);
-      const l = id <= 0 ? libs.find(l => l.global && l.symbols && has(l, name)) : [libs[id], ...libs[id].needs].find(l => l.symbols && has(l, name));
+      const l = copies.has(name) ? libs[0] : id <= 0 ? libs.find(l => l.global && l.symbols && has(l, name)) : [libs[id], ...libs[id].needs].find(l => l.symbols && has(l, name));
       if (!l || !table) throw new Error(`undefined symbol: ${name}`);
       return address(l, name);
     }),
   };
+};
+// What crates/cc adds to a program that names shared libraries: their names, folders to look in, and the module of its calls.
+const named = program => {
+  const [list] = WebAssembly.Module.customSections(program, 'ure.needed'), [calls] = WebAssembly.Module.customSections(program, 'ure.calls');
+  if (!list || !calls) return null;
+  const b = new Uint8Array(list), text = new TextDecoder(); let i = 0;
+  const leb = () => { let v = 0, s = 0, c; do { c = b[i++]; v |= (c & 127) << s; s += 7; } while (c & 128); return v >>> 0; };
+  const strings = () => Array.from({ length: leb() }, () => { const n = leb(); return text.decode(b.subarray(i, i += n)); });
+  return { needed: strings(), folders: strings(), calls: new WebAssembly.Instance(new WebAssembly.Module(calls)).exports };
 };

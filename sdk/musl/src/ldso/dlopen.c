@@ -14,6 +14,8 @@
 FROM_URE("dl_error") int ure_dl_error(char *to, size_t size);
 FROM_URE("dl_open") int ure_dl_open(const void *file, size_t n, int size_alignment_needed[3]);
 FROM_URE("dl_needed") int ure_dl_needed(int lib, int i, char *to, size_t size);
+FROM_URE("dl_copy") void ure_dl_copy(int lib);
+FROM_URE("dl_ready") int ure_dl_ready(void);
 FROM_URE("dl_needs") void ure_dl_needs(int lib, int other);
 /* What dl_link says of a library: two functions to call, or 0, and where its thread-local variables are, with their size, or 0. */
 struct linked { void (*relocate)(void), (*construct)(void); char *tls; size_t tls_size; };
@@ -65,11 +67,26 @@ static int in_program(const char *name) {
   return 0;
 }
 static struct library *load(const char *asked, const char *path, int flags);
-/* Beside the library that needs it, in LD_LIBRARY_PATH, or where libraries are installed. */
-static struct library *search(const char *name, const char *beside, int flags) {
-  const char *places[] = {beside, getenv("LD_LIBRARY_PATH"), "/usr/lib:/usr/local/lib"};
+/* The folders that a library, or the program (0), says it needs others from, with a colon after each. `origin` is its own. */
+static char *folders(int number, const char *origin) {
+  char one[1024], *all = NULL; size_t n = 0;
+  FILE *f = NULL;
+  for (int i = -1; ure_dl_needed(number, i, one, sizeof one) >= 0; i--) {
+    if (!f && !(f = open_memstream(&all, &n))) return NULL;
+    for (char *p = one; *p;) {
+      int own = !strncmp(p, "$ORIGIN", 7) ? 7 : !strncmp(p, "${ORIGIN}", 9) ? 9 : 0;
+      if (own) fputs(origin, f), p += own; else fputc(*p++, f);
+    }
+    fputc(':', f);
+  }
+  if (f) fclose(f);
+  return all;
+}
+/* In LD_LIBRARY_PATH, where the one that needs it says or beside it, or where libraries are installed. */
+static struct library *search(const char *name, const char *told_by, const char *beside, int flags) {
+  const char *places[] = {getenv("LD_LIBRARY_PATH"), told_by, beside, "/usr/local/lib:/usr/lib:/usr/lib/wasm32-linux-musl"};
   char path[4096];
-  for (int i = 0; i < 3; i++) for (const char *p = places[i]; p && *p;) {
+  for (int i = 0; i < 4; i++) for (const char *p = places[i]; p && *p;) {
     size_t n = strcspn(p, ":");
     if (n && snprintf(path, sizeof path, "%.*s/%s", (int)n, p, name) < (int)sizeof path && access(path, R_OK) == 0) return load(name, path, flags);
     p += n + (p[n] == ':');
@@ -94,15 +111,16 @@ static struct library *load(const char *asked, const char *path, int flags) {
   l->number = number;
   strcpy(l->path, full);
   *strrchr(full, '/') = 0;
+  char *told_by = folders(number, full);
   for (int i = 0; i < info[2]; i++) {
     char name[256];
     ure_dl_needed(number, i, name, sizeof name);
     if (in_program(name)) continue;
-    struct library *other = search(name, full, 0);
-    if (!other) { free(full); free(l); return NULL; }
+    struct library *other = search(name, told_by, full, flags & RTLD_GLOBAL);
+    if (!other) { free(told_by); free(full); free(l); return NULL; }
     ure_dl_needs(number, other->number);
   }
-  free(full);
+  free(told_by); free(full);
   size_t align = (size_t)1 << (info[1] < 4 ? 4 : info[1]), size = ((size_t)info[0] + align) & ~(align - 1);
   void *base = aligned_alloc(align, size);
   if (!base) { free(l); return fail(asked, "out of memory"); }
@@ -110,13 +128,31 @@ static struct library *load(const char *asked, const char *path, int flags) {
   struct linked linked;
   if (ure_dl_link(number, base, !!(flags & RTLD_GLOBAL), &linked) < 0) { free(base); free(l); return fail(asked, NULL); }
   if (linked.relocate) linked.relocate();
+  ure_dl_copy(number);
   /* After the addresses are filled in, before constructors change anything. */
   if (linked.tls_size) { int n = keep(linked.tls, linked.tls_size, align); if (n >= 0) ure_dl_tls(number, n); }
   l->base = base; l->size = size; l->next = loaded; loaded = l;
   if (linked.construct) linked.construct();
   return l;
 }
-void *dlopen(const char *path, int flags) { return !path ? &program : strchr(path, '/') ? load(path, path, flags) : search(path, NULL, flags); }
+void *dlopen(const char *path, int flags) { return !path ? &program : strchr(path, '/') ? load(path, path, flags) : search(path, NULL, NULL, flags); }
+/* Before anything of the program runs: the libraries it was linked with. */
+hidden void __ure_libraries_begin(void) {
+  char name[1024], own[4096] = "";
+  if (ure_dl_needed(0, 0, name, sizeof name) < 0) return;
+  ssize_t n = readlink("/proc/self/exe", own, sizeof own - 1);
+  char *end = n > 0 ? strrchr(own, '/') : NULL, *told_by;
+  if (end) *end = 0;
+  told_by = folders(0, own);
+  int well = 1;
+  for (int i = 0; well && ure_dl_needed(0, i, name, sizeof name) >= 0; i++) if (!in_program(name)) well = !!(strchr(name, '/') ? load(name, name, RTLD_GLOBAL) : search(name, told_by, NULL, RTLD_GLOBAL));
+  free(told_by);
+  extern char *program_invocation_name;
+  if (well && ure_dl_ready() < 0) { fail(program_invocation_name, NULL); dprintf(2, "%s: symbol lookup error: %s\n", program_invocation_name, message); _exit(127); }
+  if (well) return;
+  dprintf(2, "%s: error while loading shared libraries: %s\n", program_invocation_name, message);
+  _exit(127);
+}
 void *dlsym(void *restrict handle, const char *restrict name) {
   if (handle == RTLD_NEXT) return fail("RTLD_NEXT", "not known in URE: there is one C library, and nothing comes before it");
   struct library *l = handle;

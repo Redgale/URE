@@ -53,6 +53,63 @@ for (const build of ['st', 'mt']) for (const target of ['WASI', 'Linux']) descri
   test('a program uses what they contain, and they use what the program contains', async () => {
     assert.equal(await sh(page, './main'), ['11', 'text 32 0', '11 11 3 16', '1 x', '0 1', '1 /home/user/plugin.so: undefined symbol: nothing', '1 1', '60', '1', '1 ./none.so: No such file or directory', '1 ./main.c: not a WebAssembly library', '1 ./bad.so: undefined symbol: nobody'].join('\n'));
   });
+  // As on Linux, `cc main.c -lname` finds libname.so, and the program loads it before anything of its own runs. None of the program is
+  // compiled for that: it has its own copies of the library's variables, and one address for each function.
+  if (target === 'Linux') test('programs that are linked with shared libraries by name', async () => {
+    fs.mkdirSync(home('named/lib'), { recursive: true });
+    write('named/base.c', 'int depth = 3; int base(int a) { return a * depth; }\n');
+    write('named/first.c', String.raw`#include <stdio.h>
+int count = 7; char title[20] = "library"; extern char heading[20] __attribute__((weak, alias("title"))); static int inner = 3; const char *const names[] = {"zero", "one"}; _Thread_local int each = 5;
+extern int base(int);
+__attribute__((constructor)) static void begin(void) { printf("library, "); count++; }
+int first(int a) { count++; return base(a) + inner; }
+double half(double a, long long b) { return (a + b) / 2; }
+int (*address(void))(int) { return first; } int *place(void) { return &count; } int next(void) { return ++each; }
+int ask(int (*f)(int)) { return f(1) * 10 + (f == first); }
+`);
+    write('named/main.c', String.raw`#include <pthread.h>
+#include <stdio.h>
+#include <sys/wait.h>
+#include <unistd.h>
+extern int count; extern char title[], heading[]; extern const char *const names[]; int first(int), ask(int (*)(int)), next(void); double half(double, long long); int (*address(void))(int); int *place(void);
+int (*table[])(int) = {first}; int *pointer = &count; static int own(int a) { return a + 1; }
+__attribute__((constructor)) static void begin(void) { printf("program %d\n", count); }
+static void *run(void *a) { printf("%d\n", next()); return a; }
+int main(void) {
+  int r = first(2); printf("%d %d %s %s %.1f\n", r, count, title, names[1], half(1, 4)); count = 40; first(0); title[0] = 'L';
+  printf("%d %d %d %s\n", count, place() == &count && pointer == &count, address() == first && table[0] == first, heading);
+  printf("%d %d %d\n", ask(first), ask(table[0]), ask(own)); next(); pthread_t t; pthread_create(&t, 0, run, 0); pthread_join(t, 0); fflush(stdout);
+  if (!vfork()) _exit(first(1));
+  int s; wait(&s); printf("%d %d\n", WEXITSTATUS(s), count);
+}
+`);
+    write('named/build.sh', `cd named; cc -shared -fPIC base.c -o lib/libbase.so && cc -shared -fPIC first.c -Llib -lbase '-Wl,-rpath,$ORIGIN' -o lib/libfirst.so && cc -Wall -Werror main.c -Llib -lfirst '-Wl,-rpath,$ORIGIN/lib' -Wl,-rpath-link,lib -o main && ./main; echo "$?"
+cc main.c -Llib -lfirst -Wl,-rpath-link,lib -o plain; ./plain; echo $?; LD_LIBRARY_PATH=lib ./plain | tail -n 1; cp lib/libbase.so lib/libfirst.so; ./main 2>&1 | cut -c1-100; ls
+echo 'int first(int a) { return 99; } int count;' > static.c; cc -c static.c && ar rcs lib/libtwo.a static.o; echo 'int first(int); int main() { return first(0); }' > two.c; cc two.c -Llib -ltwo -o two; ./two; echo $?
+cp lib/libbase.so lib/libtwo.so; cc two.c -Llib -ltwo -o two 2>&1 | grep -o 'undefined.*'; cc -static two.c -Llib -ltwo -o two; ./two; echo $?\n`);
+    assert.equal(await sh(page, '(sh named/build.sh) > named.log 2>&1; sync', 90000), ''); assert.equal(fs.readFileSync(home('named.log'), 'utf8'), `library, program 8
+9 9 library one 2.5
+41 1 1 Library
+61 61 20
+6
+6 44
+0
+./plain: error while loading shared libraries: libfirst.so: cannot open shared object file: No such file or directory
+127
+6 44
+./main: symbol lookup error: ./main: undefined symbol: first
+base.c
+build.sh
+first.c
+lib
+main
+main.c
+plain
+99
+undefined symbol: first
+99
+`);
+  });
   // Each thread starts with the values that the library was loaded with, also when the thread is older than the library.
   test('thread-local variables: each thread has its own, in the program, in code for libraries, and in a library', async () => {
     const own = 'static int other[3] = {1, 2, 3}; static _Thread_local int big[40], n = 41; _Thread_local int seen = 5; int *NAME(void) { n++; seen++; big[7] = other[1]; return &n; }\n';
