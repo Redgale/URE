@@ -36,6 +36,7 @@ const AT_FDCWD: i32 = -100;
 const AT_SYMLINK_NOFOLLOW: u32 = 0x100;
 const AT_SYMLINK_FOLLOW: u32 = 0x400;
 const AT_REMOVEDIR: u32 = 0x200;
+const AT_EACCESS: u32 = 0x200;
 const AT_EMPTY_PATH: u32 = 0x1000;
 const O_CREAT: u32 = 0o100;
 const O_EXCL: u32 = 0o200;
@@ -54,7 +55,7 @@ pub fn errno(c: Code) -> i32 {
     match c {
         E2BIG => 7, EPERM => 1, ENOENT => 2, ESRCH => 3, EINTR => 4, EIO => 5, ENXIO => 6, ENOEXEC => 8, EBADF => 9, EXDEV => 18, ECHILD => 10, EAGAIN => 11, ENOMEM => 12, EACCES => 13, EFAULT => 14, EBUSY => 16,
         EEXIST => 17, ENOTDIR => 20, EISDIR => 21, EINVAL => 22, EMFILE => 24, ENOTTY => 25, EFBIG => 27, ENOSPC => 28, ESPIPE => 29, EPIPE => 32, ERANGE => 34, ENAMETOOLONG => 36, ENOSYS => 38,
-        ENOTEMPTY => 39, ELOOP => 40, ENOTSOCK => 88, EDESTADDRREQ => 89, EMSGSIZE => 90, ENOTSUP => 95, EADDRINUSE => 98, EISCONN => 106, ENOTCONN => 107, ENETUNREACH => 101, ECONNRESET => 104, ETIMEDOUT => 110, ECONNREFUSED => 111, EALREADY => 114, EINPROGRESS => 115, EHOSTUNREACH => 113, ECANCELED => 125,
+        ENOTEMPTY => 39, ELOOP => 40, ENOTSOCK => 88, EDESTADDRREQ => 89, EMSGSIZE => 90, EPROTOTYPE => 91, ENOTSUP => 95, EADDRINUSE => 98, EISCONN => 106, ENOTCONN => 107, ENETUNREACH => 101, ECONNRESET => 104, ETIMEDOUT => 110, ECONNREFUSED => 111, EALREADY => 114, EINPROGRESS => 115, EHOSTUNREACH => 113, ECANCELED => 125,
         // Where URE does not let a program go, Linux would say that it lacks permission.
         ENOTCAPABLE => 13,
     }
@@ -75,6 +76,11 @@ impl Out {
 
 /// What a file is, for `statx`.
 pub struct Node { pub mode: u32, pub size: u64, pub mtime_ms: f64, pub atime_ms: f64, pub ino: u64, pub links: u32, pub device: (u32, u32) }
+/// The process of a thread, by the number that `gettid` gives it. A process's own number is what it was.
+fn process_of(id: u32) -> Pid { if (id as i32) < 0 { id } else { id % 0x4000 } }
+/// `SCHED_RESET_ON_FORK`, and the size of `struct sched_attr` in its first version.
+const RESET_ON_FORK: u32 = 0x4000_0000;
+const ATTR: u32 = 48;
 /// The numbers that Linux gives to these devices.
 fn numbers(path: &str) -> (u32, u32) { match path { "/dev/null" => (1, 3), "/dev/zero" => (1, 5), "/dev/full" => (1, 7), "/dev/random" => (1, 8), "/dev/urandom" => (1, 9), "/dev/tty" => (5, 0), "/dev/ptmx" => (5, 2), "/dev/dsp" => (14, 3), _ => path.strip_prefix("/dev/pts/").and_then(|n| n.parse().ok()).map_or((0, 0), |n| (136, n)) } }
 /// Of an open terminal: its path and numbers. Its `ino` is that of Linux's file system for them.
@@ -87,7 +93,7 @@ impl Node {
     }
     pub fn open(i: &FdInfo) -> Node {
         let mode = match i.kind {
-            FdKind::File => 0o100644, FdKind::Dir => 0o40755, FdKind::Tty | FdKind::Null => 0o20666, FdKind::Pipe => 0o10600, FdKind::Socket | FdKind::Datagram => 0o140777,
+            FdKind::File => 0o100644, FdKind::Dir => 0o40755, FdKind::Tty | FdKind::Null => 0o20666, FdKind::Pipe => 0o10600, FdKind::Socket | FdKind::Packets | FdKind::Datagram => 0o140777,
             // Linux gives these no kind either.
             FdKind::Window | FdKind::Event | FdKind::Sound | FdKind::Watcher => 0o600,
         };
@@ -174,7 +180,9 @@ pub fn uptime_ms(c: &Core) -> f64 { (wasi::time_origin() + wasi::performance_now
 /// Of the clocks that say how long a program has computed. The system does not know the parts of the threads.
 async fn clock_now(c: &Core, id: u32) -> Result<u64> { if matches!(id, 2 | 3) { Ok((c.sys(Req::Times).await?.span()?.0 * 1e6) as u64) } else { clock_ns(c, id) } }
 fn clock_ns(c: &Core, id: u32) -> Result<u64> {
-    Ok(match id { 0 | 5 | 8 | 11 => js_sys::Date::now() * 1e6, 1 | 4 | 6 | 7 | 9 => uptime_ms(c) * 1e6, 2 | 3 => wasi::performance_now() * 1e6, _ => return Err(Code::EINVAL.into()) } as u64)
+    // The number of nanoseconds is more than a float holds exactly.
+    if matches!(id, 0 | 5 | 8 | 11) { return Ok(js_sys::Date::now() as u64 * 1_000_000); }
+    Ok(match id { 1 | 4 | 6 | 7 | 9 => uptime_ms(c) * 1e6, 2 | 3 => wasi::performance_now() * 1e6, _ => return Err(Code::EINVAL.into()) } as u64)
 }
 /// A length of time from `struct __kernel_timespec`. Null is none.
 pub fn span_ms(c: &Core, ptr: u32) -> Result<Option<f64>> {
@@ -213,7 +221,7 @@ async fn link(c: &Core, path: &str) -> Result<Option<String>> {
                 Some(match i.kind {
                     FdKind::File | FdKind::Dir => c.sys(Req::PathOf { fd }).await?.text()?,
                     FdKind::Tty => terminal(i.ino).0, FdKind::Null => "/dev/null".into(),
-                    FdKind::Pipe => format!("pipe:[{}]", i.ino), FdKind::Socket | FdKind::Datagram => format!("socket:[{}]", i.ino),
+                    FdKind::Pipe => format!("pipe:[{}]", i.ino), FdKind::Socket | FdKind::Packets | FdKind::Datagram => format!("socket:[{}]", i.ino),
                     FdKind::Event => "anon_inode:[eventfd]".into(), FdKind::Watcher => "anon_inode:inotify".into(), FdKind::Window => "anon_inode:[ure-window]".into(), FdKind::Sound => "anon_inode:[ure-sound]".into(),
                 })
             }
@@ -230,7 +238,7 @@ async fn open(c: &Core, dir: u32, path: u32, flags: u32, mode: u32) -> Result<i3
     let flags = if only_place { flags & (O_PATH | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW) } else { flags };
     let f = OpenFlags {
         read: !only_place && matches!(flags & 3, 0 | 2), write: matches!(flags & 3, 1 | 2), append: flags & O_APPEND != 0, nonblock: flags & O_NONBLOCK != 0,
-        create: flags & O_CREAT != 0, exclusive: flags & O_CREAT != 0 && flags & O_EXCL != 0, truncate: flags & O_TRUNC != 0, directory: flags & O_DIRECTORY != 0, rights: (0, 0), mode: (flags & O_CREAT != 0).then_some((mode & 0o7777) as u16),
+        create: flags & O_CREAT != 0, exclusive: flags & O_CREAT != 0 && flags & O_EXCL != 0, truncate: flags & O_TRUNC != 0, directory: flags & O_DIRECTORY != 0, rights: (0, 0), mode: (flags & O_CREAT != 0).then_some((mode & 0o7777) as u16), asks: c.wide.get(),
     };
     if f.directory && f.create { return no(Code::EINVAL); }
     let mut at = at(c, dir, path, 0).await?;
@@ -410,7 +418,7 @@ async fn ioctl(c: &Core, fd: Fd, request: u32, arg: u32) -> Result<i32> {
             let i = c.info(fd).await?;
             let n = match i.kind {
                 FdKind::File => i.size.saturating_sub(c.sys(Req::Seek { fd, offset: 0, whence: Whence::Cur }).await?.num()?), FdKind::Pipe | FdKind::Watcher => i.size,
-                FdKind::Socket => match c.sys(Req::Peek { fd, len: usi::MAX_IO as u32 }).await { Ok(v) => v.data()?.len() as u64, Err(e) if e.code == Code::EAGAIN => 0, Err(e) => return Err(e) },
+                FdKind::Socket | FdKind::Packets => match c.sys(Req::Peek { fd, len: usi::MAX_IO as u32 }).await { Ok(v) => v.data()?.len() as u64, Err(e) if e.code == Code::EAGAIN => 0, Err(e) => return Err(e) },
                 FdKind::Tty => c.sys(Req::Tty { fd, ask: TtyAsk::Waiting }).await?.num()?,
                 _ => return no(Code::ENOTTY),
             };
@@ -418,7 +426,7 @@ async fn ioctl(c: &Core, fd: Fd, request: u32, arg: u32) -> Result<i32> {
         }
         0x5421 => { let i = c.info(fd).await?; let on = m.u32(arg)? != 0; done(c, Req::SetFdFlags { fd, append: i.flags.append, nonblock: on }).await }
         0x5450 | 0x5451 => { c.sys(Req::CloseOnExec { fd, to: Some(request == 0x5451) }).await.map(|_| 0) }
-        0x8910..=0x8942 if matches!(c.info(fd).await?.kind, FdKind::Socket | FdKind::Datagram) => {
+        0x8910..=0x8942 if matches!(c.info(fd).await?.kind, FdKind::Socket | FdKind::Packets | FdKind::Datagram) => {
             // SIOCGIFCONF: how much room there is, and where. Without a place it asks how much it takes.
             if request == 0x8912 {
                 let (room, to, one) = (m.u32(arg)?, m.u32(arg + 4)?, crate::interfaces::list()?);
@@ -628,6 +636,7 @@ pub async fn answer(c: &Rc<Core>, n: u32, a: [u32; 6]) -> Result<i32> {
             if from + len > i.size { done(c, Req::Truncate { fd, size: from + len }).await } else { Ok(0) }
         }
         48 | 439 => {
+            if n == 439 && a[3] & !(AT_EACCESS | AT_SYMLINK_NOFOLLOW | AT_EMPTY_PATH) != 0 { return no(Code::EINVAL); }
             let node = node(c, a[0], a[1], if n == 439 { a[3] } else { 0 }).await?;
             if a[2] & !7 != 0 { return no(Code::EINVAL); }
             let (want, file) = (a[2], node.mode & 0o170000 == 0o100000);
@@ -686,6 +695,15 @@ pub async fn answer(c: &Rc<Core>, n: u32, a: [u32; 6]) -> Result<i32> {
         }
         71 => {
             let from = if a[2] == 0 { None } else { Some(m.u64(a[2])?) };
+            // Not from everything: programs try, and copy by themselves when this fails.
+            let (to, of) = (c.info(a[0]).await?, c.info(a[1]).await?);
+            match of.kind {
+                _ if !of.flags.read || !to.flags.write => return no(Code::EBADF),
+                FdKind::Pipe | FdKind::Socket | FdKind::Packets if from.is_some() => return no(Code::ESPIPE),
+                FdKind::Socket | FdKind::Packets if to.kind == FdKind::Pipe => return number(c, Req::Splice { from: a[1], from_at: None, to: a[0], to_at: None, len: a[3], now: false }).await,
+                FdKind::File | FdKind::Null if !to.flags.append => {}
+                _ => return no(Code::EINVAL),
+            }
             let (n, end, _) = copy(c, a[1], a[0], from, None, a[3]).await?;
             if let Some(e) = end { m.put_u64(a[2], e)?; }
             Ok(n)
@@ -699,6 +717,18 @@ pub async fn answer(c: &Rc<Core>, n: u32, a: [u32; 6]) -> Result<i32> {
         }
         285 => {
             let place = |p: u32| if p == 0 { Ok(None) } else { m.u64(p).map(Some) };
+            if a[5] != 0 { return no(Code::EINVAL); }
+            let (x, y) = (c.info(a[0]).await?, c.info(a[2]).await?);
+            if x.kind == FdKind::Dir || y.kind == FdKind::Dir { return no(Code::EISDIR); }
+            if x.kind != FdKind::File || y.kind != FdKind::File { return no(Code::EINVAL); }
+            if y.flags.append { return no(Code::EBADF); }
+            if x.ino == y.ino {
+                // Not onto itself.
+                let mut at = [0; 2];
+                for (i, (fd, p)) in [(a[0], a[1]), (a[2], a[3])].into_iter().enumerate() { at[i] = if p != 0 { m.u64(p)? } else { c.sys(Req::Seek { fd, offset: 0, whence: Whence::Cur }).await?.num()? }; }
+                let n = (a[4] as u64).min(x.size.saturating_sub(at[0]));
+                if n > 0 && at[1] < at[0] + n && at[0] < at[1] + n { return no(Code::EINVAL); }
+            }
             let (n, from, to) = copy(c, a[0], a[2], place(a[1])?, place(a[3])?, a[4]).await?;
             for (p, v) in [(a[1], from), (a[3], to)] { if let Some(v) = v { m.put_u64(p, v)?; } }
             Ok(n)
@@ -716,10 +746,10 @@ pub async fn answer(c: &Rc<Core>, n: u32, a: [u32; 6]) -> Result<i32> {
         }
         81 => done(c, Req::Sync { fd: None }).await,
         82..=84 | 267 => done(c, Req::Sync { fd: Some(fd) }).await,
-        140 => c.sys(Req::Priority { which: a[0], who: a[1], to: Some(a[2] as i32) }).await.map(|_| 0),
-        141 => number(c, Req::Priority { which: a[0], who: a[1], to: None }).await,
+        140 => c.sys(Req::Priority { which: a[0], who: if a[0] == 0 { process_of(a[1]) } else { a[1] }, to: Some(a[2] as i32) }).await.map(|_| 0),
+        141 => number(c, Req::Priority { which: a[0], who: if a[0] == 0 { process_of(a[1]) } else { a[1] }, to: None }).await,
         166 => number(c, Req::Umask { to: Some(a[0] as u16 & 0o777) }).await,
-        223 => match c.info(fd).await?.kind { FdKind::File => Ok(0), FdKind::Pipe | FdKind::Socket => no(Code::ESPIPE), _ => no(Code::EINVAL) },
+        223 => match c.info(fd).await?.kind { FdKind::File => Ok(0), FdKind::Pipe | FdKind::Socket | FdKind::Packets => no(Code::ESPIPE), _ => no(Code::EINVAL) },
         276 => {
             let (from, to) = (at(c, a[0], a[1], 0).await?, at(c, a[2], a[3], 0).await?);
             match a[4] { 0 => {} 1 => if c.sys(Req::LinkStat { at: to.clone() }).await.is_ok() { return no(Code::EEXIST); } _ => return no(Code::EINVAL) }
@@ -757,6 +787,9 @@ pub async fn answer(c: &Rc<Core>, n: u32, a: [u32; 6]) -> Result<i32> {
         96 | 172 | 178 => Ok(c.init.pid as i32),
         // Names: the first thread's is the process's.
         167 => match a[0] {
+            // PR_GET_KEEPCAPS and PR_SET_KEEPCAPS: there is nothing to keep.
+            7 => Ok(c.keeps_rights.get() as i32),
+            8 => { if a[1] > 1 { return no(Code::EINVAL); } c.keeps_rights.set(a[1] == 1); Ok(0) }
             15 => {
                 let mut name = m.get(a[1], 16)?; name.truncate(name.iter().position(|b| *b == 0).unwrap_or(15).min(15));
                 let (name, thread) = (usi::text_of(&name), c.thread.get());
@@ -833,11 +866,10 @@ pub async fn answer(c: &Rc<Core>, n: u32, a: [u32; 6]) -> Result<i32> {
             Ok(0)
         }
         261 => {
-            if a[0] != 0 && a[0] != number(c, Req::Getpid).await? as Pid { return no(Code::EPERM); }
             let to = if a[2] != 0 { Some((m.u64(a[2])?, m.u64(a[2] + 8)?)) } else { None };
             // The old one is wanted too.
-            let (soft, hard) = c.sys(Req::Limit { what: a[1], to: None }).await?.limits()?;
-            if to.is_some() { c.sys(Req::Limit { what: a[1], to }).await?; }
+            let (soft, hard) = c.sys(Req::Limit { pid: a[0], what: a[1], to: None }).await?.limits()?;
+            if to.is_some() { c.sys(Req::Limit { pid: a[0], what: a[1], to }).await?; }
             if a[3] != 0 { m.put(a[3], &Out::default().u64(soft).u64(hard).0)?; }
             Ok(0)
         }
@@ -874,11 +906,56 @@ pub async fn answer(c: &Rc<Core>, n: u32, a: [u32; 6]) -> Result<i32> {
             const SPACES: u32 = 0x80 | 0x2_0000 | 0x200_0000 | 0x400_0000 | 0x800_0000 | 0x1000_0000 | 0x2000_0000 | 0x4000_0000;
             if a[0] & !(OWN | SPACES) != 0 { no(Code::EINVAL) } else if a[0] & SPACES != 0 { no(Code::EPERM) } else { Ok(0) }
         }
-        122 => { let to = m.get(a[2], a[1].min(1024))?; c.sys(Req::Processors { pid: a[0] as Pid, to: Some(to) }).await.map(|_| 0) }
+        // sched_setparam, sched_setscheduler, sched_getscheduler, sched_getparam. Without privileges the priority is always 0.
+        118..=121 => {
+            let (pid, set) = (process_of(a[0]), matches!(n, 118 | 119));
+            let param = if n == 119 { a[2] } else { a[1] };
+            if (pid as i32) < 0 || n != 120 && param == 0 { return no(Code::EINVAL); }
+            let priority = if set { m.u32(param)? } else { 0 };
+            let now = number(c, Req::Policy { pid, to: None }).await?;
+            match n {
+                118 => number(c, Req::Policy { pid, to: Some((now as u32, priority)) }).await.map(|_| 0),
+                119 => number(c, Req::Policy { pid, to: Some((a[1], priority)) }).await.map(|_| 0),
+                120 => Ok(now),
+                _ => m.put(param, &[0; 4]).map(|_| 0),
+            }
+        }
+        // The most and the least priority of a policy.
+        125 | 126 => match a[0] { 1 | 2 => Ok(if n == 125 { 99 } else { 1 }), 0 | 3 | 5..=7 => Ok(0), _ => no(Code::EINVAL) },
+        // sched_rr_get_interval: how long a process computes before another gets its turn. The browser's system decides; Linux says 3 ms.
+        127 | 423 => {
+            if (a[0] as i32) < 0 { return no(Code::EINVAL); }
+            number(c, Req::Policy { pid: process_of(a[0]), to: None }).await?;
+            m.put(a[1], &[0u64.to_le_bytes(), 3_000_000u64.to_le_bytes()].concat()).map(|_| 0)
+        }
+        // sched_setattr: the policy and what `nice` sets, at once.
+        274 => {
+            if a[1] == 0 || (a[0] as i32) < 0 || a[2] != 0 { return no(Code::EINVAL); }
+            let size = m.u32(a[1])?;
+            if size != 0 && size < ATTR { m.put(a[1], &ATTR.to_le_bytes())?; return no(Code::E2BIG); }
+            let b = m.get(a[1], ATTR)?;
+            let word = |at: usize| u32::from_le_bytes(b[at..at + 4].try_into().unwrap());
+            let (policy, flags, nice, priority) = (word(4), word(8), word(16) as i32, word(20));
+            let now = number(c, Req::Policy { pid: process_of(a[0]), to: None }).await? as u32;
+            if policy as i32 & i32::MIN != 0 || flags & !0x7f != 0 { return no(Code::EINVAL); }
+            let kind = if flags & 8 != 0 { now & !RESET_ON_FORK } else { policy };
+            if kind & RESET_ON_FORK != 0 { return no(Code::EINVAL); }
+            number(c, Req::Policy { pid: process_of(a[0]), to: Some((kind | if flags & 1 != 0 { RESET_ON_FORK } else { 0 }, priority)) }).await?;
+            if flags & 0x10 != 0 || !matches!(kind, 0 | 3) { return Ok(0); }
+            match c.sys(Req::Priority { which: 0, who: process_of(a[0]), to: Some(nice) }).await { Err(e) if e.code == Code::EACCES => no(Code::EPERM), r => r.map(|_| 0) }
+        }
+        275 => {
+            if a[1] == 0 || (a[0] as i32) < 0 || a[2] < ATTR || a[2] > 4096 || a[3] != 0 { return no(Code::EINVAL); }
+            let now = number(c, Req::Policy { pid: process_of(a[0]), to: None }).await? as u32;
+            let nice = 20 - number(c, Req::Priority { which: 0, who: process_of(a[0]), to: None }).await?;
+            let head = [ATTR, now & !RESET_ON_FORK, (now & RESET_ON_FORK != 0) as u32, 0, nice as u32, 0];
+            m.put(a[1], &[head.map(u32::to_le_bytes).concat(), vec![0; 24]].concat()).map(|_| 0)
+        }
+        122 => { let to = m.get(a[2], a[1].min(1024))?; c.sys(Req::Processors { pid: process_of(a[0]), to: Some(to) }).await.map(|_| 0) }
         // Which processors it may use. The browser chooses.
         123 => {
             if !a[1].is_multiple_of(4) { return no(Code::EINVAL); }
-            let mut b = c.sys(Req::Processors { pid: a[0] as Pid, to: None }).await?.data()?;
+            let mut b = c.sys(Req::Processors { pid: process_of(a[0]), to: None }).await?.data()?;
             b.resize(b.len().next_multiple_of(4), 0);
             if (a[1] as usize) < b.len() { return no(Code::EINVAL); }
             m.put(a[2], &b).map(|_| b.len() as i32)

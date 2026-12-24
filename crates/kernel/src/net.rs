@@ -242,7 +242,7 @@ impl Kernel {
     }
     pub(super) async fn send_datagram(&self, p: &Proc, d: &Rc<Datagram>, to: Option<&str>, data: &[u8], wait: bool) -> Result<usize> {
         let name = match to { Some(t) => t.to_string(), None => d.name(true).map_err(|_| Code::EDESTADDRREQ)? };
-        let Some(place) = outside(&name)? else { loop { match d.send(to, data) { Err(e) if e.code == Code::EAGAIN && wait => d.room(to).await, r => return r } } };
+        let Some(place) = outside(&name)? else { loop { match d.send(to, data, p.pid) { Err(e) if e.code == Code::EAGAIN && wait => d.room(to).await, r => return r } } };
         d.check(data)?;
         let key = (Rc::as_ptr(d) as usize, name.clone());
         let known = self.net.datagrams.borrow().get(&key).copied();

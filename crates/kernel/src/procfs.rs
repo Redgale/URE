@@ -95,8 +95,12 @@ impl Kernel {
         Ok(match n {
             Node::Of(p, "cmdline") => p.argv.borrow().iter().flat_map(|a| a.bytes().chain([0])).collect(),
             Node::Of(_, "mounts") | Node::System("/proc/mounts") => MOUNTS.into(),
-            // The memory of a program for WebAssembly is one piece.
-            Node::Of(p, "maps") => format!("00000000-{:08x} rw-p 00000000 00:00 0 \n", p.memory_bytes.get()).into_bytes(),
+            // The memory of a program for WebAssembly is one piece, without its code. But programs look here for the file they come from.
+            Node::Of(p, "maps") => {
+                let (all, exe) = (p.memory_bytes.get(), p.exe.borrow());
+                if exe.is_empty() || all <= 0x1_0000 { format!("00000000-{all:08x} rw-p 00000000 00:00 0 \n") }
+                else { format!("{:<73}{exe}\n00010000-{all:08x} rw-p 00000000 00:00 0 \n", format!("00000000-00010000 r-xp 00000000 00:01 {}", self.vfs.ino(&exe))) }.into_bytes()
+            }
             Node::Of(p, "comm") => format!("{}\n", comm(p)).into_bytes(),
             Node::Of(p, "stat") => {
                 let (state, _) = state(me, p);

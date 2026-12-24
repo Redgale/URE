@@ -43,7 +43,7 @@ pub(crate) struct Core {
     pub last_thread: Cell<u32>,
     /// The children that each thread speaks for, because they run in this memory (`linux::borrow`). The last is the innermost.
     /// Whether the program has 64-bit pointers (`linux64`), and whether the kernel has signals for it.
-    pub wide: Cell<bool>, pub signals_wait: Cell<bool>,
+    pub wide: Cell<bool>, /** PR_SET_KEEPCAPS, only to be told again. */ pub keeps_rights: Cell<bool>, pub signals_wait: Cell<bool>,
     pub borrowed: RefCell<HashMap<u32, Vec<linux::Borrowed>>>,
     /// A Linux program, whose handlers say more (sdk/musl/src/ure/signal.c).
     pub linux: Cell<bool>,
@@ -234,7 +234,7 @@ impl Process {
     pub fn new(init: &[u8], port: MessagePort, shared: JsValue) -> Result<Process, JsError> {
         #[cfg(not(feature = "threads"))]
         let _ = shared;
-        let core = Rc::new(Core { wide: Cell::default(), signals_wait: Cell::default(), ahead: RefCell::default(), init: usi::decode(init).map_err(|e| JsError::new(&e.to_string()))?, memory: Memory::default(), reply: RefCell::default(), listings: RefCell::default(), synced: RefCell::default(), places: RefCell::default(), borrowed: RefCell::default(), last_thread: Cell::default(), names: RefCell::default(), arguments: Cell::default(), linux: Cell::default(), active: RefCell::default(), next_key: Cell::new(1), nudged: RefCell::default(), spurious: Cell::default(), options: RefCell::default(), next_mode: Cell::new(None), ended: Cell::default(), handlers: RefCell::default(), thrown: RefCell::default(), thread: Cell::default(), last_call: Cell::default(), sizes: RefCell::default(), port,
+        let core = Rc::new(Core { wide: Cell::default(), keeps_rights: Cell::default(), signals_wait: Cell::default(), ahead: RefCell::default(), init: usi::decode(init).map_err(|e| JsError::new(&e.to_string()))?, memory: Memory::default(), reply: RefCell::default(), listings: RefCell::default(), synced: RefCell::default(), places: RefCell::default(), borrowed: RefCell::default(), last_thread: Cell::default(), names: RefCell::default(), arguments: Cell::default(), linux: Cell::default(), active: RefCell::default(), next_key: Cell::new(1), nudged: RefCell::default(), spurious: Cell::default(), options: RefCell::default(), next_mode: Cell::new(None), ended: Cell::default(), handlers: RefCell::default(), thrown: RefCell::default(), thread: Cell::default(), last_call: Cell::default(), sizes: RefCell::default(), port,
             #[cfg(feature = "threads")] shared: RefCell::new(shared.dyn_into().ok()), next_id: Cell::new(1), waiting: RefCell::default() });
         {
             let mut a = core.ahead.borrow_mut();

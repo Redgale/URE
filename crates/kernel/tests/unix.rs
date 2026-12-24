@@ -103,11 +103,23 @@ t!(a_pseudo_terminal_joins_two_programs, |t| {
     t.p(p, Req::Close { fd: m }).await.unwrap(); assert_eq!(t.taken(c).await, bit(Signal::Hup)); assert_eq!(read(c, s).await.unwrap(), b""); err!(write(c, s, b"x"), EIO); err!(t.fd(c, &name, rw), ENOENT);
 });
 t!(limits_are_passed_on, |t| {
-    let p = t.spawn(&["/bin/cat"], |_| ()).await.unwrap(); let limit = async |p, what, to| t.p(p, Req::Limit { what, to }).await;
-    assert_eq!(limit(p, 7, None).await, Ok(Val::Limits(1024, 1024))); assert_eq!(limit(p, 7, Some((20, 64))).await, Ok(Val::Limits(20, 64))); assert_eq!(limit(p, 1, Some((5, 9))).await, Ok(Val::Limits(5, 9)));
+    let p = t.spawn(&["/bin/cat"], |_| ()).await.unwrap(); let limit = async |p, what, to| t.p(p, Req::Limit { pid: 0, what, to }).await;
+    assert_eq!(limit(p, 7, None).await, Ok(Val::Limits(1024, 4096))); assert_eq!(limit(p, 7, Some((20, 64))).await, Ok(Val::Limits(20, 64))); assert_eq!(limit(p, 1, Some((5, 9))).await, Ok(Val::Limits(5, 9)));
     err!(limit(p, 7, Some((20, 65))), EPERM); err!(limit(p, 7, Some((9, 8))), EINVAL); err!(limit(p, 16, None), EINVAL);
     let c = t.fork(p).await.unwrap(); assert_eq!((limit(c, 7, None).await, limit(c, 1, None).await), (Ok(Val::Limits(20, 64)), Ok(Val::Limits(5, 9)))); err!(t.p(c, Req::DupAbove { fd: 0, least: 20, cloexec: false }), EINVAL); assert_eq!(limit(c, 7, Some((64, 64))).await, Ok(Val::Limits(64, 64)));
+    // Those of another process.
+    let of = async |pid, to| t.p(p, Req::Limit { pid, what: 1, to }).await; assert_eq!(of(c, Some((3, 9))).await, Ok(Val::Limits(3, 9))); assert_eq!((limit(c, 1, None).await, limit(p, 1, None).await), (Ok(Val::Limits(3, 9)), Ok(Val::Limits(5, 9)))); err!(of(999, None), ESRCH);
     assert_eq!(limit(c, 6, Some((1, 1))).await, Ok(Val::Limits(1, 1))); err!(t.fork(c), EAGAIN);
+});
+t!(scheduling_policies_are_kept_and_passed_on, |t| {
+    const RESET: u32 = 0x4000_0000;
+    let p = t.spawn(&["/bin/cat"], |_| ()).await.unwrap(); let ask = async |p, pid, to| t.p(p, Req::Policy { pid, to }).await;
+    assert_eq!(ask(p, 0, None).await, Ok(Val::Num(0))); assert_eq!(ask(p, 0, Some((3, 0))).await, Ok(Val::Num(3)));
+    for wrong in [(3, 1), (1, 0), (1, 100), (4, 0), (99, 0)] { err!(ask(p, 0, Some(wrong)), EINVAL); } err!(ask(p, 0, Some((1, 5))), EPERM); err!(ask(p, 999, None), ESRCH);
+    let c = t.fork(p).await.unwrap(); assert_eq!(ask(c, 0, None).await, Ok(Val::Num(3))); assert_eq!(ask(p, c, Some((0, 0))).await, Ok(Val::Num(0)));
+    // What children do not get cannot be taken back, nor can being idle.
+    assert_eq!(ask(p, 0, Some((3 | RESET, 0))).await, Ok(Val::Num((3 | RESET) as u64))); let c = t.fork(p).await.unwrap(); assert_eq!(ask(c, 0, None).await, Ok(Val::Num(3))); err!(ask(p, 0, Some((3, 0))), EPERM);
+    ask(c, 0, Some((5, 0))).await.unwrap(); err!(ask(c, 0, Some((0, 0))), EPERM);
 });
 t!(descriptors_can_be_limited, |t| { let p = t.spawn(&["/bin/cat"], |_| ()).await.unwrap(); assert_eq!(t.p(p, Req::MaxFds { to: Some(30) }).await, Ok(Val::Num(1024))); let c = t.fork(p).await.unwrap(); err!(t.p(c, Req::DupAbove { fd: 0, least: 30, cloexec: false }), EINVAL); t.p(c, Req::DupAbove { fd: 0, least: 29, cloexec: false }).await.unwrap(); err!(t.p(c, Req::Dup { fd: 0, to: Some(30) }), EBADF); err!(t.p(c, Req::MaxFds { to: Some(5000) }), EPERM); });
 t!(a_pipes_other_end_never_gets_ready, |t| { let (r, w) = t.pipe().await; assert_eq!(t.c(Req::Poll { subs: vec![(w, Want::Read), (r, Want::Write)], timeout_ms: Some(2.0) }).await, Ok(Val::Ready(vec![]))); });
@@ -176,7 +188,7 @@ t!(named_pipes_join_two_programs, |t| {
     t.p(q, Req::Close { fd: w }).await.unwrap(); assert_eq!(read().await, b""); assert_eq!(t.p(p, Req::Readdir { fd: t.fd(p, "/tmp", OpenFlags { directory: true, ..R }).await.unwrap() }).await.unwrap().entries().unwrap()[0].kind, NodeKind::Pipe);
 });
 t!(files_grow_only_to_the_limit, |t| {
-    t.file("/bin/cat2", WASM).await; let p = t.spawn(&["/bin/cat2"], |_| ()).await.unwrap(); let f = t.fd(p, "/tmp/f", OpenFlags { write: true, create: true, ..R }).await.unwrap(); t.p(p, Req::Limit { what: 1, to: Some((10, 20)) }).await.unwrap(); t.p(p, Req::Signals { set: Some((bit(Signal::Xfsz), 0, 0)) }).await.unwrap();
+    t.file("/bin/cat2", WASM).await; let p = t.spawn(&["/bin/cat2"], |_| ()).await.unwrap(); let f = t.fd(p, "/tmp/f", OpenFlags { write: true, create: true, ..R }).await.unwrap(); t.p(p, Req::Limit { pid: 0, what: 1, to: Some((10, 20)) }).await.unwrap(); t.p(p, Req::Signals { set: Some((bit(Signal::Xfsz), 0, 0)) }).await.unwrap();
     let write = async |n, at| t.p(p, Req::Write { fd: f, data: vec![b'x'; n], at }).await; assert_eq!(write(8, None).await, Ok(Val::Num(8))); assert_eq!(write(8, None).await, Ok(Val::Num(2))); err!(write(1, None), EFBIG); assert_eq!(write(1, Some(3)).await, Ok(Val::Num(1)));
     err!(t.p(p, Req::Truncate { fd: f, size: 11 }), EFBIG); t.p(p, Req::Truncate { fd: f, size: 10 }).await.unwrap(); assert_eq!(t.p(p, Req::Stat { at: "/tmp/f".into() }).await.unwrap().stat().unwrap().size, 10);
 });

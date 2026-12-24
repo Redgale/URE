@@ -52,6 +52,8 @@ pub fn package() -> Res<(Manifest, Files)> {
     for d in ["pkg/linux_wasm", "pkg/include", "lib/wasm", "lib/time"] { add(&mut f, &at.join(d), &format!("{to}/{d}"), &|_| true)?; }
     for n in ["VERSION", "go.env"] { f.push((format!("{to}/{n}"), fs::read(at.join(n))?)); }
     for n in ["LICENSE", "PATENTS"] { f.push((format!("/usr/share/licenses/go/{n}"), fs::read(at.join(n))?)); }
+    // Of what the tools contain.
+    add(&mut f, &at.join("src/cmd/vendor"), "/usr/share/licenses/go/vendor", &|p| p.rsplit('/').next().is_some_and(|n| n.starts_with("LICENSE") || n.starts_with("NOTICE")))?;
     for t in ["go", "gofmt"] { f.push((format!("/usr/bin/{t}"), crate::packages::applet(&format!("{to}/bin/{t}")))); }
     Ok((Manifest {
         name: "go".into(), version: "1.27.5".into(), title: "Go".into(),

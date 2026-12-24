@@ -1,6 +1,6 @@
 diff -ruN a/go.env b/go.env
---- a/go.env	2026-12-23 21:47:57.367469543 -0500
-+++ b/go.env	2026-12-23 21:47:58.095932497 -0500
+--- a/go.env	2026-12-23 23:49:57.132799607 -0500
++++ b/go.env	2026-12-23 23:49:57.825299774 -0500
 @@ -7,6 +7,5 @@
  GOPROXY=https://proxy.golang.org,direct
  GOSUMDB=sum.golang.org
@@ -12,7 +12,7 @@ diff -ruN a/go.env b/go.env
 +GOTOOLCHAIN=local
 diff -ruN a/lib/wasm/asm_xsys_unix_linux.s b/lib/wasm/asm_xsys_unix_linux.s
 --- a/lib/wasm/asm_xsys_unix_linux.s	1969-12-31 19:00:00.000000000 -0500
-+++ b/lib/wasm/asm_xsys_unix_linux.s	2026-12-23 21:47:58.095044454 -0500
++++ b/lib/wasm/asm_xsys_unix_linux.s	2026-12-23 23:49:57.824379115 -0500
 @@ -0,0 +1,51 @@
 +// Copyright 2026 The Go Authors. All rights reserved.
 +// Use of this source code is governed by a BSD-style
@@ -67,7 +67,7 @@ diff -ruN a/lib/wasm/asm_xsys_unix_linux.s b/lib/wasm/asm_xsys_unix_linux.s
 +	RET
 diff -ruN a/src/cmd/compile/archs.go b/src/cmd/compile/archs.go
 --- a/src/cmd/compile/archs.go	1969-12-31 19:00:00.000000000 -0500
-+++ b/src/cmd/compile/archs.go	2026-12-23 21:47:57.478951481 -0500
++++ b/src/cmd/compile/archs.go	2026-12-23 23:49:57.216516836 -0500
 @@ -0,0 +1,39 @@
 +// Copyright 2026 The Go Authors. All rights reserved.
 +// Use of this source code is governed by a BSD-style
@@ -110,7 +110,7 @@ diff -ruN a/src/cmd/compile/archs.go b/src/cmd/compile/archs.go
 +}
 diff -ruN a/src/cmd/compile/archs_linux_wasm.go b/src/cmd/compile/archs_linux_wasm.go
 --- a/src/cmd/compile/archs_linux_wasm.go	1969-12-31 19:00:00.000000000 -0500
-+++ b/src/cmd/compile/archs_linux_wasm.go	2026-12-23 21:47:57.478976275 -0500
++++ b/src/cmd/compile/archs_linux_wasm.go	2026-12-23 23:49:57.216540164 -0500
 @@ -0,0 +1,12 @@
 +// Copyright 2026 The Go Authors. All rights reserved.
 +// Use of this source code is governed by a BSD-style
@@ -125,8 +125,8 @@ diff -ruN a/src/cmd/compile/archs_linux_wasm.go b/src/cmd/compile/archs_linux_wa
 +
 +var archInits = map[string]func(*ssagen.ArchInfo){"wasm": wasm.Init}
 diff -ruN a/src/cmd/compile/internal/ssa/config.go b/src/cmd/compile/internal/ssa/config.go
---- a/src/cmd/compile/internal/ssa/config.go	2026-12-23 21:47:55.907728993 -0500
-+++ b/src/cmd/compile/internal/ssa/config.go	2026-12-23 21:47:57.453712545 -0500
+--- a/src/cmd/compile/internal/ssa/config.go	2026-12-23 23:49:56.503060944 -0500
++++ b/src/cmd/compile/internal/ssa/config.go	2026-12-23 23:49:57.194178586 -0500
 @@ -175,190 +175,9 @@
  // NewConfig returns a new configuration object for the given architecture.
  func NewConfig(arch string, types Types, ctxt *obj.Link, optimize, softfloat bool) *Config {
@@ -545,7 +545,7 @@ diff -ruN a/src/cmd/compile/internal/ssa/config.go b/src/cmd/compile/internal/ss
  		// Assumes that the following costs from https://gmplib.org/~tege/x86-timing.pdf:
 diff -ruN a/src/cmd/compile/internal/ssa/only_other.go b/src/cmd/compile/internal/ssa/only_other.go
 --- a/src/cmd/compile/internal/ssa/only_other.go	1969-12-31 19:00:00.000000000 -0500
-+++ b/src/cmd/compile/internal/ssa/only_other.go	2026-12-23 21:47:57.466307882 -0500
++++ b/src/cmd/compile/internal/ssa/only_other.go	2026-12-23 23:49:57.203578644 -0500
 @@ -0,0 +1,9 @@
 +// Copyright 2026 The Go Authors. All rights reserved.
 +// Use of this source code is governed by a BSD-style
@@ -558,7 +558,7 @@ diff -ruN a/src/cmd/compile/internal/ssa/only_other.go b/src/cmd/compile/interna
 +const onlyWasm = false
 diff -ruN a/src/cmd/compile/internal/ssa/only_wasm.go b/src/cmd/compile/internal/ssa/only_wasm.go
 --- a/src/cmd/compile/internal/ssa/only_wasm.go	1969-12-31 19:00:00.000000000 -0500
-+++ b/src/cmd/compile/internal/ssa/only_wasm.go	2026-12-23 21:47:57.466277920 -0500
++++ b/src/cmd/compile/internal/ssa/only_wasm.go	2026-12-23 23:49:57.203543304 -0500
 @@ -0,0 +1,11 @@
 +// Copyright 2026 The Go Authors. All rights reserved.
 +// Use of this source code is governed by a BSD-style
@@ -572,8 +572,8 @@ diff -ruN a/src/cmd/compile/internal/ssa/only_wasm.go b/src/cmd/compile/internal
 +// has only this architecture.
 +const onlyWasm = true
 diff -ruN a/src/cmd/compile/main.go b/src/cmd/compile/main.go
---- a/src/cmd/compile/main.go	2026-12-23 21:47:56.030278681 -0500
-+++ b/src/cmd/compile/main.go	2026-12-23 21:47:57.478878566 -0500
+--- a/src/cmd/compile/main.go	2026-12-23 23:49:56.546179127 -0500
++++ b/src/cmd/compile/main.go	2026-12-23 23:49:57.216441407 -0500
 @@ -5,43 +5,14 @@
  package main
  
@@ -619,8 +619,8 @@ diff -ruN a/src/cmd/compile/main.go b/src/cmd/compile/main.go
  	// disable timestamps for reproducible output
  	log.SetFlags(0)
 diff -ruN a/src/cmd/dist/build.go b/src/cmd/dist/build.go
---- a/src/cmd/dist/build.go	2026-12-23 21:47:56.037063709 -0500
-+++ b/src/cmd/dist/build.go	2026-12-23 21:47:57.484943800 -0500
+--- a/src/cmd/dist/build.go	2026-12-23 23:49:56.548965970 -0500
++++ b/src/cmd/dist/build.go	2026-12-23 23:49:57.219226573 -0500
 @@ -1814,6 +1814,7 @@
  	"ios/amd64":       true,
  	"js/wasm":         false,
@@ -631,7 +631,7 @@ diff -ruN a/src/cmd/dist/build.go b/src/cmd/dist/build.go
  	"netbsd/arm":      true,
 diff -ruN a/src/cmd/go/internal/load/linuxwasm.go b/src/cmd/go/internal/load/linuxwasm.go
 --- a/src/cmd/go/internal/load/linuxwasm.go	1969-12-31 19:00:00.000000000 -0500
-+++ b/src/cmd/go/internal/load/linuxwasm.go	2026-12-23 21:47:57.490228687 -0500
++++ b/src/cmd/go/internal/load/linuxwasm.go	2026-12-23 23:49:57.228690607 -0500
 @@ -0,0 +1,40 @@
 +// Copyright 2026 The Go Authors. All rights reserved.
 +// Use of this source code is governed by a BSD-style
@@ -674,8 +674,8 @@ diff -ruN a/src/cmd/go/internal/load/linuxwasm.go b/src/cmd/go/internal/load/lin
 +	}
 +}
 diff -ruN a/src/cmd/go/internal/load/pkg.go b/src/cmd/go/internal/load/pkg.go
---- a/src/cmd/go/internal/load/pkg.go	2026-12-23 21:47:56.055832746 -0500
-+++ b/src/cmd/go/internal/load/pkg.go	2026-12-23 21:47:57.490027332 -0500
+--- a/src/cmd/go/internal/load/pkg.go	2026-12-23 23:49:56.556131917 -0500
++++ b/src/cmd/go/internal/load/pkg.go	2026-12-23 23:49:57.228490230 -0500
 @@ -940,6 +940,10 @@
  			} else {
  				buildContext.GOPATH = "" // Clear GOPATH so packages are imported as pure module packages
@@ -709,8 +709,8 @@ diff -ruN a/src/cmd/go/internal/load/pkg.go b/src/cmd/go/internal/load/pkg.go
  				// Override data.p.Root, since ImportDir sets it to $GOPATH, if
  				// the module is inside $GOPATH/src.
 diff -ruN a/src/cmd/go/internal/work/action.go b/src/cmd/go/internal/work/action.go
---- a/src/cmd/go/internal/work/action.go	2026-12-23 21:47:56.082891909 -0500
-+++ b/src/cmd/go/internal/work/action.go	2026-12-23 21:47:57.496395821 -0500
+--- a/src/cmd/go/internal/work/action.go	2026-12-23 23:49:56.565856112 -0500
++++ b/src/cmd/go/internal/work/action.go	2026-12-23 23:49:57.242025224 -0500
 @@ -681,6 +681,15 @@
  				return a
  			}
@@ -728,8 +728,8 @@ diff -ruN a/src/cmd/go/internal/work/action.go b/src/cmd/go/internal/work/action
  			if cfg.BuildToolchainName == "gccgo" {
  				// the target name is needed for cgo.
 diff -ruN a/src/cmd/go/internal/work/gc.go b/src/cmd/go/internal/work/gc.go
---- a/src/cmd/go/internal/work/gc.go	2026-12-23 21:47:56.084608839 -0500
-+++ b/src/cmd/go/internal/work/gc.go	2026-12-23 21:47:57.496457282 -0500
+--- a/src/cmd/go/internal/work/gc.go	2026-12-23 23:49:56.566150567 -0500
++++ b/src/cmd/go/internal/work/gc.go	2026-12-23 23:49:57.242107777 -0500
 @@ -413,7 +413,11 @@
  
  	var ofiles []string
@@ -745,7 +745,7 @@ diff -ruN a/src/cmd/go/internal/work/gc.go b/src/cmd/go/internal/work/gc.go
  		if err := b.Shell(a).run(p.Dir, p.ImportPath, cfgChangedEnv, args1...); err != nil {
 diff -ruN a/src/cmd/go/internal/work/prebuilt.go b/src/cmd/go/internal/work/prebuilt.go
 --- a/src/cmd/go/internal/work/prebuilt.go	1969-12-31 19:00:00.000000000 -0500
-+++ b/src/cmd/go/internal/work/prebuilt.go	2026-12-23 21:47:57.496433955 -0500
++++ b/src/cmd/go/internal/work/prebuilt.go	2026-12-23 23:49:57.242070551 -0500
 @@ -0,0 +1,29 @@
 +// Copyright 2026 The Go Authors. All rights reserved.
 +// Use of this source code is governed by a BSD-style
@@ -777,8 +777,8 @@ diff -ruN a/src/cmd/go/internal/work/prebuilt.go b/src/cmd/go/internal/work/preb
 +	return file
 +}
 diff -ruN a/src/cmd/internal/obj/wasm/wasmobj.go b/src/cmd/internal/obj/wasm/wasmobj.go
---- a/src/cmd/internal/obj/wasm/wasmobj.go	2026-12-23 21:47:56.241702047 -0500
-+++ b/src/cmd/internal/obj/wasm/wasmobj.go	2026-12-23 21:47:57.543679392 -0500
+--- a/src/cmd/internal/obj/wasm/wasmobj.go	2026-12-23 23:49:56.619956419 -0500
++++ b/src/cmd/internal/obj/wasm/wasmobj.go	2026-12-23 23:49:57.378597893 -0500
 @@ -1039,6 +1039,7 @@
  // Wasm ABI. This is a list of exceptions.
  var notUsePC_B = map[string]bool{
@@ -797,8 +797,8 @@ diff -ruN a/src/cmd/internal/obj/wasm/wasmobj.go b/src/cmd/internal/obj/wasm/was
  		"wasm_pc_f_loop", "runtime.wasmDiv", "runtime.wasmTruncS", "runtime.wasmTruncU", "memeqbody":
  		varDecls = []*varDecl{}
 diff -ruN a/src/cmd/link/internal/ld/dwarf.go b/src/cmd/link/internal/ld/dwarf.go
---- a/src/cmd/link/internal/ld/dwarf.go	2026-12-23 21:47:56.265434907 -0500
-+++ b/src/cmd/link/internal/ld/dwarf.go	2026-12-23 21:47:57.549384520 -0500
+--- a/src/cmd/link/internal/ld/dwarf.go	2026-12-23 23:49:56.627232646 -0500
++++ b/src/cmd/link/internal/ld/dwarf.go	2026-12-23 23:49:57.390222145 -0500
 @@ -1721,7 +1721,7 @@
  	if *FlagW { // disable dwarf
  		return false
@@ -809,8 +809,8 @@ diff -ruN a/src/cmd/link/internal/ld/dwarf.go b/src/cmd/link/internal/ld/dwarf.g
  	}
  
 diff -ruN a/src/cmd/link/internal/ld/sym.go b/src/cmd/link/internal/ld/sym.go
---- a/src/cmd/link/internal/ld/sym.go	2026-12-23 21:47:56.272291313 -0500
-+++ b/src/cmd/link/internal/ld/sym.go	2026-12-23 21:47:57.550638327 -0500
+--- a/src/cmd/link/internal/ld/sym.go	2026-12-23 23:49:56.628595337 -0500
++++ b/src/cmd/link/internal/ld/sym.go	2026-12-23 23:49:57.391540485 -0500
 @@ -71,6 +71,9 @@
  // computeTLSOffset records the thread-local storage offset.
  // Not used for Android where the TLS offset is determined at runtime.
@@ -822,8 +822,8 @@ diff -ruN a/src/cmd/link/internal/ld/sym.go b/src/cmd/link/internal/ld/sym.go
  	default:
  		log.Fatalf("unknown thread-local storage offset for %v", ctxt.HeadType)
 diff -ruN a/src/cmd/link/internal/wasm/asm.go b/src/cmd/link/internal/wasm/asm.go
---- a/src/cmd/link/internal/wasm/asm.go	2026-12-23 21:47:56.282358294 -0500
-+++ b/src/cmd/link/internal/wasm/asm.go	2026-12-23 21:47:57.553265300 -0500
+--- a/src/cmd/link/internal/wasm/asm.go	2026-12-23 23:49:56.633189485 -0500
++++ b/src/cmd/link/internal/wasm/asm.go	2026-12-23 23:49:57.394531616 -0500
 @@ -68,6 +68,7 @@
  
  var wasmFuncTypes = map[string]*wasmFuncType{
@@ -848,8 +848,8 @@ diff -ruN a/src/cmd/link/internal/wasm/asm.go b/src/cmd/link/internal/wasm/asm.g
  		case ld.BuildModeCShared:
  			entry = "_rt0_wasm_wasip1_lib"
 diff -ruN a/src/cmd/vendor/golang.org/x/telemetry/internal/telemetry/dir.go b/src/cmd/vendor/golang.org/x/telemetry/internal/telemetry/dir.go
---- a/src/cmd/vendor/golang.org/x/telemetry/internal/telemetry/dir.go	2026-12-23 21:47:56.414243716 -0500
-+++ b/src/cmd/vendor/golang.org/x/telemetry/internal/telemetry/dir.go	2026-12-23 21:47:57.605071711 -0500
+--- a/src/cmd/vendor/golang.org/x/telemetry/internal/telemetry/dir.go	2026-12-23 23:49:56.672052953 -0500
++++ b/src/cmd/vendor/golang.org/x/telemetry/internal/telemetry/dir.go	2026-12-23 23:49:57.439191775 -0500
 @@ -159,5 +159,6 @@
  	// These platforms fundamentally can't be supported:
  	runtime.GOOS == "js" || // #60971
@@ -858,8 +858,8 @@ diff -ruN a/src/cmd/vendor/golang.org/x/telemetry/internal/telemetry/dir.go b/sr
  	runtime.GOOS == "plan9" || // https://github.com/golang/go/issues/57540#issuecomment-1470766639
  	runtime.GOARCH == "mips" || runtime.GOARCH == "mipsle" // mips lacks cross-process 64-bit atomics
 diff -ruN a/src/crypto/x509/root_wasm.go b/src/crypto/x509/root_wasm.go
---- a/src/crypto/x509/root_wasm.go	2026-12-23 21:47:56.660715980 -0500
-+++ b/src/crypto/x509/root_wasm.go	2026-12-23 21:47:57.807538656 -0500
+--- a/src/crypto/x509/root_wasm.go	2026-12-23 23:49:56.783812164 -0500
++++ b/src/crypto/x509/root_wasm.go	2026-12-23 23:49:57.553071115 -0500
 @@ -2,7 +2,7 @@
  // Use of this source code is governed by a BSD-style
  // license that can be found in the LICENSE file.
@@ -870,8 +870,8 @@ diff -ruN a/src/crypto/x509/root_wasm.go b/src/crypto/x509/root_wasm.go
  package x509
  
 diff -ruN a/src/internal/platform/zosarch.go b/src/internal/platform/zosarch.go
---- a/src/internal/platform/zosarch.go	2026-12-23 21:47:56.897743277 -0500
-+++ b/src/internal/platform/zosarch.go	2026-12-23 21:47:57.926143379 -0500
+--- a/src/internal/platform/zosarch.go	2026-12-23 23:49:56.901147086 -0500
++++ b/src/internal/platform/zosarch.go	2026-12-23 23:49:57.616429980 -0500
 @@ -38,6 +38,7 @@
  	{"linux", "ppc64le"},
  	{"linux", "riscv64"},
@@ -889,8 +889,8 @@ diff -ruN a/src/internal/platform/zosarch.go b/src/internal/platform/zosarch.go
  	{"linux", "sparc64"}:   {CgoSupported: true, Broken: true},
  	{"netbsd", "386"}:      {CgoSupported: true},
 diff -ruN a/src/internal/poll/fd_unix.go b/src/internal/poll/fd_unix.go
---- a/src/internal/poll/fd_unix.go	2026-12-23 21:47:56.898763671 -0500
-+++ b/src/internal/poll/fd_unix.go	2026-12-23 21:47:57.926810511 -0500
+--- a/src/internal/poll/fd_unix.go	2026-12-23 23:49:56.903650369 -0500
++++ b/src/internal/poll/fd_unix.go	2026-12-23 23:49:57.617128192 -0500
 @@ -35,6 +35,9 @@
  	// Non-zero if this file has been set to blocking mode.
  	isBlocking uint32
@@ -913,8 +913,8 @@ diff -ruN a/src/internal/poll/fd_unix.go b/src/internal/poll/fd_unix.go
  		if err != nil {
 diff -ruN a/src/internal/poll/readable_linux_wasm.go b/src/internal/poll/readable_linux_wasm.go
 --- a/src/internal/poll/readable_linux_wasm.go	1969-12-31 19:00:00.000000000 -0500
-+++ b/src/internal/poll/readable_linux_wasm.go	2026-12-23 21:47:57.927639887 -0500
-@@ -0,0 +1,41 @@
++++ b/src/internal/poll/readable_linux_wasm.go	2026-12-23 23:49:57.617946463 -0500
+@@ -0,0 +1,46 @@
 +// Copyright 2026 The Go Authors. All rights reserved.
 +// Use of this source code is governed by a BSD-style
 +// license that can be found in the LICENSE file.
@@ -924,6 +924,7 @@ diff -ruN a/src/internal/poll/readable_linux_wasm.go b/src/internal/poll/readabl
 +import (
 +	"internal/syscall/unix"
 +	"sync/atomic"
++	"syscall"
 +)
 +
 +// readiness is whether the poller has been asked about a file in blocking mode.
@@ -937,6 +938,10 @@ diff -ruN a/src/internal/poll/readable_linux_wasm.go b/src/internal/poll/readabl
 +// The file stays in blocking mode, as other processes may share it.
 +func (fd *FD) awaitReadable() error {
 +	if atomic.LoadUint32(&fd.isBlocking) == 0 {
++		return nil
++	}
++	// Another process, or this one, may have put it into the other mode.
++	if flags, err := unix.Fcntl(fd.Sysfd, syscall.F_GETFL, 0); err == nil && flags&syscall.O_NONBLOCK != 0 {
 +		return nil
 +	}
 +	if !fd.asked {
@@ -958,7 +963,7 @@ diff -ruN a/src/internal/poll/readable_linux_wasm.go b/src/internal/poll/readabl
 +}
 diff -ruN a/src/internal/poll/readable_other.go b/src/internal/poll/readable_other.go
 --- a/src/internal/poll/readable_other.go	1969-12-31 19:00:00.000000000 -0500
-+++ b/src/internal/poll/readable_other.go	2026-12-23 21:47:57.927616350 -0500
++++ b/src/internal/poll/readable_other.go	2026-12-23 23:49:57.617922716 -0500
 @@ -0,0 +1,11 @@
 +// Copyright 2026 The Go Authors. All rights reserved.
 +// Use of this source code is governed by a BSD-style
@@ -973,7 +978,7 @@ diff -ruN a/src/internal/poll/readable_other.go b/src/internal/poll/readable_oth
 +func (fd *FD) awaitReadable() error { return nil }
 diff -ruN a/src/internal/runtime/syscall/linux/asm_linux_wasm.s b/src/internal/runtime/syscall/linux/asm_linux_wasm.s
 --- a/src/internal/runtime/syscall/linux/asm_linux_wasm.s	1969-12-31 19:00:00.000000000 -0500
-+++ b/src/internal/runtime/syscall/linux/asm_linux_wasm.s	2026-12-23 21:47:57.936641007 -0500
++++ b/src/internal/runtime/syscall/linux/asm_linux_wasm.s	2026-12-23 23:49:57.625661578 -0500
 @@ -0,0 +1,24 @@
 +// Copyright 2022 The Go Authors. All rights reserved.
 +// Use of this source code is governed by a BSD-style
@@ -1001,7 +1006,7 @@ diff -ruN a/src/internal/runtime/syscall/linux/asm_linux_wasm.s b/src/internal/r
 +	Return
 diff -ruN a/src/internal/runtime/syscall/linux/defs_linux_wasm.go b/src/internal/runtime/syscall/linux/defs_linux_wasm.go
 --- a/src/internal/runtime/syscall/linux/defs_linux_wasm.go	1969-12-31 19:00:00.000000000 -0500
-+++ b/src/internal/runtime/syscall/linux/defs_linux_wasm.go	2026-12-23 21:47:57.936572282 -0500
++++ b/src/internal/runtime/syscall/linux/defs_linux_wasm.go	2026-12-23 23:49:57.625588035 -0500
 @@ -0,0 +1,31 @@
 +// Copyright 2022 The Go Authors. All rights reserved.
 +// Use of this source code is governed by a BSD-style
@@ -1036,7 +1041,7 @@ diff -ruN a/src/internal/runtime/syscall/linux/defs_linux_wasm.go b/src/internal
 +}
 diff -ruN a/src/internal/runtime/syscall/linux/syscall6_asm.go b/src/internal/runtime/syscall/linux/syscall6_asm.go
 --- a/src/internal/runtime/syscall/linux/syscall6_asm.go	1969-12-31 19:00:00.000000000 -0500
-+++ b/src/internal/runtime/syscall/linux/syscall6_asm.go	2026-12-23 21:47:57.936594981 -0500
++++ b/src/internal/runtime/syscall/linux/syscall6_asm.go	2026-12-23 23:49:57.625611083 -0500
 @@ -0,0 +1,13 @@
 +// Copyright 2022 The Go Authors. All rights reserved.
 +// Use of this source code is governed by a BSD-style
@@ -1053,7 +1058,7 @@ diff -ruN a/src/internal/runtime/syscall/linux/syscall6_asm.go b/src/internal/ru
 +const SignalsWait = false
 diff -ruN a/src/internal/runtime/syscall/linux/syscall6_linux_wasm.go b/src/internal/runtime/syscall/linux/syscall6_linux_wasm.go
 --- a/src/internal/runtime/syscall/linux/syscall6_linux_wasm.go	1969-12-31 19:00:00.000000000 -0500
-+++ b/src/internal/runtime/syscall/linux/syscall6_linux_wasm.go	2026-12-23 21:47:57.936618238 -0500
++++ b/src/internal/runtime/syscall/linux/syscall6_linux_wasm.go	2026-12-23 23:49:57.625639019 -0500
 @@ -0,0 +1,90 @@
 +// Copyright 2022 The Go Authors. All rights reserved.
 +// Use of this source code is governed by a BSD-style
@@ -1146,8 +1151,8 @@ diff -ruN a/src/internal/runtime/syscall/linux/syscall6_linux_wasm.go b/src/inte
 +
 +func resume(sp, pc uintptr)
 diff -ruN a/src/internal/runtime/syscall/linux/syscall_linux.go b/src/internal/runtime/syscall/linux/syscall_linux.go
---- a/src/internal/runtime/syscall/linux/syscall_linux.go	2026-12-23 21:47:56.911426197 -0500
-+++ b/src/internal/runtime/syscall/linux/syscall_linux.go	2026-12-23 21:47:57.936523532 -0500
+--- a/src/internal/runtime/syscall/linux/syscall_linux.go	2026-12-23 23:49:56.910057899 -0500
++++ b/src/internal/runtime/syscall/linux/syscall_linux.go	2026-12-23 23:49:57.625538586 -0500
 @@ -12,8 +12,6 @@
  
  // TODO(https://go.dev/issue/51087): Move remaining syscalls to this package.
@@ -1158,8 +1163,8 @@ diff -ruN a/src/internal/runtime/syscall/linux/syscall_linux.go b/src/internal/r
  func EpollCreate1(flags int32) (fd int32, errno uintptr) {
  	r1, _, e := Syscall6(SYS_EPOLL_CREATE1, uintptr(flags), 0, 0, 0, 0, 0)
 diff -ruN a/src/internal/syscall/unix/at_sysnum_fstatat_linux.go b/src/internal/syscall/unix/at_sysnum_fstatat_linux.go
---- a/src/internal/syscall/unix/at_sysnum_fstatat_linux.go	2026-12-23 21:47:56.917127344 -0500
-+++ b/src/internal/syscall/unix/at_sysnum_fstatat_linux.go	2026-12-23 21:47:57.941976809 -0500
+--- a/src/internal/syscall/unix/at_sysnum_fstatat_linux.go	2026-12-23 23:49:56.913476185 -0500
++++ b/src/internal/syscall/unix/at_sysnum_fstatat_linux.go	2026-12-23 23:49:57.629620442 -0500
 @@ -2,7 +2,7 @@
  // Use of this source code is governed by a BSD-style
  // license that can be found in the LICENSE file.
@@ -1171,7 +1176,7 @@ diff -ruN a/src/internal/syscall/unix/at_sysnum_fstatat_linux.go b/src/internal/
  
 diff -ruN a/src/internal/syscall/unix/readable_linux_wasm.go b/src/internal/syscall/unix/readable_linux_wasm.go
 --- a/src/internal/syscall/unix/readable_linux_wasm.go	1969-12-31 19:00:00.000000000 -0500
-+++ b/src/internal/syscall/unix/readable_linux_wasm.go	2026-12-23 21:47:57.942359404 -0500
++++ b/src/internal/syscall/unix/readable_linux_wasm.go	2026-12-23 23:49:57.630012047 -0500
 @@ -0,0 +1,21 @@
 +// Copyright 2026 The Go Authors. All rights reserved.
 +// Use of this source code is governed by a BSD-style
@@ -1195,8 +1200,8 @@ diff -ruN a/src/internal/syscall/unix/readable_linux_wasm.go b/src/internal/sysc
 +	return e != 0 || n != 0
 +}
 diff -ruN a/src/internal/syscall/unix/renameat2_sysnum_linux.go b/src/internal/syscall/unix/renameat2_sysnum_linux.go
---- a/src/internal/syscall/unix/renameat2_sysnum_linux.go	2026-12-23 21:47:56.918708710 -0500
-+++ b/src/internal/syscall/unix/renameat2_sysnum_linux.go	2026-12-23 21:47:57.941719650 -0500
+--- a/src/internal/syscall/unix/renameat2_sysnum_linux.go	2026-12-23 23:49:56.914842368 -0500
++++ b/src/internal/syscall/unix/renameat2_sysnum_linux.go	2026-12-23 23:49:57.629363772 -0500
 @@ -2,7 +2,7 @@
  // Use of this source code is governed by a BSD-style
  // license that can be found in the LICENSE file.
@@ -1207,8 +1212,8 @@ diff -ruN a/src/internal/syscall/unix/renameat2_sysnum_linux.go b/src/internal/s
  package unix
  
 diff -ruN a/src/internal/syscall/unix/renameat_sysnum_linux.go b/src/internal/syscall/unix/renameat_sysnum_linux.go
---- a/src/internal/syscall/unix/renameat_sysnum_linux.go	2026-12-23 21:47:56.918733016 -0500
-+++ b/src/internal/syscall/unix/renameat_sysnum_linux.go	2026-12-23 21:47:57.942277480 -0500
+--- a/src/internal/syscall/unix/renameat_sysnum_linux.go	2026-12-23 23:49:56.914870444 -0500
++++ b/src/internal/syscall/unix/renameat_sysnum_linux.go	2026-12-23 23:49:57.629927259 -0500
 @@ -2,7 +2,7 @@
  // Use of this source code is governed by a BSD-style
  // license that can be found in the LICENSE file.
@@ -1219,8 +1224,8 @@ diff -ruN a/src/internal/syscall/unix/renameat_sysnum_linux.go b/src/internal/sy
  package unix
  
 diff -ruN a/src/internal/syscall/unix/sysnum_linux_generic.go b/src/internal/syscall/unix/sysnum_linux_generic.go
---- a/src/internal/syscall/unix/sysnum_linux_generic.go	2026-12-23 21:47:56.918989686 -0500
-+++ b/src/internal/syscall/unix/sysnum_linux_generic.go	2026-12-23 21:47:57.941688221 -0500
+--- a/src/internal/syscall/unix/sysnum_linux_generic.go	2026-12-23 23:49:56.915177051 -0500
++++ b/src/internal/syscall/unix/sysnum_linux_generic.go	2026-12-23 23:49:57.629337512 -0500
 @@ -2,7 +2,7 @@
  // Use of this source code is governed by a BSD-style
  // license that can be found in the LICENSE file.
@@ -1231,8 +1236,8 @@ diff -ruN a/src/internal/syscall/unix/sysnum_linux_generic.go b/src/internal/sys
  package unix
  
 diff -ruN a/src/internal/syscall/unix/waitid_linux.go b/src/internal/syscall/unix/waitid_linux.go
---- a/src/internal/syscall/unix/waitid_linux.go	2026-12-23 21:47:56.919273734 -0500
-+++ b/src/internal/syscall/unix/waitid_linux.go	2026-12-23 21:47:57.942251219 -0500
+--- a/src/internal/syscall/unix/waitid_linux.go	2026-12-23 23:49:56.915478001 -0500
++++ b/src/internal/syscall/unix/waitid_linux.go	2026-12-23 23:49:57.629899602 -0500
 @@ -15,7 +15,17 @@
  )
  
@@ -1254,7 +1259,7 @@ diff -ruN a/src/internal/syscall/unix/waitid_linux.go b/src/internal/syscall/uni
  	}
 diff -ruN a/src/internal/syscall/unix/wait_linux.go b/src/internal/syscall/unix/wait_linux.go
 --- a/src/internal/syscall/unix/wait_linux.go	1969-12-31 19:00:00.000000000 -0500
-+++ b/src/internal/syscall/unix/wait_linux.go	2026-12-23 21:47:57.942303740 -0500
++++ b/src/internal/syscall/unix/wait_linux.go	2026-12-23 23:49:57.629959247 -0500
 @@ -0,0 +1,13 @@
 +// Copyright 2026 The Go Authors. All rights reserved.
 +// Use of this source code is governed by a BSD-style
@@ -1271,7 +1276,7 @@ diff -ruN a/src/internal/syscall/unix/wait_linux.go b/src/internal/syscall/unix/
 +func waitForChild(changes uint32) {}
 diff -ruN a/src/internal/syscall/unix/wait_linux_wasm.go b/src/internal/syscall/unix/wait_linux_wasm.go
 --- a/src/internal/syscall/unix/wait_linux_wasm.go	1969-12-31 19:00:00.000000000 -0500
-+++ b/src/internal/syscall/unix/wait_linux_wasm.go	2026-12-23 21:47:57.942333283 -0500
++++ b/src/internal/syscall/unix/wait_linux_wasm.go	2026-12-23 23:49:57.629985438 -0500
 @@ -0,0 +1,18 @@
 +// Copyright 2026 The Go Authors. All rights reserved.
 +// Use of this source code is governed by a BSD-style
@@ -1292,8 +1297,8 @@ diff -ruN a/src/internal/syscall/unix/wait_linux_wasm.go b/src/internal/syscall/
 +//go:linkname waitForChild syscall.waitForChild
 +func waitForChild(changes uint32)
 diff -ruN a/src/net/http/transport_default_other.go b/src/net/http/transport_default_other.go
---- a/src/net/http/transport_default_other.go	2026-12-23 21:47:57.045664602 -0500
-+++ b/src/net/http/transport_default_other.go	2026-12-23 21:47:57.985846564 -0500
+--- a/src/net/http/transport_default_other.go	2026-12-23 23:49:56.974402796 -0500
++++ b/src/net/http/transport_default_other.go	2026-12-23 23:49:57.667153487 -0500
 @@ -2,7 +2,7 @@
  // Use of this source code is governed by a BSD-style
  // license that can be found in the LICENSE file.
@@ -1304,8 +1309,8 @@ diff -ruN a/src/net/http/transport_default_other.go b/src/net/http/transport_def
  package http
  
 diff -ruN a/src/os/exec/lp_wasm.go b/src/os/exec/lp_wasm.go
---- a/src/os/exec/lp_wasm.go	2026-12-23 21:47:57.077521503 -0500
-+++ b/src/os/exec/lp_wasm.go	2026-12-23 21:47:57.999417597 -0500
+--- a/src/os/exec/lp_wasm.go	2026-12-23 23:49:56.990728893 -0500
++++ b/src/os/exec/lp_wasm.go	2026-12-23 23:49:57.685335849 -0500
 @@ -2,7 +2,7 @@
  // Use of this source code is governed by a BSD-style
  // license that can be found in the LICENSE file.
@@ -1316,8 +1321,8 @@ diff -ruN a/src/os/exec/lp_wasm.go b/src/os/exec/lp_wasm.go
  package exec
  
 diff -ruN a/src/os/executable_wasm.go b/src/os/executable_wasm.go
---- a/src/os/executable_wasm.go	2026-12-23 21:47:57.078608317 -0500
-+++ b/src/os/executable_wasm.go	2026-12-23 21:47:58.000212471 -0500
+--- a/src/os/executable_wasm.go	2026-12-23 23:49:56.991621196 -0500
++++ b/src/os/executable_wasm.go	2026-12-23 23:49:57.686131142 -0500
 @@ -2,7 +2,7 @@
  // Use of this source code is governed by a BSD-style
  // license that can be found in the LICENSE file.
@@ -1328,8 +1333,8 @@ diff -ruN a/src/os/executable_wasm.go b/src/os/executable_wasm.go
  package os
  
 diff -ruN a/src/os/pipe_wasm.go b/src/os/pipe_wasm.go
---- a/src/os/pipe_wasm.go	2026-12-23 21:47:57.081573257 -0500
-+++ b/src/os/pipe_wasm.go	2026-12-23 21:47:58.000788739 -0500
+--- a/src/os/pipe_wasm.go	2026-12-23 23:49:56.992779179 -0500
++++ b/src/os/pipe_wasm.go	2026-12-23 23:49:57.686693930 -0500
 @@ -2,7 +2,7 @@
  // Use of this source code is governed by a BSD-style
  // license that can be found in the LICENSE file.
@@ -1340,8 +1345,8 @@ diff -ruN a/src/os/pipe_wasm.go b/src/os/pipe_wasm.go
  package os
  
 diff -ruN a/src/runtime/asm_wasm.s b/src/runtime/asm_wasm.s
---- a/src/runtime/asm_wasm.s	2026-12-23 21:47:57.097792496 -0500
-+++ b/src/runtime/asm_wasm.s	2026-12-23 21:47:58.007829877 -0500
+--- a/src/runtime/asm_wasm.s	2026-12-23 23:49:56.999848115 -0500
++++ b/src/runtime/asm_wasm.s	2026-12-23 23:49:57.694454653 -0500
 @@ -508,6 +508,60 @@
  	If
  	loop:
@@ -1404,8 +1409,8 @@ diff -ruN a/src/runtime/asm_wasm.s b/src/runtime/asm_wasm.s
  			Get SP
  			I32Const $8
 diff -ruN a/src/runtime/auxv_none.go b/src/runtime/auxv_none.go
---- a/src/runtime/auxv_none.go	2026-12-23 21:47:57.097990009 -0500
-+++ b/src/runtime/auxv_none.go	2026-12-23 21:47:58.008034445 -0500
+--- a/src/runtime/auxv_none.go	2026-12-23 23:49:57.000063159 -0500
++++ b/src/runtime/auxv_none.go	2026-12-23 23:49:57.694647906 -0500
 @@ -2,7 +2,7 @@
  // Use of this source code is governed by a BSD-style
  // license that can be found in the LICENSE file.
@@ -1416,8 +1421,8 @@ diff -ruN a/src/runtime/auxv_none.go b/src/runtime/auxv_none.go
  package runtime
  
 diff -ruN a/src/runtime/cgroup_linux.go b/src/runtime/cgroup_linux.go
---- a/src/runtime/cgroup_linux.go	2026-12-23 21:47:57.102127320 -0500
-+++ b/src/runtime/cgroup_linux.go	2026-12-23 21:47:58.010028649 -0500
+--- a/src/runtime/cgroup_linux.go	2026-12-23 23:49:57.003520347 -0500
++++ b/src/runtime/cgroup_linux.go	2026-12-23 23:49:57.696714257 -0500
 @@ -2,6 +2,8 @@
  // Use of this source code is governed by a BSD-style
  // license that can be found in the LICENSE file.
@@ -1427,9 +1432,18 @@ diff -ruN a/src/runtime/cgroup_linux.go b/src/runtime/cgroup_linux.go
  package runtime
  
  import (
+diff -ruN a/src/runtime/cgroup_linux_test.go b/src/runtime/cgroup_linux_test.go
+--- a/src/runtime/cgroup_linux_test.go	2026-12-23 23:49:57.003547516 -0500
++++ b/src/runtime/cgroup_linux_test.go	2026-12-23 23:49:57.696738981 -0500
+@@ -1,3 +1,5 @@
++//go:build !wasm
++
+ // Copyright 2025 The Go Authors. All rights reserved.
+ // Use of this source code is governed by a BSD-style
+ // license that can be found in the LICENSE file.
 diff -ruN a/src/runtime/cgroup_stubs.go b/src/runtime/cgroup_stubs.go
---- a/src/runtime/cgroup_stubs.go	2026-12-23 21:47:57.102178375 -0500
-+++ b/src/runtime/cgroup_stubs.go	2026-12-23 21:47:58.010082078 -0500
+--- a/src/runtime/cgroup_stubs.go	2026-12-23 23:49:57.003578037 -0500
++++ b/src/runtime/cgroup_stubs.go	2026-12-23 23:49:57.696766079 -0500
 @@ -2,7 +2,7 @@
  // Use of this source code is governed by a BSD-style
  // license that can be found in the LICENSE file.
@@ -1439,9 +1453,66 @@ diff -ruN a/src/runtime/cgroup_stubs.go b/src/runtime/cgroup_stubs.go
  
  package runtime
  
+diff -ruN a/src/runtime/crash_unix_test.go b/src/runtime/crash_unix_test.go
+--- a/src/runtime/crash_unix_test.go	2026-12-23 23:49:57.006644387 -0500
++++ b/src/runtime/crash_unix_test.go	2026-12-23 23:49:57.762500206 -0500
+@@ -2,7 +2,7 @@
+ // Use of this source code is governed by a BSD-style
+ // license that can be found in the LICENSE file.
+ 
+-//go:build unix
++//go:build unix && !wasm
+ 
+ package runtime_test
+ 
+diff -ruN a/src/runtime/export_linux_test.go b/src/runtime/export_linux_test.go
+--- a/src/runtime/export_linux_test.go	2026-12-23 23:49:57.010789451 -0500
++++ b/src/runtime/export_linux_test.go	2026-12-23 23:49:57.762471641 -0500
+@@ -1,3 +1,5 @@
++//go:build !wasm
++
+ // Copyright 2015 The Go Authors. All rights reserved.
+ // Use of this source code is governed by a BSD-style
+ // license that can be found in the LICENSE file.
+diff -ruN a/src/runtime/export_mmap_test.go b/src/runtime/export_mmap_test.go
+--- a/src/runtime/export_mmap_test.go	2026-12-23 23:49:57.010877103 -0500
++++ b/src/runtime/export_mmap_test.go	2026-12-23 23:49:57.697466736 -0500
+@@ -2,7 +2,7 @@
+ // Use of this source code is governed by a BSD-style
+ // license that can be found in the LICENSE file.
+ 
+-//go:build unix
++//go:build unix && !wasm
+ 
+ // Export guts for testing.
+ 
+diff -ruN a/src/runtime/export_unix_test.go b/src/runtime/export_unix_test.go
+--- a/src/runtime/export_unix_test.go	2026-12-23 23:49:57.011022374 -0500
++++ b/src/runtime/export_unix_test.go	2026-12-23 23:49:57.700473931 -0500
+@@ -2,7 +2,7 @@
+ // Use of this source code is governed by a BSD-style
+ // license that can be found in the LICENSE file.
+ 
+-//go:build unix
++//go:build unix && !wasm
+ 
+ package runtime
+ 
+diff -ruN a/src/runtime/fds_test.go b/src/runtime/fds_test.go
+--- a/src/runtime/fds_test.go	2026-12-23 23:49:57.011279952 -0500
++++ b/src/runtime/fds_test.go	2026-12-23 23:49:57.700645812 -0500
+@@ -2,7 +2,7 @@
+ // Use of this source code is governed by a BSD-style
+ // license that can be found in the LICENSE file.
+ 
+-//go:build unix
++//go:build unix && !wasm
+ 
+ package runtime_test
+ 
 diff -ruN a/src/runtime/lock_futex.go b/src/runtime/lock_futex.go
---- a/src/runtime/lock_futex.go	2026-12-23 21:47:57.110529473 -0500
-+++ b/src/runtime/lock_futex.go	2026-12-23 21:47:58.015364521 -0500
+--- a/src/runtime/lock_futex.go	2026-12-23 23:49:57.012505543 -0500
++++ b/src/runtime/lock_futex.go	2026-12-23 23:49:57.701993836 -0500
 @@ -2,7 +2,7 @@
  // Use of this source code is governed by a BSD-style
  // license that can be found in the LICENSE file.
@@ -1453,7 +1524,7 @@ diff -ruN a/src/runtime/lock_futex.go b/src/runtime/lock_futex.go
  
 diff -ruN a/src/runtime/lock_linux_wasm.go b/src/runtime/lock_linux_wasm.go
 --- a/src/runtime/lock_linux_wasm.go	1969-12-31 19:00:00.000000000 -0500
-+++ b/src/runtime/lock_linux_wasm.go	2026-12-23 21:47:58.049811380 -0500
++++ b/src/runtime/lock_linux_wasm.go	2026-12-23 23:49:57.762300947 -0500
 @@ -0,0 +1,114 @@
 +// Copyright 2018 The Go Authors. All rights reserved.
 +// Use of this source code is governed by a BSD-style
@@ -1570,8 +1641,8 @@ diff -ruN a/src/runtime/lock_linux_wasm.go b/src/runtime/lock_linux_wasm.go
 +
 +func checkTimeouts() {}
 diff -ruN a/src/runtime/mcache.go b/src/runtime/mcache.go
---- a/src/runtime/mcache.go	2026-12-23 21:47:57.112464660 -0500
-+++ b/src/runtime/mcache.go	2026-12-23 21:47:58.016282317 -0500
+--- a/src/runtime/mcache.go	2026-12-23 23:49:57.013504356 -0500
++++ b/src/runtime/mcache.go	2026-12-23 23:49:57.702904229 -0500
 @@ -158,6 +158,7 @@
  // Must run in a non-preemptible context since otherwise the owner of
  // c could change.
@@ -1581,8 +1652,8 @@ diff -ruN a/src/runtime/mcache.go b/src/runtime/mcache.go
  	s := c.alloc[spc]
  
 diff -ruN a/src/runtime/mem_linux.go b/src/runtime/mem_linux.go
---- a/src/runtime/mem_linux.go	2026-12-23 21:47:57.112946501 -0500
-+++ b/src/runtime/mem_linux.go	2026-12-23 21:47:58.016604359 -0500
+--- a/src/runtime/mem_linux.go	2026-12-23 23:49:57.013860481 -0500
++++ b/src/runtime/mem_linux.go	2026-12-23 23:49:57.703247224 -0500
 @@ -2,6 +2,8 @@
  // Use of this source code is governed by a BSD-style
  // license that can be found in the LICENSE file.
@@ -1594,7 +1665,7 @@ diff -ruN a/src/runtime/mem_linux.go b/src/runtime/mem_linux.go
  import (
 diff -ruN a/src/runtime/mem_linux_wasm.go b/src/runtime/mem_linux_wasm.go
 --- a/src/runtime/mem_linux_wasm.go	1969-12-31 19:00:00.000000000 -0500
-+++ b/src/runtime/mem_linux_wasm.go	2026-12-23 21:47:58.049782255 -0500
++++ b/src/runtime/mem_linux_wasm.go	2026-12-23 23:49:57.762274267 -0500
 @@ -0,0 +1,13 @@
 +// Copyright 2023 The Go Authors. All rights reserved.
 +// Use of this source code is governed by a BSD-style
@@ -1610,8 +1681,8 @@ diff -ruN a/src/runtime/mem_linux_wasm.go b/src/runtime/mem_linux_wasm.go
 +	// GOOS=js.
 +}
 diff -ruN a/src/runtime/mmap.go b/src/runtime/mmap.go
---- a/src/runtime/mmap.go	2026-12-23 21:47:57.117966058 -0500
-+++ b/src/runtime/mmap.go	2026-12-23 21:47:58.019055820 -0500
+--- a/src/runtime/mmap.go	2026-12-23 23:49:57.017909860 -0500
++++ b/src/runtime/mmap.go	2026-12-23 23:49:57.705685414 -0500
 @@ -2,7 +2,7 @@
  // Use of this source code is governed by a BSD-style
  // license that can be found in the LICENSE file.
@@ -1623,7 +1694,7 @@ diff -ruN a/src/runtime/mmap.go b/src/runtime/mmap.go
  
 diff -ruN a/src/runtime/mmap_linux_wasm.go b/src/runtime/mmap_linux_wasm.go
 --- a/src/runtime/mmap_linux_wasm.go	1969-12-31 19:00:00.000000000 -0500
-+++ b/src/runtime/mmap_linux_wasm.go	2026-12-23 21:47:58.049868301 -0500
++++ b/src/runtime/mmap_linux_wasm.go	2026-12-23 23:49:57.762359055 -0500
 @@ -0,0 +1,231 @@
 +// Copyright 2026 The Go Authors. All rights reserved.
 +// Use of this source code is governed by a BSD-style
@@ -1856,9 +1927,21 @@ diff -ruN a/src/runtime/mmap_linux_wasm.go b/src/runtime/mmap_linux_wasm.go
 +	r, _, e := linux.Syscall6(sys_fcntl, uintptr(fd), 1030 /* F_DUPFD_CLOEXEC */, 512, 0, 0, 0)
 +	return int32(r), e
 +}
+diff -ruN a/src/runtime/nbpipe_test.go b/src/runtime/nbpipe_test.go
+--- a/src/runtime/nbpipe_test.go	2026-12-23 23:49:57.018980820 -0500
++++ b/src/runtime/nbpipe_test.go	2026-12-23 23:49:57.700866444 -0500
+@@ -2,7 +2,7 @@
+ // Use of this source code is governed by a BSD-style
+ // license that can be found in the LICENSE file.
+ 
+-//go:build unix
++//go:build unix && !wasm
+ 
+ package runtime_test
+ 
 diff -ruN a/src/runtime/netpoll_epoll.go b/src/runtime/netpoll_epoll.go
---- a/src/runtime/netpoll_epoll.go	2026-12-23 21:47:57.119772037 -0500
-+++ b/src/runtime/netpoll_epoll.go	2026-12-23 21:47:58.020183352 -0500
+--- a/src/runtime/netpoll_epoll.go	2026-12-23 23:49:57.019150956 -0500
++++ b/src/runtime/netpoll_epoll.go	2026-12-23 23:49:57.706813365 -0500
 @@ -130,7 +130,14 @@
  	}
  	var events [128]linux.EpollEvent
@@ -1874,9 +1957,21 @@ diff -ruN a/src/runtime/netpoll_epoll.go b/src/runtime/netpoll_epoll.go
  	if errno != 0 {
  		if errno != _EINTR {
  			println("runtime: epollwait on fd", epfd, "failed with", errno)
+diff -ruN a/src/runtime/nosan_linux_test.go b/src/runtime/nosan_linux_test.go
+--- a/src/runtime/nosan_linux_test.go	2026-12-23 23:49:57.019541723 -0500
++++ b/src/runtime/nosan_linux_test.go	2026-12-23 23:49:57.762535127 -0500
+@@ -4,7 +4,7 @@
+ 
+ // The file contains tests that cannot run under race detector (or asan or msan) for some reason.
+ //
+-//go:build !race && !asan && !msan
++//go:build !wasm && (!race && !asan && !msan)
+ 
+ package runtime_test
+ 
 diff -ruN a/src/runtime/os_linux64.go b/src/runtime/os_linux64.go
---- a/src/runtime/os_linux64.go	2026-12-23 21:47:57.121782514 -0500
-+++ b/src/runtime/os_linux64.go	2026-12-23 21:47:58.021390713 -0500
+--- a/src/runtime/os_linux64.go	2026-12-23 23:49:57.020460217 -0500
++++ b/src/runtime/os_linux64.go	2026-12-23 23:49:57.707971558 -0500
 @@ -2,7 +2,7 @@
  // Use of this source code is governed by a BSD-style
  // license that can be found in the LICENSE file.
@@ -1887,8 +1982,8 @@ diff -ruN a/src/runtime/os_linux64.go b/src/runtime/os_linux64.go
  package runtime
  
 diff -ruN a/src/runtime/os_linux_generic.go b/src/runtime/os_linux_generic.go
---- a/src/runtime/os_linux_generic.go	2026-12-23 21:47:57.121895309 -0500
-+++ b/src/runtime/os_linux_generic.go	2026-12-23 21:47:58.021502810 -0500
+--- a/src/runtime/os_linux_generic.go	2026-12-23 23:49:57.020577272 -0500
++++ b/src/runtime/os_linux_generic.go	2026-12-23 23:49:57.708110404 -0500
 @@ -2,7 +2,7 @@
  // Use of this source code is governed by a BSD-style
  // license that can be found in the LICENSE file.
@@ -1899,8 +1994,8 @@ diff -ruN a/src/runtime/os_linux_generic.go b/src/runtime/os_linux_generic.go
  package runtime
  
 diff -ruN a/src/runtime/os_linux.go b/src/runtime/os_linux.go
---- a/src/runtime/os_linux.go	2026-12-23 21:47:57.121707993 -0500
-+++ b/src/runtime/os_linux.go	2026-12-23 21:47:58.021317239 -0500
+--- a/src/runtime/os_linux.go	2026-12-23 23:49:57.020378292 -0500
++++ b/src/runtime/os_linux.go	2026-12-23 23:49:57.707902763 -0500
 @@ -2,6 +2,8 @@
  // Use of this source code is governed by a BSD-style
  // license that can be found in the LICENSE file.
@@ -1911,8 +2006,8 @@ diff -ruN a/src/runtime/os_linux.go b/src/runtime/os_linux.go
  
  import (
 diff -ruN a/src/runtime/os_linux_noauxv.go b/src/runtime/os_linux_noauxv.go
---- a/src/runtime/os_linux_noauxv.go	2026-12-23 21:47:57.122012155 -0500
-+++ b/src/runtime/os_linux_noauxv.go	2026-12-23 21:47:58.021615675 -0500
+--- a/src/runtime/os_linux_noauxv.go	2026-12-23 23:49:57.020702779 -0500
++++ b/src/runtime/os_linux_noauxv.go	2026-12-23 23:49:57.708224875 -0500
 @@ -2,7 +2,7 @@
  // Use of this source code is governed by a BSD-style
  // license that can be found in the LICENSE file.
@@ -1923,8 +2018,8 @@ diff -ruN a/src/runtime/os_linux_noauxv.go b/src/runtime/os_linux_noauxv.go
  package runtime
  
 diff -ruN a/src/runtime/os_linux_novdso.go b/src/runtime/os_linux_novdso.go
---- a/src/runtime/os_linux_novdso.go	2026-12-23 21:47:57.122037997 -0500
-+++ b/src/runtime/os_linux_novdso.go	2026-12-23 21:47:58.021641936 -0500
+--- a/src/runtime/os_linux_novdso.go	2026-12-23 23:49:57.020736163 -0500
++++ b/src/runtime/os_linux_novdso.go	2026-12-23 23:49:57.708254209 -0500
 @@ -2,7 +2,7 @@
  // Use of this source code is governed by a BSD-style
  // license that can be found in the LICENSE file.
@@ -1936,8 +2031,8 @@ diff -ruN a/src/runtime/os_linux_novdso.go b/src/runtime/os_linux_novdso.go
  
 diff -ruN a/src/runtime/os_linux_wasm.go b/src/runtime/os_linux_wasm.go
 --- a/src/runtime/os_linux_wasm.go	1969-12-31 19:00:00.000000000 -0500
-+++ b/src/runtime/os_linux_wasm.go	2026-12-23 21:47:58.035425917 -0500
-@@ -0,0 +1,380 @@
++++ b/src/runtime/os_linux_wasm.go	2026-12-23 23:49:57.750080382 -0500
+@@ -0,0 +1,405 @@
 +// Copyright 2026 The Go Authors. All rights reserved.
 +// Use of this source code is governed by a BSD-style
 +// license that can be found in the LICENSE file.
@@ -2114,6 +2209,12 @@ diff -ruN a/src/runtime/os_linux_wasm.go b/src/runtime/os_linux_wasm.go
 +// process for the others, or continues it.
 +var sigHandled, sigIgnored uint32
 +
++// Ignored when the program started, as nohup does.
++var sigIgnoredFirst uint32
++
++// Handled, but only for those who ask for them.
++var sigQuiet uint32
++
 +//go:wasmimport ure_v0 signals
 +func tellKernel(set int32, handled, ignored, blocked uint32) int32
 +
@@ -2129,6 +2230,7 @@ diff -ruN a/src/runtime/os_linux_wasm.go b/src/runtime/os_linux_wasm.go
 +
 +func initsig(preinit bool) {
 +	sigIgnored = uint32(tellKernel(0, 0, 0, 0))
++	sigIgnoredFirst = sigIgnored
 +	for i := uint32(1); i < 32; i++ {
 +		if sigIgnored&sigbit(i) != 0 {
 +			sigInitIgnored(i)
@@ -2136,7 +2238,13 @@ diff -ruN a/src/runtime/os_linux_wasm.go b/src/runtime/os_linux_wasm.go
 +	}
 +	// Writing to a closed pipe fails (os_sigpipe), unless the user wants it otherwise;
 +	// SIGCHLD ends the wait of the scheduler; SIGQUIT shows what goroutines do.
-+	sigHandled = (sigbit(_SIGPIPE)|sigbit(_SIGQUIT))&^sigIgnored | sigbit(_SIGCHLD)
++	// Those that mean nothing to a Go program that does not ask for them must not end it.
++	for i := uint32(1); i < 32; i++ {
++		if f := sigtable[i].flags; f&_SigNotify != 0 && f&(_SigKill|_SigThrow|_SigPanic|_SigDefault|_SigIgn) == 0 {
++			sigQuiet |= sigbit(i)
++		}
++	}
++	sigHandled = (sigQuiet|sigbit(_SIGPIPE)|sigbit(_SIGQUIT))&^sigIgnored | sigbit(_SIGCHLD)
 +	tellKernel(1, sigHandled, sigIgnored, 0)
 +}
 +
@@ -2158,10 +2266,11 @@ diff -ruN a/src/runtime/os_linux_wasm.go b/src/runtime/os_linux_wasm.go
 +}
 +
 +func sigdisable(sig uint32) {
-+	if keep := sigbit(_SIGPIPE) | sigbit(_SIGQUIT) | sigbit(_SIGCHLD); sigbit(sig)&keep == 0 {
++	if keep := sigQuiet | sigbit(_SIGPIPE) | sigbit(_SIGQUIT) | sigbit(_SIGCHLD); sigbit(sig)&keep == 0 {
 +		sigHandled &^= sigbit(sig)
 +	}
-+	sigIgnored &^= sigbit(sig)
++	sigIgnored = sigIgnored&^sigbit(sig) | sigIgnoredFirst&sigbit(sig)
++	sigHandled &^= sigIgnored
 +	tellKernel(1, sigHandled, sigIgnored, 0)
 +}
 +
@@ -2222,7 +2331,7 @@ diff -ruN a/src/runtime/os_linux_wasm.go b/src/runtime/os_linux_wasm.go
 +				goready(childrenWait.list.pop(), 1)
 +			}
 +		}
-+		if sigsend(sig) || sig == _SIGCHLD || sig == _SIGPIPE {
++		if sigsend(sig) || sig == _SIGCHLD || sigQuiet&sigbit(sig) != 0 {
 +			continue
 +		}
 +		if sig != _SIGQUIT {
@@ -2318,9 +2427,20 @@ diff -ruN a/src/runtime/os_linux_wasm.go b/src/runtime/os_linux_wasm.go
 +		}
 +	}
 +}
++
++//go:linkname syscall_sleep syscall.sleep
++func syscall_sleep(ns int64) { timeSleep(ns) }
++
++// There is one thread, so this is a plain system call.
++//
++//go:linkname syscall_runtime_doAllThreadsSyscall syscall.runtime_doAllThreadsSyscall
++//go:uintptrescapes
++func syscall_runtime_doAllThreadsSyscall(trap, a1, a2, a3, a4, a5, a6 uintptr) (r1, r2, err uintptr) {
++	return linux.Syscall6(trap, a1, a2, a3, a4, a5, a6)
++}
 diff -ruN a/src/runtime/os_wasm.go b/src/runtime/os_wasm.go
---- a/src/runtime/os_wasm.go	2026-12-23 21:47:57.123003355 -0500
-+++ b/src/runtime/os_wasm.go	2026-12-23 21:47:58.049839456 -0500
+--- a/src/runtime/os_wasm.go	2026-12-23 23:49:57.021941919 -0500
++++ b/src/runtime/os_wasm.go	2026-12-23 23:49:57.762329582 -0500
 @@ -6,7 +6,7 @@
  
  import (
@@ -2390,7 +2510,7 @@ diff -ruN a/src/runtime/os_wasm.go b/src/runtime/os_wasm.go
 -func read(fd int32, p unsafe.Pointer, n int32) int32 { panic("not implemented") }
 diff -ruN a/src/runtime/os_wasm_other.go b/src/runtime/os_wasm_other.go
 --- a/src/runtime/os_wasm_other.go	1969-12-31 19:00:00.000000000 -0500
-+++ b/src/runtime/os_wasm_other.go	2026-12-23 21:47:58.049697467 -0500
++++ b/src/runtime/os_wasm_other.go	2026-12-23 23:49:57.762182774 -0500
 @@ -0,0 +1,43 @@
 +// Copyright 2018 The Go Authors. All rights reserved.
 +// Use of this source code is governed by a BSD-style
@@ -2436,8 +2556,8 @@ diff -ruN a/src/runtime/os_wasm_other.go b/src/runtime/os_wasm_other.go
 +	abort()
 +}
 diff -ruN a/src/runtime/proc.go b/src/runtime/proc.go
---- a/src/runtime/proc.go	2026-12-23 21:47:57.127421013 -0500
-+++ b/src/runtime/proc.go	2026-12-23 21:47:58.024206470 -0500
+--- a/src/runtime/proc.go	2026-12-23 23:49:57.024728761 -0500
++++ b/src/runtime/proc.go	2026-12-23 23:49:57.710792832 -0500
 @@ -3428,6 +3428,7 @@
  	// and then, nothing blocks, so these numbers remain mostly
  	// relevant.
@@ -2475,7 +2595,7 @@ diff -ruN a/src/runtime/proc.go b/src/runtime/proc.go
  			racemalloc(unsafe.Pointer(gp.stack.lo), gp.stack.hi-gp.stack.lo)
 diff -ruN a/src/runtime/rt0_linux_wasm.s b/src/runtime/rt0_linux_wasm.s
 --- a/src/runtime/rt0_linux_wasm.s	1969-12-31 19:00:00.000000000 -0500
-+++ b/src/runtime/rt0_linux_wasm.s	2026-12-23 21:47:58.049725613 -0500
++++ b/src/runtime/rt0_linux_wasm.s	2026-12-23 23:49:57.762211828 -0500
 @@ -0,0 +1,16 @@
 +// Copyright 2023 The Go Authors. All rights reserved.
 +// Use of this source code is governed by a BSD-style
@@ -2493,9 +2613,42 @@ diff -ruN a/src/runtime/rt0_linux_wasm.s b/src/runtime/rt0_linux_wasm.s
 +	Call wasm_pc_f_loop(SB)
 +
 +	Return
+diff -ruN a/src/runtime/runtime-gdb_unix_test.go b/src/runtime/runtime-gdb_unix_test.go
+--- a/src/runtime/runtime-gdb_unix_test.go	2026-12-23 23:49:57.050056327 -0500
++++ b/src/runtime/runtime-gdb_unix_test.go	2026-12-23 23:49:57.706677312 -0500
+@@ -2,7 +2,7 @@
+ // Use of this source code is governed by a BSD-style
+ // license that can be found in the LICENSE file.
+ 
+-//go:build unix
++//go:build unix && !wasm
+ 
+ package runtime_test
+ 
+diff -ruN a/src/runtime/runtime_linux_test.go b/src/runtime/runtime_linux_test.go
+--- a/src/runtime/runtime_linux_test.go	2026-12-23 23:49:57.050395690 -0500
++++ b/src/runtime/runtime_linux_test.go	2026-12-23 23:49:57.746429243 -0500
+@@ -1,3 +1,5 @@
++//go:build !wasm
++
+ // Copyright 2012 The Go Authors. All rights reserved.
+ // Use of this source code is governed by a BSD-style
+ // license that can be found in the LICENSE file.
+diff -ruN a/src/runtime/runtime_mmap_test.go b/src/runtime/runtime_mmap_test.go
+--- a/src/runtime/runtime_mmap_test.go	2026-12-23 23:49:57.050427119 -0500
++++ b/src/runtime/runtime_mmap_test.go	2026-12-23 23:49:57.746156020 -0500
+@@ -2,7 +2,7 @@
+ // Use of this source code is governed by a BSD-style
+ // license that can be found in the LICENSE file.
+ 
+-//go:build unix
++//go:build unix && !wasm
+ 
+ package runtime_test
+ 
 diff -ruN a/src/runtime/security_linux.go b/src/runtime/security_linux.go
---- a/src/runtime/security_linux.go	2026-12-23 21:47:57.173419278 -0500
-+++ b/src/runtime/security_linux.go	2026-12-23 21:47:58.032613233 -0500
+--- a/src/runtime/security_linux.go	2026-12-23 23:49:57.052364541 -0500
++++ b/src/runtime/security_linux.go	2026-12-23 23:49:57.747253939 -0500
 @@ -2,6 +2,8 @@
  // Use of this source code is governed by a BSD-style
  // license that can be found in the LICENSE file.
@@ -2506,8 +2659,8 @@ diff -ruN a/src/runtime/security_linux.go b/src/runtime/security_linux.go
  
  import _ "unsafe"
 diff -ruN a/src/runtime/security_nonunix.go b/src/runtime/security_nonunix.go
---- a/src/runtime/security_nonunix.go	2026-12-23 21:47:57.173449799 -0500
-+++ b/src/runtime/security_nonunix.go	2026-12-23 21:47:58.032642846 -0500
+--- a/src/runtime/security_nonunix.go	2026-12-23 23:49:57.052395970 -0500
++++ b/src/runtime/security_nonunix.go	2026-12-23 23:49:57.747283413 -0500
 @@ -2,7 +2,7 @@
  // Use of this source code is governed by a BSD-style
  // license that can be found in the LICENSE file.
@@ -2517,9 +2670,21 @@ diff -ruN a/src/runtime/security_nonunix.go b/src/runtime/security_nonunix.go
  
  package runtime
  
+diff -ruN a/src/runtime/security_test.go b/src/runtime/security_test.go
+--- a/src/runtime/security_test.go	2026-12-23 23:49:57.052427818 -0500
++++ b/src/runtime/security_test.go	2026-12-23 23:49:57.746459275 -0500
+@@ -2,7 +2,7 @@
+ // Use of this source code is governed by a BSD-style
+ // license that can be found in the LICENSE file.
+ 
+-//go:build unix
++//go:build unix && !wasm
+ 
+ package runtime_test
+ 
 diff -ruN a/src/runtime/security_unix.go b/src/runtime/security_unix.go
---- a/src/runtime/security_unix.go	2026-12-23 21:47:57.173510422 -0500
-+++ b/src/runtime/security_unix.go	2026-12-23 21:47:58.032710803 -0500
+--- a/src/runtime/security_unix.go	2026-12-23 23:49:57.052464485 -0500
++++ b/src/runtime/security_unix.go	2026-12-23 23:49:57.747340543 -0500
 @@ -2,7 +2,7 @@
  // Use of this source code is governed by a BSD-style
  // license that can be found in the LICENSE file.
@@ -2530,8 +2695,8 @@ diff -ruN a/src/runtime/security_unix.go b/src/runtime/security_unix.go
  package runtime
  
 diff -ruN a/src/runtime/set_vma_name_linux.go b/src/runtime/set_vma_name_linux.go
---- a/src/runtime/set_vma_name_linux.go	2026-12-23 21:47:57.173688240 -0500
-+++ b/src/runtime/set_vma_name_linux.go	2026-12-23 21:47:58.032881776 -0500
+--- a/src/runtime/set_vma_name_linux.go	2026-12-23 23:49:57.052863843 -0500
++++ b/src/runtime/set_vma_name_linux.go	2026-12-23 23:49:57.747515777 -0500
 @@ -2,7 +2,7 @@
  // Use of this source code is governed by a BSD-style
  // license that can be found in the LICENSE file.
@@ -2542,8 +2707,8 @@ diff -ruN a/src/runtime/set_vma_name_linux.go b/src/runtime/set_vma_name_linux.g
  package runtime
  
 diff -ruN a/src/runtime/set_vma_name_stub.go b/src/runtime/set_vma_name_stub.go
---- a/src/runtime/set_vma_name_stub.go	2026-12-23 21:47:57.173716806 -0500
-+++ b/src/runtime/set_vma_name_stub.go	2026-12-23 21:47:58.032910342 -0500
+--- a/src/runtime/set_vma_name_stub.go	2026-12-23 23:49:57.052895830 -0500
++++ b/src/runtime/set_vma_name_stub.go	2026-12-23 23:49:57.747543435 -0500
 @@ -2,7 +2,7 @@
  // Use of this source code is governed by a BSD-style
  // license that can be found in the LICENSE file.
@@ -2554,8 +2719,8 @@ diff -ruN a/src/runtime/set_vma_name_stub.go b/src/runtime/set_vma_name_stub.go
  package runtime
  
 diff -ruN a/src/runtime/sigaction.go b/src/runtime/sigaction.go
---- a/src/runtime/sigaction.go	2026-12-23 21:47:57.173746349 -0500
-+++ b/src/runtime/sigaction.go	2026-12-23 21:47:58.032939466 -0500
+--- a/src/runtime/sigaction.go	2026-12-23 23:49:57.052929215 -0500
++++ b/src/runtime/sigaction.go	2026-12-23 23:49:57.747572978 -0500
 @@ -2,7 +2,7 @@
  // Use of this source code is governed by a BSD-style
  // license that can be found in the LICENSE file.
@@ -2565,9 +2730,18 @@ diff -ruN a/src/runtime/sigaction.go b/src/runtime/sigaction.go
  
  package runtime
  
+diff -ruN a/src/runtime/signal_linux_test.go b/src/runtime/signal_linux_test.go
+--- a/src/runtime/signal_linux_test.go	2026-12-23 23:49:57.053835836 -0500
++++ b/src/runtime/signal_linux_test.go	2026-12-23 23:49:57.748392297 -0500
+@@ -1,3 +1,5 @@
++//go:build !wasm
++
+ // Copyright 2026 The Go Authors. All rights reserved.
+ // Use of this source code is governed by a BSD-style
+ // license that can be found in the LICENSE file.
 diff -ruN a/src/runtime/signal_unix.go b/src/runtime/signal_unix.go
---- a/src/runtime/signal_unix.go	2026-12-23 21:47:57.175258013 -0500
-+++ b/src/runtime/signal_unix.go	2026-12-23 21:47:58.034454203 -0500
+--- a/src/runtime/signal_unix.go	2026-12-23 23:49:57.054594182 -0500
++++ b/src/runtime/signal_unix.go	2026-12-23 23:49:57.749172643 -0500
 @@ -2,7 +2,7 @@
  // Use of this source code is governed by a BSD-style
  // license that can be found in the LICENSE file.
@@ -2578,8 +2752,8 @@ diff -ruN a/src/runtime/signal_unix.go b/src/runtime/signal_unix.go
  package runtime
  
 diff -ruN a/src/runtime/sigtab_linux_generic.go b/src/runtime/sigtab_linux_generic.go
---- a/src/runtime/sigtab_linux_generic.go	2026-12-23 21:47:57.176072093 -0500
-+++ b/src/runtime/sigtab_linux_generic.go	2026-12-23 21:47:58.049753620 -0500
+--- a/src/runtime/sigtab_linux_generic.go	2026-12-23 23:49:57.055067433 -0500
++++ b/src/runtime/sigtab_linux_generic.go	2026-12-23 23:49:57.762243327 -0500
 @@ -2,7 +2,7 @@
  // Use of this source code is governed by a BSD-style
  // license that can be found in the LICENSE file.
@@ -2590,8 +2764,8 @@ diff -ruN a/src/runtime/sigtab_linux_generic.go b/src/runtime/sigtab_linux_gener
  package runtime
  
 diff -ruN a/src/runtime/stack.go b/src/runtime/stack.go
---- a/src/runtime/stack.go	2026-12-23 21:47:57.176537521 -0500
-+++ b/src/runtime/stack.go	2026-12-23 21:47:58.035058059 -0500
+--- a/src/runtime/stack.go	2026-12-23 23:49:57.055890733 -0500
++++ b/src/runtime/stack.go	2026-12-23 23:49:57.749753591 -0500
 @@ -1174,6 +1174,8 @@
  		gopreempt_m(gp) // never return
  	}
@@ -2603,7 +2777,7 @@ diff -ruN a/src/runtime/stack.go b/src/runtime/stack.go
  	newsize := oldsize * 2
 diff -ruN a/src/runtime/stackwindow_other.go b/src/runtime/stackwindow_other.go
 --- a/src/runtime/stackwindow_other.go	1969-12-31 19:00:00.000000000 -0500
-+++ b/src/runtime/stackwindow_other.go	2026-12-23 21:47:58.049957489 -0500
++++ b/src/runtime/stackwindow_other.go	2026-12-23 23:49:57.762444961 -0500
 @@ -0,0 +1,12 @@
 +// Copyright 2026 The Go Authors. All rights reserved.
 +// Use of this source code is governed by a BSD-style
@@ -2619,7 +2793,7 @@ diff -ruN a/src/runtime/stackwindow_other.go b/src/runtime/stackwindow_other.go
 +func usualStackGuard(gp *g, sp uintptr) uintptr { return gp.stack.lo + stackGuard }
 diff -ruN a/src/runtime/stackwindow_wasm.go b/src/runtime/stackwindow_wasm.go
 --- a/src/runtime/stackwindow_wasm.go	1969-12-31 19:00:00.000000000 -0500
-+++ b/src/runtime/stackwindow_wasm.go	2026-12-23 21:47:58.049929343 -0500
++++ b/src/runtime/stackwindow_wasm.go	2026-12-23 23:49:57.762417304 -0500
 @@ -0,0 +1,46 @@
 +// Copyright 2026 The Go Authors. All rights reserved.
 +// Use of this source code is governed by a BSD-style
@@ -2668,8 +2842,8 @@ diff -ruN a/src/runtime/stackwindow_wasm.go b/src/runtime/stackwindow_wasm.go
 +	gogo(&gp.sched)
 +}
 diff -ruN a/src/runtime/stubs2.go b/src/runtime/stubs2.go
---- a/src/runtime/stubs2.go	2026-12-23 21:47:57.177128107 -0500
-+++ b/src/runtime/stubs2.go	2026-12-23 21:47:58.034808931 -0500
+--- a/src/runtime/stubs2.go	2026-12-23 23:49:57.056285201 -0500
++++ b/src/runtime/stubs2.go	2026-12-23 23:49:57.749514940 -0500
 @@ -2,7 +2,7 @@
  // Use of this source code is governed by a BSD-style
  // license that can be found in the LICENSE file.
@@ -2680,8 +2854,8 @@ diff -ruN a/src/runtime/stubs2.go b/src/runtime/stubs2.go
  package runtime
  
 diff -ruN a/src/runtime/stubs3.go b/src/runtime/stubs3.go
---- a/src/runtime/stubs3.go	2026-12-23 21:47:57.177159117 -0500
-+++ b/src/runtime/stubs3.go	2026-12-23 21:47:58.035460210 -0500
+--- a/src/runtime/stubs3.go	2026-12-23 23:49:57.056322427 -0500
++++ b/src/runtime/stubs3.go	2026-12-23 23:49:57.750125291 -0500
 @@ -2,7 +2,7 @@
  // Use of this source code is governed by a BSD-style
  // license that can be found in the LICENSE file.
@@ -2692,8 +2866,8 @@ diff -ruN a/src/runtime/stubs3.go b/src/runtime/stubs3.go
  package runtime
  
 diff -ruN a/src/runtime/stubs_linux.go b/src/runtime/stubs_linux.go
---- a/src/runtime/stubs_linux.go	2026-12-23 21:47:57.177297474 -0500
-+++ b/src/runtime/stubs_linux.go	2026-12-23 21:47:58.035643406 -0500
+--- a/src/runtime/stubs_linux.go	2026-12-23 23:49:57.056488512 -0500
++++ b/src/runtime/stubs_linux.go	2026-12-23 23:49:57.750310931 -0500
 @@ -2,7 +2,7 @@
  // Use of this source code is governed by a BSD-style
  // license that can be found in the LICENSE file.
@@ -2704,8 +2878,8 @@ diff -ruN a/src/runtime/stubs_linux.go b/src/runtime/stubs_linux.go
  package runtime
  
 diff -ruN a/src/runtime/stubs_nonlinux.go b/src/runtime/stubs_nonlinux.go
---- a/src/runtime/stubs_nonlinux.go	2026-12-23 21:47:57.177411526 -0500
-+++ b/src/runtime/stubs_nonlinux.go	2026-12-23 21:47:58.035759274 -0500
+--- a/src/runtime/stubs_nonlinux.go	2026-12-23 23:49:57.056616183 -0500
++++ b/src/runtime/stubs_nonlinux.go	2026-12-23 23:49:57.750433434 -0500
 @@ -2,7 +2,7 @@
  // Use of this source code is governed by a BSD-style
  // license that can be found in the LICENSE file.
@@ -2715,9 +2889,21 @@ diff -ruN a/src/runtime/stubs_nonlinux.go b/src/runtime/stubs_nonlinux.go
  
  package runtime
  
+diff -ruN a/src/runtime/syscall_unix_test.go b/src/runtime/syscall_unix_test.go
+--- a/src/runtime/syscall_unix_test.go	2026-12-23 23:49:57.059256148 -0500
++++ b/src/runtime/syscall_unix_test.go	2026-12-23 23:49:57.747311629 -0500
+@@ -2,7 +2,7 @@
+ // Use of this source code is governed by a BSD-style
+ // license that can be found in the LICENSE file.
+ 
+-//go:build unix
++//go:build unix && !wasm
+ 
+ package runtime_test
+ 
 diff -ruN a/src/runtime/sysmon_other.go b/src/runtime/sysmon_other.go
 --- a/src/runtime/sysmon_other.go	1969-12-31 19:00:00.000000000 -0500
-+++ b/src/runtime/sysmon_other.go	2026-12-23 21:47:58.049900708 -0500
++++ b/src/runtime/sysmon_other.go	2026-12-23 23:49:57.762390065 -0500
 @@ -0,0 +1,14 @@
 +// Copyright 2026 The Go Authors. All rights reserved.
 +// Use of this source code is governed by a BSD-style
@@ -2734,8 +2920,8 @@ diff -ruN a/src/runtime/sysmon_other.go b/src/runtime/sysmon_other.go
 +
 +func pollSometimes(pp *p) {}
 diff -ruN a/src/runtime/timestub2.go b/src/runtime/timestub2.go
---- a/src/runtime/timestub2.go	2026-12-23 21:47:57.207551637 -0500
-+++ b/src/runtime/timestub2.go	2026-12-23 21:47:58.046722121 -0500
+--- a/src/runtime/timestub2.go	2026-12-23 23:49:57.066924399 -0500
++++ b/src/runtime/timestub2.go	2026-12-23 23:49:57.759530727 -0500
 @@ -2,7 +2,7 @@
  // Use of this source code is governed by a BSD-style
  // license that can be found in the LICENSE file.
@@ -2747,7 +2933,7 @@ diff -ruN a/src/runtime/timestub2.go b/src/runtime/timestub2.go
  
 diff -ruN a/src/syscall/asm_linux_wasm.s b/src/syscall/asm_linux_wasm.s
 --- a/src/syscall/asm_linux_wasm.s	1969-12-31 19:00:00.000000000 -0500
-+++ b/src/syscall/asm_linux_wasm.s	2026-12-23 21:47:58.075050316 -0500
++++ b/src/syscall/asm_linux_wasm.s	2026-12-23 23:49:57.802699336 -0500
 @@ -0,0 +1,9 @@
 +// Copyright 2026 The Go Authors. All rights reserved.
 +// Use of this source code is governed by a BSD-style
@@ -2759,8 +2945,8 @@ diff -ruN a/src/syscall/asm_linux_wasm.s b/src/syscall/asm_linux_wasm.s
 +TEXT ·rawVforkSyscall(SB),NOSPLIT,$0-48
 +	JMP internal∕runtime∕syscall∕linux·Vfork(SB)
 diff -ruN a/src/syscall/flock_linux.go b/src/syscall/flock_linux.go
---- a/src/syscall/flock_linux.go	2026-12-23 21:47:57.257661442 -0500
-+++ b/src/syscall/flock_linux.go	2026-12-23 21:47:58.064509805 -0500
+--- a/src/syscall/flock_linux.go	2026-12-23 23:49:57.089860988 -0500
++++ b/src/syscall/flock_linux.go	2026-12-23 23:49:57.789327284 -0500
 @@ -10,8 +10,7 @@
  // systems by flock_linux_32bit.go to be SYS_FCNTL64.
  var fcntl64Syscall uintptr = SYS_FCNTL
@@ -2773,7 +2959,7 @@ diff -ruN a/src/syscall/flock_linux.go b/src/syscall/flock_linux.go
  		return nil
 diff -ruN a/src/syscall/mapping_linux.go b/src/syscall/mapping_linux.go
 --- a/src/syscall/mapping_linux.go	1969-12-31 19:00:00.000000000 -0500
-+++ b/src/syscall/mapping_linux.go	2026-12-23 21:47:58.075156197 -0500
++++ b/src/syscall/mapping_linux.go	2026-12-23 23:49:57.802787337 -0500
 @@ -0,0 +1,12 @@
 +// Copyright 2026 The Go Authors. All rights reserved.
 +// Use of this source code is governed by a BSD-style
@@ -2789,7 +2975,7 @@ diff -ruN a/src/syscall/mapping_linux.go b/src/syscall/mapping_linux.go
 +func mapping(trap, a1, a2, a3, a4, a5, a6 uintptr) (r1, r2 uintptr, err Errno) { return }
 diff -ruN a/src/syscall/mapping_linux_wasm.go b/src/syscall/mapping_linux_wasm.go
 --- a/src/syscall/mapping_linux_wasm.go	1969-12-31 19:00:00.000000000 -0500
-+++ b/src/syscall/mapping_linux_wasm.go	2026-12-23 21:47:58.075182318 -0500
++++ b/src/syscall/mapping_linux_wasm.go	2026-12-23 23:49:57.802815693 -0500
 @@ -0,0 +1,24 @@
 +// Copyright 2026 The Go Authors. All rights reserved.
 +// Use of this source code is governed by a BSD-style
@@ -2816,8 +3002,8 @@ diff -ruN a/src/syscall/mapping_linux_wasm.go b/src/syscall/mapping_linux_wasm.g
 +	return r, 0, Errno(e)
 +}
 diff -ruN a/src/syscall/syscall_linux.go b/src/syscall/syscall_linux.go
---- a/src/syscall/syscall_linux.go	2026-12-23 21:47:57.263506044 -0500
-+++ b/src/syscall/syscall_linux.go	2026-12-23 21:47:58.066826959 -0500
+--- a/src/syscall/syscall_linux.go	2026-12-23 23:49:57.092403313 -0500
++++ b/src/syscall/syscall_linux.go	2026-12-23 23:49:57.794565167 -0500
 @@ -62,6 +62,9 @@
  //go:linkname RawSyscall6
  func RawSyscall6(trap, a1, a2, a3, a4, a5, a6 uintptr) (r1, r2 uintptr, err Errno) {
@@ -2895,7 +3081,7 @@ diff -ruN a/src/syscall/syscall_linux.go b/src/syscall/syscall_linux.go
  //sysnb	Getpgid(pid int) (pgid int, err error)
 diff -ruN a/src/syscall/syscall_linux_noerror.go b/src/syscall/syscall_linux_noerror.go
 --- a/src/syscall/syscall_linux_noerror.go	1969-12-31 19:00:00.000000000 -0500
-+++ b/src/syscall/syscall_linux_noerror.go	2026-12-23 21:47:58.075019795 -0500
++++ b/src/syscall/syscall_linux_noerror.go	2026-12-23 23:49:57.802672098 -0500
 @@ -0,0 +1,9 @@
 +// Copyright 2026 The Go Authors. All rights reserved.
 +// Use of this source code is governed by a BSD-style
@@ -2908,7 +3094,7 @@ diff -ruN a/src/syscall/syscall_linux_noerror.go b/src/syscall/syscall_linux_noe
 +func rawSyscallNoError(trap, a1, a2, a3 uintptr) (r1, r2 uintptr)
 diff -ruN a/src/syscall/syscall_linux_wasm.go b/src/syscall/syscall_linux_wasm.go
 --- a/src/syscall/syscall_linux_wasm.go	1969-12-31 19:00:00.000000000 -0500
-+++ b/src/syscall/syscall_linux_wasm.go	2026-12-23 21:47:58.075094596 -0500
++++ b/src/syscall/syscall_linux_wasm.go	2026-12-23 23:49:57.802729927 -0500
 @@ -0,0 +1,182 @@
 +// Copyright 2019 The Go Authors. All rights reserved.
 +// Use of this source code is governed by a BSD-style
@@ -3094,7 +3280,7 @@ diff -ruN a/src/syscall/syscall_linux_wasm.go b/src/syscall/syscall_linux_wasm.g
 +}
 diff -ruN a/src/syscall/wait_linux.go b/src/syscall/wait_linux.go
 --- a/src/syscall/wait_linux.go	1969-12-31 19:00:00.000000000 -0500
-+++ b/src/syscall/wait_linux.go	2026-12-23 21:47:58.062758443 -0500
++++ b/src/syscall/wait_linux.go	2026-12-23 23:49:57.787407252 -0500
 @@ -0,0 +1,20 @@
 +// Copyright 2026 The Go Authors. All rights reserved.
 +// Use of this source code is governed by a BSD-style
@@ -3118,8 +3304,8 @@ diff -ruN a/src/syscall/wait_linux.go b/src/syscall/wait_linux.go
 +func FcntlFlock(fd uintptr, cmd int, lk *Flock_t) error { return fcntlFlock(fd, cmd, lk) }
 diff -ruN a/src/syscall/wait_linux_wasm.go b/src/syscall/wait_linux_wasm.go
 --- a/src/syscall/wait_linux_wasm.go	1969-12-31 19:00:00.000000000 -0500
-+++ b/src/syscall/wait_linux_wasm.go	2026-12-23 21:47:58.075126095 -0500
-@@ -0,0 +1,46 @@
++++ b/src/syscall/wait_linux_wasm.go	2026-12-23 23:49:57.802760448 -0500
+@@ -0,0 +1,58 @@
 +// Copyright 2026 The Go Authors. All rights reserved.
 +// Use of this source code is governed by a BSD-style
 +// license that can be found in the LICENSE file.
@@ -3141,8 +3327,20 @@ diff -ruN a/src/syscall/wait_linux_wasm.go b/src/syscall/wait_linux_wasm.go
 +// Provided by package runtime, for signals that came with a system call.
 +func deliverSignals()
 +
-+//go:linkname sleep runtime.timeSleep
++// Provided by package runtime.
 +func sleep(ns int64)
++
++// openat opens a named pipe for writing once somebody has it open for reading.
++// Until then the kernel says EAGAIN, which it says for nothing else here.
++func openat(dirfd int, path string, flags int, mode uint32) (fd int, err error) {
++	for wait := int64(100e3); ; wait = min(wait*2, 10e6) {
++		fd, err = openatNow(dirfd, path, flags, mode)
++		if err != EAGAIN || flags&O_NONBLOCK != 0 {
++			return fd, err
++		}
++		sleep(wait)
++	}
++}
 +
 +func Flock(fd int, how int) (err error) {
 +	for wait := int64(100e3); ; wait = min(wait*2, 10e6) {
@@ -3168,7 +3366,7 @@ diff -ruN a/src/syscall/wait_linux_wasm.go b/src/syscall/wait_linux_wasm.go
 +}
 diff -ruN a/src/syscall/zerrors_linux_wasm.go b/src/syscall/zerrors_linux_wasm.go
 --- a/src/syscall/zerrors_linux_wasm.go	1969-12-31 19:00:00.000000000 -0500
-+++ b/src/syscall/zerrors_linux_wasm.go	2026-12-23 21:47:58.062789452 -0500
++++ b/src/syscall/zerrors_linux_wasm.go	2026-12-23 23:49:57.787437843 -0500
 @@ -0,0 +1,1856 @@
 +// mkerrors.sh
 +// Code generated by the command above; DO NOT EDIT.
@@ -5027,8 +5225,8 @@ diff -ruN a/src/syscall/zerrors_linux_wasm.go b/src/syscall/zerrors_linux_wasm.g
 +	31: "bad system call",
 +}
 diff -ruN a/src/syscall/zsyscall_linux_386.go b/src/syscall/zsyscall_linux_386.go
---- a/src/syscall/zsyscall_linux_386.go	2026-12-23 21:47:57.284727100 -0500
-+++ b/src/syscall/zsyscall_linux_386.go	2026-12-23 21:47:58.070967273 -0500
+--- a/src/syscall/zsyscall_linux_386.go	2026-12-23 23:49:57.096967080 -0500
++++ b/src/syscall/zsyscall_linux_386.go	2026-12-23 23:49:57.798726783 -0500
 @@ -449,7 +449,7 @@
  
  // THIS FILE IS GENERATED BY THE COMMAND AT THE TOP; DO NOT EDIT
@@ -5039,8 +5237,8 @@ diff -ruN a/src/syscall/zsyscall_linux_386.go b/src/syscall/zsyscall_linux_386.g
  	if e1 != 0 {
  		err = errnoErr(e1)
 diff -ruN a/src/syscall/zsyscall_linux_amd64.go b/src/syscall/zsyscall_linux_amd64.go
---- a/src/syscall/zsyscall_linux_amd64.go	2026-12-23 21:47:57.284772218 -0500
-+++ b/src/syscall/zsyscall_linux_amd64.go	2026-12-23 21:47:58.071007152 -0500
+--- a/src/syscall/zsyscall_linux_amd64.go	2026-12-23 23:49:57.097011849 -0500
++++ b/src/syscall/zsyscall_linux_amd64.go	2026-12-23 23:49:57.798768199 -0500
 @@ -449,7 +449,7 @@
  
  // THIS FILE IS GENERATED BY THE COMMAND AT THE TOP; DO NOT EDIT
@@ -5051,8 +5249,8 @@ diff -ruN a/src/syscall/zsyscall_linux_amd64.go b/src/syscall/zsyscall_linux_amd
  	if e1 != 0 {
  		err = errnoErr(e1)
 diff -ruN a/src/syscall/zsyscall_linux_arm64.go b/src/syscall/zsyscall_linux_arm64.go
---- a/src/syscall/zsyscall_linux_arm64.go	2026-12-23 21:47:57.285380683 -0500
-+++ b/src/syscall/zsyscall_linux_arm64.go	2026-12-23 21:47:58.071103535 -0500
+--- a/src/syscall/zsyscall_linux_arm64.go	2026-12-23 23:49:57.097126739 -0500
++++ b/src/syscall/zsyscall_linux_arm64.go	2026-12-23 23:49:57.798861788 -0500
 @@ -449,7 +449,7 @@
  
  // THIS FILE IS GENERATED BY THE COMMAND AT THE TOP; DO NOT EDIT
@@ -5063,8 +5261,8 @@ diff -ruN a/src/syscall/zsyscall_linux_arm64.go b/src/syscall/zsyscall_linux_arm
  	if e1 != 0 {
  		err = errnoErr(e1)
 diff -ruN a/src/syscall/zsyscall_linux_arm.go b/src/syscall/zsyscall_linux_arm.go
---- a/src/syscall/zsyscall_linux_arm.go	2026-12-23 21:47:57.285083924 -0500
-+++ b/src/syscall/zsyscall_linux_arm.go	2026-12-23 21:47:58.071050524 -0500
+--- a/src/syscall/zsyscall_linux_arm.go	2026-12-23 23:49:57.097062484 -0500
++++ b/src/syscall/zsyscall_linux_arm.go	2026-12-23 23:49:57.798813806 -0500
 @@ -449,7 +449,7 @@
  
  // THIS FILE IS GENERATED BY THE COMMAND AT THE TOP; DO NOT EDIT
@@ -5075,8 +5273,8 @@ diff -ruN a/src/syscall/zsyscall_linux_arm.go b/src/syscall/zsyscall_linux_arm.g
  	if e1 != 0 {
  		err = errnoErr(e1)
 diff -ruN a/src/syscall/zsyscall_linux_loong64.go b/src/syscall/zsyscall_linux_loong64.go
---- a/src/syscall/zsyscall_linux_loong64.go	2026-12-23 21:47:57.285647480 -0500
-+++ b/src/syscall/zsyscall_linux_loong64.go	2026-12-23 21:47:58.071150119 -0500
+--- a/src/syscall/zsyscall_linux_loong64.go	2026-12-23 23:49:57.097181565 -0500
++++ b/src/syscall/zsyscall_linux_loong64.go	2026-12-23 23:49:57.798904601 -0500
 @@ -449,7 +449,7 @@
  
  // THIS FILE IS GENERATED BY THE COMMAND AT THE TOP; DO NOT EDIT
@@ -5087,8 +5285,8 @@ diff -ruN a/src/syscall/zsyscall_linux_loong64.go b/src/syscall/zsyscall_linux_l
  	if e1 != 0 {
  		err = errnoErr(e1)
 diff -ruN a/src/syscall/zsyscall_linux_mips64.go b/src/syscall/zsyscall_linux_mips64.go
---- a/src/syscall/zsyscall_linux_mips64.go	2026-12-23 21:47:57.286138471 -0500
-+++ b/src/syscall/zsyscall_linux_mips64.go	2026-12-23 21:47:58.071238959 -0500
+--- a/src/syscall/zsyscall_linux_mips64.go	2026-12-23 23:49:57.097277459 -0500
++++ b/src/syscall/zsyscall_linux_mips64.go	2026-12-23 23:49:57.798995186 -0500
 @@ -449,7 +449,7 @@
  
  // THIS FILE IS GENERATED BY THE COMMAND AT THE TOP; DO NOT EDIT
@@ -5099,8 +5297,8 @@ diff -ruN a/src/syscall/zsyscall_linux_mips64.go b/src/syscall/zsyscall_linux_mi
  	if e1 != 0 {
  		err = errnoErr(e1)
 diff -ruN a/src/syscall/zsyscall_linux_mips64le.go b/src/syscall/zsyscall_linux_mips64le.go
---- a/src/syscall/zsyscall_linux_mips64le.go	2026-12-23 21:47:57.286370905 -0500
-+++ b/src/syscall/zsyscall_linux_mips64le.go	2026-12-23 21:47:58.071283588 -0500
+--- a/src/syscall/zsyscall_linux_mips64le.go	2026-12-23 23:49:57.097326907 -0500
++++ b/src/syscall/zsyscall_linux_mips64le.go	2026-12-23 23:49:57.799039117 -0500
 @@ -449,7 +449,7 @@
  
  // THIS FILE IS GENERATED BY THE COMMAND AT THE TOP; DO NOT EDIT
@@ -5111,8 +5309,8 @@ diff -ruN a/src/syscall/zsyscall_linux_mips64le.go b/src/syscall/zsyscall_linux_
  	if e1 != 0 {
  		err = errnoErr(e1)
 diff -ruN a/src/syscall/zsyscall_linux_mips.go b/src/syscall/zsyscall_linux_mips.go
---- a/src/syscall/zsyscall_linux_mips.go	2026-12-23 21:47:57.285892836 -0500
-+++ b/src/syscall/zsyscall_linux_mips.go	2026-12-23 21:47:58.071193072 -0500
+--- a/src/syscall/zsyscall_linux_mips.go	2026-12-23 23:49:57.097229687 -0500
++++ b/src/syscall/zsyscall_linux_mips.go	2026-12-23 23:49:57.798946646 -0500
 @@ -449,7 +449,7 @@
  
  // THIS FILE IS GENERATED BY THE COMMAND AT THE TOP; DO NOT EDIT
@@ -5123,8 +5321,8 @@ diff -ruN a/src/syscall/zsyscall_linux_mips.go b/src/syscall/zsyscall_linux_mips
  	if e1 != 0 {
  		err = errnoErr(e1)
 diff -ruN a/src/syscall/zsyscall_linux_mipsle.go b/src/syscall/zsyscall_linux_mipsle.go
---- a/src/syscall/zsyscall_linux_mipsle.go	2026-12-23 21:47:57.286611721 -0500
-+++ b/src/syscall/zsyscall_linux_mipsle.go	2026-12-23 21:47:58.071326541 -0500
+--- a/src/syscall/zsyscall_linux_mipsle.go	2026-12-23 23:49:57.097381174 -0500
++++ b/src/syscall/zsyscall_linux_mipsle.go	2026-12-23 23:49:57.799099321 -0500
 @@ -449,7 +449,7 @@
  
  // THIS FILE IS GENERATED BY THE COMMAND AT THE TOP; DO NOT EDIT
@@ -5135,8 +5333,8 @@ diff -ruN a/src/syscall/zsyscall_linux_mipsle.go b/src/syscall/zsyscall_linux_mi
  	if e1 != 0 {
  		err = errnoErr(e1)
 diff -ruN a/src/syscall/zsyscall_linux_ppc64.go b/src/syscall/zsyscall_linux_ppc64.go
---- a/src/syscall/zsyscall_linux_ppc64.go	2026-12-23 21:47:57.286880963 -0500
-+++ b/src/syscall/zsyscall_linux_ppc64.go	2026-12-23 21:47:58.071370402 -0500
+--- a/src/syscall/zsyscall_linux_ppc64.go	2026-12-23 23:49:57.097431461 -0500
++++ b/src/syscall/zsyscall_linux_ppc64.go	2026-12-23 23:49:57.799144230 -0500
 @@ -449,7 +449,7 @@
  
  // THIS FILE IS GENERATED BY THE COMMAND AT THE TOP; DO NOT EDIT
@@ -5147,8 +5345,8 @@ diff -ruN a/src/syscall/zsyscall_linux_ppc64.go b/src/syscall/zsyscall_linux_ppc
  	if e1 != 0 {
  		err = errnoErr(e1)
 diff -ruN a/src/syscall/zsyscall_linux_ppc64le.go b/src/syscall/zsyscall_linux_ppc64le.go
---- a/src/syscall/zsyscall_linux_ppc64le.go	2026-12-23 21:47:57.287153207 -0500
-+++ b/src/syscall/zsyscall_linux_ppc64le.go	2026-12-23 21:47:58.071421945 -0500
+--- a/src/syscall/zsyscall_linux_ppc64le.go	2026-12-23 23:49:57.097484052 -0500
++++ b/src/syscall/zsyscall_linux_ppc64le.go	2026-12-23 23:49:57.799189487 -0500
 @@ -449,7 +449,7 @@
  
  // THIS FILE IS GENERATED BY THE COMMAND AT THE TOP; DO NOT EDIT
@@ -5159,8 +5357,8 @@ diff -ruN a/src/syscall/zsyscall_linux_ppc64le.go b/src/syscall/zsyscall_linux_p
  	if e1 != 0 {
  		err = errnoErr(e1)
 diff -ruN a/src/syscall/zsyscall_linux_riscv64.go b/src/syscall/zsyscall_linux_riscv64.go
---- a/src/syscall/zsyscall_linux_riscv64.go	2026-12-23 21:47:57.287400868 -0500
-+++ b/src/syscall/zsyscall_linux_riscv64.go	2026-12-23 21:47:58.071466714 -0500
+--- a/src/syscall/zsyscall_linux_riscv64.go	2026-12-23 23:49:57.097533221 -0500
++++ b/src/syscall/zsyscall_linux_riscv64.go	2026-12-23 23:49:57.799233348 -0500
 @@ -449,7 +449,7 @@
  
  // THIS FILE IS GENERATED BY THE COMMAND AT THE TOP; DO NOT EDIT
@@ -5171,8 +5369,8 @@ diff -ruN a/src/syscall/zsyscall_linux_riscv64.go b/src/syscall/zsyscall_linux_r
  	if e1 != 0 {
  		err = errnoErr(e1)
 diff -ruN a/src/syscall/zsyscall_linux_s390x.go b/src/syscall/zsyscall_linux_s390x.go
---- a/src/syscall/zsyscall_linux_s390x.go	2026-12-23 21:47:57.287642522 -0500
-+++ b/src/syscall/zsyscall_linux_s390x.go	2026-12-23 21:47:58.071510924 -0500
+--- a/src/syscall/zsyscall_linux_s390x.go	2026-12-23 23:49:57.097581202 -0500
++++ b/src/syscall/zsyscall_linux_s390x.go	2026-12-23 23:49:57.799280073 -0500
 @@ -449,7 +449,7 @@
  
  // THIS FILE IS GENERATED BY THE COMMAND AT THE TOP; DO NOT EDIT
@@ -5184,7 +5382,7 @@ diff -ruN a/src/syscall/zsyscall_linux_s390x.go b/src/syscall/zsyscall_linux_s39
  		err = errnoErr(e1)
 diff -ruN a/src/syscall/zsyscall_linux_wasm.go b/src/syscall/zsyscall_linux_wasm.go
 --- a/src/syscall/zsyscall_linux_wasm.go	1969-12-31 19:00:00.000000000 -0500
-+++ b/src/syscall/zsyscall_linux_wasm.go	2026-12-23 21:47:58.074942270 -0500
++++ b/src/syscall/zsyscall_linux_wasm.go	2026-12-23 23:49:57.802595830 -0500
 @@ -0,0 +1,1557 @@
 +// mksyscall.pl -tags linux,wasm syscall_linux.go syscall_linux_wasm.go
 +// Code generated by the command above; DO NOT EDIT.
@@ -5277,7 +5475,7 @@ diff -ruN a/src/syscall/zsyscall_linux_wasm.go b/src/syscall/zsyscall_linux_wasm
 +
 +// THIS FILE IS GENERATED BY THE COMMAND AT THE TOP; DO NOT EDIT
 +
-+func openat(dirfd int, path string, flags int, mode uint32) (fd int, err error) {
++func openatNow(dirfd int, path string, flags int, mode uint32) (fd int, err error) {
 +	var _p0 *byte
 +	_p0, err = BytePtrFromString(path)
 +	if err != nil {
@@ -6745,7 +6943,7 @@ diff -ruN a/src/syscall/zsyscall_linux_wasm.go b/src/syscall/zsyscall_linux_wasm
 +}
 diff -ruN a/src/syscall/zsysnum_linux_wasm.go b/src/syscall/zsysnum_linux_wasm.go
 --- a/src/syscall/zsysnum_linux_wasm.go	1969-12-31 19:00:00.000000000 -0500
-+++ b/src/syscall/zsysnum_linux_wasm.go	2026-12-23 21:47:58.074906651 -0500
++++ b/src/syscall/zsysnum_linux_wasm.go	2026-12-23 23:49:57.802559512 -0500
 @@ -0,0 +1,273 @@
 +// mksysnum_linux.pl /usr/include/asm/unistd.h /usr/include/asm-generic/unistd.h
 +// Code generated by the command above; DO NOT EDIT.
@@ -7022,7 +7220,7 @@ diff -ruN a/src/syscall/zsysnum_linux_wasm.go b/src/syscall/zsysnum_linux_wasm.g
 +)
 diff -ruN a/src/syscall/ztypes_linux_wasm.go b/src/syscall/ztypes_linux_wasm.go
 --- a/src/syscall/ztypes_linux_wasm.go	1969-12-31 19:00:00.000000000 -0500
-+++ b/src/syscall/ztypes_linux_wasm.go	2026-12-23 21:47:58.074986969 -0500
++++ b/src/syscall/ztypes_linux_wasm.go	2026-12-23 23:49:57.802639691 -0500
 @@ -0,0 +1,628 @@
 +// Code generated by cmd/cgo -godefs; DO NOT EDIT.
 +// cgo -godefs types_linux.go | go run mkpost.go
@@ -7653,8 +7851,8 @@ diff -ruN a/src/syscall/ztypes_linux_wasm.go b/src/syscall/ztypes_linux_wasm.go
 +	XCASE  = 0x4
 +)
 diff -ruN a/src/vendor/golang.org/x/sys/cpu/cpu_linux.go b/src/vendor/golang.org/x/sys/cpu/cpu_linux.go
---- a/src/vendor/golang.org/x/sys/cpu/cpu_linux.go	2026-12-23 21:47:57.350746672 -0500
-+++ b/src/vendor/golang.org/x/sys/cpu/cpu_linux.go	2026-12-23 21:47:58.090684906 -0500
+--- a/src/vendor/golang.org/x/sys/cpu/cpu_linux.go	2026-12-23 23:49:57.122867841 -0500
++++ b/src/vendor/golang.org/x/sys/cpu/cpu_linux.go	2026-12-23 23:49:57.819823589 -0500
 @@ -2,7 +2,7 @@
  // Use of this source code is governed by a BSD-style
  // license that can be found in the LICENSE file.

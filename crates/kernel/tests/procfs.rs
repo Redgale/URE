@@ -149,11 +149,15 @@ t!(a_program_computes_while_it_asks_for_nothing, |t| {
 
 t!(memory_of_a_process, |t| {
     let c = t.spawn(&["/bin/cat"], |_| {}).await.unwrap();
-    // A program's memory is one piece, which it may read and write.
+    t.k.note_memory(c, 0x20_0000);
+    // A program's memory is one piece, which it may read and write. As on Linux its file is there, where programs look for themselves.
     let maps = t.whole(t.d, &format!("/proc/{c}/maps")).await.unwrap();
-    let (range, rest) = maps.split_once(' ').unwrap();
-    let (from, to) = range.split_once('-').unwrap();
-    assert_eq!((from, rest), ("00000000", "rw-p 00000000 00:00 0 \n"), "{maps}");
+    let exe = t.c(Req::ProcLink { pid: c, name: "exe".into() }).await.unwrap().text().unwrap(); let file = t.c(Req::Stat { at: exe.as_str().into() }).await.unwrap().stat().unwrap();
+    let lines: Vec<Vec<&str>> = maps.lines().map(|l| l.split_whitespace().collect()).collect();
+    assert_eq!(lines[0], ["00000000-00010000", "r-xp", "00000000", "00:01", &file.ino.to_string(), &exe], "{maps}");
+    assert_eq!((lines.len(), &lines[1][1..]), (2, &["rw-p", "00000000", "00:00", "0"][..]), "{maps}");
+    let (from, to) = lines[1][0].split_once('-').unwrap();
+    assert_eq!(from, "00010000");
     let kb = t.whole(t.d, &format!("/proc/{c}/status")).await.unwrap().lines().find_map(|l| l.strip_prefix("VmSize:\t")?.strip_suffix(" kB")?.parse::<u64>().ok()).unwrap();
     assert_eq!(u64::from_str_radix(to, 16).unwrap(), kb * 1024);
 });

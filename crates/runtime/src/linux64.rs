@@ -66,6 +66,13 @@ async fn answer(c: &Rc<Core>, n: u32, at: u32) -> Result<i64> {
             o.resize(144, 0);
             m.put(s[1], &o).map(|_| 0)
         }
+        // gettimeofday, which has no time zone to tell.
+        169 => {
+            let ms = js_sys::Date::now() as u64;
+            if s[0] != 0 { m.put(s[0], &Out::default().u64(ms / 1000).u64(ms % 1000 * 1000).0)?; }
+            if s[1] != 0 { m.put(s[1], &[0; 8])?; }
+            Ok(0)
+        }
         179 => {
             let y = c.sys(Req::System).await?.system()?;
             let mut o = Out::default().u64((y.uptime_ms / 1e3) as u64);

@@ -151,12 +151,15 @@ impl Inner {
     pub fn link(&self, path: &str) -> Option<String> { self.links.all.borrow().get(path).filter(|l| l.what == What::Link).map(|l| l.to.clone()) }
     /// The place that an absolute path means, step by step as on Linux: `..` after a link is the folder above the one it leads to.
     /// `last`: also when the last name is a link. `alias` may put another folder in the place of one.
-    pub fn follow(&self, path: &str, last: bool, alias: impl Fn(String) -> String) -> Result<String> {
+    pub fn follow(&self, path: &str, last: bool, alias: impl Fn(String) -> String) -> Result<String> { self.follow_to(path, last, alias).map(|f| f.0) }
+    /// The same, and whether a link says with a slash at its end that a folder must be there.
+    pub fn follow_to(&self, path: &str, last: bool, alias: impl Fn(String) -> String) -> Result<(String, bool)> {
         if path.contains('\0') { return err(Code::EINVAL, "path contains a NUL"); }
         // As on Linux.
         if path.len() > 255 && path.split('/').any(|s| s.len() > 255) { return err(Code::ENAMETOOLONG, path); }
         fn steps(p: &str) -> impl Iterator<Item = String> + '_ { p.split('/').rev().filter(|s| !matches!(*s, "" | ".")).map(String::from) }
         let (mut todo, mut at, mut followed): (Vec<String>, _, _) = (steps(path).collect(), String::from("/"), 0);
+        let mut folder = false;
         while let Some(step) = todo.pop() {
             if step == ".." { at = dirname(&at).into(); continue; }
             at = alias(join(&at, &step));
@@ -165,11 +168,12 @@ impl Inner {
                 if l.what != What::Link { if todo.is_empty() { break; } return err(Code::ENOTDIR, path); }
                 followed += 1;
                 if followed > MOST { return err(Code::ELOOP, path); }
+                folder |= todo.is_empty() && (l.to.ends_with('/') || l.to.ends_with("/."));
                 todo.extend(steps(&l.to));
                 at = if l.to.starts_with('/') { "/".into() } else { dirname(&at).into() };
             }
         }
-        Ok(at)
+        Ok((at, folder))
     }
     /// Makes a link at `at` that leads to `to`, whatever is there.
     pub async fn symlink(&self, to: &str, at: &str) -> Result<()> {

@@ -73,17 +73,19 @@ pub trait Worker {
 
 /// Ended processes that the process list still shows, and those kept for a parent that has not asked yet.
 const EXITED_KEPT: usize = 100;
+/// `SCHED_RESET_ON_FORK`: children do not get the policy's privileges, nor this.
+const RESET_ON_FORK: u32 = 0x4000_0000;
 const UNASKED_KEPT: usize = 10_000;
 
 /// What an open descriptor refers to. Shared by every descriptor inherited or duplicated from it.
 struct Desc { file: File, pos: Cell<u64>, flags: Cell<FdFlags>, rights: Cell<(u64, u64)>, vfs: Vfs, locks: Rc<lock::Locks>, watchers: Rc<inotify::Watchers> }
-enum File { Node(NodeRef), Dir { path: String, preopen: Option<String> }, PipeRead(Rc<Pipe>), PipeWrite(Rc<Pipe>), /** One with a name, opened for both. */ PipeBoth(Rc<Pipe>), Tty(Rc<Tty>), /** The other end of a pseudo-terminal, for the program that plays the screen. */ Screen(Rc<Tty>), Null, Zero, /** Reads like `Zero` and has no room. */ Full, Random, Clipboard(clipboard::Clip), Dsp(dsp::Dsp), Window(Rc<Window>), Sound(Rc<Sound>), Socket(Rc<socket::Socket>), Datagram(Rc<socket::Datagram>), Event(Rc<event::Event>), Epoll(Rc<watch::Epoll>), Timer { timer: Rc<watch::Timer>, since_start: bool }, Signals(watch::SignalFd), Watcher(Rc<inotify::Watcher>), /** Text made when it was opened, like the files in `/proc`. */ Made(Rc<Vec<u8>>) }
+enum File { Node(NodeRef), Dir { /** Another one when it moves. */ path: RefCell<String>, preopen: Option<String> }, PipeRead(Rc<Pipe>), PipeWrite(Rc<Pipe>), /** One with a name, opened for both. */ PipeBoth(Rc<Pipe>), Tty(Rc<Tty>), /** The other end of a pseudo-terminal, for the program that plays the screen. */ Screen(Rc<Tty>), Null, Zero, /** Reads like `Zero` and has no room. */ Full, Random, Clipboard(clipboard::Clip), Dsp(dsp::Dsp), Window(Rc<Window>), Sound(Rc<Sound>), Socket(Rc<socket::Socket>), Datagram(Rc<socket::Datagram>), Event(Rc<event::Event>), Epoll(Rc<watch::Epoll>), Timer { timer: Rc<watch::Timer>, since_start: bool }, Signals(watch::SignalFd), Watcher(Rc<inotify::Watcher>), /** Text made when it was opened, like the files in `/proc`. */ Made(Rc<Vec<u8>>) }
 impl Drop for Desc {
     fn drop(&mut self) {
         self.locks.desc_gone(self);
         if self.watchers.any() {
             let bits = if self.flags.get().write { inotify::CLOSE_WRITE } else { inotify::CLOSE_NOWRITE };
-            match &self.file { File::Node(n) => if let Some(p) = n.path() { self.watchers.tell(&p, bits); }, File::Dir { path, .. } => self.watchers.tell(path, bits | inotify::ISDIR), _ => {} }
+            match &self.file { File::Node(n) => if let Some(p) = n.path() { self.watchers.tell(&p, bits); }, File::Dir { path, .. } => self.watchers.tell(&path.borrow(), bits | inotify::ISDIR), _ => {} }
         }
         match &self.file { File::Node(n) => self.vfs.release(n.clone()), File::PipeRead(p) => p.close_reader(), File::PipeWrite(p) => p.close_writer(), File::PipeBoth(p) => { p.close_reader(); p.close_writer(); } File::Tty(t) => t.closed(), File::Screen(t) => t.screen_gone(), _ => {} }
     }
@@ -94,7 +96,7 @@ struct Proc {
     argv: RefCell<Vec<String>>, env: RefCell<Vec<(String, String)>>, cwd: RefCell<String>, grants: RefCell<Vec<Grant>>,
     fds: RefCell<BTreeMap<Fd, Rc<Desc>>>, close_on_exec: RefCell<BTreeSet<Fd>>, program: RefCell<Option<(Module, Rc<ModuleInfo>)>>, status: RefCell<Option<ExitStatus>>, changed: Waiters, /** The requests that can be interrupted (`Req::Keyed`), and whether they are. */ keys: RefCell<HashMap<u32, bool>>,
     worker: RefCell<Option<Box<dyn Worker>>>, /** Runs in its parent's memory (`Req::Borrow`). */ borrowing: Cell<bool>, threads: Cell<u32>, next_thread: Cell<u32>,
-    group: Cell<Pid>, max_fds: Cell<u32>, umask: Cell<u16>, nice: Cell<i32>, /** `Req::Processors`: empty for all. */ processors: RefCell<Vec<u8>>, /** `Req::WhenParentEnds`. */ parent_ends: Cell<Option<usi::Signal>>, /** Limits that were set, by Linux's numbers. */ limits: RefCell<HashMap<u32, (u64, u64)>>, terminal: RefCell<Option<Rc<Tty>>>, signals: process::Signals, /** Set while stopped. */ stopped: Cell<Option<Signal>>, /** Stopped or continued, and the parent has not been told. */ news: Cell<Option<Option<Signal>>>, /** The parent has been told how it ended. */ reaped: Cell<bool>,
+    group: Cell<Pid>, max_fds: Cell<u32>, umask: Cell<u16>, nice: Cell<i32>, /** `Req::Policy` */ policy: Cell<u32>, /** `Req::Processors`: empty for all. */ processors: RefCell<Vec<u8>>, /** `Req::WhenParentEnds`. */ parent_ends: Cell<Option<usi::Signal>>, /** Limits that were set, by Linux's numbers. */ limits: RefCell<HashMap<u32, (u64, u64)>>, terminal: RefCell<Option<Rc<Tty>>>, signals: process::Signals, /** Set while stopped. */ stopped: Cell<Option<Signal>>, /** Stopped or continued, and the parent has not been told. */ news: Cell<Option<Option<Signal>>>, /** The parent has been told how it ended. */ reaped: Cell<bool>,
     started_ms: f64, ended_ms: Cell<Option<f64>>, syscalls: Cell<u64>, memory_bytes: Cell<u64>,
     /** The file of its program. */ exe: RefCell<String>, /** The name it gave itself. */ name: RefCell<Option<String>>, work: work::Work,
 }
@@ -136,7 +138,7 @@ impl Kernel {
     fn proc(&self, pid: Pid) -> Option<Rc<Proc>> { self.procs.borrow().get(&pid).cloned() }
     fn add(&self, ppid: Pid, session: Option<Pid>, argv: Vec<String>, env: Vec<(String, String)>, cwd: String, grants: Vec<Grant>) -> Rc<Proc> {
         let pid = self.next_pid.replace(self.next_pid.get() + 1);
-        let p = Rc::new(Proc { processors: RefCell::default(), parent_ends: Cell::default(), pid, ppid, session: session.unwrap_or(pid), sid: Cell::new(session.unwrap_or(pid)), argv: RefCell::new(argv), env: RefCell::new(env), cwd: RefCell::new(cwd), grants: RefCell::new(grants), fds: RefCell::default(), close_on_exec: RefCell::default(), program: RefCell::default(), group: Cell::new(pid), max_fds: Cell::new(calls::MAX_FDS), umask: Cell::new(0o022), nice: Cell::default(), limits: RefCell::default(), terminal: RefCell::default(), signals: process::Signals::default(), stopped: Cell::default(), news: Cell::default(), reaped: Cell::default(), status: RefCell::default(), changed: Waiters::default(), keys: RefCell::default(), worker: RefCell::default(), borrowing: Cell::default(), threads: Cell::new(1), next_thread: Cell::new(1),
+        let p = Rc::new(Proc { policy: Cell::default(), processors: RefCell::default(), parent_ends: Cell::default(), pid, ppid, session: session.unwrap_or(pid), sid: Cell::new(session.unwrap_or(pid)), argv: RefCell::new(argv), env: RefCell::new(env), cwd: RefCell::new(cwd), grants: RefCell::new(grants), fds: RefCell::default(), close_on_exec: RefCell::default(), program: RefCell::default(), group: Cell::new(pid), max_fds: Cell::new(calls::MAX_FDS), umask: Cell::new(0o022), nice: Cell::default(), limits: RefCell::default(), terminal: RefCell::default(), signals: process::Signals::default(), stopped: Cell::default(), news: Cell::default(), reaped: Cell::default(), status: RefCell::default(), changed: Waiters::default(), keys: RefCell::default(), worker: RefCell::default(), borrowing: Cell::default(), threads: Cell::new(1), next_thread: Cell::new(1),
             started_ms: self.clock.now_ms(), ended_ms: Cell::default(), syscalls: Cell::default(), memory_bytes: Cell::default(), exe: RefCell::default(), name: RefCell::default(), work: work::Work::default() });
         self.procs.borrow_mut().insert(pid, p.clone());
         p

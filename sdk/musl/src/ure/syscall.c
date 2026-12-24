@@ -84,6 +84,8 @@ static long answer(long n, long a, long b, long c, long d, long e, long f)
 	case SYS_brk: return 0;
 	case SYS_futex_time64: return futex((int *)a, b, c, (void *)d, (int *)e, f);
 	case SYS_sched_yield: yield_thread(); return 0;
+	/* URE's kernel only knows processes. */
+	case SYS_gettid: return __pthread_self()->tid;
 	/* The first thread's end is the process's. Others are linked in only where threads are made. */
 	case SYS_exit: if (__ure_end_thread && !__pthread_self()->tid) __ure_end_thread(); __ure_memory_end(); break;
 	case SYS_exit_group: __ure_memory_end(); break;

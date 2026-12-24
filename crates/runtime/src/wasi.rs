@@ -58,7 +58,7 @@ pub fn time_origin() -> f64 { TIME_ORIGIN.with(|t| *t) }
 /// A file's time. In one step the last digits would be lost.
 pub fn file_ns(ms: f64) -> i64 { let whole = ms.floor(); (whole as i64).saturating_mul(1_000_000).saturating_add(((ms - whole) * 1e6).round() as i64) }
 fn monotonic_ns() -> u64 { (performance_now() * 1e6) as u64 }
-fn realtime_ns() -> u64 { (js_sys::Date::now() * 1e6) as u64 }
+fn realtime_ns() -> u64 { js_sys::Date::now() as u64 * 1_000_000 }
 
 /// Everything returns a WASI errno, except the non-WASI imports, which return their own number.
 pub fn dispatch(c: Rc<Core>, id: u32, a: Vec<i64>) -> Pin<Box<dyn Future<Output = i32>>> {
@@ -226,7 +226,7 @@ async fn process(c: &Core, id: u32, a: &[i64]) -> Result<i32> {
         // The number of the limit, whether to set it, and `struct rlimit`.
         114 => {
             let (what, p) = (u(a, 0), u(a, 2)); let to = if u(a, 1) != 0 { Some((c.memory.u64(p)?, c.memory.u64(p + 8)?)) } else { None };
-            let (now, most) = c.sys(Req::Limit { what, to }).await?.limits()?; c.memory.put_u64(p, now)?; c.memory.put_u64(p + 8, most).map(|_| 0)
+            let (now, most) = c.sys(Req::Limit { pid: 0, what, to }).await?.limits()?; c.memory.put_u64(p, now)?; c.memory.put_u64(p + 8, most).map(|_| 0)
         }
         115 | 117 => {
             let (fd, mode) = (u(a, 0), u(a, 3) as u16);
@@ -388,14 +388,14 @@ impl Core {
 }
 const DEVICE: u8 = 255;
 fn node_type(k: NodeKind) -> u8 { match k { NodeKind::Dir => 3, NodeKind::File => 4, NodeKind::Device => DEVICE, NodeKind::Link => 7, NodeKind::Pipe => 0, NodeKind::Socket => 6 } }
-fn fd_type(k: FdKind) -> u8 { match k { FdKind::Dir => 3, FdKind::File => 4, FdKind::Tty | FdKind::Null => 2, FdKind::Pipe | FdKind::Window | FdKind::Event | FdKind::Sound | FdKind::Watcher => 0, FdKind::Socket => 6, FdKind::Datagram => 5 } }
+fn fd_type(k: FdKind) -> u8 { match k { FdKind::Dir => 3, FdKind::File => 4, FdKind::Tty | FdKind::Null => 2, FdKind::Pipe | FdKind::Window | FdKind::Event | FdKind::Sound | FdKind::Watcher => 0, FdKind::Socket | FdKind::Packets => 6, FdKind::Datagram => 5 } }
 fn rights(i: &FdInfo) -> (u64, u64) {
     if i.rights.0 & RIGHTS_SET != 0 { return (i.rights.0 & !RIGHTS_SET, i.rights.1); }
     if i.kind == FdKind::Dir { return (RIGHTS_DIR, RIGHTS_ALL); }
     let mut r = RIGHTS_FILE;
     if !i.flags.read { r &= !RIGHT_READ; }
     if !i.flags.write { r &= !RIGHT_WRITE; }
-    if matches!(i.kind, FdKind::Tty | FdKind::Pipe | FdKind::Window | FdKind::Socket | FdKind::Datagram | FdKind::Event | FdKind::Sound | FdKind::Watcher) { r &= !(RIGHT_SEEK | RIGHT_TELL); }
+    if matches!(i.kind, FdKind::Tty | FdKind::Pipe | FdKind::Window | FdKind::Socket | FdKind::Packets | FdKind::Datagram | FdKind::Event | FdKind::Sound | FdKind::Watcher) { r &= !(RIGHT_SEEK | RIGHT_TELL); }
     (r, 0)
 }
 
@@ -460,7 +460,7 @@ async fn wasi(c: &Rc<Core>, id: u32, a: &[i64]) -> Result<()> {
             let directory = oflags & 2 != 0;
             if directory && oflags & 1 != 0 { return Err(Code::EINVAL.into()); }
             if directory && base & RIGHT_WRITE != 0 { return Err(Code::EISDIR.into()); }
-            let flags = OpenFlags { read: base & RIGHT_READ != 0, write: base & RIGHT_WRITE != 0, append: fdflags & 1 != 0, nonblock: fdflags & 4 != 0, create: oflags & 1 != 0, directory, exclusive: oflags & 4 != 0, truncate: oflags & 8 != 0, rights: (0, 0), mode: c.next_mode.take() };
+            let flags = OpenFlags { asks: false, read: base & RIGHT_READ != 0, write: base & RIGHT_WRITE != 0, append: fdflags & 1 != 0, nonblock: fdflags & 4 != 0, create: oflags & 1 != 0, directory, exclusive: oflags & 4 != 0, truncate: oflags & 8 != 0, rights: (0, 0), mode: c.next_mode.take() };
             let n = c.sys(if u(a, 1) & 1 != 0 { Req::Open { at, flags } } else { Req::LinkOpen { at, flags } }).await?.num()?;
             c.forget(n as Fd);
             if fdflags & SYNC != 0 { c.synced.borrow_mut().insert(n as Fd, (fdflags & SYNC) as u8); }
@@ -488,7 +488,7 @@ async fn wasi(c: &Rc<Core>, id: u32, a: &[i64]) -> Result<()> {
             Ok(())
         }
         41 => Ok(()),
-        42..=45 if !matches!(c.info(fd).await?.kind, FdKind::Socket | FdKind::Datagram) => Err(Code::ENOTSOCK.into()),
+        42..=45 if !matches!(c.info(fd).await?.kind, FdKind::Socket | FdKind::Packets | FdKind::Datagram) => Err(Code::ENOTSOCK.into()),
         42 => {
             let n = c.sys(Req::Accept { fd }).await?.num()? as Fd;
             c.forget(n);
