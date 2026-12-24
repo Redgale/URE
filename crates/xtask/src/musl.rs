@@ -66,6 +66,10 @@ fn build(name: &str, target: &str) -> Res<PathBuf> {
         run(make(&work).args(["lib/libc.a", "lib/crt1.o", "lib/crtn.o", "install-headers"]).stdout(std::process::Stdio::null()))?;
         fs::create_dir_all(out.join("lib"))?;
         for f in ["libc.a", "crt1.o", "crtn.o"] { fs::copy(work.join("lib").join(f), out.join("lib").join(f))?; }
+        // These choose between the kinds of `main`. A program that contains all of libc.a must not get both.
+        let start = ["main_argc_argv.o", "main_void.o"].map(|o| work.join("obj/src/ure").join(o));
+        run(Command::new("llvm-ar").arg("rcs").arg(out.join("lib/libstart.a")).args(&start))?;
+        run(Command::new("llvm-ar").arg("d").arg(out.join("lib/libc.a")).args(start.iter().filter_map(|p| p.file_name())))?;
         // Their functions are in libc.a, as everywhere with musl.
         for l in ["m", "rt", "pthread", "crypt", "util", "xnet", "resolv", "dl"] { fs::write(out.join(format!("lib/lib{l}.a")), "!<arch>\n")?; }
         fs::copy(work.join("COPYRIGHT"), out.join("COPYRIGHT"))?;
@@ -94,17 +98,23 @@ pub fn compiler() -> Res<PathBuf> {
     let (musl, linux, sdk, ld) = (musl()?, linux_headers()?, Sdk::get()?, linker()?);
     let at = root().join("target/system/linux-cc");
     fs::write(&at, format!(r#"#!/bin/sh
-for a; do case $a in -c|-E|-S|-M|-MM) compile=1;; esac; done
+for a; do case $a in -c|-E|-S|-M|-MM) compile=1;; -shared) shared=1;; -rdynamic|-Wl,--export-dynamic|-Wl,-E) loads=1;; esac; done
 # Options for ELF, which URE's cc leaves out as well, and one that would share the memory between workers.
-for a; do shift; case $a in -Wl,--start-group|-Wl,--end-group|-Wl,--as-needed|-Wl,--no-as-needed|-Wl,--no-undefined) ;; -pthread) set -- "$@" -D_REENTRANT;; *) set -- "$@" "$a";; esac; done
-set -- {TARGET} -O2 -nostdlibinc -isystem '{musl}/include' -idirafter '{}' "$@"
+for a; do shift; case $a in -Wl,--start-group|-Wl,--end-group|-Wl,--as-needed|-Wl,--no-as-needed|-Wl,--no-undefined) ;; -pthread) set -- "$@" -D_REENTRANT;; -rdynamic) ;; *) set -- "$@" "$a";; esac; done
+set -- {TARGET} -O2 -fvisibility=default -nostdlibinc -isystem '{musl}/include' -idirafter '{}' "$@"
 [ "$compile" ] && exec clang "$@"
 # As URE's cc, it makes calls through pointers of another type work (crates/casts), unless they have to be as fast as they can.
 for a; do [ "$prev" = -o ] && out=$a; prev=$a; done
-clang -Wno-unused-command-line-argument -B '{ld}' --ld-path='{ld}/wasm-ld' -nostdlib -Wl,-z,stack-size=8388608 -Wl,--stack-first -Wl,--export=__stack_pointer -Wl,--export-if-defined=__tls_base '{musl}/lib/crt1.o' "$@" -x none -L'{musl}/lib' '{}/libsetjmp.a' -lc '{}' '{musl}/lib/crtn.o' || exit
+# Libraries for dlopen, and programs that load them: as in crates/cc.
+if [ "$shared" ]; then
+  clang -Wno-unused-command-line-argument -B '{ld}' --ld-path='{ld}/wasm-ld' -nostdlib -Wl,--experimental-pic,--unresolved-symbols=import-dynamic,--export-if-defined=__tls_base,--extra-features=extended-const "$@" -x none '{}' || exit
+  exec '{xtask}' finish-library "${{out:-a.out}}"
+fi
+[ "$loads" ] && set -- "$@" -Wl,--export-all,--export-table,--growable-table,--allow-multiple-definition,--export-if-defined=__c_longjmp,--export-if-defined=__cpp_exception,--whole-archive '{}/libsetjmp.a' '{musl}/lib/libc.a' -Wl,--no-whole-archive
+clang -Wno-unused-command-line-argument -B '{ld}' --ld-path='{ld}/wasm-ld' -nostdlib -Wl,-z,stack-size=8388608 -Wl,--stack-first -Wl,--export=__stack_pointer -Wl,--export-if-defined=__tls_base '{musl}/lib/crt1.o' "$@" -x none -L'{musl}/lib' '{}/libsetjmp.a' -lstart -lc '{}' '{musl}/lib/crtn.o' || exit
 case " $* " in *" -shared "*|*" -r "*) exit;; esac
 [ "$STRICT_CALLS" ] || exec '{xtask}' finish-program "${{out:-a.out}}"
-"#, linux.join("include").display(), sdk.libraries.display(), sdk.builtins.display(), musl = musl.display(), ld = ld.display(), xtask = std::env::current_exe()?.display()))?;
+"#, linux.join("include").display(), sdk.builtins.display(), sdk.libraries.display(), sdk.libraries.display(), sdk.builtins.display(), musl = musl.display(), ld = ld.display(), xtask = std::env::current_exe()?.display()))?;
     fs::set_permissions(&at, fs::Permissions::from_mode(0o755))?;
     Ok(at)
 }

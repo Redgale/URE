@@ -30,7 +30,8 @@ for p in $packages; do
   if [ $p = grid ]; then make_in library/$p/src -k PKG_CPPFLAGS="-I../../../include -DgetListElement=grid_getListElement" || true; else make_in library/$p/src -k || true; fi
 done
 $cc -O2 -c "$here/complex.c" -o complex.o
-$cc -O2 $(ls src/main/*.o src/appl/*.o src/unix/*.o src/nmath/*.o | grep -vE "/(Rscript|flexiblas)\.o$") $(for p in $packages; do echo src/library/$p/src/$p.so; done) complex.o \
+# -rdynamic: packages that R loads use its functions, and all of the C library.
+$cc -O2 -rdynamic $(ls src/main/*.o src/appl/*.o src/unix/*.o src/nmath/*.o | grep -vE "/(Rscript|flexiblas)\.o$") $(for p in $packages; do echo src/library/$p/src/$p.so; done) complex.o \
   src/modules/internet/internet.so src/modules/lapack/lapack.so src/modules/lapack/libRlapack.so src/extra/blas/blas2.o src/extra/blas/cmplxblas2.o src/extra/tre/libtre.a src/extra/xdr/libxdr.a src/extra/tzone/libtz.a \
   -L$libs/lib -lcurl -lssl -lcrypto -lpcre2-8 -llzma -lbz2 -lz -lm -o R.bin
 $cc -O2 -DHAVE_CONFIG_H -DR_HOME='"/usr/lib/R"' -Isrc/include -I"$source/src/include" "$source/src/unix/Rscript.c" -o Rscript
@@ -52,6 +53,8 @@ for m in internet lapack; do echo "This code is part of the program /usr/lib/R/b
 echo 'TZDIR=${TZDIR-/usr/share/zoneinfo}' >> $r/etc/Renviron
 # As Debian does: otherwise R asks for a mirror, and scripts cannot install packages.
 echo 'local({ r <- getOption("repos"); r["CRAN"] <- "https://cloud.r-project.org"; options(repos = r) })' > $r/etc/Rprofile.site
-# The compilers in URE.
-sed -i -E "s#^(CC|MAIN_LD|SHLIB_LD|DYLIB_LD) = .*#\1 = cc#; s#^(CXX[0-9]*|SHLIB_CXX[0-9]*LD) = .*#\1 = c++#; s#^(FC|F77) =.*#\1 = false#; s#$libs[^ ]*##g; s#$cc#cc#g; s#$cxx#c++#g" $r/etc/Makeconf
-if grep -rIl -e "$work" -e "$source" -e "$native" $r/etc $r/bin; then echo "these files name folders of this computer" >&2; exit 1; fi
+# The compilers in URE. BLAS and LAPACK are in the program.
+t=--target=wasm32-linux-musl
+sed -i -E "s#^(CC|MAIN_LD|SHLIB_LD|DYLIB_LD) = .*#\1 = cc $t#; s#^(CXX[0-9]*|SHLIB_CXX[0-9]*LD) = .*#\1 = c++ $t#; s#^(BLAS_LIBS|LAPACK_LIBS|LIBR|FLIBS|LIBS|LDFLAGS|CPPFLAGS) =.*#\1 =#; s#^(AR|NM|RANLIB) = llvm-#\1 = #; s#^SED = .*#SED = sed#; s#^(C|CXX[0-9]*)PICFLAGS = .*#\1PICFLAGS = -fPIC#; s#^(FC|F77) =.*#\1 = false#; s#$cc#cc#g; s#$cxx#c++#g" $r/etc/Makeconf
+sed -i "s#:*$libs/lib##g" $r/etc/ldpaths; sed -i "/^# configure /d" $r/etc/Makeconf
+if grep -rIl -e "$work" -e "$source" -e "$native" -e "$(dirname "$libs")" $r/etc $r/bin; then echo "these files name folders of this computer" >&2; exit 1; fi

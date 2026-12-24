@@ -31,4 +31,27 @@ for (const build of Object.keys(BUILDS)) describe(`R, ${build}`, { timeout: 6000
     const [code, out, err] = await run('R CMD build greets > built; Rscript -e \'install.packages("greets_1.0.tar.gz", repos = NULL)\' 2> installed; Rscript -e \'library(greets); cat(hello("you"), "\\n"); cat(as.character(packageVersion("greets")), "\\n")\'', 180000);
     assert.equal(out, 'hello you \n1.0 \n', err + fs.readFileSync(user('installed'), 'utf8')); assert.equal(code, '0');
   });
+  test('a package with C and C++ is compiled in URE; its code calls R, raises errors, and is passed by R\'s errors', async () => {
+    const at = (...p) => user('fast', ...p); fs.mkdirSync(at('R'), { recursive: true }); fs.mkdirSync(at('src'));
+    fs.writeFileSync(at('DESCRIPTION'), 'Package: fast\nVersion: 1.0\nTitle: Fast\nDescription: Computes.\nAuthor: URE\nMaintainer: URE <ure@example.org>\nLicense: MIT\n'); fs.writeFileSync(at('NAMESPACE'), 'useDynLib(fast, .registration = TRUE)\nexport(add, fails, calls, twice, solves, words)\n');
+    fs.writeFileSync(at('R/fast.R'), 'add <- function(a, b) .Call(C_add, a, b)\nfails <- function(a) .Call(C_fails, a)\ncalls <- function(f) .Call(C_calls, f, environment())\ntwice <- function(x) .C(C_twice, x = as.double(x), length(x))$x\nsolves <- function(a, b) .Call(C_solves, a, b)\nwords <- function(s) .Call(C_words, s)\n');
+    fs.writeFileSync(at('src/fast.c'), String.raw`#include <R.h>
+#include <Rinternals.h>
+#include <R_ext/Lapack.h>
+#include <R_ext/Rdynload.h>
+#include <math.h>
+SEXP words(SEXP);
+static SEXP add(SEXP a, SEXP b) { SEXP r = PROTECT(allocVector(REALSXP, XLENGTH(a))); for (R_xlen_t i = 0; i < XLENGTH(a); i++) REAL(r)[i] = REAL(a)[i] + sqrt(REAL(b)[i]); UNPROTECT(1); return r; }
+static SEXP fails(SEXP a) { error("no: %s", CHAR(STRING_ELT(a, 0))); return a; }
+static SEXP calls(SEXP f, SEXP env) { SEXP e = PROTECT(lang2(f, ScalarInteger(21))), r = eval(e, env); UNPROTECT(1); return r; }
+static void twice(double *x, int *n) { for (int i = 0; i < *n; i++) x[i] *= 2; }
+static SEXP solves(SEXP a, SEXP b) { int n = nrows(a), one = 1, info, *p = (int *)R_alloc(n, sizeof(int)); a = PROTECT(duplicate(a)); b = PROTECT(duplicate(b)); F77_CALL(dgesv)(&n, &one, REAL(a), &n, p, REAL(b), &n, &info); UNPROTECT(2); return b; }
+static const R_CallMethodDef call[] = {{"C_add", (DL_FUNC)&add, 2}, {"C_fails", (DL_FUNC)&fails, 1}, {"C_calls", (DL_FUNC)&calls, 2}, {"C_solves", (DL_FUNC)&solves, 2}, {"C_words", (DL_FUNC)&words, 1}, {NULL}};
+static const R_CMethodDef c[] = {{"C_twice", (DL_FUNC)&twice, 2}, {NULL}};
+void R_init_fast(DllInfo *d) { R_registerRoutines(d, c, call, NULL, NULL); R_useDynamicSymbols(d, FALSE); }
+`);
+    fs.writeFileSync(at('src/words.cpp'), '#include <map>\n#include <sstream>\n#include <stdexcept>\n#include <string>\n#include <R.h>\n#include <Rinternals.h>\nextern "C" SEXP words(SEXP s) {\n  int n = 0;\n  try { std::map<std::string, int> seen; std::istringstream in(CHAR(STRING_ELT(s, 0))); for (std::string w; in >> w;) seen[w]++; if (seen.empty()) throw std::runtime_error("none"); n = (int)seen.size(); } catch (const std::exception &e) { n = -1; }\n  return ScalarInteger(n);\n}\n');
+    const [code, out, err] = await run('R CMD INSTALL fast > installed 2>&1; tail -1 installed; Rscript -e \'library(fast); print(add(c(1, 2), c(4, 9))); print(tryCatch(fails("why"), error = conditionMessage)); print(calls(function(x) x * 2L)); print(tryCatch(calls(function(x) stop("inside")), error = conditionMessage)); print(twice(1:3)); print(solves(matrix(c(2, 0, 0, 4), 2), c(2, 2))); print(words("a b a")); print(words(""))\'', 180000);
+    assert.equal(out, '* DONE (fast)\n[1] 3 5\n[1] "no: why"\n[1] 42\n[1] "inside"\n[1] 2 4 6\n[1] 1.0 0.5\n[1] 2\n[1] -1\n', err + fs.readFileSync(user('installed'), 'utf8')); assert.equal(code, '0');
+  });
 });

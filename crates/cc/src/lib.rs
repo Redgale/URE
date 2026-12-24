@@ -104,19 +104,27 @@ pub fn for_wasm(l: Vec<String>) -> Vec<String> {
         !skip && !ALONE.contains(&a.as_str()) && !WITH_VALUE.iter().any(|o| a.strip_prefix(o).is_some_and(|r| r.starts_with('=')))
     }).collect()
 }
+/// A program that loads libraries has all of musl and shows it to them, as nobody knows what they will ask for.
+const LINUX_LOADS: [&str; 11] = ["--export-all", "--export-table", "--growable-table", "--allow-multiple-definition", "--export-if-defined=__c_longjmp", "--export-if-defined=__cpp_exception", "--whole-archive", "-lsetjmp", "-lc", "--no-whole-archive", "-lstart"];
+/// Completes a linker command that makes a library.
+fn library_line(mut l: Vec<String>) -> Vec<String> {
+    // The program that loads it brings the C library, of which there must be only one.
+    if let Some(e) = l.iter().position(|a| a == "--entry") { l.drain(e..e + 2); }
+    l.retain(|a| !a.ends_with("crt1-reactor.o") && !["-lc", "-lm", "-ldl", "-lpthread"].contains(&a.as_str()));
+    // A C++ library contains its own C++ runtime, built as code for libraries (crates/xtask/src/cxx.rs). Each kind of data gets its
+    // own segment: when LLD 22 puts them in one, and thread-local variables come first, everything after them is misplaced
+    // (llvm/llvm-project#127355). With extended-const each segment says where it goes; dl.js reads that.
+    l.splice(1..1, ["--experimental-pic", "--unresolved-symbols=import-dynamic", "--export-if-defined=__tls_base", "--extra-features=extended-const"].map(String::from));
+    // Its exceptions need the unwinder, which Clang names only for programs.
+    if !l.iter().any(|a| a == "-lunwind") && let Some(at) = l.iter().position(|a| a == "-lc++abi") { l.insert(at + 1, "-lunwind".into()); }
+    l
+}
 /// Completes a linker command that links the C library.
 pub fn link_line(mut l: Vec<String>) -> Vec<String> {
     if l[0] != "wasm-ld" { return l; }
     if l.iter().any(|a| a == "-shared") {
-        // The program that loads it brings the C library, of which there must be only one.
-        if let Some(e) = l.iter().position(|a| a == "--entry") { l.drain(e..e + 2); }
-        l.retain(|a| !a.ends_with("crt1-reactor.o") && !["-lc", "-lm", "-ldl", "-lpthread"].contains(&a.as_str()));
-        // A C++ library contains its own C++ runtime, built as code for libraries (crates/xtask/src/cxx.rs). Each kind of data gets its
-        // own segment: when LLD 22 puts them in one, and thread-local variables come first, everything after them is misplaced
-        // (llvm/llvm-project#127355). With extended-const each segment says where it goes; dl.js reads that.
-        l.splice(1..1, ["--experimental-pic".into(), "--unresolved-symbols=import-dynamic".into(), "--export-if-defined=__tls_base".into(), "--extra-features=extended-const".into(), format!("-L{LIBRARIES}/pic")]);
-        // Its exceptions need the unwinder, which Clang names only for programs.
-        if !l.iter().any(|a| a == "-lunwind") && let Some(at) = l.iter().position(|a| a == "-lc++abi") { l.insert(at + 1, "-lunwind".into()); }
+        let mut l = library_line(l);
+        l.insert(5, format!("-L{LIBRARIES}/pic"));
         return l;
     }
     let emulated = || EMULATED.map(|(_, lib)| lib);
@@ -136,10 +144,21 @@ pub fn link_line(mut l: Vec<String>) -> Vec<String> {
 /// The same for a Linux program: what Clang gives a program for WASI is exchanged for musl's.
 pub fn linux_link_line(mut l: Vec<String>) -> Vec<String> {
     if l[0] != "wasm-ld" { return l; }
-    let Some(start) = l.iter().position(|a| a.ends_with("crt1-command.o")) else { return l };
-    l[start] = format!("{LINUX_LIBRARIES}/crt1.o");
+    let shared = l.iter().any(|a| a == "-shared");
+    let start = l.iter().position(|a| a.ends_with("crt1-command.o"));
+    if !shared && start.is_none() { return l; }
     l.retain(|a| !a.starts_with(&format!("-L{LIBRARIES}")));
-    if let Some(c) = l.iter().position(|a| a == "-lc") { l.insert(c, "-lsetjmp".into()); }
+    if shared {
+        let mut l = library_line(l);
+        l.insert(1, format!("-L{LINUX_LIBRARIES}"));
+        return l;
+    }
+    if let Some(s) = l.iter().position(|a| a.ends_with("crt1-command.o")) { l[s] = format!("{LINUX_LIBRARIES}/crt1.o"); }
+    if let Some(c) = l.iter().position(|a| a == "-lc") {
+        // libstart.a has what stands between crt1.o and the program's own `main`, of which there is only one kind.
+        let libraries: &[&str] = if l.iter().any(|a| a == "--export-dynamic" || a == "-E") { &LINUX_LOADS } else { &["-lsetjmp", "-lstart", "-lc"] };
+        l.splice(c..c + 1, libraries.iter().map(|s| s.to_string()));
+    }
     if let Some(c) = l.iter().position(|a| a == "-lc++abi") && !l.iter().any(|a| a == "-lunwind") { l.insert(c + 1, "-lunwind".into()); }
     l.splice(1..1, ["-z", STACK, "--stack-first", "--export=__stack_pointer", "--export-if-defined=__tls_base", &format!("-L{LINUX_LIBRARIES}")].map(String::from));
     // It marks the end of the thread-local variables, so it must be the last.
