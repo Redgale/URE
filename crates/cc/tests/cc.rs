@@ -71,6 +71,9 @@ Build config: +assertions
     let l = cc::linux_link_line(v("wasm-ld -m wasm32 -shared --entry _initialize -L/usr/lib/wasm32-wasip1 /usr/lib/wasm32-wasip1/crt1-reactor.o a.o -lc++ -lc++abi -lm -lc -o t.so")).join(" ");
     assert_eq!(l, "wasm-ld -L/usr/lib/wasm32-linux-musl --experimental-pic --unresolved-symbols=import-dynamic --export-if-defined=__tls_base --extra-features=extended-const -m wasm32 -shared a.o -lc++ -lc++abi -lunwind -o t.so");
 }
+#[test] fn a_crash_of_the_linker_over_debugging_information_is_recognized() {
+    assert!(cc::crashed_over_debugging("wasm-ld: warning: x\nAssertion failed: gotIndex != INVALID_INDEX (lld/wasm/Symbols.h: getGOTIndex: 133)\n")); assert!(!cc::crashed_over_debugging("wasm-ld: error: undefined symbol: f\n"));
+}
 #[test] fn the_target_may_be_given_twice() {
     let mut a = v("--target=wasm32-linux-musl -shared --target=wasm32-linux-musl a.o -target wasm32-linux-musl"); assert!(cc::take_linux(&mut a)); assert_eq!(a, v("-shared a.o")); assert!(!cc::take_linux(&mut a));
 }

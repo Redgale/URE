@@ -14,6 +14,22 @@ fn start_with(argv: Vec<String>, stdio: [Fd; 3], env: Option<Vec<(String, String
 }
 fn wait(pid: Pid) -> ExitStatus { sys(Req::Wait { pid }).and_then(Val::status).unwrap_or(ExitStatus { code: 1, signal: None, error: None }) }
 
+/// LLVM 22's linker crashes over the debugging information of code compiled with `-g -fPIC` that has a global variable, unless that is in
+/// a library that shows the variable. Then the program does without.
+fn link(line: Vec<String>) -> ExitStatus {
+    let Ok(Val::Fds(r, w)) = sys(Req::Pipe) else { return wait(start(line, [0, 1, 2])) };
+    let pid = start(line.clone(), [0, 1, w]);
+    close(w);
+    let said = read_to_end(r).unwrap_or_default();
+    close(r);
+    let end = wait(pid);
+    if cc::crashed_over_debugging(&String::from_utf8_lossy(&said)) {
+        eprintln!("clang: warning: linked without debugging information, over which the linker crashes");
+        return wait(start(line.into_iter().chain(["--strip-debug".to_string()]).collect(), [0, 1, 2]));
+    }
+    write_all(2, &said).ok();
+    end
+}
 /// The linker under the name that scripts look for.
 fn ld(args: Vec<String>) -> i32 {
     let line: Vec<String> = for_wasm(["wasm-ld".to_string()].into_iter().chain(args.iter().cloned()).collect());
@@ -65,10 +81,15 @@ fn main() {
         let pointers = take_pointers(&mut s);
         let s = if linux { linux_link_line(s) } else { link_line(s) };
         let (made, program) = (library(&s).map(String::from), linux_program(&s).filter(|_| linux).map(String::from));
-        let end = wait(start(s, [0, 1, 2]));
+        let end = if s[0] == "wasm-ld" { link(s) } else { wait(start(s, [0, 1, 2])) };
         if let Some(e) = end.error { eprintln!("clang: {e}"); }
         if end.code != 0 { code = end.code; break; }
-        if let Some(f) = made && let Ok(mut b) = std::fs::read(&f) { let before = b.clone(); ure_sys::module::own_variables(&mut b); if pointers { match casts::spill(&b) { Ok(new) => b = new, Err(e) => { eprintln!("clang: {f}: {e}"); code = 1; break; } } } if b != before && let Err(e) = std::fs::write(&f, b) { eprintln!("clang: {f}: {e}"); code = 1; break; } }
+        if let Some(f) = made && let Ok(mut b) = std::fs::read(&f) {
+            let before = b.clone();
+            ure_sys::module::own_variables(&mut b);
+            if pointers { match casts::spill(&b) { Ok(new) => b = new, Err(e) => { eprintln!("clang: {f}: {e}"); code = 1; break; } } }
+            if b != before && let Err(e) = std::fs::write(&f, b) { eprintln!("clang: {f}: {e}"); code = 1; break; }
+        }
         // Calls through function pointers of another type work on Linux (ADR 0044).
         if let Some(f) = program && let Err(e) = std::fs::read(&f).map_err(casts::Error::from).and_then(|old| { let new = casts::program(&old)?; if new != old { std::fs::write(&f, new)?; } Ok(()) }) { eprintln!("clang: {f}: {e}"); code = 1; break; }
     }

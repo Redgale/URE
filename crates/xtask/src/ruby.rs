@@ -78,7 +78,11 @@ fn files() -> Res<PathBuf> {
 /// `mkmf` links little programs with this library to find out which functions Ruby has. It has their names, and nothing behind them.
 fn names(of: &Path, to: &Path, dir: &Path) -> Res {
     let out = Command::new("llvm-nm").args(["--defined-only", "--extern-only", "--format=posix"]).arg(of).output()?;
-    let mut all: Vec<(String, bool)> = String::from_utf8(out.stdout)?.lines().filter_map(|l| { let mut w = l.split(' '); Some((w.next()?.to_string(), matches!(w.next()?, "T" | "W"))) }).filter(|(n, _)| !n.contains(':') && n != "main").collect();
+    // Ruby brings a few functions for systems without them.
+    let libc = Command::new("llvm-nm").args(["--defined-only", "--extern-only", "--format=just-symbols"]).arg(crate::musl::musl()?.join("lib/libc.a")).output()?;
+    let libc: std::collections::HashSet<String> = String::from_utf8(libc.stdout)?.lines().map(String::from).collect();
+    if !libc.contains("memcmp") { return Err("the C library has no memcmp".into()); }
+    let mut all: Vec<(String, bool)> = String::from_utf8(out.stdout)?.lines().filter_map(|l| { let mut w = l.split(' '); Some((w.next()?.to_string(), matches!(w.next()?, "T" | "W"))) }).filter(|(n, _)| !n.contains(':') && n != "main" && !libc.contains(n)).collect();
     all.sort(); all.dedup_by(|a, b| a.0 == b.0);
     if all.len() < 2000 { return Err("Ruby's library has too few functions".into()); }
     let text: String = all.iter().enumerate().map(|(i, (n, f))| if *f { format!("__attribute__((weak)) void f{i}(void) __asm__(\"{n}\"); void f{i}(void) {{ __builtin_trap(); }}\n") } else { format!("__attribute__((weak)) int d{i} __asm__(\"{n}\") = 0;\n") }).collect();

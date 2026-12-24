@@ -22,6 +22,8 @@ pub fn about(out: &str, linux: bool) -> String { out.lines().filter(|l| is_banne
 pub const LINUX: &str = "wasm32-unknown-linux-musl";
 /// Whether the only question is what programs are made for. Clang itself was told WASI (`take_linux`).
 pub fn asks_target(args: &[String]) -> bool { args.iter().any(|a| matches!(a.as_str(), "-dumpmachine" | "--print-target-triple" | "-print-target-triple" | "--print-effective-triple" | "-print-effective-triple")) }
+/// What LLVM 22's linker says before it crashes over debugging information (main.rs).
+pub fn crashed_over_debugging(said: &str) -> bool { said.contains("Assertion failed: gotIndex != INVALID_INDEX") }
 /// Libtool looks in what `ld` says of itself for whether it understands GNU's options and makes shared libraries. It does, by way of `for_wasm`.
 pub fn ld_says(args: &[String], out: &str) -> String {
     let help = args.iter().any(|a| a == "--help");
