@@ -25,7 +25,7 @@ Much of CPAN, RubyGems and PECL has parts in C, compiled when it is installed. P
 - Plain `cc` still makes WASI programs. Build scripts that call it by that name instead of asking `$CC`, `perl`, `php-config` or `rbconfig` get a program that cannot do everything (the gem `sqlite3` fails there).
 - The gem `ffi` needs libffi, which on WebAssembly is written for Emscripten.
 - Programs cannot name a shared library when they are linked, so `configure` makes static ones unless told `--enable-shared`.
-- Large packages take minutes to compile: `DBD::SQLite` with all of SQLite about two and a half, `nokogiri` with libxml2 and libxslt more than eight.
+- Large packages take minutes to compile: `DBD::SQLite` with all of SQLite about two and a half, `nokogiri` with libxml2 and libxslt more than nine.
 
 ## Tested
 
