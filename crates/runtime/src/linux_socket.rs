@@ -1,6 +1,6 @@
 //! Linux's sockets and event descriptors for programs built with musl (linux.rs). An address becomes a name for the kernel:
 //! `host:port`, a path, or `@name` for one beside the file system. Only this computer can be reached.
-use crate::{Core, interfaces::{self, NETLINK}, linux::{O_CLOEXEC, O_NONBLOCK, done, keep, number, span_ms}, wasi};
+use crate::{Core, interfaces::{self, NETLINK}, linux::{O_CLOEXEC, O_NONBLOCK, UID, done, keep, number, span_ms}, wasi};
 use std::net::Ipv6Addr;
 use usi::{Code, EpollChange, Error, Fd, FdKind, Interest, Req, Result, TimerSetting, Val, Want};
 
@@ -17,6 +17,7 @@ const NETLINK_FAMILY: u16 = 16;
 const RAW: u32 = 3;
 const STREAM: u32 = 1;
 const DATAGRAM: u32 = 2;
+const PACKETS: u32 = 5;
 const PEEK: u32 = 2;
 const TRUNC: u32 = 0x20;
 const CTRUNC: u32 = 8;
@@ -92,7 +93,8 @@ async fn netlink(c: &Core, fd: Fd) -> Result<Option<(String, u32)>> {
     let port = own.strip_prefix(NETLINK).and_then(|n| n.parse().ok());
     Ok(port.map(|p| (own, p)))
 }
-async fn socket(c: &Core, fd: Fd) -> Result<bool> { match c.info(fd).await?.kind { FdKind::Socket => Ok(false), FdKind::Datagram => Ok(true), _ => Err(Code::ENOTSOCK.into()) } }
+async fn packets(c: &Core, fd: Fd) -> Result<bool> { Ok(c.info(fd).await?.kind == FdKind::Packets) }
+async fn socket(c: &Core, fd: Fd) -> Result<bool> { match c.info(fd).await?.kind { FdKind::Socket | FdKind::Packets => Ok(false), FdKind::Datagram => Ok(true), _ => Err(Code::ENOTSOCK.into()) } }
 /// Whether a call that must not wait would.
 async fn would_wait(c: &Core, fd: Fd, want: Want) -> Result<bool> { Ok(c.sys(Req::Poll { subs: vec![(fd, want)], timeout_ms: Some(0.0) }).await?.ready()?.is_empty()) }
 
@@ -114,6 +116,8 @@ async fn send(c: &Core, fd: Fd, parts: &[(u32, u32)], flags: u32, to: (u32, u32)
             Err(e) if e.code == Code::ECONNREFUSED && let Some(path) = to.filter(|t| t.starts_with('/')) => { c.sys(Req::Stat { at: path.as_str().into() }).await?; return Err(e); }
             r => r?,
         }
+    } else if packets(c, fd).await? {
+        number(c, Req::Pass { fd, to: None, data, fds: vec![], quiet: flags & NOSIGNAL != 0 }).await?
     } else {
         let mut sent = 0;
         // A connection takes any amount, a part at a time.
@@ -127,21 +131,27 @@ async fn send(c: &Core, fd: Fd, parts: &[(u32, u32)], flags: u32, to: (u32, u32)
     };
     Ok(Ok(n))
 }
+/// The size of `struct cmsghdr`.
+fn head(c: &Core) -> u32 { if c.wide.get() { 16 } else { 12 } }
 /// The descriptors in the extra data of a message.
-fn passed(c: &Core, at: u32, len: u32) -> Result<Vec<Fd>> {
+async fn passed(c: &Core, at: u32, len: u32) -> Result<Vec<Fd>> {
     let b = c.memory.get(at, len)?;
     let n = |i: usize| u32::from_le_bytes(b[i..i + 4].try_into().expect("4 bytes"));
     let (mut out, mut i) = (vec![], 0);
-    while i + 12 <= b.len() {
+    let head = head(c) as usize;
+    while i + head <= b.len() {
         let l = n(i) as usize;
-        if l < 12 || i + l > b.len() { return Err(Code::EINVAL.into()); }
-        match (n(i + 4), n(i + 8)) {
-            (SOL_SOCKET, 1) => out.extend((i + 12..i + l - 3).step_by(4).map(n)),
-            // Who sends: always the user.
-            (SOL_SOCKET, 2) => {}
+        if l < head || i + l > b.len() { return Err(Code::EINVAL.into()); }
+        match (n(i + head - 8), n(i + head - 4)) {
+            (SOL_SOCKET, 1) => out.extend((i + head..i + l - 3).step_by(4).map(n)),
+            // Who sends. Nobody may say that it was somebody else.
+            (SOL_SOCKET, 2) => {
+                if l != head + 12 { return Err(Code::EINVAL.into()); }
+                if [n(i + head), n(i + head + 4), n(i + head + 8)] != [number(c, Req::Getpid).await? as u32, UID, UID] { return Err(Code::EPERM.into()); }
+            }
             _ => return Err(Code::ENOTSUP.into()),
         }
-        i += l.next_multiple_of(4);
+        i += l.next_multiple_of(if head == 16 { 8 } else { 4 });
     }
     if out.len() > 253 { return Err(Code::EINVAL.into()); }
     Ok(out)
@@ -154,13 +164,15 @@ async fn pass(c: &Core, fd: Fd, parts: &[(u32, u32)], flags: u32, to: (u32, u32)
     for (p, n) in parts { data.extend(c.memory.get(*p, *n)?); }
     let to = if to.0 == 0 { None } else { match name_of(c, to.0, to.1, true).await? { Ok(n) => Some(n), Err(e) => return Ok(Err(e)) } };
     // Without a byte nothing goes through a connection.
-    if data.is_empty() && !datagram { return Ok(Ok(0)); }
+    let whole = datagram || packets(c, fd).await?;
+    if data.is_empty() && !whole { return Ok(Ok(0)); }
+    let to = to.filter(|_| datagram);
     let quiet = flags & NOSIGNAL != 0;
-    let rest = if datagram { vec![] } else { data.split_off(data.len().min(usi::MAX_IO)) };
+    let rest = if whole { vec![] } else { data.split_off(data.len().min(usi::MAX_IO)) };
     let (all, first) = (data.len() + rest.len(), number(c, Req::Pass { fd, to, data: data.clone(), fds, quiet }).await? as usize);
     let mut sent = first;
     // A program that waits gets everything written.
-    if !datagram && sent < all && flags & DONTWAIT == 0 && !c.info(fd).await?.flags.nonblock {
+    if !whole && sent < all && flags & DONTWAIT == 0 && !c.info(fd).await?.flags.nonblock {
         data.extend(rest);
         while sent < all {
             let part = data[sent..].iter().take(usi::MAX_IO).copied().collect::<Vec<_>>();
@@ -172,48 +184,50 @@ async fn pass(c: &Core, fd: Fd, parts: &[(u32, u32)], flags: u32, to: (u32, u32)
 /// How much came, the flags about it, and from where.
 async fn receive(c: &Core, fd: Fd, parts: &[(u32, u32)], flags: u32) -> Result<(i32, u32, String)> {
     if flags & !(PEEK | TRUNC | DONTWAIT | WAITALL | NOSIGNAL | CMSG_CLOEXEC | HINTS) != 0 { return Err(Code::ENOTSUP.into()); }
-    let datagram = socket(c, fd).await?;
+    let whole = socket(c, fd).await? || packets(c, fd).await?;
     let room: usize = parts.iter().map(|p| p.1 as usize).sum();
     let mut all = vec![];
     let (mut from, mut length) = (String::new(), 0);
     loop {
         if flags & DONTWAIT != 0 && would_wait(c, fd, Want::Read).await? { if all.is_empty() { return Err(Code::EAGAIN.into()); } break; }
         // A datagram comes whole, so that its length is known although it may not fit.
-        let len = if datagram { 65536 } else { (room - all.len()).min(usi::MAX_IO) };
+        let len = if whole { usi::MAX_IO } else { (room - all.len()).min(usi::MAX_IO) };
         let got = c.sys(Req::ReceiveFrom { fd, len: len as u32, peek: flags & PEEK != 0 }).await;
         let Val::Received { data, from: name } = (match got { Err(e) if !all.is_empty() => { let _: Error = e; break; } r => r? }) else { return Err(Code::EIO.into()) };
         (from, length) = (name, length + data.len());
         let end = data.is_empty();
         all.extend(data);
-        if end || datagram || flags & WAITALL == 0 || flags & PEEK != 0 || all.len() >= room { break; }
+        if end || whole || flags & WAITALL == 0 || flags & PEEK != 0 || all.len() >= room { break; }
     }
     let cut = all.len() > room;
     all.truncate(room);
     let mut at = 0;
     for (p, n) in parts { let end = (at + *n as usize).min(all.len()); c.memory.put(*p, &all[at..end])?; at = end; }
-    Ok((if flags & TRUNC != 0 && datagram { length } else { all.len() } as i32, if cut { TRUNC } else { 0 }, from))
+    Ok((if flags & TRUNC != 0 && whole { length } else { all.len() } as i32, if cut { TRUNC } else { 0 }, from))
 }
 /// `struct msghdr`: name, its length, parts, their number, extra data, its length, flags.
 async fn message(c: &Core, fd: Fd, at: u32, flags: u32, sending: bool) -> Or<i32> {
-    let f = (0..7).map(|i| c.memory.u32(at + i * 4)).collect::<Result<Vec<_>>>()?;
+    let wide = c.wide.get();
+    let places = if wide { [0, 8, 16, 24, 32, 40, 48] } else { [0, 4, 8, 12, 16, 20, 24] };
+    let f = places.iter().map(|i| c.memory.u32(at + i)).collect::<Result<Vec<_>>>()?;
     let parts = c.iovs(f[2], f[3])?.0;
     if sending {
-        let fds = if f[4] != 0 && f[5] != 0 { passed(c, f[4], f[5])? } else { vec![] };
+        let fds = if f[4] != 0 && f[5] != 0 { passed(c, f[4], f[5]).await? } else { vec![] };
         if !fds.is_empty() { return pass(c, fd, &parts, flags, (f[0], f[1]), fds).await; }
         return send(c, fd, &parts, flags, (f[0], f[1])).await;
     }
-    let datagram = socket(c, fd).await?;
+    let whole = socket(c, fd).await? || packets(c, fd).await?;
     let own = if flags & PEEK == 0 { c.sys(Req::SocketName { fd, peer: false }).await?.text()? } else { "-".into() };
     // Only between programs of this computer descriptors come along.
-    let (n, about, from, fds) = if (own.is_empty() || own.starts_with(['/', '@'])) && !own.starts_with(NETLINK) {
+    let (n, about, from, mut fds, by) = if (own.is_empty() || own.starts_with(['/', '@'])) && !own.starts_with(NETLINK) {
         if flags & !(TRUNC | DONTWAIT | WAITALL | NOSIGNAL | CMSG_CLOEXEC | HINTS) != 0 { return Err(Code::ENOTSUP.into()); }
         if flags & DONTWAIT != 0 && would_wait(c, fd, Want::Read).await? { return Err(Code::EAGAIN.into()); }
         let room: usize = parts.iter().map(|p| p.1 as usize).sum();
-        let most = if f[4] == 0 { 0 } else { f[5].saturating_sub(12) / 4 };
-        let Val::Passed { mut data, from, fds, lost } = c.sys(Req::ReceiveWith { fd, len: if datagram { 65536 } else { room.min(usi::MAX_IO) as u32 }, most, cloexec: flags & CMSG_CLOEXEC != 0 }).await? else { return Err(Code::EIO.into()) };
+        let most = if f[4] == 0 { 0 } else { f[5].saturating_sub(head(c)) / 4 };
+        let Val::Passed { mut data, from, fds, lost, by } = c.sys(Req::ReceiveWith { fd, len: if whole { usi::MAX_IO as u32 } else { room.min(usi::MAX_IO) as u32 }, most, cloexec: flags & CMSG_CLOEXEC != 0 }).await? else { return Err(Code::EIO.into()) };
         for fd in &fds { c.forget(*fd); }
-        let whole = data.len();
-        if flags & WAITALL != 0 && !datagram && fds.is_empty() && whole > 0 && whole < room && !c.info(fd).await?.flags.nonblock {
+        let length = data.len();
+        if flags & WAITALL != 0 && !whole && fds.is_empty() && length > 0 && length < room && !c.info(fd).await?.flags.nonblock {
             // The rest, as far as it comes without descriptors.
             while data.len() < room { let more = c.sys(Req::Read { fd, len: (room - data.len()).min(usi::MAX_IO) as u32, at: None }).await?.data()?; if more.is_empty() { break; } data.extend(more); }
         }
@@ -221,14 +235,28 @@ async fn message(c: &Core, fd: Fd, at: u32, flags: u32, sending: bool) -> Or<i32
         data.truncate(room);
         let mut at = 0;
         for (p, n) in &parts { let end = (at + *n as usize).min(data.len()); c.memory.put(*p, &data[at..end])?; at = end; }
-        (if flags & TRUNC != 0 && datagram { whole } else { data.len() } as i32, if cut { TRUNC } else { 0 } | if lost { CTRUNC } else { 0 }, from, fds)
-    } else { let (n, about, from) = receive(c, fd, &parts, flags).await?; (n, about, from, vec![]) };
-    if f[0] != 0 { if from.is_empty() { c.memory.put_u32(at + 4, 0)?; } else { put_address(c, &from, f[0], at + 4)?; } }
+        (if flags & TRUNC != 0 && whole { length } else { data.len() } as i32, if cut { TRUNC } else { 0 } | if lost { CTRUNC } else { 0 }, from, fds, by)
+    } else { let (n, about, from) = receive(c, fd, &parts, flags).await?; (n, about, from, vec![], None) };
+    if f[0] != 0 { if from.is_empty() { c.memory.put_u32(at + places[1], 0)?; } else { put_address(c, &from, f[0], at + places[1])?; } }
+    let (mut about, mut control, room) = (about, vec![], if f[4] == 0 { 0 } else { f[5] });
+    // SCM_CREDENTIALS come first: `struct ucred`. What was written before anybody asked is from nobody.
+    if let Some(by) = by {
+        let len = head(c) + 12;
+        if room < len { about |= CTRUNC; } else {
+            let user = if by == 0 { 65534 } else { UID };
+            control = if wide { vec![len, 0] } else { vec![len] }.iter().chain(&[SOL_SOCKET, 2, by, user, user]).flat_map(|n| n.to_le_bytes()).collect();
+            control.resize(control.len().next_multiple_of(if wide { 8 } else { 4 }).min(room as usize), 0);
+        }
+        // What has no room any more.
+        let fit = (room.saturating_sub(control.len() as u32 + head(c)) / 4) as usize;
+        for fd in fds.split_off(fit.min(fds.len())) { about |= CTRUNC; c.sys(Req::Close { fd }).await?; }
+    }
     // `struct cmsghdr`: its length, SOL_SOCKET, SCM_RIGHTS.
-    let control = if fds.is_empty() { vec![] } else { [12 + 4 * fds.len() as u32, SOL_SOCKET, 1].iter().chain(&fds).flat_map(|n| n.to_le_bytes()).collect::<Vec<u8>>() };
+    control.extend(if fds.is_empty() { vec![] } else { let len = head(c) + 4 * fds.len() as u32; if wide { vec![len, 0] } else { vec![len] }.iter().chain(&[SOL_SOCKET, 1]).chain(&fds).flat_map(|n| n.to_le_bytes()).collect::<Vec<u8>>() });
     if !control.is_empty() { c.memory.put(f[4], &control)?; }
-    c.memory.put_u32(at + 20, control.len() as u32)?;
-    c.memory.put_u32(at + 24, about)?;
+    c.memory.put_u32(at + places[5], control.len() as u32)?;
+    // Linux tells that this was asked for.
+    c.memory.put_u32(at + places[6], about | flags & CMSG_CLOEXEC)?;
     Ok(Ok(n))
 }
 
@@ -252,13 +280,13 @@ async fn option(c: &Core, fd: Fd, level: u32, name: u32) -> Or<Vec<u8>> {
     let number = |n: u32| Ok(Ok(n.to_le_bytes().to_vec()));
     if level == SOL_SOCKET {
         return match name {
-            3 => number(if datagram { DATAGRAM } else { STREAM }),
+            3 => number(if datagram { DATAGRAM } else if packets(c, fd).await? { PACKETS } else { STREAM }),
             4 => { let why = c.sys(Req::SocketError { fd }).await?.num()?; number(Code::from_number(why).map_or(0, |e| crate::linux::errno(e) as u32)) }
             7 | 8 => Ok(Ok(kept.unwrap_or(212_992u32.to_le_bytes().to_vec()))),
             38 => number(if matches!(family, UNIX | NETLINK_FAMILY) { 0 } else if datagram { 17 } else { 6 }),
             39 => number(family as u32),
-            // Who is at the other end: always the user.
-            17 => { let pid = c.init.pid; Ok(Ok([pid, 1000, 1000].iter().flat_map(|n| n.to_le_bytes()).collect())) }
+            // Who is at the other end.
+            17 => Ok(Ok(kept.unwrap_or([0, u32::MAX, u32::MAX].iter().flat_map(|n| n.to_le_bytes()).collect()))),
             // The C library uses the two with 64-bit times.
             13 | 66 | 67 => Ok(Ok(kept.unwrap_or(vec![0; if name == 13 { 8 } else { 16 }]))),
             2 | 5 | 6 | 9 | 10 | 12 | 15 | 16 | 18 | 29 | 30 | 35 | 37 | 63 => Ok(Ok(kept.unwrap_or(vec![0; 4]))),
@@ -296,20 +324,26 @@ async fn calls(c: &Core, n: u32, a: [u32; 6]) -> Result<Option<std::result::Resu
             }
             if !matches!(a[0] as u16, UNIX | INET | INET6) || a[0] > 0xffff { return Ok(Some(Err(EAFNOSUPPORT))); }
             let inet = a[0] as u16 != UNIX;
-            let fits = match kind { STREAM => a[2] == 0 || inet && a[2] == 6, DATAGRAM => a[2] == 0 || inet && a[2] == 17, _ => false };
+            let fits = match kind { STREAM => a[2] == 0 || inet && a[2] == 6, DATAGRAM => a[2] == 0 || inet && a[2] == 17, PACKETS => !inet && a[2] == 0, _ => false };
             if !fits { return Ok(Some(Err(EPROTONOSUPPORT))); }
             if n == 199 {
                 if inet { return Err(Code::ENOTSUP.into()); }
-                let Val::Fds(x, y) = c.sys(if kind == DATAGRAM { Req::DatagramPair } else { Req::SocketPair }).await? else { return Err(Code::EIO.into()) };
+                let Val::Fds(x, y) = c.sys(if kind == DATAGRAM { Req::DatagramPair } else if kind == PACKETS { Req::Packets { pair: true } } else { Req::SocketPair }).await? else { return Err(Code::EIO.into()) };
                 for (i, fd) in [x, y].into_iter().enumerate() { made(c, fd, a[1]).await?; m.put_u32(a[3] + i as u32 * 4, fd)?; }
                 return ok(0);
             }
             let unnamed = match a[0] as u16 { INET => "0.0.0.0:0", INET6 => "[::]:0", _ => "" }.to_string();
-            let fd = number(c, if kind == DATAGRAM { Req::Datagram { unnamed } } else { Req::Socket { unnamed } }).await?;
+            let fd = number(c, if kind == DATAGRAM { Req::Datagram { unnamed } } else if kind == PACKETS { Req::Packets { pair: false } } else { Req::Socket { unnamed } }).await?;
             ok(made(c, fd as Fd, a[1]).await?)
         }
         200 => {
             if socket(c, fd).await? && a[2] >= 2 && m.get(a[1], 2)? == NETLINK_FAMILY.to_le_bytes() { return if netlink(c, fd).await?.is_some() { ok(0) } else { Err(Code::EINVAL.into()) }; }
+            if a[2] == 2 && m.get(a[1], 2)? == UNIX.to_le_bytes() {
+                // The system chooses a name: five digits.
+                if !c.sys(Req::SocketName { fd, peer: false }).await?.text()?.is_empty() { return ok(0); }
+                let mut n = c.init.pid.wrapping_mul(0x9e5) ^ wasi::performance_now() as u32;
+                loop { match done(c, Req::Bind { fd, name: format!("@{:05x}", n & 0xf_ffff) }).await { Err(e) if e.code == Code::EADDRINUSE => n = n.wrapping_add(1), r => return ok(r?) } }
+            }
             let name = match name_of(c, a[1], a[2], false).await? { Ok(n) => n, Err(e) => return Ok(Some(Err(e))) };
             // A socket with a path shows there, as a file.
             let path = name.starts_with('/').then(|| usi::At::from(name.as_str()));

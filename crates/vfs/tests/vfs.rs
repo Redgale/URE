@@ -38,7 +38,7 @@ impl Backend for Disk {
     async fn move_file(&self, a: &str, b: &str) -> Result<bool> { self.check()?; self.moves.set(self.moves.get() + 1); if self.no_move.get() { return Ok(false); } self.mem.move_file(a, b).await }
 }
 
-const R: OpenFlags = OpenFlags { read: true, write: false, append: false, nonblock: false, create: false, exclusive: false, truncate: false, directory: false, rights: (0, 0), mode: None };
+const R: OpenFlags = OpenFlags { asks: false, read: true, write: false, append: false, nonblock: false, create: false, exclusive: false, truncate: false, directory: false, rights: (0, 0), mode: None };
 const W: OpenFlags = OpenFlags { write: true, create: true, ..R };
 async fn put(v: &Vfs, p: &str, s: &str) { let f = v.open(p, OpenFlags { truncate: true, ..W }).await.unwrap(); v.write(&f, Some(0), s.as_bytes()).await.unwrap(); v.release(f); }
 async fn read(v: &Vfs, f: &NodeRef) -> Vec<u8> { v.read(f, 0, 1 << 20).await.unwrap() }
@@ -253,7 +253,7 @@ t!(sockets_and_long_names, |d, j| {
 });
 t!(times_that_programs_set_are_kept, |d, j| {
     let (v, _) = boot(&d, &j, NEVER).await; v.mkdir("/d").await.unwrap(); for p in ["/a", "/d/b", "/c", "/w"] { put(&v, p, "x").await; } let times = async |v: &Vfs, p: &str| { let s = v.stat(p).await.unwrap(); (s.mtime_ms, s.atime_ms) };
-    v.set_times("/a", Some(-5000.5), Some(7000.0)).await.unwrap(); v.sync().await.unwrap(); v.set_times("/d/b", Some(1e9), None).await.unwrap(); v.set_times("/d", Some(2e9), None).await.unwrap(); let was = times(&v, "/c").await.0; v.set_times("/c", None, Some(3e9)).await.unwrap(); v.set_times("/w", Some(5.0), None).await.unwrap(); v.sync().await.unwrap(); put(&v, "/w", "y").await; v.sync().await.unwrap(); let w = times(&v, "/w").await; assert!(w.0 > 5.0);
-    let (v, _) = boot(&d, &j, NEVER).await; assert_eq!((times(&v, "/a").await, times(&v, "/d/b").await, times(&v, "/d").await, times(&v, "/c").await), ((-5000.5, 7000.0), (1e9, 1e9), (2e9, 2e9), (was, 3e9))); assert!(times(&v, "/w").await.0 > 5.0, "written since");
-    v.rename("/d", "/e").await.unwrap(); v.sync().await.unwrap(); let (v, _) = boot(&d, &j, NEVER).await; assert_eq!((times(&v, "/e/b").await, times(&v, "/e").await), ((1e9, 1e9), (2e9, 2e9))); v.unlink("/a").await.unwrap(); put(&v, "/a", "z").await; assert!(times(&v, "/a").await.0 > 7000.0);
+    v.set_times("/a", Some(-5000.5), Some(7000.0)).await.unwrap(); v.sync().await.unwrap(); let (b, d1) = (times(&v, "/d/b").await.1, times(&v, "/d").await.1); v.set_times("/d/b", Some(1e9), None).await.unwrap(); v.set_times("/d", Some(2e9), None).await.unwrap(); let was = times(&v, "/c").await.0; v.set_times("/c", None, Some(3e9)).await.unwrap(); v.set_times("/w", Some(5.0), None).await.unwrap(); v.sync().await.unwrap(); put(&v, "/w", "y").await; v.sync().await.unwrap(); let w = times(&v, "/w").await; assert!(w.0 > 5.0);
+    let (v, _) = boot(&d, &j, NEVER).await; assert_eq!((times(&v, "/a").await, times(&v, "/d/b").await, times(&v, "/d").await, times(&v, "/c").await), ((-5000.5, 7000.0), (1e9, b), (2e9, d1), (was, 3e9))); assert!(times(&v, "/w").await.0 > 5.0, "written since");
+    v.rename("/d", "/e").await.unwrap(); v.sync().await.unwrap(); let (v, _) = boot(&d, &j, NEVER).await; assert_eq!((times(&v, "/e/b").await, times(&v, "/e").await), ((1e9, b), (2e9, d1))); v.unlink("/a").await.unwrap(); put(&v, "/a", "z").await; assert!(times(&v, "/a").await.0 > 7000.0);
 });

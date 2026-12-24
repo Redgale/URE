@@ -154,7 +154,7 @@ mod tests {
     use super::*;
     use usi::{FdFlags, FdKind, NodeKind};
 
-    const READ: OpenFlags = OpenFlags { read: true, write: false, append: false, nonblock: false, create: false, exclusive: false, truncate: false, directory: false, rights: (0, 0), mode: None };
+    const READ: OpenFlags = OpenFlags { asks: false, read: true, write: false, append: false, nonblock: false, create: false, exclusive: false, truncate: false, directory: false, rights: (0, 0), mode: None };
     fn info(size: u64) -> FdInfo { FdInfo { kind: FdKind::File, size, mtime_ms: 5.0, atime_ms: 5.0, ino: 9, flags: FdFlags { read: true, ..FdFlags::default() }, rights: (0, 0), preopen: None, mode: None, links: 1 } }
     fn open(a: &mut Ahead, data: Option<&[u8]>) {
         let asked = a.events; a.leaves(); a.came(A, 0.0);

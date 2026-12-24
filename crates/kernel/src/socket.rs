@@ -3,14 +3,20 @@ use crate::{Pipe, wait::Waiters};
 use std::{cell::{Cell, RefCell}, collections::{BTreeMap, VecDeque}, rc::{Rc, Weak}};
 use usi::{Code, Error, Result, Share};
 
-const BUFFER: usize = 64 << 10;
+/// As on Linux.
+const BUFFER: usize = 212_992;
 /// The ports for those who do not choose one, as on Linux.
 const ANY_PORT: std::ops::Range<u16> = 32768..61000;
 
 enum State { New, /** On its way, while the program does something else. */ Connecting, Listening { waiting: VecDeque<Rc<Socket>>, limit: usize }, Connected { from: Rc<Pipe>, to: Rc<Pipe> } }
 /// By level and name.
 pub type Options = std::collections::BTreeMap<(u32, u32), Vec<u8>>;
-pub struct Socket { pub options: RefCell<Options>, pub share: Cell<Share>, pub only_six: Cell<bool>, state: RefCell<State>, unnamed: String, /** None: not bound. */ name: RefCell<Option<String>>, peer: RefCell<String>, /** Why a connection ended, until the program is told. */ pub failed: Rc<Cell<Option<Code>>>, /** The same of the other end, if that is in URE. */ theirs: RefCell<Option<Rc<Cell<Option<Code>>>>>, /** Closing it cuts the connection off. */ pub cuts: Cell<bool>, /** Connected without waiting, and the program has not asked again. */ news: Cell<bool>, /** Connections come and go while it listens. */ pub changed: Waiters, names: Weak<Names> }
+/// Options of sockets that the kernel knows: whether messages tell who sent them (SO_PASSCRED), and who is at the other end (SO_PEERCRED), as `struct ucred`.
+const TELLS: (u32, u32) = (1, 16);
+const PEER: (u32, u32) = (1, 17);
+pub fn tells(o: &RefCell<Options>) -> bool { o.borrow().get(&TELLS).is_some_and(|v| v.iter().any(|b| *b != 0)) }
+pub fn meets(o: &RefCell<Options>, who: usi::Pid) { o.borrow_mut().insert(PEER, [who, 1000, 1000].iter().flat_map(|n| n.to_le_bytes()).collect()); }
+pub struct Socket { /** Who asks for a connection. */ pub by: Cell<usi::Pid>, /** Whether it keeps messages apart. */ pub packets: Cell<bool>, pub options: RefCell<Options>, pub share: Cell<Share>, pub only_six: Cell<bool>, state: RefCell<State>, unnamed: String, /** None: not bound. */ name: RefCell<Option<String>>, peer: RefCell<String>, /** Why a connection ended, until the program is told. */ pub failed: Rc<Cell<Option<Code>>>, /** The same of the other end, if that is in URE. */ theirs: RefCell<Option<Rc<Cell<Option<Code>>>>>, /** Closing it cuts the connection off. */ pub cuts: Cell<bool>, /** Connected without waiting, and the program has not asked again. */ news: Cell<bool>, /** Connections come and go while it listens. */ pub changed: Waiters, names: Weak<Names> }
 /// Who has which name, by its `key`. Several may have one if all of them agree, or if their addresses do not meet.
 struct Table<T> { all: RefCell<BTreeMap<String, Vec<(Reach, Weak<T>)>>>, turn: Cell<usize> }
 impl<T> Default for Table<T> { fn default() -> Self { Table { all: RefCell::default(), turn: Cell::default() } } }
@@ -36,6 +42,14 @@ impl<T: Shares> Table<T> {
         if all.len() < 2 || all[0].share() != Share::Turns { return all.pop(); }
         self.turn.set(self.turn.get().wrapping_add(1));
         Some(all.swap_remove(self.turn.get() % all.len()))
+    }
+    /// A file has another path now, and so have those in a folder.
+    fn moved(&self, from: &str, to: &str) {
+        let mut all = self.all.borrow_mut();
+        all.remove(to);
+        let below = format!("{from}/");
+        let old: Vec<String> = all.keys().filter(|k| *k == from || k.starts_with(&below)).cloned().collect();
+        for k in old { if let Some(v) = all.remove(&k) { all.insert(format!("{to}{}", &k[from.len()..]), v); } }
     }
     /// Forgets those that are gone.
     fn tidy(&self, key: &str) { let mut all = self.all.borrow_mut(); if let Some(v) = all.get_mut(key) { v.retain(|(_, s)| s.strong_count() > 0); if v.is_empty() { all.remove(key); } } }
@@ -94,6 +108,9 @@ fn key(name: &str) -> Result<String> {
     Ok(format!(":{port}"))
 }
 impl Names {
+    /// The file of a socket is gone: nobody finds it any more, and another may have the name.
+    pub fn removed(&self, path: &str) { self.bound.all.borrow_mut().remove(path); self.datagrams.all.borrow_mut().remove(path); }
+    pub fn moved(&self, from: &str, to: &str) { self.bound.moved(from, to); self.datagrams.moved(from, to); }
     fn free_port(&self, taken: impl Fn(&str) -> bool) -> Result<u16> {
         for _ in ANY_PORT { let p = self.next.get().clamp(ANY_PORT.start, ANY_PORT.end - 1); self.next.set(if p + 1 == ANY_PORT.end { 0 } else { p + 1 }); if !taken(&format!(":{p}")) { return Ok(p); } }
         Err(Code::EADDRINUSE.into())
@@ -104,10 +121,12 @@ impl Names {
     }
 }
 impl Socket {
-    pub fn new(names: &Rc<Names>, unnamed: String) -> Rc<Socket> { Rc::new(Socket { options: RefCell::default(), share: Cell::default(), only_six: Cell::default(), state: RefCell::new(State::New), unnamed, name: RefCell::default(), peer: RefCell::default(), failed: Rc::default(), theirs: RefCell::default(), cuts: Cell::default(), news: Cell::default(), changed: Waiters::default(), names: Rc::downgrade(names) }) }
-    pub fn pair(names: &Rc<Names>) -> (Rc<Socket>, Rc<Socket>) { let (a, b) = (Socket::new(names, String::new()), Socket::new(names, String::new())); a.join(&b); (a, b) }
+    pub fn new(names: &Rc<Names>, unnamed: String) -> Rc<Socket> { Rc::new(Socket { by: Cell::default(), packets: Cell::default(), options: RefCell::default(), share: Cell::default(), only_six: Cell::default(), state: RefCell::new(State::New), unnamed, name: RefCell::default(), peer: RefCell::default(), failed: Rc::default(), theirs: RefCell::default(), cuts: Cell::default(), news: Cell::default(), changed: Waiters::default(), names: Rc::downgrade(names) }) }
+    pub fn pair(names: &Rc<Names>, packets: bool) -> (Rc<Socket>, Rc<Socket>) { let (a, b) = (Socket::new(names, String::new()), Socket::new(names, String::new())); a.packets.set(packets); a.join(&b); (a, b) }
     fn join(&self, other: &Socket) {
-        let (x, y) = (Pipe::new(BUFFER), Pipe::new(BUFFER));
+        let new = || if self.packets.get() { Pipe::of_messages(BUFFER) } else { Pipe::new(BUFFER) };
+        let (x, y) = (new(), new());
+        other.packets.set(self.packets.get());
         *self.state.borrow_mut() = State::Connected { from: x.clone(), to: y.clone() };
         *other.state.borrow_mut() = State::Connected { from: y, to: x };
         *self.theirs.borrow_mut() = Some(other.failed.clone());
@@ -136,6 +155,12 @@ impl Socket {
         let other = Socket::new(names, to.unnamed.clone());
         let six = to.unnamed.starts_with('[');
         self.join(&other);
+        *other.options.borrow_mut() = to.options.borrow().clone();
+        if local(at) {
+            if let Some(own) = to.options.borrow().get(&PEER) { self.options.borrow_mut().insert(PEER, own.clone()); }
+            meets(&other.options, self.by.get());
+            self.tell(); other.tell();
+        }
         if !local(at) && let Ok((a, b)) = self.pipes() { a.unaware.set(true); b.unaware.set(true); }
         *other.name.borrow_mut() = Some(seen(six, at));
         *other.peer.borrow_mut() = seen(six, &self.name.borrow().clone().unwrap_or_default());
@@ -143,6 +168,8 @@ impl Socket {
         waiting.push_back(other);
         Some(Ok(()))
     }
+    /// If its program wants to know who writes, both ways note it.
+    pub fn tell(&self) { if tells(&self.options) && let Ok((a, b)) = self.pipes() { a.tells.set(true); b.tells.set(true); } }
     fn connecting(&self) -> bool { matches!(&*self.state.borrow(), State::Connecting) }
     /// What a program hears that asks for a connection of a socket which was asked before. None: it can be connected now.
     pub async fn asked(&self, wait: bool) -> Option<Result<()>> {
@@ -179,7 +206,9 @@ impl Socket {
     pub async fn connect(self: &Rc<Self>, name: &str, wait: bool) -> Result<()> {
         self.fresh()?;
         let names = self.names.upgrade().ok_or(Code::EINVAL)?;
-        let to = Rc::downgrade(&names.find(name)?);
+        let to = names.find(name).map_err(|e| if local(name) && names.datagrams.taken(name) { Error::new(Code::EPROTOTYPE, name) } else { e })?;
+        if to.packets.get() != self.packets.get() { return Err(Error::new(Code::EPROTOTYPE, name)); }
+        let to = Rc::downgrade(&to);
         if !local(name) && self.name.borrow().is_none() { self.bind(&format!("{}:0", from_here(name)))?; }
         loop {
             // Waiting must not keep the other socket open.
@@ -196,7 +225,6 @@ impl Socket {
         let next = || match &mut *self.state.borrow_mut() { State::Listening { waiting, .. } => waiting.pop_front(), _ => None };
         if !wait && !self.readable() { return Err(Code::EAGAIN.into()); }
         let s = self.changed.until(next).await;
-        *s.options.borrow_mut() = self.options.borrow().clone();
         if self.cuts.get() { s.cuts.set(true); }
         self.changed.wake();
         Ok(s)
@@ -247,8 +275,8 @@ impl Drop for Socket {
 const QUEUED: usize = 256;
 /// The most that one datagram carries, as for UDP.
 const LARGEST: usize = 65507;
-/// From where, what, and the descriptors that came with it.
-type Letter = (String, Vec<u8>, Vec<Rc<crate::Desc>>);
+/// From where, what, the descriptors that came with it, and who sent it (0: nobody asked).
+type Letter = (String, Vec<u8>, Vec<Rc<crate::Desc>>, usi::Pid);
 /// Names of sockets that have none, because they were made as a pair.
 const PAIR: &str = "@\u{2}pair-";
 fn unless_pair(name: String) -> String { if name.starts_with(PAIR) { String::new() } else { name } }
@@ -274,7 +302,7 @@ impl Datagram {
     pub fn connect(self: &Rc<Self>, name: &str) -> Result<()> {
         if name.is_empty() { *self.peer.borrow_mut() = None; return Ok(()); }
         let k = key(name)?;
-        if local(name) && !self.names.upgrade().is_some_and(|n| n.datagrams.taken(&k)) { return Err(Error::new(Code::ECONNREFUSED, name)); }
+        if local(name) && let Some(n) = self.names.upgrade() && !n.datagrams.taken(&k) { return Err(Error::new(if n.bound.taken(&k) { Code::EPROTOTYPE } else { Code::ECONNREFUSED }, name)); }
         self.named()?;
         *self.peer.borrow_mut() = Some(name.into());
         Ok(())
@@ -285,7 +313,7 @@ impl Datagram {
     /// One came from the outside.
     pub fn arrive(&self, from: &str, data: Vec<u8>) {
         if self.peer.borrow().as_deref().is_some_and(|p| p != from) || self.queue.borrow().len() >= QUEUED { return; }
-        self.queue.borrow_mut().push_back((from.into(), data, vec![]));
+        self.queue.borrow_mut().push_back((from.into(), data, vec![], 0));
         self.changed.wake();
     }
     pub fn pair(names: &Rc<Names>, number: u64) -> Result<(Rc<Datagram>, Rc<Datagram>)> {
@@ -294,8 +322,8 @@ impl Datagram {
         a.bind(&x)?; b.bind(&y)?; a.connect(&y)?; b.connect(&x)?;
         Ok((a, b))
     }
-    pub fn send(self: &Rc<Self>, to: Option<&str>, data: &[u8]) -> Result<usize> { self.pass(to, data, &[]) }
-    pub fn pass(self: &Rc<Self>, to: Option<&str>, data: &[u8], fds: &[Rc<crate::Desc>]) -> Result<usize> {
+    pub fn send(self: &Rc<Self>, to: Option<&str>, data: &[u8], who: usi::Pid) -> Result<usize> { self.pass(to, data, &[], who) }
+    pub fn pass(self: &Rc<Self>, to: Option<&str>, data: &[u8], fds: &[Rc<crate::Desc>], who: usi::Pid) -> Result<usize> {
         if self.refused() { return Err(Code::ECONNREFUSED.into()); }
         let to = match to { Some(t) => t.to_string(), None => self.peer.borrow().clone().ok_or(Code::EDESTADDRREQ)? };
         if data.len() > LARGEST { return Err(Code::EMSGSIZE.into()); }
@@ -307,10 +335,10 @@ impl Datagram {
         let there = names.datagrams.choose(&k, &to);
         if let Some(d) = &there && !local(&to) { from = seen(d.unnamed.starts_with('['), &from); }
         if local(&to) {
-            let Some(d) = there else { return Err(Error::new(Code::ECONNREFUSED, to)) };
+            let Some(d) = there else { return Err(Error::new(if names.bound.taken(&k) { Code::EPROTOTYPE } else { Code::ECONNREFUSED }, to)) };
             if d.peer.borrow().as_deref().is_some_and(|p| p != from) { return Err(Code::EPERM.into()); }
             if d.queue.borrow().len() >= QUEUED { return Err(Code::EAGAIN.into()); }
-            d.queue.borrow_mut().push_back((from, data.to_vec(), fds.to_vec()));
+            d.queue.borrow_mut().push_back((from, data.to_vec(), fds.to_vec(), if tells(&d.options) || tells(&self.options) { who } else { 0 }));
             d.changed.wake();
             return Ok(data.len());
         }
@@ -318,18 +346,18 @@ impl Datagram {
         if there.is_none() && ["127.", "[::1]", "[::ffff:127."].iter().any(|h| to.starts_with(h)) && self.peer.borrow().as_deref() == Some(&*to) { self.refused.set(true); self.changed.wake(); }
         // A full queue, or one that hears only from elsewhere: lost, as on a network.
         if let Some(d) = there && d.peer.borrow().as_deref().is_none_or(|p| key(p).ok() == key(&from).ok()) && d.queue.borrow().len() < QUEUED {
-            d.queue.borrow_mut().push_back((from, data.to_vec(), vec![]));
+            d.queue.borrow_mut().push_back((from, data.to_vec(), vec![], 0));
             d.changed.wake();
         }
         Ok(data.len())
     }
-    pub async fn receive(&self, len: usize, peek: bool, wait: bool) -> Result<(Vec<u8>, String)> { self.receive_passed(len, peek, wait).await.map(|(data, from, _)| (data, from)) }
-    pub async fn receive_passed(&self, len: usize, peek: bool, wait: bool) -> Result<(Vec<u8>, String, Vec<Rc<crate::Desc>>)> {
+    pub async fn receive(&self, len: usize, peek: bool, wait: bool) -> Result<(Vec<u8>, String)> { self.receive_passed(len, peek, wait).await.map(|(from, data, ..)| (data, from)) }
+    pub async fn receive_passed(&self, len: usize, peek: bool, wait: bool) -> Result<Letter> {
         if !wait && !self.readable() { return Err(Code::EAGAIN.into()); }
-        let (from, mut data, fds) = self.changed.until(|| if self.refused() { Some(Err(Code::ECONNREFUSED)) } else if peek { self.queue.borrow().front().cloned().map(Ok) } else { self.queue.borrow_mut().pop_front().map(Ok) }).await?;
+        let (from, mut data, fds, who) = self.changed.until(|| if self.refused() { Some(Err(Code::ECONNREFUSED)) } else if peek { self.queue.borrow().front().cloned().map(Ok) } else { self.queue.borrow_mut().pop_front().map(Ok) }).await?;
         if !peek { self.changed.wake(); }
         data.truncate(len);
-        Ok((data, unless_pair(from), fds))
+        Ok((unless_pair(from), data, fds, who))
     }
     pub fn name(&self, peer: bool) -> Result<String> {
         if peer { return self.peer.borrow().clone().map(unless_pair).ok_or(Code::ENOTCONN.into()); }

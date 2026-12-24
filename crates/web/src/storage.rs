@@ -2,11 +2,11 @@
 use crate::js::{self, DirHandle, FileHandle, SyncFile, Writable};
 use async_trait::async_trait;
 use js_sys::{Array, Uint8Array};
-use std::{cell::{Cell, RefCell}, collections::{BTreeMap, HashMap, HashSet}, ops::Bound, rc::Rc};
+use std::{cell::{Cell, RefCell}, collections::{BTreeMap, HashMap, HashSet, VecDeque}, ops::Bound, rc::{Rc, Weak}};
 use usi::{Changes, Code, Error, NodeKind, Result};
 use vfs::{Backend, BackendStat, Blob, Heard, Outside, names::{on_disk, otherwise, shown}, path::{basename, dirname}};
 use wasm_bindgen::{JsCast, JsValue, closure::Closure};
-use wasm_bindgen_futures::JsFuture;
+use wasm_bindgen_futures::{JsFuture, spawn_local};
 
 struct FileBlob(web_sys::File, String);
 #[async_trait(?Send)]
@@ -27,6 +27,8 @@ pub struct HandleBackend {
     root: DirHandle, dirs: RefCell<HashMap<String, DirHandle>>, seen: RefCell<HashMap<String, f64>>,
     /// The browser tells what others change in the folder (`watch`), so what is known stays true until then.
     watched: Cell<bool>,
+    /// Everything that happened in the folder before this has been told (`listen`).
+    proved: Cell<f64>, /** Questions whether that is so: how many there were and when the last was, and when those were that nothing was heard of yet. */ beats: Cell<(u32, f64)>, asked_at: RefCell<VecDeque<(u32, f64)>>, me: RefCell<Weak<HandleBackend>>,
     /// How much has been heard of (`Backend::changes`).
     heard: Cell<Changes>,
     /// The folder without a listing where somebody looked last, and how many times in a row.
@@ -40,6 +42,11 @@ type Known<T> = (f64, T);
 type Question = (u32, String, Vec<(String, Option<NodeKind>)>);
 /// How long anything is believed while the browser tells about changes. It cannot tell what other computers change on a network drive.
 const WATCHED_MS: f64 = 30_000.0;
+/// For how long that is so after it was made sure, and how often it is, while somebody asks.
+const PROVED_MS: f64 = 2500.0;
+const BEAT_MS: f64 = 700.0;
+/// Files that come and go to hear of it, with a number behind.
+const BEAT: &str = "/.ure/heard-";
 const LISTED_AFTER: u32 = 4;
 /// How much is remembered before what is too old goes.
 const REMEMBERED_MAX: usize = 20_000;
@@ -69,6 +76,8 @@ fn translate(e: JsValue, path: &str, mismatch: Code) -> Error {
         "InvalidModificationError" => Error::new(Code::ENOTEMPTY, path),
         "TypeError" => Error::new(Code::EINVAL, format!("the browser does not allow the name {:?}", basename(path))),
         "AbortError" if js::describe(&e).contains("Safe Browsing") => Error::new(Code::EIO, format!("the browser refuses to save {path}, because its protection (Safe Browsing) takes it for dangerous or cannot check it")),
+        // The computer's own limit counts the way to the user's folder too, and the browser does not say that it was this.
+        _ if path.len() > 3500 => Error::new(Code::ENAMETOOLONG, path),
         _ => Error::new(Code::EIO, format!("{path} ({})", js::describe(&e))),
     }
 }
@@ -78,7 +87,7 @@ impl Asked<'_> { /** Whether nothing happened that makes the answer wrong. */ fn
 impl Drop for Asked<'_> { fn drop(&mut self) { self.0.asking.borrow_mut().retain(|q| q.0 != self.1); } }
 impl HandleBackend {
     pub fn new(root: DirHandle) -> Self {
-        HandleBackend { in_place: false, root, dirs: RefCell::default(), seen: RefCell::default(), watched: Cell::default(), heard: Cell::default(), misses: RefCell::default(), lists: RefCell::default(), asking: RefCell::default(), asked: Cell::default(), made: RefCell::default(), taken: RefCell::default(), stats: RefCell::default(), files: RefCell::default(), handles: RefCell::default(), renewed: Cell::default(), listener: RefCell::default() }
+        HandleBackend { in_place: false, root, dirs: RefCell::default(), seen: RefCell::default(), watched: Cell::default(), proved: Cell::default(), beats: Cell::default(), asked_at: RefCell::default(), me: RefCell::default(), heard: Cell::default(), misses: RefCell::default(), lists: RefCell::default(), asking: RefCell::default(), asked: Cell::default(), made: RefCell::default(), taken: RefCell::default(), stats: RefCell::default(), files: RefCell::default(), handles: RefCell::default(), renewed: Cell::default(), listener: RefCell::default() }
     }
     /// An entry of a folder may have appeared or gone. To be called after that, so that no listing from before is kept.
     fn count(&self, names: bool) { let mut c = self.heard.get(); if names { c.names = c.names.wrapping_add(1); } c.contents = c.contents.wrapping_add(1); self.heard.set(c); }
@@ -101,15 +110,37 @@ impl HandleBackend {
     /// Remembers how we left a file.
     fn known(&self, path: &str, s: BackendStat) -> BackendStat { self.remember(&self.stats, path, Some(s)); s }
     fn remember<T>(&self, all: &RefCell<BTreeMap<String, Known<T>>>, path: &str, what: T) {
+        // Whoever looks once looks again.
+        self.told();
         let mut all = all.borrow_mut();
         if all.len() > REMEMBERED_MAX { all.retain(|_, (t, _)| self.recent(*t)); if all.len() > REMEMBERED_MAX / 2 { all.clear(); } }
         all.insert(path.into(), (js_sys::Date::now(), what));
     }
-    fn recent(&self, t: f64) -> bool { (0.0..if self.watched.get() { WATCHED_MS } else { BELIEVED_MS }).contains(&(js_sys::Date::now() - t)) }
+    fn recent(&self, t: f64) -> bool { let (age, told) = (js_sys::Date::now() - t, self.told()); (0.0..if told { WATCHED_MS } else { BELIEVED_MS }).contains(&age) }
+    /// Whether the browser has told all that happened until a moment ago. Chrome may be half a minute late: for every new folder it looks
+    /// through all that is below the one around it. So a file is made and removed now and then, and what is known counts for longer
+    /// only while the browser soon tells of that.
+    fn told(&self) -> bool {
+        if !self.watched.get() { return false; }
+        let (now, (number, asked)) = (js_sys::Date::now(), self.beats.get());
+        if !(0.0..BEAT_MS).contains(&(now - asked)) {
+            self.beats.set((number.wrapping_add(1), now));
+            if let Some(me) = self.me.borrow().upgrade() { spawn_local(async move { me.beat(number).await }); }
+        }
+        (0.0..PROVED_MS).contains(&(now - self.proved.get()))
+    }
+    async fn beat(&self, number: u32) {
+        let Ok(dir) = self.dir(dirname(BEAT)).await else { return };
+        let name = format!("{}{number}", basename(BEAT));
+        { let mut all = self.asked_at.borrow_mut(); if all.len() >= 200 { all.pop_front(); } all.push_back((number, js_sys::Date::now())); }
+        dir.file(&name, &js::create()).await.ok();
+        dir.remove_entry(&name).await.ok();
+    }
     /// Has the browser tell what is changed here by others. Without that (only Chrome can), everything is asked again after a second.
     pub async fn watch(self: &Rc<Self>) {
         if js::global("FileSystemObserver").is_undefined() { return; }
         let me = Rc::downgrade(self);
+        *self.me.borrow_mut() = me.clone();
         let heard = Closure::<dyn Fn(Array)>::new(move |records: Array| if let Some(me) = me.upgrade() { for r in records.iter() { me.hear(&r); } });
         let Ok(o) = js::FileSystemObserver::new(heard.as_ref().unchecked_ref()) else { return };
         // It lives as long as this worker.
@@ -122,6 +153,12 @@ impl HandleBackend {
         let place = |key: &str| js::get(record, key).dyn_into::<Array>().ok().map(|parts| parts.iter().map(|p| format!("/{}", shown(&p.as_string().unwrap_or_default()))).collect::<String>());
         let same = |p: &str| { self.count(false); self.asking.borrow_mut().retain(|(_, q, _)| q != p); self.stats.borrow_mut().remove(p); self.files.borrow_mut().remove(p); };
         match (js::get(record, "type").as_string().as_deref(), place("relativePathComponents"), place("relativePathMovedFrom")) {
+            // Its own question, answered. That the file is gone says nothing new.
+            (Some(kind), Some(p), _) if p.starts_with(BEAT) => {
+                let n: Option<u32> = p[BEAT.len()..].parse().ok().filter(|_| kind == "appeared");
+                let mut all = self.asked_at.borrow_mut();
+                if let Some(i) = all.iter().position(|a| Some(a.0) == n) { self.proved.set(self.proved.get().max(all[i].1)); all.drain(..=i); }
+            }
             // Chrome writes a file of its own first, and then gives it the name of the one that is replaced.
             (Some("moved"), Some(p), Some(from)) if self.in_list(&p) == Some(true) && (from.ends_with(".crswap") || self.in_list(&from) == Some(false)) => { same(&p); self.say(&p, Outside::Modified); }
             (Some(_), Some(p), _) if p.ends_with(".crswap") => {}
@@ -189,8 +226,16 @@ impl HandleBackend {
         Ok(f)
     }
     fn own(&self, what: &RefCell<HashSet<String>>, path: &str) { if self.watched.get() { let mut all = what.borrow_mut(); if all.len() >= REMEMBERED_MAX { all.clear(); } all.insert(path.into()); } }
-    fn is_folder(&self, path: &str) -> bool { path == "/" || self.seen.borrow().get(path).is_some_and(|t| if self.watched.get() { self.recent(*t) } else { (0.0..BELIEVED_MS).contains(&(js_sys::Date::now() - t)) }) }
+    fn is_folder(&self, path: &str) -> bool { path == "/" || self.seen.borrow().get(path).is_some_and(|t| self.recent(*t)) }
     async fn contents(&self, h: &FileHandle, path: &str) -> Result<web_sys::File> { Ok(h.get_file().await.map_err(|e| translate(e, path, Code::EISDIR))?.unchecked_into()) }
+    /// Of a file just written, and whether it is still there. Another program may have removed it since, which does not mean that it was not saved:
+    /// it would be written again, and be back.
+    async fn saved(&self, h: &FileHandle, path: &str, data: &[u8]) -> Result<(BackendStat, bool)> {
+        match self.stat_file(h, path).await {
+            Err(e) if e.code == Code::ENOENT => Ok((BackendStat { kind: NodeKind::File, size: data.len() as u64, mtime_ms: js_sys::Date::now() }, false)),
+            r => r.map(|st| (st, true)),
+        }
+    }
     async fn stat_file(&self, h: &FileHandle, path: &str) -> Result<BackendStat> { Ok(stat_of(&self.contents(h, path).await?)) }
     async fn entries(&self, path: &str) -> Result<Vec<(String, NodeKind)>> {
         let it = self.dir(path).await?.entries();
@@ -211,7 +256,7 @@ impl HandleBackend {
 impl Backend for HandleBackend {
     fn on_outside(&self, heard: Heard) { *self.listener.borrow_mut() = Some(heard); }
     fn changed_outside(&self, path: &str) { self.changed(path); }
-    fn changes(&self) -> Option<Changes> { self.watched.get().then(|| self.heard.get()) }
+    fn changes(&self) -> Option<Changes> { (self.watched.get() && (0.0..PROVED_MS).contains(&(js_sys::Date::now() - self.proved.get()))).then(|| self.heard.get()) }
     async fn stat(&self, path: &str) -> Result<BackendStat> {
         if path == "/" { return Ok(DIR); }
         let now = js_sys::Date::now();
@@ -283,7 +328,7 @@ impl Backend for HandleBackend {
             f.close_sync();
             let n = r.map_err(fail)?;
             if n as usize != data.len() { return Err(Error::new(Code::ENOSPC, path)); }
-            return self.stat_file(&h, path).await;
+            return self.saved(&h, path, data).await.map(|(st, _)| st);
         }
         let w: Writable = match begun { Some(w) => w, None => h.create_writable().await.map_err(fail)? }.unchecked_into();
         if let Err(e) = w.write(&Uint8Array::from(data)).await { w.abort().await.ok(); return Err(fail(e)); }
@@ -291,8 +336,10 @@ impl Backend for HandleBackend {
         let closed = w.close().await;
         self.stir(path); self.stats.borrow_mut().remove(path); self.files.borrow_mut().remove(path);
         closed.map_err(fail)?;
+        let (st, there) = self.saved(&h, path, data).await?;
+        if !there { self.handles.borrow_mut().remove(path); return Ok(st); }
         self.keep(path, &h);
-        Ok(self.known(path, self.stat_file(&h, path).await?))
+        Ok(self.known(path, st))
     }
     async fn mkdir(&self, path: &str) -> Result<()> {
         match self.stat(path).await { Ok(_) => return Err(Error::new(Code::EEXIST, path)), Err(e) if e.code != Code::ENOENT => return Err(e), _ => {} }

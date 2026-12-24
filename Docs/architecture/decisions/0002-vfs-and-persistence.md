@@ -49,6 +49,8 @@ Chrome checks files that could be programs, like downloads, and waits meanwhile.
 - While programs go on changing files, saving waits for a pause of a quarter of a second, but not longer than 5 seconds nor for more than 64 MB. If it has to begin while they work, it saves 12 at once, because their own questions queue behind these. The journal has everything meanwhile.
 - The browser's handles for files are kept, so that saving a file does not look it up again.
 - Chrome often reports a change before it answers the call that made it. URE notes what it is about to make or remove, and so does not take it for the work of others, which would cost it what it knows of the folder.
+- Chrome's reports can also be very late: for every folder that appears it [looks through everything around it again](https://github.com/chromium/chromium/blob/main/content/browser/file_system_access/file_path_watcher/file_path_watcher_inotify.cc). With 500 new folders beside 4,000 others a file from outside was seen after 30 s. So while programs ask about files, URE makes and removes a small file (`/.ure/heard-…`) at most every 0.7 s. What it knows of the folder is believed for long only if one of these was reported in the last 2.5 s, and for one second otherwise. The same file is now seen after about 2 s, and programs are as fast as before.
+- A file is saved once the browser has replaced it. That another program removes it in the same moment is not a failure to save it. Until 2026-12-24 URE took it for one, and wrote the removed file again.
 
 Creating 700 files went from 4.5 s to 1.1 s, unpacking 1,600 from a tar file from about 14 s to 9 s in `ure.html` and 6.5 s in `ure-mt.html`. In a new folder all of this is slower until URE's own files are written.
 

@@ -9,6 +9,8 @@ use std::task::Poll;
 use usi::{At, FdInfo, FdKind, NodeKind, OpenFlags, Want, Whence};
 
 pub(super) const MAX_FDS: u32 = 1024;
+/// How far programs may raise that, as Linux has it by itself.
+const MOST_FDS: u32 = 4096;
 /// Programs and threads running at once. Every WASM memory reserves gigabytes of address space, of which browsers allow
 /// about a terabyte: Chrome 158 fails at the 62nd program.
 const MAX_WORKERS: u32 = 56;
@@ -17,6 +19,8 @@ const PIPE_SIZE: usize = 64 << 10;
 
 /// How programs learn where they start. They get exactly the environment they were given, except that those of earlier versions also find $PWD.
 pub(super) fn working_directory(env: &mut Vec<(String, String)>, cwd: &str, info: &ModuleInfo) {
+    // What a program for Linux is given may name the way through a link.
+    if info.linux { return; }
     let had_pwd = env.iter().any(|(k, _)| k == "PWD");
     env.retain(|(k, _)| k != "PWD" && k != "URE_CWD");
     if had_pwd || info.enters_cwd && !info.hides_cwd { env.push(("PWD".into(), cwd.into())); }
@@ -51,7 +55,7 @@ impl Proc {
     pub(super) fn limit(&self, what: u32) -> Result<(u64, u64)> {
         if let Some(l) = self.limits.borrow().get(&what) { return Ok(*l); }
         // The stack, core files, and priorities.
-        Ok(match what { NOFILE => (MAX_FDS as u64, MAX_FDS as u64), 3 => (8 << 20, u64::MAX), 4 => (0, u64::MAX), NPROC => (MAX_WORKERS as u64, MAX_WORKERS as u64), 13 | 14 => (0, 0), 0..=15 => (u64::MAX, u64::MAX), _ => return Err(Code::EINVAL.into()) })
+        Ok(match what { NOFILE => (MAX_FDS as u64, MOST_FDS as u64), 3 => (8 << 20, u64::MAX), 4 => (0, u64::MAX), NPROC => (MAX_WORKERS as u64, MAX_WORKERS as u64), 13 | 14 => (0, 0), 0..=15 => (u64::MAX, u64::MAX), _ => return Err(Code::EINVAL.into()) })
     }
     /// How much a program may be given at its start, as on Linux.
     pub(super) fn may_pass(&self, argv: &[String], env: &[(String, String)]) -> Result<()> {
@@ -77,7 +81,7 @@ impl Proc {
         if at.path.is_empty() {
             return match at.dir.map(|fd| self.fd(fd)).transpose()?.as_deref().map(|d| &d.file) {
                 Some(File::Node(n)) => n.path().map(|path| Place { path, must_be_dir: false }).ok_or(Code::ENOENT.into()),
-                Some(File::Dir { path, .. }) => Ok(Place { path: path.clone(), must_be_dir: false }),
+                Some(File::Dir { path, .. }) => Ok(Place { path: path.borrow().clone(), must_be_dir: false }),
                 _ => Err(Code::ENOENT.into()),
             };
         }
@@ -85,10 +89,11 @@ impl Proc {
             None => absolute(&self.cwd.borrow(), &at.path),
             // A link may still lead out of the folder. What the program may see decides `check`.
             // The folder where a program works, as WASI hands it over, is no border: `cc ../a.c`.
-            Some(fd) => match &self.fd(fd)?.file { File::Dir { path, preopen } => { if preopen.as_deref() != Some(".") { path::beneath(path, &at.path)?; } absolute(path, &at.path) } _ => return Err(Code::ENOTDIR.into()) },
+            Some(fd) => match &self.fd(fd)?.file { File::Dir { path, preopen } => { if preopen.as_deref() != Some(".") { path::beneath(&path.borrow(), &at.path)?; } absolute(&path.borrow(), &at.path) } _ => return Err(Code::ENOTDIR.into()) },
         };
         let must_be_dir = at.path.ends_with('/') || at.path.ends_with("/.");
-        let path = vfs.follow(&path, last == Last::Follow || last == Last::Look && must_be_dir, usr)?;
+        let (path, folder) = vfs.follow_to(&path, last == Last::Follow || last == Last::Look && must_be_dir, usr)?;
+        let must_be_dir = must_be_dir || folder;
         if self.ppid != 0 && at.path.ends_with("/.") && vfs.mode(&path).is_some_and(|m| m & 0o100 == 0) { return Err(Error::new(Code::EACCES, path)); }
         if self.ppid != 0 && !vfs.reachable(&path) { return Err(Error::new(Code::EACCES, path)); }
         Ok(Place { path, must_be_dir })
@@ -96,7 +101,7 @@ impl Proc {
     /// Where that is if there are no links.
     fn plainly(&self, at: &At) -> Option<String> {
         if at.path.is_empty() { return None; }
-        match at.dir { None => Some(absolute(&self.cwd.borrow(), &at.path)), Some(fd) => match &self.fd(fd).ok()?.file { File::Dir { path, .. } => Some(absolute(path, &at.path)), _ => None } }
+        match at.dir { None => Some(absolute(&self.cwd.borrow(), &at.path)), Some(fd) => match &self.fd(fd).ok()?.file { File::Dir { path, .. } => Some(absolute(&path.borrow(), &at.path)), _ => None } }
     }
     pub(super) fn add_fd(&self, d: Rc<Desc>) -> Result<Fd> { self.add_fd_above(0, d) }
     pub(super) fn add_fd_above(&self, least: Fd, d: Rc<Desc>) -> Result<Fd> {
@@ -222,6 +227,7 @@ impl Kernel {
             Req::FdInfo { fd } => self.fd_info(p, fd).await,
             Req::SetFdFlags { fd, append, nonblock } => { let d = p.fd(fd)?; d.flags.set(FdFlags { append, nonblock, ..d.flags.get() }); Ok(Val::Unit) }
             Req::SetRights { fd, rights } => { let d = p.fd(fd)?; let mut f = d.flags.get(); f.read &= rights.0 & usi::RIGHT_READ != 0; f.write &= rights.0 & usi::RIGHT_WRITE != 0; d.flags.set(f); d.rights.set(rights); Ok(Val::Unit) }
+            Req::Splice { from, from_at, to, to_at, len, now } => self.splice(p, (from, from_at), (to, to_at), (len as usize).min(usi::MAX_IO), now).await.map(|n| Val::Num(n as u64)),
             Req::Truncate { fd, size } => { let d = p.fd(fd)?; match &d.file { File::Node(n) if d.flags.get().write => { if size > n.size() { self.room_in_file(p, size - 1)?; } v.truncate(n, size).await?; if let Some(p) = n.path() { self.watchers.tell(&p, inotify::MODIFY); } Ok(Val::Unit) } _ => Err(Code::EINVAL.into()) } }
             Req::Sync { fd: None } => unit(v.sync().await),
             Req::Sync { fd: Some(fd) } => match &p.fd(fd)?.file { File::Node(n) => unit(v.sync_node(n).await), File::Dir { .. } => Ok(Val::Unit), _ => Err(Code::EINVAL.into()) },
@@ -241,7 +247,7 @@ impl Kernel {
                 if let Err(e) = &found && e.code != Code::ENOENT { return Err(e.clone()); }
                 Ok(Val::Looked { found, since: since.filter(|_| plain) })
             }
-            Req::Readdir { fd } => match &p.fd(fd)?.file { File::Dir { path, .. } if let Some(n) = self.proc_node(p, path) => Ok(Val::Entries(self.proc_list(&n?)?)), File::Dir { path, .. } => { p.check(path, false)?; if p.ppid == 0 { v.readdir(path).await } else { v.look_in(path).await }.map(Val::Entries) } _ => Err(Code::ENOTDIR.into()) },
+            Req::Readdir { fd } => match &p.fd(fd)?.file { File::Dir { path, .. } if let Some(n) = self.proc_node(p, &path.borrow()) => Ok(Val::Entries(self.proc_list(&n?)?)), File::Dir { path, .. } => { let path = &path.borrow().clone(); p.check(path, false)?; if p.ppid == 0 { v.readdir(path).await } else { v.look_in(path).await }.map(Val::Entries) } _ => Err(Code::ENOTDIR.into()) },
             Req::Mkdir { at } => Box::pin(self.dispatch(p, Req::MakeDir { at, mode: 0o777 }, None)).await,
             Req::MakePipe { at, mode } => {
                 let at = self.new_file(p, &at).await?;
@@ -274,17 +280,19 @@ impl Kernel {
                 Err(Error::new(if at.path.trim_end_matches('/').ends_with("..") { Code::ENOTEMPTY } else { Code::EINVAL }, w.path))
             }
             Req::Rmdir { at } => { let w = p.resolve(v, &at, Last::Itself)?; self.check(p, &w.path, true).await?; self.may_remove(p, &w.path).await?; v.rmdir(&w.path).await?; v.save_links().await?; self.watchers.gone(&w.path, true); Ok(Val::Unit) }
-            Req::Unlink { at } => { let w = p.resolve(v, &at, Last::Itself)?; self.check(p, &w.path, true).await?; self.may_remove(p, &w.path).await?; if w.must_be_dir && v.stat(&w.path).await?.kind != NodeKind::Dir { return Err(Error::new(Code::ENOTDIR, w.path)); } v.unlink(&w.path).await?; v.save_links().await?; self.watchers.gone(&w.path, false); Ok(Val::Unit) }
+            Req::Unlink { at } => { let w = p.resolve(v, &at, Last::Itself)?; self.check(p, &w.path, true).await?; self.may_remove(p, &w.path).await?; if w.must_be_dir && v.stat(&w.path).await?.kind != NodeKind::Dir { return Err(Error::new(Code::ENOTDIR, w.path)); } let socket = v.is_socket(&w.path); v.unlink(&w.path).await?; if socket { self.sockets.removed(&w.path); } v.save_links().await?; self.watchers.gone(&w.path, false); Ok(Val::Unit) }
             Req::Rename { from, to } => {
                 let (a, b) = (p.resolve(v, &from, Last::Itself)?, p.resolve(v, &to, Last::Itself)?);
+                if p.ppid != 0 && [&from, &to].iter().any(|a| matches!(a.path.trim_end_matches('/').rsplit('/').next(), Some("." | ".."))) { return Err(Error::new(Code::EBUSY, a.path)); }
                 self.check(p, &a.path, true).await?; self.check(p, &b.path, true).await?; self.may_remove(p, &a.path).await?; if self.fixed(p, &b.path) { return Err(Error::new(Code::EACCES, b.path)); }
                 if (a.must_be_dir || b.must_be_dir) && v.stat(&a.path).await?.kind != NodeKind::Dir { return Err(Error::new(Code::ENOTDIR, a.path)); }
-                let dir = self.watchers.any() && v.stat(&a.path).await.is_ok_and(|s| s.kind == NodeKind::Dir);
+                let dir = v.stat(&a.path).await.is_ok_and(|s| s.kind == NodeKind::Dir);
                 v.rename(&a.path, &b.path).await?;
+                if a.path != b.path { self.sockets.moved(&a.path, &b.path); if dir { self.moved(&a.path, &b.path); } }
                 self.watchers.renamed(&a.path, &b.path, dir);
                 Ok(Val::Unit)
             }
-            Req::SetTimes { at, mtime_ms, atime_ms, follow } => { let w = p.resolve(v, &at, if follow { Last::Follow } else { Last::Look })?; self.check(p, &w.path, true).await?; v.set_times(&w.path, mtime_ms, atime_ms).await?; self.watchers.tell(&w.path, inotify::ATTRIB); Ok(Val::Unit) }
+            Req::SetTimes { at, mtime_ms, atime_ms, follow } => { let w = p.resolve(v, &at, if follow { Last::Follow } else { Last::Look })?; self.check(p, &w.path, true).await?; self.folder_if_said(&w).await?; v.set_times(&w.path, mtime_ms, atime_ms).await?; self.watchers.tell(&w.path, inotify::ATTRIB); Ok(Val::Unit) }
             Req::LinkMake { target, at } => { let at = self.new_file(p, &at).await?; v.symlink(&target, &at).await?; self.watchers.tell(&at, inotify::CREATE); Ok(Val::Unit) }
             Req::LinkRead { at } => {
                 let w = self.existing(p, &at, Last::Look).await?;
@@ -309,10 +317,12 @@ impl Kernel {
                 Ok(Val::Num(p.add_fd(self.desc(File::Event(Event::new(count, semaphore)), FdFlags { read: true, write: true, ..FdFlags::default() }, (0, 0)))? as u64))
             }
             Req::SocketPair => {
-                let (a, b) = Socket::pair(&self.sockets);
+                let (a, b) = Socket::pair(&self.sockets, false); for s in [&a, &b] { crate::socket::meets(&s.options, p.pid); }
                 let a = p.add_fd(self.socket(a))?;
                 Ok(Val::Fds(a, p.add_fd(self.socket(b))?))
             }
+            Req::Packets { pair: true } => { let (a, b) = Socket::pair(&self.sockets, true); for s in [&a, &b] { crate::socket::meets(&s.options, p.pid); } let a = p.add_fd(self.socket(a))?; Ok(Val::Fds(a, p.add_fd(self.socket(b))?)) }
+            Req::Packets { pair: false } => { let s = Socket::new(&self.sockets, String::new()); s.packets.set(true); p.add_fd(self.socket(s)).map(|fd| Val::Num(fd as u64)) }
             Req::Socket { unnamed } => p.add_fd(self.socket(Socket::new(&self.sockets, unnamed))).map(|fd| Val::Num(fd as u64)),
             Req::Datagram { unnamed } => p.add_fd(self.desc(File::Datagram(Datagram::new(&self.sockets, unnamed)), FdFlags { read: true, write: true, ..FdFlags::default() }, (0, 0))).map(|fd| Val::Num(fd as u64)),
             Req::Bind { fd, name } if let Some((d, _)) = p.datagram(fd)? => { let name = self.socket_name(p, name, Last::Itself).await?; unit(d.bind(&name)) }
@@ -334,6 +344,7 @@ impl Kernel {
             Req::TruncateAt { at, size } => {
                 let w = p.resolve(v, &at, Last::Follow)?;
                 self.check(p, &w.path, true).await?;
+                self.folder_if_said(&w).await?;
                 if v.pipe(&w.path).is_some() || v.is_socket(&w.path) { return Err(Error::new(Code::EINVAL, w.path)); }
                 self.may(p, &w.path, 2).await?;
                 let n = v.open(&w.path, OpenFlags { write: true, ..OpenFlags::default() }).await?;
@@ -390,11 +401,12 @@ impl Kernel {
                     if let Some(to) = to { if to.len() > 256 || o.len() >= 64 && !o.contains_key(&(level, name)) { return Err(Code::ENOMEM.into()); } o.insert((level, name), to); }
                     Ok(Val::Data(o.get(&(level, name)).cloned().unwrap_or_default()))
                 };
-                if let Some((d, _)) = p.datagram(fd)? { of(&d.options) } else { of(&p.socket(fd)?.0.options) }
+                if let Some((d, _)) = p.datagram(fd)? { of(&d.options) } else { let s = p.socket(fd)?.0; let r = of(&s.options); s.tell(); r }
             }
             Req::Share { fd, how } => { if let Some((d, _)) = p.datagram(fd)? { d.share.set(how); } else { p.socket(fd)?.0.share.set(how); } Ok(Val::Unit) }
             Req::DatagramPair => {
                 let (a, b) = Datagram::pair(&self.sockets, self.next_pair.replace(self.next_pair.get() + 1))?;
+                for s in [&a, &b] { crate::socket::meets(&s.options, p.pid); }
                 let new = |s| self.desc(File::Datagram(s), FdFlags { read: true, write: true, ..FdFlags::default() }, (0, 0));
                 let a = p.add_fd(new(a))?;
                 Ok(Val::Fds(a, p.add_fd(new(b))?))
@@ -405,14 +417,14 @@ impl Kernel {
                     let name = match &to { Some(t) => t.clone(), None => d.peer().ok_or(Code::ENOTCONN)? };
                     if !crate::socket::local(&name) { return Err(Code::EINVAL.into()); }
                     let name = if to.is_some() { self.may_send(p, name).await? } else { name };
-                    loop { match d.pass(Some(&name), &data, &fds) { Err(e) if e.code == Code::EAGAIN && wait => self.interruptible(p, d.room(Some(&name))).await?, r => return r.map(|n| Val::Num(n as u64)) } }
+                    loop { match d.pass(Some(&name), &data, &fds, p.pid) { Err(e) if e.code == Code::EAGAIN && wait => self.interruptible(p, d.room(Some(&name))).await?, r => return r.map(|n| Val::Num(n as u64)) } }
                 }
                 let (s, wait) = p.socket(fd)?;
                 if to.is_some() { return Err(if s.pipes().is_ok() { Code::EISCONN } else { Code::ENOTCONN }.into()); }
                 if !s.is_local() { return Err(Code::EINVAL.into()); }
                 let (_, pipe) = s.pipes()?;
                 loop {
-                    match pipe.pass_now(&data, &fds) {
+                    match pipe.pass_now(&data, &fds, p.pid) {
                         Err(e) if e.code == Code::EAGAIN && wait => self.interruptible(p, pipe.room(data.len())).await?,
                         Err(e) => { if e.code == Code::EPIPE && p.ppid != 0 && !quiet { self.signal(p, Signal::Pipe); } return Err(e); }
                         Ok(n) => return Ok(Val::Num(n as u64)),
@@ -420,27 +432,28 @@ impl Kernel {
                 }
             }
             Req::ReceiveWith { fd, len, most, cloexec } => {
-                let (data, from, mut came) = if let Some((d, wait)) = p.datagram(fd)? { self.interruptible(p, d.receive_passed(len as usize, false, wait)).await?? } else {
+                let ((from, data, mut came, by), asked) = if let Some((d, wait)) = p.datagram(fd)? { (self.interruptible(p, d.receive_passed(len as usize, false, wait)).await??, crate::socket::tells(&d.options)) } else {
                     let (s, wait) = p.socket(fd)?;
                     let (from, _) = self.interruptible(p, s.stream(wait)).await??;
                     if !wait && !from.readable() { return Err(Code::EAGAIN.into()); }
-                    let (data, came) = self.interruptible(p, from.read_passed((len as usize).min(usi::MAX_IO))).await?;
-                    (data, String::new(), came)
+                    let asked = crate::socket::tells(&s.options);
+                    let (data, came, by) = self.interruptible(p, from.read_passed((len as usize).min(usi::MAX_IO), asked)).await?;
+                    ((String::new(), data, came, by), asked)
                 };
                 let mut lost = came.len() > most as usize;
                 came.truncate(most as usize);
                 let mut fds = vec![];
                 for d in came { match p.add_fd(d) { Ok(fd) => fds.push(fd), Err(_) => { lost = true; break; } } }
                 if cloexec { p.close_on_exec.borrow_mut().extend(&fds); }
-                Ok(Val::Passed { data, from, fds, lost })
+                Ok(Val::Passed { data, from, fds, lost, by: asked.then_some(by) })
             }
             Req::ReceiveFrom { fd, len, peek } => match p.datagram(fd)? {
                 Some((d, wait)) => self.interruptible(p, d.receive(len as usize, peek, wait)).await?.map(|(data, from)| Val::Received { data, from }),
                 None => Box::pin(self.dispatch(p, if peek { Req::Peek { fd, len } } else { Req::Read { fd, len, at: None } }, None)).await.and_then(|v| Ok(Val::Received { data: v.data()?, from: String::new() })),
             },
             Req::Bind { fd, name } => { let name = self.socket_name(p, name, Last::Itself).await?; unit(p.socket(fd)?.0.bind(&name)) }
-            Req::Listen { fd, backlog } => { let r = p.socket(fd)?.0.listen(backlog); self.demand.changed.wake(); unit(r) }
-            Req::Connect { fd, name } => { let (s, wait) = p.socket(fd)?; let name = self.may_send(p, name).await?; unit(self.interruptible(p, self.connect(p, &s, &name, wait)).await?) }
+            Req::Listen { fd, backlog } => { let s = p.socket(fd)?.0; let r = s.listen(backlog); if r.is_ok() && s.is_local() { crate::socket::meets(&s.options, p.pid); } self.demand.changed.wake(); unit(r) }
+            Req::Connect { fd, name } => { let (s, wait) = p.socket(fd)?; s.by.set(p.pid); let name = self.may_send(p, name).await?; unit(self.interruptible(p, self.connect(p, &s, &name, wait)).await?) }
             Req::SocketError { fd } => Ok(Val::Num(if let Some(d) = p.datagram(fd)? { if d.0.refused() { Code::ECONNREFUSED as u64 } else { 0 } } else { p.socket(fd)?.0.failed.take().map_or(0, |c| c as u64) })),
             Req::Accept { fd } => { let (s, wait) = p.socket(fd)?; let c = self.interruptible(p, s.accept(wait)).await??; p.add_fd(self.socket(c)).map(|fd| Val::Num(fd as u64)) }
             Req::SocketName { fd, peer } => p.socket(fd)?.0.name(peer).map(Val::Text),
@@ -570,7 +583,7 @@ impl Kernel {
                     _ => self.read(p, fd, len, None).await.map(Val::Data),
                 }
             }
-            Req::Keyed { .. } | Req::CpuAlarm { .. } | Req::Tty { .. } | Req::Processors { .. } | Req::WhenParentEnds { .. } | Req::Interrupt { .. } | Req::SignalsPending | Req::SignalSender { .. } | Req::Priority { .. } | Req::WaitSignal { .. } | Req::Borrow | Req::As { .. } | Req::Fork { .. } | Req::Exec { .. } | Req::CloseOnExec { .. } | Req::DupAbove { .. } | Req::Group { .. } | Req::Session { .. } | Req::KillGroup { .. } | Req::Signals { .. } | Req::TakeSignals | Req::Alarm { .. } | Req::WaitFor { .. } | Req::TtyGroup { .. } | Req::TtyMode { .. } | Req::PathOf { .. } | Req::Limit { .. } | Req::MaxFds { .. } => self.process_call(p, req, attached).await,
+            Req::Keyed { .. } | Req::CpuAlarm { .. } | Req::Tty { .. } | Req::Processors { .. } | Req::Policy { .. } | Req::WhenParentEnds { .. } | Req::Interrupt { .. } | Req::SignalsPending | Req::SignalSender { .. } | Req::Priority { .. } | Req::WaitSignal { .. } | Req::Borrow | Req::As { .. } | Req::Fork { .. } | Req::Exec { .. } | Req::CloseOnExec { .. } | Req::DupAbove { .. } | Req::Group { .. } | Req::Session { .. } | Req::KillGroup { .. } | Req::Signals { .. } | Req::TakeSignals | Req::Alarm { .. } | Req::WaitFor { .. } | Req::TtyGroup { .. } | Req::TtyMode { .. } | Req::PathOf { .. } | Req::Limit { .. } | Req::MaxFds { .. } => self.process_call(p, req, attached).await,
             Req::Lock { fd, kind, start, len, to, block } => self.lock(p, fd, kind, (start, len), to, block).await,
             Req::LockedBy { fd, kind, start, len, exclusive } => self.locked_by(p, fd, kind, (start, len), exclusive),
             Req::ThreadDone => { p.threads.set(p.threads.get().saturating_sub(1)); Ok(Val::Unit) }
@@ -626,7 +639,7 @@ impl Kernel {
         if let Some(n) = self.proc_node(p, &w.path) {
             // As on Linux, what is there is not written, and nothing is made.
             let n = match n { Err(e) if f.create && e.code == Code::ENOENT && vfs::path::within(&w.path, "/dev") => return Err(Error::new(Code::EACCES, w.path)), Err(e) => return Err(e), Ok(_) if f.write || f.create || f.truncate => return Err(Error::new(Code::EACCES, w.path)), Ok(n) => n };
-            let file = if n.is_dir() { File::Dir { path: n.path(), preopen: None } } else if f.directory || w.must_be_dir { return Err(Error::new(Code::ENOTDIR, w.path)) } else { File::Made(Rc::new(self.proc_text(p, &n)?)) };
+            let file = if n.is_dir() { File::Dir { path: RefCell::new(n.path()), preopen: None } } else if f.directory || w.must_be_dir { return Err(Error::new(Code::ENOTDIR, w.path)) } else { File::Made(Rc::new(self.proc_text(p, &n)?)) };
             return Ok(Val::Num(p.add_fd(self.desc(file, flags, f.rights))? as u64));
         }
         self.check(p, &w.path, f.write || f.create || f.truncate).await?;
@@ -640,12 +653,12 @@ impl Kernel {
         if let Some((ino, mode)) = self.vfs.pipe(&w.path) {
             if f.create && f.exclusive { return Err(Error::new(Code::EEXIST, w.path)); }
             if f.directory || w.must_be_dir { return Err(Error::new(Code::ENOTDIR, w.path)); }
-            return Ok(Val::Num(p.add_fd(self.open_pipe(p, ino, mode, flags, f.rights).await?)? as u64));
+            return Ok(Val::Num(p.add_fd(self.open_pipe(p, ino, mode, flags, f.rights, f.asks && !f.nonblock).await?)? as u64));
         }
         if self.vfs.is_socket(&w.path) { return Err(Error::new(if f.create && f.exclusive { Code::EEXIST } else if f.directory || w.must_be_dir { Code::ENOTDIR } else { Code::ENXIO }, w.path)); }
         let heard = self.watchers.wanted(&w.path, inotify::CREATE | inotify::MODIFY | inotify::OPEN);
         let (path, new) = (if heard { w.path.clone() } else { String::new() }, heard && f.create && self.vfs.look(&w.path).await.is_err());
-        let dir = |path| File::Dir { path, preopen: None };
+        let dir = |path| File::Dir { path: RefCell::new(path), preopen: None };
         let file = if f.directory || w.must_be_dir {
             let writes = f.write || f.create || f.truncate;
             match self.vfs.stat(&w.path).await {
@@ -694,6 +707,13 @@ impl Kernel {
         if !self.vfs.is_socket(&name) && self.vfs.look(&name).await.is_ok() { return Err(Error::new(Code::ECONNREFUSED, name)); }
         Ok(name)
     }
+    /// A slash behind the name says that a folder is there.
+    async fn folder_if_said(&self, w: &Place) -> Result<()> { if w.must_be_dir && self.vfs.look(&w.path).await?.kind != NodeKind::Dir { Err(Error::new(Code::ENOTDIR, &*w.path)) } else { Ok(()) } }
+    /// A folder has another path now: so it has for those who have it open, or work in it.
+    fn moved(&self, from: &str, to: &str) {
+        let new = |path: &RefCell<String>| { let mut p = path.borrow_mut(); if path::within(&p, from) { *p = format!("{to}{}", &p[from.len()..]); } };
+        for q in self.procs.borrow().values() { new(&q.cwd); for d in q.fds.borrow().values() { if let File::Dir { path, .. } = &d.file { new(path); } } }
+    }
     /// Where something new may be made.
     async fn new_place(&self, p: &Proc, at: &At) -> Result<Place> {
         let w = p.resolve(&self.vfs, at, Last::Itself)?;
@@ -722,7 +742,7 @@ impl Kernel {
         Err(Error::new(if self.vfs.look(path).await.is_ok() { Code::EACCES } else { Code::ENOENT }, path))
     }
     /// Opens a pipe with a name. That waits for somebody who opens the other end.
-    async fn open_pipe(&self, p: &Proc, ino: u64, mode: u16, flags: FdFlags, rights: (u64, u64)) -> Result<Rc<Desc>> {
+    async fn open_pipe(&self, p: &Proc, ino: u64, mode: u16, flags: FdFlags, rights: (u64, u64), asks: bool) -> Result<Rc<Desc>> {
         // The desktop would wait for ever.
         if p.ppid == 0 { return Err(Error::new(Code::ENOTSUP, "this is a pipe between programs")); }
         let pipe = {
@@ -733,13 +753,14 @@ impl Kernel {
         let file = match (flags.read, flags.write) {
             (true, true) => { pipe.open_reader(); pipe.open_writer(); File::PipeBoth(pipe.clone()) }
             (true, false) => { pipe.open_reader(); File::PipeRead(pipe.clone()) }
+            (false, true) if asks && pipe.reader_gone() => return Err(Code::EAGAIN.into()),
             (false, true) if flags.nonblock && pipe.reader_gone() => return Err(Code::ENXIO.into()),
             (false, true) => { pipe.open_writer(); File::PipeWrite(pipe.clone()) }
             (false, false) => return Err(Code::EINVAL.into()),
         };
         // It closes the pipe again when the wait is given up.
         let d = self.desc(file, flags, rights);
-        if !flags.nonblock && !(flags.read && flags.write) { self.interruptible(p, pipe.meet(flags.write)).await?; }
+        if !asks && !flags.nonblock && !(flags.read && flags.write) { self.interruptible(p, pipe.meet(flags.write)).await?; }
         Ok(d)
     }
     async fn read(&self, p: &Proc, fd: Fd, len: usize, at: Option<u64>) -> Result<Vec<u8>> {
@@ -779,6 +800,39 @@ impl Kernel {
             File::Epoll(_) => Err(Code::EINVAL.into()),
         }
     }
+    async fn splice(&self, p: &Proc, (from, from_at): (Fd, Option<u64>), (to, to_at): (Fd, Option<u64>), len: usize, now: bool) -> Result<usize> {
+        let (a, b) = (p.fd(from)?, p.fd(to)?);
+        let (fa, fb) = (a.flags.get(), b.flags.get());
+        if !fa.read || !fb.write { return Err(Code::EBADF.into()); }
+        let pipe = |d: &Desc| match &d.file { File::PipeRead(q) | File::PipeWrite(q) | File::PipeBoth(q) => Some(q.clone()), _ => None };
+        let (source, target) = (pipe(&a), pipe(&b));
+        if source.is_none() && target.is_none() || source.as_ref().zip(target.as_ref()).is_some_and(|(a, b)| Rc::ptr_eq(a, b)) { return Err(Code::EINVAL.into()); }
+        if source.is_some() && from_at.is_some() || target.is_some() && to_at.is_some() { return Err(Code::ESPIPE.into()); }
+        if len == 0 { return Ok(0); }
+        let now = now || fa.nonblock || fb.nonblock;
+        // A socket goes by its own flag alone.
+        let (source, wait_source) = match &a.file { File::Socket(s) => (Some(self.interruptible(p, s.stream(!fa.nonblock)).await??.0), !fa.nonblock), _ => (source, !now) };
+        let (target, wait_target) = match &b.file { File::Socket(s) => (Some(self.interruptible(p, s.stream(!fb.nonblock)).await??.1), !fb.nonblock), _ => (target, !now) };
+        loop {
+            if let Some(s) = &source {
+                if !s.readable() { if !wait_source { return Err(Code::EAGAIN.into()); } self.interruptible(p, s.changed.until(|| s.readable().then_some(()))).await?; }
+                // The end, or why there is one.
+                if s.is_empty() { return self.read(p, from, len, None).await.map(|b| b.len()); }
+            }
+            let Some(t) = &target else { break };
+            if t.reader_gone() || t.writable() { break; }
+            if !wait_target { return Err(Code::EAGAIN.into()); }
+            self.interruptible(p, t.changed.until(|| t.writable().then_some(()))).await?;
+        }
+        // From here nothing waits between looking at the data and taking it, unless it goes to a file.
+        let room = target.as_ref().filter(|t| !t.reader_gone()).map_or(len, |t| len.min(t.space()));
+        let data = match &source { Some(s) => s.peek(room).await, None => self.read(p, from, room, from_at).await? };
+        if data.is_empty() { return Ok(0); }
+        let went = match &target { Some(t) if !t.reader_gone() => t.write_now(&data, p.pid).map(|n| n as u64), _ => self.write(p, to, &data, to_at).await.and_then(|v| v.num()) };
+        let n = *went.as_ref().unwrap_or(&0) as usize;
+        match &source { Some(s) => { if n > 0 { s.read(n).await; } } None if from_at.is_none() && matches!(a.file, File::Node(_)) => a.pos.set(a.pos.get() - (data.len() - n) as u64), None => {} }
+        went.map(|_| n)
+    }
     async fn write(&self, p: &Proc, fd: Fd, data: &[u8], at: Option<u64>) -> Reply { self.write_to(p, fd, data, at, false).await }
     async fn write_to(&self, p: &Proc, fd: Fd, data: &[u8], at: Option<u64>, quiet: bool) -> Reply {
         let d = p.fd(fd)?;
@@ -797,13 +851,13 @@ impl Kernel {
                 // Why a connection was cut off is told once, in place of a signal.
                 if let File::Socket(s) = &d.file && pipe.reader_gone() && let Some(why) = s.failed.take() { return Err(why.into()); }
                 let done = Cell::new(0);
-                let written = if d.flags.get().nonblock { Ok(pipe.write_now(data).map(|n| done.set(n))) } else { self.interruptible(p, pipe.write_counting(data, &done)).await };
+                let written = if d.flags.get().nonblock { Ok(pipe.write_now(data, p.pid).map(|n| done.set(n))) } else { self.interruptible(p, pipe.write_counting(data, &done, p.pid)).await };
                 match written {
                     Ok(Ok(())) if done.get() < data.len() => return Ok(Val::Num(done.get() as u64)),
                     Ok(Err(e)) if e.code == Code::EAGAIN => return Err(e),
                     Ok(Ok(())) => {}
                     // As on Unix, writing to a pipe nobody reads ends the program quietly (`yes | head`), unless it asked otherwise.
-                    Ok(Err(e)) => { if p.ppid != 0 && !quiet { self.signal(p, Signal::Pipe); } return Err(e); }
+                    Ok(Err(e)) => { if e.code == Code::EPIPE && p.ppid != 0 && !quiet { self.signal(p, Signal::Pipe); } return Err(e); }
                     Err(_) if done.get() > 0 => return Ok(Val::Num(done.get() as u64)),
                     Err(e) => return Err(e),
                 }
@@ -857,9 +911,9 @@ impl Kernel {
         let mut i = FdInfo { kind: FdKind::Null, size: 0, mtime_ms: 0.0, atime_ms: 0.0, ino: 0, flags: d.flags.get(), rights: d.rights.get(), preopen: None, mode: None, links: 1 };
         match &d.file {
             File::Node(n) => { let s = self.vfs.stat_open(n); i.kind = FdKind::File; i.size = s.size; i.mtime_ms = s.mtime_ms; i.atime_ms = s.atime_ms; i.ino = s.ino; i.mode = s.mode; i.links = s.links; }
-            File::Dir { path, preopen } => { i.kind = FdKind::Dir; i.preopen = preopen.clone(); if self.proc_node(p, path).is_some() { i.ino = procfs::inode(path); } else if let Ok(s) = self.vfs.stat(path).await { i.ino = s.ino; i.mtime_ms = s.mtime_ms; i.atime_ms = s.atime_ms; i.mode = s.mode; } }
+            File::Dir { path, preopen } => { i.kind = FdKind::Dir; i.preopen = preopen.clone(); let path = &path.borrow().clone(); if self.proc_node(p, path).is_some() { i.ino = procfs::inode(path); } else if let Ok(s) = self.vfs.stat(path).await { i.ino = s.ino; i.mtime_ms = s.mtime_ms; i.atime_ms = s.atime_ms; i.mode = s.mode; } }
             File::PipeRead(pipe) | File::PipeWrite(pipe) | File::PipeBoth(pipe) => { i.kind = FdKind::Pipe; i.size = pipe.len() as u64; i.ino = Rc::as_ptr(pipe) as u64; if let Some((ino, mode)) = pipe.named { i.ino = ino; i.mode = Some(mode); } }
-            File::Socket(s) => { i.kind = FdKind::Socket; i.ino = Rc::as_ptr(s) as u64; }
+            File::Socket(s) => { i.kind = if s.packets.get() { FdKind::Packets } else { FdKind::Socket }; i.ino = Rc::as_ptr(s) as u64; }
             File::Datagram(s) => { i.kind = FdKind::Datagram; i.ino = Rc::as_ptr(s) as u64; }
             // Linux's numbers in the file system of these: 2 for the end of the screen, and the others from 3.
             File::Tty(t) => { i.kind = FdKind::Tty; i.ino = t.number.get() as u64 + 3; i.mode = Some(t.rights.get()); i.size = t.waiting(false) as u64; }
@@ -991,7 +1045,7 @@ impl Kernel {
             None => self.vfs.readdir("/").await?.into_iter().filter(|e| matches!(e.kind, NodeKind::Dir | NodeKind::Link) && !e.name.starts_with('.')).map(|e| format!("/{}", e.name)).map(|p| (p.clone(), p)).chain([(".".into(), cwd.to_string())]).collect(),
         };
         let first = if info.high_preopens { usi::PREOPENS } else { 3 };
-        list.into_iter().zip(first..).map(|((name, p), fd)| Ok((fd, self.desc(File::Dir { path: self.vfs.follow(&p, true, |p| p)?, preopen: Some(name) }, FdFlags { read: true, ..FdFlags::default() }, (0, 0))))).collect()
+        list.into_iter().zip(first..).map(|((name, p), fd)| Ok((fd, self.desc(File::Dir { path: RefCell::new(self.vfs.follow(&p, true, |p| p)?), preopen: Some(name) }, FdFlags { read: true, ..FdFlags::default() }, (0, 0))))).collect()
     }
     pub(super) async fn spawn(&self, parent: &Proc, args: SpawnArgs, given: BTreeMap<Fd, Rc<Desc>>) -> Result<Pid> {
         let name = args.argv.first().filter(|a| !a.is_empty()).ok_or(Error::new(Code::EINVAL, "no program given"))?.clone();
@@ -1016,7 +1070,7 @@ impl Kernel {
         self.room_for_worker()?;
         self.room_for_process(parent)?;
         let p = self.add(parent.pid, session, argv.clone(), env.clone(), cwd, grants);
-        if parent.ppid != 0 { p.group.set(parent.group.get()); p.sid.set(parent.sid.get()); p.umask.set(parent.umask.get()); p.nice.set(parent.nice.get()); *p.processors.borrow_mut() = parent.processors.borrow().clone(); p.max_fds.set(parent.max_fds.get()); *p.limits.borrow_mut() = parent.limits.borrow().clone(); *p.terminal.borrow_mut() = parent.terminal.borrow().clone(); }
+        if parent.ppid != 0 { p.group.set(parent.group.get()); p.sid.set(parent.sid.get()); p.umask.set(parent.umask.get()); p.nice.set(parent.nice.get()); p.policy.set(parent.policy.get() & !RESET_ON_FORK); *p.processors.borrow_mut() = parent.processors.borrow().clone(); p.max_fds.set(parent.max_fds.get()); *p.limits.borrow_mut() = parent.limits.borrow().clone(); *p.terminal.borrow_mut() = parent.terminal.borrow().clone(); }
         *p.program.borrow_mut() = Some((module.clone(), info.clone()));
         *p.exe.borrow_mut() = path;
         {

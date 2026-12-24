@@ -126,7 +126,8 @@ impl Inner {
     pub fn changes(&self) -> Changes { let (a, b) = (self.own.get(), self.backend.changes().unwrap_or_default()); Changes { names: a.names.wrapping_add(b.names), contents: a.contents.wrapping_add(b.contents) } }
     /// The same, if what is seen now will be true for as long as this number stays.
     pub fn lasting(&self) -> Option<Changes> { (self.changing.get() == 0 && self.backend.changes().is_some()).then(|| self.changes()) }
-    fn ino(&self, path: &str) -> u64 {
+    /// The number that `stat` gives for a path.
+    pub fn ino(&self, path: &str) -> u64 {
         if path == "/" { return 1; }
         *self.inos.borrow_mut().entry(path.into()).or_insert_with(|| { let i = self.next_ino.get(); self.next_ino.set(i + 1); i })
     }
@@ -456,13 +457,14 @@ impl Inner {
         if self.is_link(path) && self.set_link_time(path, mtime_ms) { return self.save_links().await; }
         if let Some(n) = self.node(path) && n.st.borrow().dirty {
             let mut s = n.st.borrow_mut();
+            let before = s.set_time.map_or(s.mtime_ms, |t| t.0);
             if let Some(m) = mtime_ms { s.set_time = Some((m, true)); } else { let m = s.set_time.map_or(s.mtime_ms, |t| t.0); s.set_time = Some((m, true)); }
-            if read_ms.is_some() { s.read_ms = read_ms; }
+            if read_ms.is_some() { s.read_ms = read_ms; } else if mtime_ms.is_some() && s.read_ms.is_none() { s.read_ms = Some(before); }
             return Ok(());
         }
         let basis = self.backend.stat(path).await?.mtime_ms;
         let was = self.stat(path).await?;
-        self.put_time(path, Time { ms: mtime_ms.unwrap_or(was.mtime_ms), basis, read: read_ms.or(Some(was.atime_ms).filter(|a| *a != was.mtime_ms)), kept: true });
+        self.put_time(path, Time { ms: mtime_ms.unwrap_or(was.mtime_ms), basis, read: read_ms.or(Some(was.atime_ms).filter(|a| *a != mtime_ms.unwrap_or(was.mtime_ms))), kept: true });
         self.schedule(self.options.flush_delay_ms);
         Ok(())
     }

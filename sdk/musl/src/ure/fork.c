@@ -57,7 +57,7 @@ hidden int __ure_true_fork(void)
 	int r = ure_fork(((uintptr_t)&__stack_low + 31) & ~(uintptr_t)15);
 	if (!r) {
 		if (threads) for (pthread_t t = next; t != self; t = t->next) t->tid = -1;
-		self->tid = __syscall(SYS_gettid);
+		self->tid = __syscall(SYS_getpid);
 		self->robust_list.off = 0;
 		self->robust_list.pending = 0;
 		self->next = self->prev = self;

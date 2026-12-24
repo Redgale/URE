@@ -6,6 +6,7 @@ mod ahead;
 mod ffi;
 mod interfaces;
 mod linux;
+mod linux64;
 mod linux_socket;
 mod memory;
 mod wasi;
@@ -41,6 +42,8 @@ pub(crate) struct Core {
     /// How many threads a Linux program has made.
     pub last_thread: Cell<u32>,
     /// The children that each thread speaks for, because they run in this memory (`linux::borrow`). The last is the innermost.
+    /// Whether the program has 64-bit pointers (`linux64`), and whether the kernel has signals for it.
+    pub wide: Cell<bool>, /** PR_SET_KEEPCAPS, only to be told again. */ pub keeps_rights: Cell<bool>, pub signals_wait: Cell<bool>,
     pub borrowed: RefCell<HashMap<u32, Vec<linux::Borrowed>>>,
     /// A Linux program, whose handlers say more (sdk/musl/src/ure/signal.c).
     pub linux: Cell<bool>,
@@ -106,7 +109,7 @@ impl Core {
             self.spurious.set(false);
             let nudged = self.nudged.borrow_mut().remove(&thread);
             let handlers = if signals || nudged { self.handlers.borrow().clone() } else { None };
-            let Some(f) = handlers else { return reply };
+            let Some(f) = handlers else { self.signals_wait.set(self.signals_wait.get() || signals); return reply };
             let done = match f.call1(&JsValue::NULL, &thread.into()) { Ok(p) if p.is_instance_of::<js_sys::Promise>() => wasm_bindgen_futures::JsFuture::from(p.unchecked_into::<js_sys::Promise>()).await, r => r };
             let failed = done.is_err();
             let done = done.map_or_else(|e| { *self.thrown.borrow_mut() = Some(e); 0 }, |v| v.as_f64().unwrap_or_default() as u32);
@@ -119,7 +122,7 @@ impl Core {
             self.spurious.set(other);
             if other && !timed { continue; }
             let waits = matches!(usi::decode(req), Ok(Req::Open { .. } | Req::Read { .. } | Req::ReadLine { .. } | Req::Write { .. } | Req::Wait { .. } | Req::WaitAny { .. } | Req::WaitFor { .. }))
-                || self.linux.get() && matches!(usi::decode(req), Ok(Req::WriteQuietly { .. } | Req::Accept { .. } | Req::Connect { .. } | Req::SendTo { .. } | Req::ReceiveFrom { .. } | Req::Pass { .. } | Req::ReceiveWith { .. } | Req::Peek { .. } | Req::Lock { .. }));
+                || self.linux.get() && matches!(usi::decode(req), Ok(Req::WriteQuietly { .. } | Req::Accept { .. } | Req::Connect { .. } | Req::SendTo { .. } | Req::ReceiveFrom { .. } | Req::Pass { .. } | Req::ReceiveWith { .. } | Req::Peek { .. } | Req::Splice { .. } | Req::Lock { .. }));
             if !(go_on && waits) { return reply; }
         }
     }
@@ -231,7 +234,7 @@ impl Process {
     pub fn new(init: &[u8], port: MessagePort, shared: JsValue) -> Result<Process, JsError> {
         #[cfg(not(feature = "threads"))]
         let _ = shared;
-        let core = Rc::new(Core { ahead: RefCell::default(), init: usi::decode(init).map_err(|e| JsError::new(&e.to_string()))?, memory: Memory::default(), reply: RefCell::default(), listings: RefCell::default(), synced: RefCell::default(), places: RefCell::default(), borrowed: RefCell::default(), last_thread: Cell::default(), names: RefCell::default(), arguments: Cell::default(), linux: Cell::default(), active: RefCell::default(), next_key: Cell::new(1), nudged: RefCell::default(), spurious: Cell::default(), options: RefCell::default(), next_mode: Cell::new(None), ended: Cell::default(), handlers: RefCell::default(), thrown: RefCell::default(), thread: Cell::default(), last_call: Cell::default(), sizes: RefCell::default(), port,
+        let core = Rc::new(Core { wide: Cell::default(), keeps_rights: Cell::default(), signals_wait: Cell::default(), ahead: RefCell::default(), init: usi::decode(init).map_err(|e| JsError::new(&e.to_string()))?, memory: Memory::default(), reply: RefCell::default(), listings: RefCell::default(), synced: RefCell::default(), places: RefCell::default(), borrowed: RefCell::default(), last_thread: Cell::default(), names: RefCell::default(), arguments: Cell::default(), linux: Cell::default(), active: RefCell::default(), next_key: Cell::new(1), nudged: RefCell::default(), spurious: Cell::default(), options: RefCell::default(), next_mode: Cell::new(None), ended: Cell::default(), handlers: RefCell::default(), thrown: RefCell::default(), thread: Cell::default(), last_call: Cell::default(), sizes: RefCell::default(), port,
             #[cfg(feature = "threads")] shared: RefCell::new(shared.dyn_into().ok()), next_id: Cell::new(1), waiting: RefCell::default() });
         {
             let mut a = core.ahead.borrow_mut();

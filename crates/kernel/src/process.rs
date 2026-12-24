@@ -172,6 +172,19 @@ impl Kernel {
                 let kept = of.processors.borrow().clone();
                 Ok(Val::Data(if kept.is_empty() { all } else { kept }))
             }
+            Req::Policy { pid, to } => {
+                let of = if pid == 0 { p.clone() } else { self.proc(pid).filter(|q| q.alive()).ok_or(Code::ESRCH)? };
+                if let Some((to, priority)) = to {
+                    let (kind, before) = (to & !RESET_ON_FORK, of.policy.get());
+                    // SCHED_FIFO and SCHED_RR have priorities, and need privileges, as does taking back SCHED_IDLE or SCHED_RESET_ON_FORK.
+                    let fits = match kind { 0 | 3 | 5 => priority == 0, 1 | 2 => (1..=99).contains(&priority), _ => false };
+                    if !fits { return Err(Code::EINVAL.into()); }
+                    let idle = before & !RESET_ON_FORK == 5;
+                    if of.ppid == 0 || matches!(kind, 1 | 2) || idle && kind != 5 || before & !to & RESET_ON_FORK != 0 { return Err(Code::EPERM.into()); }
+                    of.policy.set(to);
+                }
+                num(of.policy.get() as u64)
+            }
             Req::WhenParentEnds { to } => {
                 if let Some(n) = to { p.parent_ends.set(if n == 0 { None } else { Some(Signal::from_number(n).ok_or(Code::EINVAL)?) }); }
                 num(p.parent_ends.get().map_or(0, |s| s.number()) as u64)
@@ -239,7 +252,11 @@ impl Kernel {
             }
             Req::TtyMode { fd, to } => { let t = self.tty(p, fd)?; if let Some(m) = to { t.set_mode(m); } Ok(Val::TtyMode(t.mode())) }
             Req::MaxFds { to } => { let (was, most) = p.limit(calls::NOFILE)?; if let Some(n) = to { if n as u64 > most { return Err(Code::EPERM.into()); } p.set_limit(calls::NOFILE, n as u64, most); } num(was) }
-            Req::Limit { what, to } => {
+            Req::Limit { pid, what, to } => {
+                // The first program, URE itself, keeps its own.
+                let other = if pid == 0 || pid == p.pid { None } else { Some(self.procs.borrow().get(&pid).filter(|q| q.alive()).cloned().ok_or(Code::ESRCH)?) };
+                let p = other.as_ref().unwrap_or(p);
+                if p.ppid == 0 && other.is_some() { return Err(Code::EPERM.into()); }
                 let (_, most) = p.limit(what)?;
                 if let Some((now, max)) = to {
                     if now > max { return Err(Code::EINVAL.into()); }
@@ -292,7 +309,7 @@ impl Kernel {
         *c.terminal.borrow_mut() = p.terminal.borrow().clone();
         c.group.set(p.group.get());
         *c.exe.borrow_mut() = p.exe.borrow().clone(); *c.name.borrow_mut() = p.name.borrow().clone();
-        c.umask.set(p.umask.get()); c.nice.set(p.nice.get()); *c.processors.borrow_mut() = p.processors.borrow().clone(); c.max_fds.set(p.max_fds.get()); *c.limits.borrow_mut() = p.limits.borrow().clone();
+        c.umask.set(p.umask.get()); c.nice.set(p.nice.get()); c.policy.set(p.policy.get() & !RESET_ON_FORK); *c.processors.borrow_mut() = p.processors.borrow().clone(); c.max_fds.set(p.max_fds.get()); *c.limits.borrow_mut() = p.limits.borrow().clone();
         c.signals.set((p.signals.handled.get(), p.signals.ignored.get(), p.signals.blocked.get()));
         c
     }

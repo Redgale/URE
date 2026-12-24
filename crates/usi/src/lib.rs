@@ -32,7 +32,7 @@ pub type Pid = u32;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum NodeKind { File, Dir, /** Like `/dev/null`: there is nothing to keep. */ Device, /** A symbolic link itself, not what it leads to. */ Link, /** With a name, by `mkfifo`. */ Pipe, /** The place of a socket. */ Socket }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum FdKind { File, Dir, Pipe, Tty, Null, Window, Socket, Event, Sound, Datagram, /** `Req::Watcher`; the size says how many bytes wait. */ Watcher }
+pub enum FdKind { File, Dir, Pipe, Tty, Null, Window, Socket, Event, Sound, Datagram, /** `Req::Watcher`; the size says how many bytes wait. */ Watcher, /** A connection that keeps messages apart. */ Packets }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Stat { pub kind: NodeKind, pub size: u64, pub mtime_ms: f64, /** When it was read, if somebody said so, or else changed. */ pub atime_ms: f64, pub ino: u64, /** Who may do what (Linux's 12 bits), if somebody has set it. */ pub mode: Option<u16>, /** How many names a file has. */ pub links: u32 }
@@ -58,6 +58,8 @@ pub struct OpenFlags {
     pub rights: (u64, u64),
     /// Of a file that this makes, before the process's `Umask` is taken away. None: 666.
     pub mode: Option<u16>,
+    /// The program has one thread for all that it does: it asks again (`EAGAIN`) instead of waiting for the other end of a pipe with a name.
+    pub asks: bool,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Whence { Set, Cur, End }
@@ -363,7 +365,7 @@ pub enum Req {
     OnlySix { fd: Fd, on: bool },
     /// A limit by Linux's number (`RLIMIT_…`): the present one and the most it may be, after setting them if asked. Those whom this process
     /// starts have the same.
-    Limit { what: u32, to: Option<(u64, u64)> },
+    Limit { /** 0: the caller. */ pid: Pid, what: u32, to: Option<(u64, u64)> },
     /// Says who may do what: Linux's 12 bits.
     Chmod { at: At, mode: u16 },
     /// `Mkdir` and `mkfifo`, with a mode from which the `Umask` is taken away.
@@ -398,6 +400,14 @@ pub enum Req {
     /// The name that the process goes by in lists, at first that of its program (`PR_SET_NAME`). Sets it, if there is one here, and
     /// its arguments, if it has written over them.
     Comm { to: Option<String>, argv: Option<Vec<String>> },
+    /// Moves what is there now, up to `len` bytes, from one descriptor to another, one of which must be a pipe (`splice`). What does not
+    /// fit stays where it is. The places are for files, whose positions then stay. With `now` it does not wait for the pipe.
+    Splice { from: Fd, from_at: Option<u64>, to: Fd, to_at: Option<u64>, len: u32, now: bool },
+    /// A socket for connections on this computer that keep messages apart (`SOCK_SEQPACKET`), or two that are connected.
+    Packets { pair: bool },
+    /// By which of Linux's policies a process gets computing time (`SCHED_…`, with `SCHED_RESET_ON_FORK`), after setting it if asked. It is
+    /// remembered and passed on; the browser alone decides who computes.
+    Policy { /** 0: the caller. */ pid: Pid, to: Option<(u32, u32)> },
 }
 impl Req {
     /// The paths that it names.
@@ -563,8 +573,8 @@ pub enum Val {
     /// What is there, or that nothing is, and since which change: it holds, for `Stat` and `LinkStat` alike, as long as that is the
     /// last one. None when that cannot be told, or a link is on the way.
     Looked { found: Result<Stat>, since: Option<Changes> },
-    /// `lost`: more descriptors came than were wanted.
-    Passed { #[serde(with = "serde_bytes")] data: Vec<u8>, from: String, fds: Vec<Fd>, lost: bool },
+    /// `lost`: more descriptors came than were wanted. `by`: who wrote them, if the reader asked for that (0: not known).
+    Passed { #[serde(with = "serde_bytes")] data: Vec<u8>, from: String, fds: Vec<Fd>, lost: bool, by: Option<Pid> },
     /// A limit now, and the most it may be.
     Limits(u64, u64),
     Dsp(DspState),
