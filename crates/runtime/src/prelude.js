@@ -11,12 +11,20 @@ onmessage = async e => {
   const threaded = needs.some(i => i.module === 'ure_v0' && (shared && linux ? i.name === 'thread_start' : i.name.startsWith('thread_'))), suspend = !shared || (threaded && !!WebAssembly.Suspending);
   // Libraries whose thread-local variables each thread has its own copy of (dl.js, threads.js).
   const tls = [], own = threaded && suspend ? threads(() => x, proc, tls, (f, ...args) => again(f, args)) : null, lone = alone(proc);
-  let x, dl, ffi, gpu, modules, deeper = 0, forking = 0, cut = 0, forked = 0, handling = 0;
+  let x, dl, ffi, gpu, modules, deeper = 0, forking = 0, cut = 0, forked = 0, handling = 0, size = 0;
   // Fork: the calls of the thread that asks return one by one, which Asyncify records at `at`. Then both processes call everything again.
   // What the first thread's stack has free is not copied (`cut`).
-  // Where the program was not built for this (no Asyncify), or a signal handler asks, there is no way back to the same point.
+  // Where the program was not built for this (no Asyncify), or a signal handler asks, there is no way back to the same point: ENOSYS, in the numbers of either kind of program.
+  // Asyncify does not know the functions of libraries, so there is no way back through them. They are in modules of their own, as the browser's
+  // list of calls shows.
+  const among = () => {
+    const most = Error.stackTraceLimit; Error.stackTraceLimit = Infinity;
+    const calls = new Error().stack.split('\n').filter(l => l.includes('wasm-function[')).map(l => l.replace(/^.*?(\(|@|at )(?=[^(@]*wasm-function\[)/, '').replace(/:?wasm-function\[.*/, ''));
+    Error.stackTraceLimit = most;
+    return new Set(calls).size > 1;
+  };
   const fork = at => {
-    if (!x.asyncify_start_unwind || !x.__stack_pointer || handling || deeper) return -52;
+    if (!x.asyncify_start_unwind || !x.__stack_pointer || handling || deeper || dl && among()) return linux ? -38 : -52;
     if (x.asyncify_get_state() === 2) { x.asyncify_stop_rewind(); return forked; }
     new Uint32Array(x.memory.buffer, at, 2).set([at + 8, cut = own?.free() ?? x.__stack_pointer.value]);
     x.asyncify_start_unwind(forking = at);
@@ -29,16 +37,16 @@ onmessage = async e => {
     const all = new Uint8Array(x.memory.buffer), used = new Uint32Array(all.buffer, at, 1)[0], known = proc.known(), b = new Uint8Array(24 + known.length + used + all.length - stack);
     new Uint32Array(b.buffer, 0, 6).set([all.length, used, at, known.length, own?.current() ?? 0, x.__stack_pointer.value]);
     b.set(known, 24); b.set(all.subarray(0, used), 24 + known.length); b.set(all.subarray(stack), 24 + known.length + used);
-    return b;
+    return [b, dl?.keep(size)];
   };
-  const unpack = (b, stack) => {
-    const [size, used, at, known, thread, pointer] = new Uint32Array(b.buffer, 0, 6), from = 24 + known;
+  const unpack = ([b, loaded], stack) => {
+    const [length, used, at, known, thread, pointer] = new Uint32Array(b.buffer, 0, 6), from = 24 + known;
     proc.learn(b.subarray(24, from));
-    x.memory.grow((size - x.memory.buffer.byteLength) / 65536);
-    const all = new Uint8Array(x.memory.buffer);
+    x.memory.grow((length - x.memory.buffer.byteLength) / 65536);
+    const rest = loaded && (dl = libraries(x, host, tls)).again(loaded), all = new Uint8Array(x.memory.buffer);
     all.set(b.subarray(from, from + used)); all.set(b.subarray(from + used), stack);
     if (thread) { const base = x.ure_thread_enter(thread); if (x.__tls_base) x.__tls_base.value = base; }
-    x.__stack_pointer.value = pointer;
+    x.__stack_pointer.value = pointer; rest?.();
     x.asyncify_start_rewind(at);
     return thread;
   };
@@ -82,6 +90,7 @@ onmessage = async e => {
   try {
     if (missing.length) throw new Error(`this program needs functions URE does not provide: ${missing.join(', ')}`);
     x = (await WebAssembly.instantiate(program, imports)).exports;
+    size = x.__indirect_function_table?.length ?? 0;
     const thread = proc.thread(), stack = proc.forked();
     proc.set_memory(memory ?? x.memory);
     // Programs that block instead of being suspended get such a stack as well, because it is about twice as large as a worker's own.

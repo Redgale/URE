@@ -40,6 +40,13 @@ for (const build of ['st', 'mt']) describe(`Linux programs, ${build}`, { timeout
     execFileSync(cc, ['-D_GNU_SOURCE', '-w', path.join(FIXTURES, `${name}.c`), '-o', p]);
     assert.equal(await sh(b.page, `cd ~/prepared/${name}/work; ../p > ../log 2>&1; echo "ended $?"; cd; sync`, 60000), 'ended 0'); assert.equal(fs.readFileSync(path.join(dir, 'log'), 'utf8'), native(`${name}.c`, ['cc', '-w', '-D_GNU_SOURCE']));
   });
+  test('children have the libraries that their parent loaded', async () => {
+    const [cc, forks] = ['linux-cc', 'linux-cc-forks'].map(n => execFileSync('cargo', ['xtask', n], { cwd: ROOT, encoding: 'utf8' }).trim().split('\n').find(l => l.endsWith(`/${n}`))), dir = disk('home/user/children'), here = tempFolder();
+    const make = (cc, forks, to) => { fs.mkdirSync(to, { recursive: true }); for (const [n, number] of [['one', 100], ['two', 500]]) execFileSync(cc, ['-shared', '-fPIC', '-w', `-DNUMBER=${number}`, path.join(FIXTURES, 'loaded.c'), '-o', path.join(to, `${n}.so`)]); execFileSync(forks, ['-rdynamic', '-w', '-pthread', path.join(FIXTURES, 'children.c'), '-o', path.join(to, 'p')]); };
+    make('cc', 'cc', here); make(cc, forks, dir);
+    assert.equal(await sh(b.page, 'cd ~/children; ./p > log 2>&1; echo "ended $?"; cd; sync', 60000), 'ended 0');
+    assert.equal(fs.readFileSync(path.join(dir, 'log'), 'utf8'), execFileSync('./p', { cwd: here, encoding: 'utf8' })); fs.rmSync(here, { recursive: true });
+  });
   // As Ruby is built: what a function has on the browser's stack also moves the C stack, before the child's memory is cut to size.
   test('a program that sees the frames of the browser has true children as well', async () => {
     const cc = execFileSync('cargo', ['xtask', 'linux-cc-forks'], { cwd: ROOT, encoding: 'utf8' }).trim().split('\n').at(-1), dir = disk('home/user/prepared/frames'), p = path.join(dir, 'p'); fs.mkdirSync(path.join(dir, 'work'), { recursive: true });

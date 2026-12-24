@@ -97,7 +97,51 @@ const libraries = (x, host, tls = []) => {
     }
     return out;
   };
+  // What a library gets for a name is decided when it is linked (`from`); its child processes do the same again.
+  const PLACES = new Set(['memory', '__indirect_function_table', '__stack_pointer', '__memory_base', '__table_base']);
+  const instantiate = lib => {
+    const imports = {}, constant = value => new WebAssembly.Global({ value: 'i32' }, value);
+    const places = { memory: x.memory, __indirect_function_table: table, __stack_pointer: x.__stack_pointer, __memory_base: constant(lib.base), __table_base: constant(lib.first) };
+    const calls = lib.selves.length ? through(lib.selves.map((n, k) => [lib.types.get(n), lib.slots + k])) : {};
+    for (const { module, name } of WebAssembly.Module.imports(lib.module)) {
+      const into = imports[module] ??= {}, from = lib.from[name];
+      if (module.startsWith('GOT.')) lib.later.push([name, into[name] = new WebAssembly.Global({ value: 'i32', mutable: true }, 0), module]);
+      else if (module !== 'env') into[name] = host(module, name);
+      else if (PLACES.has(name)) into[name] = places[name];
+      else if (from === 'own') into[name] = calls[lib.selves.indexOf(name)];
+      else if (from === 'gl') into[name] = host('ure_gl', name);
+      else if (from === 'tag') into[name] = tags[name] ??= new WebAssembly.Tag({ parameters: ['i32'] });
+      else if (from === 'nothing') into[name] = () => { throw new Error(`${name} is not there`); };
+      else into[name] = libs[from].symbols[name];
+    }
+    lib.symbols = new WebAssembly.Instance(lib.module, imports).exports;
+    lib.selves.forEach((n, k) => table.set(lib.slots + k, lib.symbols[n]));
+    lib.module = null;
+  };
   return {
+    // For the child of a fork (prelude.js): what was added to the program outside its memory. Libraries as bytes, because on a page from a
+    // file Chrome does not deliver compiled modules through a MessagePort. `size` is how long its table was when it began.
+    keep: size => {
+      if (libs.length === 1 && table.length === size) return null;
+      const names = new Map(), added = [];
+      libs.forEach((l, i) => { for (const [n, f] of Object.entries(l.symbols ?? {})) if (typeof f === 'function' && !names.has(f)) names.set(f, [i, n]); });
+      for (const [name, at] of graphics) names.set(table.get(at), ['gl', name]);
+      for (let i = size; i < table.length; i++) { const f = table.get(i), of = f && names.get(f); if (of) added.push([i, ...of]); }
+      return { length: table.length, added, libs: libs.slice(1).map(l => l.symbols && { bytes: l.bytes, base: l.base, first: l.first, slots: l.slots, selves: l.selves, from: l.from, types: l.selves.length ? l.types : null, global: l.global, needs: l.needs.map(n => libs.indexOf(n)), got: l.later.map(([, g]) => g.value), number: l.number }) };
+    },
+    // Before the memory is copied: a library that is linked writes the first values of its variables. Returns what is left to do after that.
+    again: ({ length, added, libs: old }) => {
+      table.grow(length - table.length);
+      for (const l of old) {
+        if (!l) { libs.push({ needs: [] }); continue; }
+        const lib = { ...l, module: new WebAssembly.Module(l.bytes), later: [], needs: [] }; libs.push(lib);
+        instantiate(lib); lib.later.forEach(([, g], i) => { g.value = l.got[i]; });
+      }
+      old.forEach((l, i) => { if (l) libs[i + 1].needs = l.needs.map(n => libs[n]); });
+      for (const [at, lib, name] of added) if (lib === 'gl') { graphics.delete(name); table.set(at, table.get(glAddress(name))); graphics.set(name, at); } else table.set(at, libs[lib].symbols[name]);
+      scan(0, table.length);
+      return () => { for (const l of libs) { const g = l.symbols && l !== libs[0] && tlsBase(l); if (!g) continue; if (l.number === undefined) g.value += l.base; else { tls.push([g, l.number]); g.value = x.ure_thread_library(l.number); } } };
+    },
     dl_error: (at, size) => put(error, at, size),
     // Returns the library's number. out: the size and alignment of its variables, and how many other libraries it names.
     dl_open: (at, n, out) => attempt(() => {
@@ -108,44 +152,35 @@ const libraries = (x, host, tls = []) => {
       const module = new WebAssembly.Module(b), d = describe(module);
       d.segments = segments(b); d.types = importTypes(b);
       words(out, [d.size, d.align, d.needed.length]);
-      return libs.push({ module, ...d, needs: [], global: false }) - 1;
+      return libs.push({ module, bytes: b, ...d, needs: [], global: false, from: {}, selves: [], later: [] }) - 1;
     }),
     dl_needed: (lib, i, at, size) => put(libs[lib].needed[i], at, size),
     dl_needs: (lib, other) => { libs[lib].needs.push(libs[other]); },
     // Links a library whose variables go to `base`. out: addresses of two functions to call, or 0: one that fills in addresses, then its
     // constructors; then where its thread-local variables are, and their size. They lie at the end of the data segment where they start.
     dl_link: (id, base, global, out) => attempt(() => {
-      const lib = libs[id], imports = {}, later = [], missing = new Set(), weak = name => { if (!lib.weak.has(name)) missing.add(name); };
+      const lib = libs[id], missing = new Set(), weak = name => { if (!lib.weak.has(name)) missing.add(name); };
       if (places.size === 0) scan(0, table.length);
-      const first = lib.table ? table.grow(lib.table) : 0, constant = value => new WebAssembly.Global({ value: 'i32' }, value);
-      lib.base = base;
+      lib.base = base; lib.first = lib.table ? table.grow(lib.table) : 0;
       // The linker makes a library ask for its own weak functions, such as C++'s inline ones, in case something earlier has them.
-      const own = new Set(WebAssembly.Module.exports(lib.module).filter(e => e.kind === 'function').map(e => e.name)), selves = [];
+      const own = new Set(WebAssembly.Module.exports(lib.module).filter(e => e.kind === 'function').map(e => e.name));
       for (const { module, name, kind } of WebAssembly.Module.imports(lib.module)) {
-        const into = imports[module] ??= {};
-        if (module.startsWith('GOT.')) { into[name] = new WebAssembly.Global({ value: 'i32', mutable: true }, 0); later.push([name, into[name], module]); }
-        else if (module !== 'env') { const f = kind === 'function' && host(module, name); if (f) into[name] = f; else missing.add(`${module}.${name}`); }
-        else if (name === 'memory') into[name] = x.memory;
-        else if (name === '__indirect_function_table') into[name] = table;
-        else if (name === '__stack_pointer') into[name] = x.__stack_pointer;
-        else if (name === '__memory_base') into[name] = constant(base);
-        else if (name === '__table_base') into[name] = constant(first);
-        else if (kind === 'tag') into[name] = find(lib, name)?.symbols[name] ?? (tags[name] ??= new WebAssembly.Tag({ parameters: ['i32'] }));
-        else {
+        if (module.startsWith('GOT.')) continue;
+        if (module !== 'env') { if (kind !== 'function' || !host(module, name)) missing.add(`${module}.${name}`); }
+        else if (kind === 'function' || kind === 'tag' || kind === 'global' && !PLACES.has(name)) {
           const l = find(lib, name);
-          if (l) into[name] = l.symbols[name]; else if (own.has(name)) selves.push(name);
+          if (l) lib.from[name] = libs.indexOf(l);
+          else if (kind === 'tag') lib.from[name] = 'tag';
+          else if (own.has(name)) { lib.from[name] = 'own'; lib.selves.push(name); }
           // Built with GL headers other than URE's, a library asks for OpenGL ES and EGL by name alone (ADR 0025).
-          else if (kind === 'function' && /^e?gl[A-Z]/.test(name)) into[name] = host('ure_gl', name);
-          else { weak(name); into[name] = () => { throw new Error(`${name} is not there`); }; }
+          else if (kind === 'function' && /^e?gl[A-Z]/.test(name)) lib.from[name] = 'gl';
+          else { weak(name); lib.from[name] = 'nothing'; }
         }
       }
       const fail = () => { if (missing.size) { libs[id] = { needs: [] }; throw new Error(`undefined symbol: ${[...missing].join(', ')}`); } };
       fail();
-      const slots = selves.length ? table.grow(selves.length) : 0, calls = selves.length ? through(selves.map((n, k) => [lib.types.get(n), slots + k])) : {};
-      selves.forEach((n, k) => { imports.env[n] = calls[k]; });
-      lib.symbols = new WebAssembly.Instance(lib.module, imports).exports;
-      selves.forEach((n, k) => table.set(slots + k, lib.symbols[n]));
-      lib.module = null;
+      lib.slots = lib.selves.length ? table.grow(lib.selves.length) : 0;
+      instantiate(lib);
       let tlsAt = 0, tlsSize = 0;
       const tb = tlsBase(lib);
       if (tb) {
@@ -153,16 +188,16 @@ const libraries = (x, host, tls = []) => {
         if (s) { tlsAt = base + at; tlsSize = s[0] + s[1] - at; }
         tb.value += base;
       }
-      scan(first, first + lib.table);
-      for (const [name, g, module] of later) { const l = find(lib, name); if (l) g.value = address(l, name); else if (module === 'GOT.func' && GL_TYPES[name]) g.value = glAddress(name); else weak(name); }
+      scan(lib.first, lib.first + lib.table);
+      for (const [name, g, module] of lib.later) { const l = find(lib, name); if (l) g.value = address(l, name); else if (module === 'GOT.func' && GL_TYPES[name]) g.value = glAddress(name); else weak(name); }
       fail();
       lib.global = !!global;
       words(out, [...['__wasm_apply_data_relocs', '__wasm_call_ctors'].map(n => has(lib, n) ? place(lib.symbols[n]) : 0), tlsAt, tlsSize]);
-      lib.segments = lib.types = null;
+      lib.segments = null; if (!lib.selves.length) lib.types = null;
       return 0;
     }),
     // The library's thread-local variables are now each thread's own, number `n` in threads.c.
-    dl_tls: (id, n) => { const g = tlsBase(libs[id]); tls.push([g, n]); g.value = x.ure_thread_library(n); },
+    dl_tls: (id, n) => { const g = tlsBase(libs[id]); libs[id].number = n; tls.push([g, n]); g.value = x.ure_thread_library(n); },
     dl_global: lib => { libs[lib].global = true; },
     // lib -1: everything that is loaded for everyone.
     dl_sym: (id, at, n) => attempt(() => {

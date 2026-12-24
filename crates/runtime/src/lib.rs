@@ -83,7 +83,11 @@ impl Core {
     fn post(&self, id: u32, req: Option<&[u8]>, attached: Option<JsValue>) {
         let msg = Array::of(&[id.into(), (self.memory.size() as f64).into(), req.map_or(JsValue::NULL, |r| Uint8Array::from(r).into())]);
         let moved = Array::new();
-        if let Some(a) = attached { msg.push(&a); moved.push(&a.dyn_ref::<Uint8Array>().map_or_else(|| a.clone(), |b| b.buffer().into())); }
+        if let Some(a) = attached { msg.push(&a); 
+            // A fork sends its memory with a list of the libraries that it loaded.
+            let first = a.dyn_ref::<Array>().map_or_else(|| a.clone(), |l| l.get(0));
+            moved.push(&first.dyn_ref::<Uint8Array>().map_or_else(|| first.clone(), |b| b.buffer().into()));
+         }
         self.port.post_message_with_transferable(&msg, &moved).expect("kernel port");
     }
     pub async fn raw(&self, req: &[u8]) -> Vec<u8> { self.raw_with(req, None).await }
@@ -289,8 +293,8 @@ impl Process {
         self.core.linux.set(linux); self.core.arguments.set(arguments);
         (*self.core.places.borrow_mut(), *self.core.options.borrow_mut(), *self.core.synced.borrow_mut()) = (places, options, synced);
     }
-    /// Starts a copy of this process. `image` is its memory as prelude.js packs it. Returns the copy's number, or a negative error code.
-    pub fn fork(&self, stack: u32, image: Uint8Array) -> JsValue {
+    /// Starts a copy of this process. `image` is its memory and the libraries it loaded, as prelude.js packs them. Returns the copy's number, or a negative error code.
+    pub fn fork(&self, stack: u32, image: Array) -> JsValue {
         let core = self.core.clone();
         drive(&self.core, 0, Box::pin(async move { match usi::decode::<Reply>(&core.raw_with(&usi::encode(&Req::Fork { stack }), Some(image.into())).await).and_then(|r| r).and_then(Val::num) { Ok(pid) => pid as i32, Err(e) => -(e.code as i32) } }))
     }

@@ -89,7 +89,7 @@ fn shared_reply(sab: &JsValue, rest: &RefCell<Vec<u8>>, new: Option<(Vec<u8>, bo
     Atomics::notify(&head, 0).ok();
 }
 impl BrowserWorker {
-    fn launch(&self, init: &ProcessInit, image: Option<Uint8Array>) -> Result<()> {
+    fn launch(&self, init: &ProcessInit, image: Option<Array>) -> Result<()> {
         let worker = self.state.worker()?;
         let ch = MessageChannel::new().map_err(js::io_error)?;
         #[cfg(feature = "threads")]
@@ -104,7 +104,7 @@ impl BrowserWorker {
         worker.set_onerror(Some(on_error.as_ref().unchecked_ref()));
         let data = js::object(&[("runtime", self.state.runtime.clone()), ("program", self.module.clone()), ("init", Uint8Array::from(&usi::encode(init)[..]).into()), ("port", ch.port2().into()), ("shared", shared.clone()), ("memory", self.memory.clone()), ("image", image.clone().into())]);
         let moved = Array::of1(&ch.port2());
-        if let Some(i) = &image { moved.push(&i.buffer()); }
+        if let Some(i) = &image { moved.push(&i.get(0).unchecked_into::<Uint8Array>().buffer()); }
         worker.post_message_with_transfer(&data, &moved).map_err(js::io_error)?;
         self.threads.borrow_mut().push(Thread { worker, port, #[cfg(feature = "threads")] shared, _closures: (on_call, on_error) });
         Ok(())
@@ -169,7 +169,7 @@ impl Host for BrowserHost {
         };
         let module = module.downcast_ref::<JsValue>().ok_or(Code::ENOEXEC)?.clone();
         let w = BrowserWorker { state: self.0.clone(), pid: init.pid, module, memory, threads: RefCell::default() };
-        let image = image.and_then(|i| i.downcast::<JsValue>().ok()).and_then(|i| i.dyn_into::<Uint8Array>().ok());
+        let image = image.and_then(|i| i.downcast::<JsValue>().ok()).and_then(|i| i.dyn_into::<Array>().ok());
         if init.fork.is_some() && image.is_none() { return Err(Code::EINVAL.into()); }
         w.launch(&init, image)?;
         Ok(Box::new(w))
