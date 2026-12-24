@@ -32,6 +32,8 @@ URE has a desktop with files and shortcuts, a file manager, a text editor, an im
 | PHP 8.6 with Composer. Not inside the HTML file: copy `php.urepkg` into the folder and double-click it | `php`, `php -S`, `composer` | `php -r 'echo "Hello from ", PHP_VERSION, "\n";'` |
 | Go 1.27 with modules. Not inside the HTML file: copy `go.urepkg` into the folder and double-click it | `go`, `gofmt` | `go run hello.go` |
 | .NET 10 with its SDK: C#, F#, Visual Basic, ASP.NET Core, NuGet. Not inside the HTML file: copy `dotnet.urepkg` into the folder and double-click it | `dotnet` | `dotnet new console && dotnet run` |
+| R 4.6, for statistics, with packages from CRAN that are written in R. Not inside the HTML file: copy `r.urepkg` into the folder and double-click it | `R`, `Rscript` | `Rscript -e 'summary(lm(mpg ~ wt, mtcars))'` |
+| Kotlin 2.5, for the JVM. Not inside the HTML file: it needs `java.urepkg` and `kotlin.urepkg` | `kotlinc`, `kotlinr` | `kotlinc a.kt -include-runtime -d a.jar && java -jar a.jar` |
 | Rust, experimental. Not inside the HTML file: copy `rust.urepkg` (59 MB) into the folder and double-click it. Needs `ure-mt.html` | `rustc` | `rustc -O main.rs && ./main` |
 
 The first start in a new folder takes some seconds longer, because it unpacks the compilers and Python there (160 MB).

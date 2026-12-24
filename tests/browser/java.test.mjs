@@ -188,6 +188,21 @@ public class Deeper {
   }
 }
 `;
+const CLOCKS = `import java.lang.management.*;
+public class Clocks {
+  static volatile long sink; static final ThreadMXBean M = ManagementFactory.getThreadMXBean();
+  static void compute() { long end = M.getCurrentThreadCpuTime() + 200_000_000L; while (M.getCurrentThreadCpuTime() < end) for (int i = 0; i < 1000; i++) sink += i; }
+  public static void main(String[] a) throws Exception {
+    System.out.println("supported: " + M.isThreadCpuTimeSupported() + " " + M.isCurrentThreadCpuTimeSupported()); M.setThreadCpuTimeEnabled(true);
+    var done = new java.util.concurrent.CountDownLatch(2); var go = new java.util.concurrent.CountDownLatch(1);
+    Thread busy = new Thread(() -> { compute(); done.countDown(); try { go.await(); } catch (InterruptedException e) {} });
+    Thread idle = new Thread(() -> { try { Thread.sleep(300); done.countDown(); go.await(); } catch (InterruptedException e) {} });
+    long before = M.getCurrentThreadCpuTime(); busy.start(); idle.start(); done.await(); long mine = M.getCurrentThreadCpuTime() - before, b = M.getThreadCpuTime(busy.threadId()), i = M.getThreadCpuTime(idle.threadId());
+    System.out.println("busy: " + (b >= 200_000_000L && b < 5_000_000_000L) + ", idle: " + (i >= 0 && i < 100_000_000L) + ", waiting: " + (mine >= 0 && mine < 100_000_000L) + ", user: " + (M.getThreadUserTime(busy.threadId()) > 100_000_000L));
+    go.countDown(); busy.join(); System.out.println("ended: " + M.getThreadCpuTime(busy.threadId()));
+  }
+}
+`;
 const BUSY = `public class Busy {
   static volatile boolean stop;
   static volatile long spins;
@@ -630,7 +645,7 @@ for (const build of Object.keys(BUILDS)) describe(`Java, ${build}`, { timeout: 9
     folder = tempFolder(); b = await boot({ build, folder, packages: true, viewport: { width: 1200, height: 800 } }); await terminal(b.page);
     fs.copyFileSync(path.join(ROOT, 'dist/java.urepkg'), user('java.urepkg'));
     assert.match(await sh(b.page, 'pkg install java.urepkg', 300000), /^Installed java /m);
-    for (const [n, t] of Object.entries({ 'Basics.java': BASICS, 'Spawn.java': SPAWN, 'Wait.java': WAIT, 'Deeper.java': DEEPER, 'Busy.java': BUSY, 'Pictures.java': PICTURES, 'Shown.java': SHOWN, 'Input.java': INPUT, 'Windows.java': WINDOWS, 'Popups.java': POPUPS, 'Choosing.java': FILES, 'Features.java': FEATURES, 'Zone.java': ZONE, 'Old.java': OLD, 'Udp.java': UDP, 'Shaping.java': SHAPING, 'Target.java': TARGET, 'Debugger.java': DEBUGGER, ...JNI })) fs.writeFileSync(user(n), t);
+    for (const [n, t] of Object.entries({ 'Basics.java': BASICS, 'Spawn.java': SPAWN, 'Wait.java': WAIT, 'Deeper.java': DEEPER, 'Busy.java': BUSY, 'Clocks.java': CLOCKS, 'Pictures.java': PICTURES, 'Shown.java': SHOWN, 'Input.java': INPUT, 'Windows.java': WINDOWS, 'Popups.java': POPUPS, 'Choosing.java': FILES, 'Features.java': FEATURES, 'Zone.java': ZONE, 'Old.java': OLD, 'Udp.java': UDP, 'Shaping.java': SHAPING, 'Target.java': TARGET, 'Debugger.java': DEBUGGER, ...JNI })) fs.writeFileSync(user(n), t);
     for (const [n, t] of Object.entries(PROJECT)) { fs.mkdirSync(path.dirname(user('p', n)), { recursive: true }); fs.writeFileSync(user('p', n), t); }
   });
   after(async () => { await b?.close(); fs.rmSync(folder, { recursive: true, force: true }); });
@@ -713,6 +728,9 @@ for (const build of Object.keys(BUILDS)) describe(`Java, ${build}`, { timeout: 9
   // Threads take turns in URE; one that never waits for anything must still give the others theirs, as Linux would.
   test('a thread that never blocks lets the others run', async () => {
     assert.deepEqual(await run('timeout 120 java Busy.java'), { code: 0, out: 'the busy thread let main run: true\n', err: '' });
+  });
+  test('each thread has a clock of its computing', async () => {
+    assert.deepEqual(await run('java Clocks.java'), { code: 0, out: 'supported: true true\nbusy: true, idle: true, waiting: true, user: true\nended: -1\n', err: '' });
   });
   test('no tray, no Desktop, no Taskbar and no splash screen: the checks say so, and asking anyway is refused', async () => {
     assert.deepEqual(await run('java Features.java'), { code: 0, out: 'tray false, desktop false, taskbar false, splash screen null\ngetSystemTray UnsupportedOperationException, getDesktop UnsupportedOperationException, getTaskbar UnsupportedOperationException\n', err: '' });

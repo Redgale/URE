@@ -177,8 +177,15 @@ fn arguments(c: &Core) -> Option<Vec<String>> {
 
 /// Milliseconds since the system started, the same clock for all programs.
 pub fn uptime_ms(c: &Core) -> f64 { (wasi::time_origin() + wasi::performance_now() - c.init.booted_ms).max(0.0) }
-/// Of the clocks that say how long a program has computed. The system does not know the parts of the threads.
-async fn clock_now(c: &Core, id: u32) -> Result<u64> { if matches!(id, 2 | 3) { Ok((c.sys(Req::Times).await?.span()?.0 * 1e6) as u64) } else { clock_ns(c, id) } }
+/// Clocks that say how long a program has computed, also those of a process's or a thread's number. The parts of threads are known to `thread_ms` in
+/// threads.js, which the C library asks first.
+fn computed(c: &Core, id: u32) -> Result<bool> {
+    if (id as i32) >= 0 { return Ok(matches!(id, 2 | 3)); }
+    let of = process_of(!((id as i32) >> 3) as u32);
+    if !matches!(id & 7, 2 | 6) || of != 0 && of != c.init.pid { return Err(Code::EINVAL.into()); }
+    Ok(true)
+}
+async fn clock_now(c: &Core, id: u32) -> Result<u64> { if computed(c, id)? { Ok((c.sys(Req::Times).await?.span()?.0 * 1e6) as u64) } else { clock_ns(c, id) } }
 fn clock_ns(c: &Core, id: u32) -> Result<u64> {
     // The number of nanoseconds is more than a float holds exactly.
     if matches!(id, 0 | 5 | 8 | 11) { return Ok(js_sys::Date::now() as u64 * 1_000_000); }
@@ -763,7 +770,9 @@ pub async fn answer(c: &Rc<Core>, n: u32, a: [u32; 6]) -> Result<i32> {
         413 => { let t = span_ms(c, a[4])?; select(c, a[0], [a[1], a[2], a[3]], t).await }
         414 => { let t = span_ms(c, a[2])?; poll(c, a[0], a[1], t).await }
         403 => { let ns = clock_now(c, a[0]).await?; put_time(c, a[1], ns).map(|_| 0) }
-        406 => { clock_ns(c, a[0])?; if a[1] != 0 { put_time(c, a[1], if matches!(a[0], 0 | 5 | 8 | 11) { 1_000_000 } else { 5_000 })?; } Ok(0) }
+        406 => {
+            if !computed(c, a[0])? { clock_ns(c, a[0])?; }
+            if a[1] != 0 { put_time(c, a[1], if matches!(a[0], 0 | 5 | 8 | 11) { 1_000_000 } else { 5_000 })?; } Ok(0) }
         404 => { clock_ns(c, a[0])?; no(Code::EPERM) }
         407 => {
             let mut ms = span_ms(c, a[2])?.ok_or(Code::EFAULT)?;

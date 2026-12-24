@@ -18,7 +18,7 @@ const KNOWN: [(&str, &str); 9] = [("ac_cv_func_getcontext", "yes"), ("php_cv_fun
 const HOST: &str = "--host=wasm32-unknown-linux-musl";
 
 /// The libraries in one directory, with their licences and with what `pkg-config` says of them.
-fn libraries(cc: &Path) -> Res<PathBuf> {
+pub fn libraries(cc: &Path) -> Res<PathBuf> {
     let (of, base, sqlite) = (fs::read(cc)?, crate::ruby::libraries(cc)?, &crate::python::SQLITE);
     let sums = [&CURL, &LIBZIP, &ONIGURUMA, &LIBXML, sqlite].map(|s| s.sha256).join(" ");
     kept("php-libraries", &[sums.as_bytes(), base.as_os_str().as_encoded_bytes(), &of, include_bytes!("php.rs")], |dir| {

@@ -5,8 +5,8 @@ use std::{collections::BTreeSet, fs, os::unix::fs::PermissionsExt, path::{Path, 
 
 const PYTHON: Source = Source { url: "https://www.python.org/ftp/python/3.15.3/Python-3.15.3.tar.xz", sha256: "56662f9aa410e0477977b21dcda5f81884e5e0083c915e7259d2f4ccde4fb1a8" };
 pub const ZLIB: Source = Source { url: "https://zlib.net/fossils/zlib-1.4.tar.gz", sha256: "02dd159783677a749c04adbdd02b55b8a2bcc7e054f51b76b549199a916ad584" };
-const BZIP2: Source = Source { url: "https://sourceware.org/pub/bzip2/bzip2-1.0.8.tar.gz", sha256: "ab5a03176ee106d3f0fa90e381da478ddae405918153cca248e682cd0c4a2269" };
-const XZ: Source = Source { url: "https://github.com/tukaani-project/xz/releases/download/v5.8.5/xz-5.8.5.tar.gz", sha256: "7393bd41ebac79c9817547f27b599a55db5574978f5902453f5a9e6665fec789" };
+pub const BZIP2: Source = Source { url: "https://sourceware.org/pub/bzip2/bzip2-1.0.8.tar.gz", sha256: "ab5a03176ee106d3f0fa90e381da478ddae405918153cca248e682cd0c4a2269" };
+pub const XZ: Source = Source { url: "https://github.com/tukaani-project/xz/releases/download/v5.8.5/xz-5.8.5.tar.gz", sha256: "7393bd41ebac79c9817547f27b599a55db5574978f5902453f5a9e6665fec789" };
 pub const SQLITE: Source = Source { url: "https://www.sqlite.org/2026/sqlite-amalgamation-3550000.zip", sha256: "c3408626159420e3096ff78825648787eb92e3e1250ecbae1ea096cfeb1fd782" };
 /// What source archives name as their build system, and pytest. pip finds them in /usr/share/python-wheels.
 const WHEELS: [(&str, Source); 13] = [

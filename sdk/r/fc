@@ -1,0 +1,31 @@
+#!/bin/sh
+# Compiles Fortran for URE's Linux target. LLVM's flang has no WebAssembly target, so it writes its code for x86-64 at a stage when little depends on the
+# processor yet, and URE's C compiler takes that for wasm32. This is good for R's Fortran 77, which keeps no addresses in its data, and not in general.
+# FLANG and URE_CC must be set (libtool changes CC while it looks at Fortran). Without -c, the program has an empty main: configure only asks whether it links.
+out= src= compile= prev= opts=
+for a; do
+  [ "$prev" = o ] && { out=$a; prev=; continue; }
+  case $a in -c) compile=1;; -o) prev=o;; *.f|*.F|*.f90|*.F90) src=$a;; -I*|-J*|-D*|-ffree-form|-ffixed-form) opts="$opts $a";; esac
+done
+[ "$src" ] || exec $URE_CC "$@"
+t=$(mktemp -d); trap 'rm -rf $t' EXIT
+if [ ! "$compile" ]; then echo 'int main(void) { return 0; }' > $t/m.c; "$0" -c "$src" -o $t/f.o && $URE_CC $t/m.c $t/f.o -o "${out:-a.out}"; exit; fi
+$FLANG --target=x86_64-unknown-linux-gnu -O1 -fno-vectorize $opts -S -emit-llvm "$src" -o $t/a.ll || exit 1
+python3 -I - $t/a.ll <<'P' || exit 1
+import re, sys
+p = sys.argv[1]; s = open(p).read()
+def sub(a, b):
+    global s; s = re.sub(a, b, s, flags=re.M)
+sub(r'^target datalayout = .*$', 'target datalayout = "e-m:e-p:32:32-p10:8:8-p20:8:8-i64:64-i128:128-n32:64-S128-ni:1:10:20"')
+sub(r'^target triple = .*$', 'target triple = "wasm32-unknown-linux-musl"')
+sub(r'"(target-cpu|target-features|tune-cpu)"="[^"]*"', '')
+sub(r'^attributes #(\d+) = \{ *\}', r'attributes #\1 = { "from"="flang" }')
+# See complex.c.
+sub(r'@(csqrt|cexp|clog|csin|ccos|cabs)\(', r'@ure_fortran_\1(')
+# (Only configure's tests are whole programs, which that library would start.)
+# WebAssembly's object files have no common variables. As weak ones they are the same, as long as all files give them the same size.
+sub(r'^(@[^ ]+ = )common ', r'\1weak ')
+if '_FortranA' in s and '_QQmain' not in s: sys.exit('fc: this needs Fortran\'s runtime library, which there is not')
+open(p, 'w').write(s)
+P
+$URE_CC -Wno-unused-command-line-argument -Wno-override-module -O2 -c $t/a.ll -o "${out:-$(basename "${src%.*}").o}"

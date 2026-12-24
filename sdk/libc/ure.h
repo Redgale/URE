@@ -55,6 +55,8 @@ IMPORT("thread_wait") int ure_thread_wait(const volatile void *at, double ms, in
 /* Whether the caller should leave its turn to others, which it can do only by `ure_thread_yield`. */
 IMPORT("thread_wake") int ure_thread_wake(const volatile void *at, int n);
 IMPORT("thread_yield") void ure_thread_yield(void);
+/* What a thread computed, in ms: by its number, or that of the first thread for one that is not known. 0: all together. */
+IMPORT("thread_ms") double ure_thread_ms(const void *thread);
 IMPORT("thread_exit") _Noreturn void ure_thread_exit(void);
 IMPORT("eventfd") int ure_eventfd(unsigned count, int semaphore);
 /* libffi (ffi.c, ffi.js): a function in the table that calls others of a signature, and made functions. */
