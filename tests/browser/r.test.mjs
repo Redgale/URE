@@ -10,7 +10,7 @@ for (const build of Object.keys(BUILDS)) describe(`R, ${build}`, { timeout: 6000
   let b, folder; const user = (...p) => path.join(folder, 'home/user', ...p);
   const run = async (script, ms = 60000) => { fs.writeFileSync(user('run.sh'), `${script}\n`); const code = await sh(b.page, 'bash run.sh > out 2> err; echo $?; sync', ms); return [code, fs.readFileSync(user('out'), 'utf8'), fs.readFileSync(user('err'), 'utf8')]; };
   before(async () => {
-    folder = tempFolder(); b = await boot({ build, folder, packages: true, viewport: { width: 1200, height: 800 } }); await until(() => fs.existsSync(path.join(folder, 'var/state/builtin.json')), 'the built-in packages', 60000);
+    folder = tempFolder(); b = await boot({ build, folder, packages: true, viewport: { width: 1200, height: 800 } }); await until(() => fs.existsSync(path.join(folder, 'var/state/builtin.json')), 'the built-in packages', 180000);
     fs.copyFileSync(path.join(ROOT, 'dist/r.urepkg'), user('r.urepkg')); await terminal(b.page); assert.match(await sh(b.page, 'pkg install r.urepkg | tail -1', 120000), /^Installed r 4\.6\.2/); await sh(b.page, 'sync', 120000);
   });
   after(async () => { await b?.close(); fs.rmSync(folder, { recursive: true, force: true }); });

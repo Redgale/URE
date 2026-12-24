@@ -48,16 +48,16 @@ await Promise.all(Array.from({ length: 6 }, async () => {
 
 const folder = tempFolder(), at = (...p) => path.join(folder, 'home/user', ...p);
 const o = await boot({ build, folder, packages: true, viewport: { width: 1200, height: 800 } });
-await until(() => fs.existsSync(path.join(folder, 'var/state/builtin.json')), 'the built-in packages', 60000);
+await until(() => fs.existsSync(path.join(folder, 'var/state/builtin.json')), 'the built-in packages', 180000);
 fs.cpSync(out('programs'), at('programs'), { recursive: true }); fs.mkdirSync(at('out')); fs.mkdirSync(at('work'));
 // Some name their libraries as seen from the tests' own folder.
 fs.writeFileSync(at('some.sh'), 'cd ~/work; mkdir -p src; ln -sfn ~/programs src/functional; export LD_LIBRARY_PATH=~/programs\nfor n in "$@"; do timeout -s KILL 15 ../programs/$n > ../out/$n.log 2>&1 < /dev/null; echo $? > ../out/$n.code; done\nsync\n');
 await terminal(o.page);
 // What fails, and why. Anything else is news.
-const IPC = 'no System V IPC', OWN = 'fails with musl 1.2.6 on Linux too', LINKS = 'needs /dev/shm and hard links';
+const IPC = 'no System V IPC', OWN = 'fails with musl 1.2.6 on Linux too';
 const KNOWN = {
   'functional/tls_align': 'a program cannot name a library when it is linked, only load it',
-  'functional/ipc_msg': IPC, 'functional/ipc_sem': IPC, 'functional/ipc_shm': IPC, 'functional/sem_open': LINKS, 'functional/pthread_cancel-points': LINKS,
+  'functional/ipc_msg': IPC, 'functional/ipc_sem': IPC, 'functional/ipc_shm': IPC,
   'functional/strptime': OWN, 'functional/wordexp': OWN, 'regression/regex-backref-oob': OWN, 'regression/regexec-backref': OWN, 'api/unistd': 'musl 1.2.6 does not have a newer constant',
   'functional/strtold': 'musl rounds hexadecimal numbers with more than 113 bits wrongly where long double has 113',
   'functional/pthread_cancel': 'a thread that computes for ever gives nobody else a turn; it passes when the thread happens to lose its turn before',

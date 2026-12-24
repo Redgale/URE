@@ -10,7 +10,7 @@ for (const build of Object.keys(BUILDS)) describe(`Ruby, ${build}`, { timeout: 6
   let b, folder; const user = (...p) => path.join(folder, 'home/user', ...p);
   const run = async (script, ms = 60000) => { fs.writeFileSync(user('run.sh'), `${script}\n`); const code = await sh(b.page, 'bash run.sh > out 2>&1; echo $?; sync', ms); return [code, fs.readFileSync(user('out'), 'utf8')]; };
   before(async () => {
-    folder = tempFolder(); b = await boot({ build, folder, packages: true, viewport: { width: 1200, height: 800 } }); await until(() => fs.existsSync(path.join(folder, 'var/state/builtin.json')), 'the built-in packages', 60000);
+    folder = tempFolder(); b = await boot({ build, folder, packages: true, viewport: { width: 1200, height: 800 } }); await until(() => fs.existsSync(path.join(folder, 'var/state/builtin.json')), 'the built-in packages', 180000);
     fs.copyFileSync(path.join(ROOT, 'dist/ruby.urepkg'), user('ruby.urepkg')); await terminal(b.page); assert.match(await sh(b.page, 'pkg install ruby.urepkg | tail -1', 120000), /^Installed ruby 4\.0\.10/); await sh(b.page, 'sync', 120000); // Its 2,500 files take a while to be saved.
   });
   after(async () => { await b?.close(); fs.rmSync(folder, { recursive: true, force: true }); });

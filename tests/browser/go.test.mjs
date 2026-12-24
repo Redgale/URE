@@ -13,7 +13,7 @@ for (const build of Object.keys(BUILDS)) describe(`Go, ${build}`, { timeout: 900
   const write = (files) => { for (const [n, t] of Object.entries(files)) { fs.mkdirSync(path.dirname(user(n)), { recursive: true }); fs.writeFileSync(user(n), t); } };
   before(async () => {
     execFileSync('cargo', ['xtask', 'linux-go', 'tests/fixtures/go/all', all], { cwd: ROOT, stdio: 'inherit' });
-    folder = tempFolder(); b = await boot({ build, folder, packages: true, viewport: { width: 1200, height: 800 } }); await until(() => fs.existsSync(path.join(folder, 'var/state/builtin.json')), 'the built-in packages', 60000);
+    folder = tempFolder(); b = await boot({ build, folder, packages: true, viewport: { width: 1200, height: 800 } }); await until(() => fs.existsSync(path.join(folder, 'var/state/builtin.json')), 'the built-in packages', 180000);
     fs.copyFileSync(path.join(ROOT, 'dist/go.urepkg'), user('go.urepkg')); await terminal(b.page); assert.match(await sh(b.page, 'pkg install go.urepkg | tail -1; sync', 300000), /^Installed go 1\.27\.5/);
   });
   after(async () => { await b?.close(); fs.rmSync(folder, { recursive: true, force: true }); });

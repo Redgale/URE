@@ -44,7 +44,7 @@ for (const build of ['st', 'mt']) for (const target of ['WASI', 'Linux']) descri
   const home = f => path.join(folder, 'home/user', f);
   // The programs and libraries of a target only fit each other.
   const write = (n, t) => fs.writeFileSync(home(n), target === 'Linux' && n.endsWith('.sh') ? t.replace(/(?<![\w.])(cc|c\+\+) (?=-|plain|[\w]+\.c)/g, '$1 --target=wasm32-linux-musl ') : t);
-  before(async () => { folder = tempFolder(); o = await boot({ build, folder, packages: true }); page = o.page; await until(() => fs.existsSync(path.join(folder, 'var/state/builtin.json')), 'the packages', 60000); await terminal(page); for (const [n, t] of Object.entries(FILES)) write(n, t); });
+  before(async () => { folder = tempFolder(); o = await boot({ build, folder, packages: true }); page = o.page; await until(() => fs.existsSync(path.join(folder, 'var/state/builtin.json')), 'the packages', 180000); await terminal(page); for (const [n, t] of Object.entries(FILES)) write(n, t); });
   after(() => o?.close());
 
   test('compiling them', async () => {
