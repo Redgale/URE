@@ -118,8 +118,13 @@ static struct library *load(const char *asked, const char *path, int flags) {
 }
 void *dlopen(const char *path, int flags) { return !path ? &program : strchr(path, '/') ? load(path, path, flags) : search(path, NULL, flags); }
 void *dlsym(void *restrict handle, const char *restrict name) {
+  if (handle == RTLD_NEXT) return fail("RTLD_NEXT", "not known in URE: there is one C library, and nothing comes before it");
   struct library *l = handle;
-  intptr_t a = ure_dl_sym(l ? l->number : 0, name, strlen(name));
+  int n = l ? l->number : 0;
+  intptr_t a = ure_dl_sym(n, name, strlen(name));
+  /* Clang gives main a name by its parameters. */
+  if (a == -1 && !n && !strcmp(name, "main")) a = ure_dl_sym(0, "__main_argc_argv", 16);
+  if (a == -1 && !n && !strcmp(name, "main")) a = ure_dl_sym(0, "__original_main", 15);
   return a == -1 ? fail(l && l->number ? l->path : "program", NULL) : (void *)a;
 }
 /* Libraries stay, as with RTLD_NODELETE: WebAssembly cannot take functions back. */

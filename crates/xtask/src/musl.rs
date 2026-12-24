@@ -107,7 +107,7 @@ set -- {TARGET} -O2 -fvisibility=default -nostdlibinc -isystem '{musl}/include' 
 for a; do [ "$prev" = -o ] && out=$a; prev=$a; done
 # Libraries for dlopen, and programs that load them: as in crates/cc.
 if [ "$shared" ]; then
-  clang -Wno-unused-command-line-argument -B '{ld}' --ld-path='{ld}/wasm-ld' -nostdlib -Wl,--experimental-pic,--unresolved-symbols=import-dynamic,--export-if-defined=__tls_base,--extra-features=extended-const "$@" -x none '{}' || exit
+  clang -Wno-unused-command-line-argument -B '{ld}' --ld-path='{ld}/wasm-ld' -nostdlib -Wl,--no-entry,--export-if-defined=__wasm_call_ctors,--experimental-pic,--unresolved-symbols=import-dynamic,--export-if-defined=__tls_base,--extra-features=extended-const "$@" -x none '{}' || exit
   exec '{xtask}' finish-library "${{out:-a.out}}"
 fi
 [ "$loads" ] && set -- "$@" -Wl,--export-all,--export-table,--growable-table,--allow-multiple-definition,--export-if-defined=__c_longjmp,--export-if-defined=__cpp_exception,--whole-archive '{}/libsetjmp.a' '{musl}/lib/libc.a' -Wl,--no-whole-archive

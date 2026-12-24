@@ -16,7 +16,7 @@ if (!fs.existsSync(source)) {
   execFileSync('git', ['clone', '-q', 'https://repo.or.cz/libc-test.git', part]); execFileSync('git', ['-C', part, 'checkout', '-q', COMMIT]);
   fs.renameSync(part, source);
 }
-const work = fs.mkdtempSync(path.join(os.tmpdir(), 'ure-musl-')), out = (...p) => path.join(work, ...p), CC = execFileSync('cargo', ['xtask', 'linux-cc'], { cwd: ROOT, encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'] }).trim().split('\n')[0];
+const work = fs.mkdtempSync(path.join(os.tmpdir(), 'ure-musl-')), out = (...p) => path.join(work, ...p), CC = execFileSync('cargo', ['xtask', 'linux-cc'], { cwd: ROOT, encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'] }).trim().split('\n').find(l => l.endsWith('/linux-cc'));
 const OPTIONS = ['-std=c99', '-D_POSIX_C_SOURCE=200809L', '-fno-builtin', '-frounding-math', '-Wno-everything', '-Werror=implicit-function-declaration', `-I${out()}`, `-I${src('common')}`];
 // As its Makefile does.
 const options = execFileSync(CC, [...OPTIONS, '-E', '-'], { input: fs.readFileSync(src('common/options.h.in')), encoding: 'utf8' });
@@ -30,16 +30,18 @@ const common = [];
 for (const f of fs.readdirSync(src('common')).filter(f => f.endsWith('.c') && f !== 'runtest.c')) { common.push(out(`${f}.o`)); await run(CC, [...OPTIONS, '-c', src('common', f), '-o', out(`${f}.o`)]); }
 
 const all = ['functional', 'regression', 'math', 'api'].flatMap(d => fs.readdirSync(src(d)).filter(f => f.endsWith('.c') && f !== 'main.c').map(f => `${d}/${f.slice(0, -2)}`));
-// Parts of the tests of dlopen, which Linux programs cannot use yet.
+// Libraries that some tests load, or name when they are linked.
 const names = args.length ? args : all.filter(n => !/_dso$/.test(n)), failed = new Map(), programs = [];
 fs.mkdirSync(out('programs'));
+for (const n of all.filter(n => /_dso$/.test(n))) await run(CC, [...OPTIONS, '-fPIC', '-shared', src(`${n}.c`), '-o', out('programs', `${n.split('/')[1]}.so`)]);
+const LOADS = ['functional/dlopen', 'functional/tls_align_dlopen', 'functional/tls_init_dlopen', 'regression/tls_get_new-dtv'];
 const queue = [...names];
 await Promise.all(Array.from({ length: 6 }, async () => {
   for (let n; (n = queue.shift());) {
     const [dir, name] = n.split('/'), api = dir === 'api';
     try {
       if (api) await run(CC, [...OPTIONS, '-D_XOPEN_SOURCE=700', '-c', src(dir, `${name}.c`), '-o', '/dev/null']);
-      else { await run(CC, [...OPTIONS, src(dir, `${name}.c`), ...common, '-o', out('programs', `${dir}-${name}`)]); programs.push(n); }
+      else { await run(CC, [...OPTIONS, ...LOADS.includes(n) ? ['-rdynamic'] : [], src(dir, `${name}.c`), ...common, '-o', out('programs', `${dir}-${name}`)]); programs.push(n); }
     } catch (e) { failed.set(n, `not compiled: ${(e.stderr ?? String(e)).split('\n').find(l => /error/.test(l))}`); }
   }
 }));
@@ -48,12 +50,13 @@ const folder = tempFolder(), at = (...p) => path.join(folder, 'home/user', ...p)
 const o = await boot({ build, folder, packages: true, viewport: { width: 1200, height: 800 } });
 await until(() => fs.existsSync(path.join(folder, 'var/state/builtin.json')), 'the built-in packages', 60000);
 fs.cpSync(out('programs'), at('programs'), { recursive: true }); fs.mkdirSync(at('out')); fs.mkdirSync(at('work'));
-fs.writeFileSync(at('some.sh'), 'cd ~/work\nfor n in "$@"; do timeout -s KILL 15 ../programs/$n > ../out/$n.log 2>&1 < /dev/null; echo $? > ../out/$n.code; done\nsync\n');
+// Some name their libraries as seen from the tests' own folder.
+fs.writeFileSync(at('some.sh'), 'cd ~/work; mkdir -p src; ln -sfn ~/programs src/functional; export LD_LIBRARY_PATH=~/programs\nfor n in "$@"; do timeout -s KILL 15 ../programs/$n > ../out/$n.log 2>&1 < /dev/null; echo $? > ../out/$n.code; done\nsync\n');
 await terminal(o.page);
 // What fails, and why. Anything else is news.
-const DL = 'programs for Linux cannot load libraries yet', IPC = 'no System V IPC', OWN = 'fails with musl 1.2.6 on Linux too', LINKS = 'needs /dev/shm and hard links';
+const IPC = 'no System V IPC', OWN = 'fails with musl 1.2.6 on Linux too', LINKS = 'needs /dev/shm and hard links';
 const KNOWN = {
-  'functional/dlopen': DL, 'functional/tls_align': DL, 'functional/tls_align_dlopen': DL, 'functional/tls_init_dlopen': DL, 'regression/tls_get_new-dtv': DL,
+  'functional/tls_align': 'a program cannot name a library when it is linked, only load it',
   'functional/ipc_msg': IPC, 'functional/ipc_sem': IPC, 'functional/ipc_shm': IPC, 'functional/sem_open': LINKS, 'functional/pthread_cancel-points': LINKS,
   'functional/strptime': OWN, 'functional/wordexp': OWN, 'regression/regex-backref-oob': OWN, 'regression/regexec-backref': OWN, 'api/unistd': 'musl 1.2.6 does not have a newer constant',
   'functional/strtold': 'musl rounds hexadecimal numbers with more than 113 bits wrongly where long double has 113',

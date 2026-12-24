@@ -44,7 +44,7 @@ cp -r "$native/include" $r/; cp src/include/Rconfig.h $r/include/
 for f in COPYING AUTHORS THANKS COPYRIGHTS KEYWORDS KEYWORDS.db CRAN_mirrors.csv BioC_mirrors.csv html; do [ ! -e "$source/doc/$f" ] || cp -r "$source/doc/$f" $r/doc/; done
 cp "$native"/doc/NEWS*.rds $r/doc/
 cp R.bin $r/bin/exec/R; cp Rscript $r/bin/Rscript
-for s in "$native"/bin/*; do n=$(basename $s); case $n in exec|R|Rscript|libtool|config|javareconf|Rd2pdf|rtags) ;; *) cp $s $r/bin/;; esac; done
+for s in "$native"/bin/*; do n=$(basename $s); case $n in exec|R|Rscript|libtool|javareconf|Rd2pdf|rtags) ;; *) cp $s $r/bin/;; esac; done
 sed "s#^R_HOME_DIR=.*#R_HOME_DIR=/usr/lib/R#" src/scripts/R.sh > $r/bin/R; chmod 755 $r/bin/*
 # What stands for the packages' compiled code (dynload.c).
 find $r/library -name "*.so" -delete

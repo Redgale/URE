@@ -35,7 +35,12 @@ for (const build of Object.keys(BUILDS)) describe(`R, ${build}`, { timeout: 6000
     const at = (...p) => user('fast', ...p); fs.mkdirSync(at('R'), { recursive: true }); fs.mkdirSync(at('src'));
     fs.writeFileSync(at('DESCRIPTION'), 'Package: fast\nVersion: 1.0\nTitle: Fast\nDescription: Computes.\nAuthor: URE\nMaintainer: URE <ure@example.org>\nLicense: MIT\n'); fs.writeFileSync(at('NAMESPACE'), 'useDynLib(fast, .registration = TRUE)\nexport(add, fails, calls, twice, solves, words)\n');
     fs.writeFileSync(at('R/fast.R'), 'add <- function(a, b) .Call(C_add, a, b)\nfails <- function(a) .Call(C_fails, a)\ncalls <- function(f) .Call(C_calls, f, environment())\ntwice <- function(x) .C(C_twice, x = as.double(x), length(x))$x\nsolves <- function(a, b) .Call(C_solves, a, b)\nwords <- function(s) .Call(C_words, s)\n');
-    fs.writeFileSync(at('src/fast.c'), String.raw`#include <R.h>
+    // As stringi and curl do, it asks R for the compiler and tries it.
+    fs.writeFileSync(at('configure'), '#!/bin/sh\nCC=$("$R_HOME/bin/R" CMD config CC) && echo "int main(void) { return 0; }" > try.c && $CC try.c -o try && ./try || exit 1\nrm -f try try.c\necho "PKG_CFLAGS = -DCONFIGURED" > src/Makevars\n', { mode: 0o755 });
+    fs.writeFileSync(at('src/fast.c'), String.raw`#ifndef CONFIGURED
+#error not configured
+#endif
+#include <R.h>
 #include <Rinternals.h>
 #include <R_ext/Lapack.h>
 #include <R_ext/Rdynload.h>
