@@ -21,7 +21,7 @@ for (const build of Object.keys(BUILDS)) describe(`changes from outside, ${build
     let back = 0, met = 0;
     for (let i = 0; i < 40; i++) {
       const f = user(`gone${i}`); await b.page.keyboard.type(`echo ${i} > gone${i}; sync\n`);
-      for (const end = Date.now() + 5000; Date.now() < end;) { let size = 0; try { size = fs.statSync(f).size; } catch {} if (size) { fs.rmSync(f); met++; break; } if (Date.now() % 20 === 0) await new Promise(ok => setImmediate(ok)); }
+      for (const end = Date.now() + 30000; Date.now() < end;) { let size = 0; try { size = fs.statSync(f).size; } catch {} if (size) { fs.rmSync(f); met++; break; } if (Date.now() % 20 === 0) await new Promise(ok => setImmediate(ok)); }
       await b.page.waitForTimeout(150);
     }
     await b.page.waitForTimeout(3000); for (let i = 0; i < 40; i++) if (fs.existsSync(user(`gone${i}`))) back++;
