@@ -1,0 +1,19 @@
+ | Invariant Language (Invariant Country) | Invariant Language (Invariant Country) | Thursday, 05 March 2026 | 1,234,567.89 | 25.6 % | ISTANBUL | Äpfel apple ı ö z Zebra
+en-US | English (United States) | English (United States) | Thursday, March 5, 2026 | 1,234,567.89 | 25.6% | ISTANBUL | Äpfel apple ı ö z Zebra
+de-DE | German (Germany) | Deutsch (Deutschland) | Donnerstag, 5. März 2026 | 1.234.567,89 | 25,6 % | ISTANBUL | Äpfel apple ı ö z Zebra
+fr-FR | French (France) | français (France) | jeudi 5 mars 2026 | 1 234 567,89 | 25,6 % | ISTANBUL | Äpfel apple ı ö z Zebra
+ja-JP | Japanese (Japan) | 日本語 (日本) | 2026年3月5日木曜日 | 1,234,567.89 | 25.6% | ISTANBUL | Äpfel apple ı ö z Zebra
+ar-EG | Arabic (Egypt) | العربية (مصر) | الخميس، 5 مارس 2026 | 1٬234٬567٫89 | 25٫6٪؜ | ISTANBUL | Äpfel apple ı ö z Zebra
+hi-IN | Hindi (India) | हिन्दी (भारत) | गुरुवार, 5 मार्च 2026 | 12,34,567.89 | 25.6% | ISTANBUL | Äpfel apple ı ö z Zebra
+tr-TR | Turkish (Türkiye) | Türkçe (Türkiye) | 5 Mart 2026 Perşembe | 1.234.567,89 | %25,6 | İSTANBUL | Äpfel apple ı ö z Zebra
+zh-Hans | Chinese (Simplified) | 中文（简体） | 2026年3月5日星期四 | 1,234,567.89 | 25.6% | ISTANBUL | Äpfel apple ı ö z Zebra
+pt-BR | Portuguese (Brazil) | português (Brasil) | quinta-feira, 5 de março de 2026 | 1.234.567,89 | 25,6% | ISTANBUL | Äpfel apple ı ö z Zebra
+sv-SE | Swedish (Sweden) | svenska (Sverige) | torsdag 5 mars 2026 | 1 234 567,89 | 25,6 % | ISTANBUL | apple ı z Zebra Äpfel ö
+True
+1 2 fi
+0 -1 2
+xn--bcher-kva.example bücher.example
+zh-Hans 2
+(UTC+01:00) Central European Time (Berlin) | Central European Standard Time | Central European Summer Time
+CHF Japanese Yen
+วันพฤหัสบดีที่ 5 มีนาคม พ.ศ. 2569 en-US

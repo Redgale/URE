@@ -74,12 +74,22 @@ impl Program {
 }
 
 fn zero(v: ValType) -> Instruction<'static> { match v { ValType::I64 => Instruction::I64Const(0), ValType::F32 => Instruction::F32Const(0.0.into()), ValType::F64 => Instruction::F64Const(0.0.into()), _ => Instruction::I32Const(0) } }
+/// The same functions with a whole number of the other size as their result.
+fn converted((params, results): &Signature) -> Vec<Signature> {
+    let other = match results[..] { [ValType::I32] => ValType::I64, [ValType::I64] => ValType::I32, _ => return vec![] };
+    (0..=params.len()).rev().map(|n| (params[..n].to_vec(), vec![other])).collect()
+}
 /// The first of `given` that `wanted` asks for, and zeros for the rest.
 fn arguments(out: &mut Function, given: &[ValType], wanted: &[ValType]) {
     for (i, w) in wanted.iter().enumerate() { if i < given.len() { out.instruction(&Instruction::LocalGet(i as u32)); } else { out.instruction(&zero(*w)); } }
 }
 fn result(out: &mut Function, given: &[ValType], wanted: &[ValType]) {
-    match (given.first(), wanted.first()) { (Some(_), None) => { out.instruction(&Instruction::Drop); } (None, Some(v)) => { out.instruction(&zero(*v)); } _ => {} }
+    match (given.first(), wanted.first()) {
+        (Some(ValType::I64), Some(ValType::I32)) => { out.instruction(&Instruction::I32WrapI64); }
+        (Some(ValType::I32), Some(ValType::I64)) => { out.instruction(&Instruction::I64ExtendI32U); }
+        (Some(_), None) => { out.instruction(&Instruction::Drop); } (None, Some(v)) => { out.instruction(&zero(*v)); }
+        _ => {}
+    }
 }
 /// Calls what is in the table, whichever of these types it has.
 fn caller(call: &Signature, ty: u32, table: u32, others: &[(u32, Signature)]) -> Function {
@@ -116,10 +126,13 @@ fn call(f: u32, bytes: usize) -> Vec<u8> {
 pub fn forgive(wasm: &[u8]) -> Result<Vec<u8>, Error> { forgive_but(wasm, &|_| false) }
 /// The same, except for the calls in the functions that `strict` names. They stay as fast as they were, and are for code that makes sure
 /// itself which functions it calls, like the dispatch of an interpreter. The program needs its names for this.
-pub fn forgive_but(wasm: &[u8], strict: &dyn Fn(&str) -> bool) -> Result<Vec<u8>, Error> {
+pub fn forgive_but(wasm: &[u8], strict: &dyn Fn(&str) -> bool) -> Result<Vec<u8>, Error> { forgive_some(wasm, strict, false) }
+/// The other way round: only calls in the functions that `loose` names are forgiving. They are for code that calls what others declared.
+pub fn forgive_only(wasm: &[u8], loose: &dyn Fn(&str) -> bool) -> Result<Vec<u8>, Error> { forgive_some(wasm, loose, true) }
+fn forgive_some(wasm: &[u8], named: &dyn Fn(&str) -> bool, change: bool) -> Result<Vec<u8>, Error> {
     let mut p = read(wasm)?;
-    let sure: Vec<Range<usize>> = p.names.iter().filter(|(_, n)| strict(n)).filter_map(|(i, _)| p.bodies.get(i.checked_sub(p.imported)? as usize).cloned()).collect();
-    p.calls.retain(|(at, ..)| !sure.iter().any(|f| f.contains(&at.start)));
+    let those: Vec<Range<usize>> = p.names.iter().filter(|(_, n)| named(n)).filter_map(|(i, _)| p.bodies.get(i.checked_sub(p.imported)? as usize).cloned()).collect();
+    p.calls.retain(|(at, ..)| those.iter().any(|f| f.contains(&at.start)) == change);
     let own = p.types.len();
     let present: BTreeSet<u32> = p.pointed.iter().map(|f| p.functions[*f as usize]).collect();
     // The functions that are added, by what they are for.
@@ -127,7 +140,7 @@ pub fn forgive_but(wasm: &[u8], strict: &dyn Fn(&str) -> bool) -> Result<Vec<u8>
     let mut callers: BTreeMap<(u32, u32), Option<u32>> = BTreeMap::new();
     for (ty, table) in p.calls.iter().map(|c| (c.1, c.2)).collect::<BTreeSet<_>>() {
         let s = p.types[ty as usize].clone();
-        let others: Vec<(u32, Signature)> = instead(&s.0, &s.1).into_iter().filter_map(|w| Some((*present.iter().find(|t| p.types[**t as usize] == w)?, w))).collect();
+        let others: Vec<(u32, Signature)> = instead(&s.0, &s.1).into_iter().chain(converted(&s)).filter_map(|w| Some((*present.iter().find(|t| p.types[**t as usize] == w)?, w))).collect();
         if others.is_empty() { callers.insert((ty, table), None); continue; }
         let f = caller(&s, ty, table, &others);
         let t = p.ty(([&s.0[..], &[ValType::I32]].concat(), s.1));
@@ -146,7 +159,7 @@ pub fn forgive_but(wasm: &[u8], strict: &dyn Fn(&str) -> bool) -> Result<Vec<u8>
         let (Some(real), Some(body)) = (name.strip_prefix(MISMATCH).and_then(|n| by_name.get(n)), i.checked_sub(p.imported)) else { continue };
         let (as_if, is) = (p.signature(*i), p.signature(*real));
         let common = as_if.0.len().min(is.0.len());
-        if as_if.0[..common] != is.0[..common] || (as_if.1 != is.1 && !as_if.1.is_empty() && !is.1.is_empty()) { continue; }
+        if as_if.0[..common] != is.0[..common] || (as_if.1 != is.1 && !as_if.1.is_empty() && !is.1.is_empty() && !converted(as_if).iter().any(|w| w.1 == is.1)) { continue; }
         let mut f = Function::new([]);
         arguments(&mut f, &as_if.0, &is.0);
         f.instruction(&Instruction::Call(*real));

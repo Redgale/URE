@@ -1,0 +1,32 @@
+linq: 0,2,8,34,144,610,2584,10946
+records: Point { X = 7, Y = 2.5, Name = p }
+strings: 1,234,567.89 1970-01-01 STRAßE 3 3.141592653589793 7FFFFFFFFFFFFFFF 79228162514264337593543950335
+[finally] exceptions: InvalidCastException
+null: caught
+division: caught
+recursion: 8000
+generics: 1498500
+collector: 119900000 20000 True
+weak: False
+threads: 8000
+thread pool: 328350
+async: 190
+cancel: TaskCanceledException
+files: één|two tour.d/a,tour.d/a/b,tour.d/a/x.txt False
+process: got word oops 3
+sockets: through
+json: {"a":1,"b":["x","y"],"c":{"X":1,"Y":2,"Name":null}} y
+json types: Point { X = 3, Y = 4.5, Name = n }
+regex: a<0>b<1>c<2>True
+gzip: True 100000
+sha256: BA7816BF8F01CFEA
+aes: secret16
+rsa: True
+reflection: XYNameSystem.Collections.Generic.List`1[System.Int32]
+emit: 42
+expressions: 41
+dynamic: 5
+stack trace: True
+vectors: True
+loop: -8093080003976265710
+0 failed

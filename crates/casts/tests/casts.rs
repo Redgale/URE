@@ -113,3 +113,22 @@ fn a_program_of_many_functions_is_treated_as_a_small_one() {
     let way: Way = |b| casts::program_but(b, &|n| n.starts_with("vm_"));
     assert_eq!(run_as(way, &module, "t(() => m.strict()); t(() => m.right()); t(() => m.kind(1));"), "RuntimeError undefined 5 |");
 }
+/// Whoever asks for 32 bits of a result of 64 gets the lower ones; the upper ones of a shorter result are zero, as on x86-64.
+#[test]
+fn whole_numbers_of_another_size_are_converted() {
+    let module = r#"(module
+        (table 2 funcref) (elem (i32.const 0) $long $short) (type $to_int (func (param i32) (result i32))) (type $to_long (func (param i32) (result i64)))
+        (func $long (param i32) (result i64) (i64.add (i64.const 0x700000000) (i64.extend_i32_u (local.get 0)))) (func $short (param i32) (result i32) (i32.sub (i32.const 0) (local.get 0)))
+        (func (export "int") (result i32) (call_indirect (type $to_int) (i32.const 5) (i32.const 0)))
+        (func (export "long") (result i64) (call_indirect (type $to_long) (i32.const 1) (i32.const 1))))"#;
+    assert_eq!(run_as(program, module, "t(() => m.int()); t(() => m.long());"), "5 4294967295 |");
+}
+/// Only where it is asked for: everything else stays as fast as it was.
+#[test]
+fn only_functions_that_are_named_can_be_forgiving() {
+    let module = r#"(module (table 1 funcref) (elem (i32.const 0) $nothing) (type $one_r (func (param i32) (result i32))) (func $nothing)
+        (func $native_call (export "kind") (result i32) (call_indirect (type $one_r) (i32.const 7) (i32.const 0)))
+        (func $other (export "strict") (result i32) (call_indirect (type $one_r) (i32.const 7) (i32.const 0))) (func (export "unnamed") (result i32) (call_indirect (type $one_r) (i32.const 7) (i32.const 0))))"#;
+    let way: Way = |b| casts::program_only(b, &|n| n.starts_with("native_"));
+    assert_eq!(run_as(way, module, "t(() => m.kind()); t(() => m.strict()); t(() => m.unnamed());"), "0 RuntimeError RuntimeError |");
+}

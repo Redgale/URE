@@ -1,0 +1,94 @@
+--- a/source/common/umapfile.cpp
++++ b/source/common/umapfile.cpp
+@@ -202,6 +202,56 @@
+ 
+ 
+ #elif MAP_IMPLEMENTATION==MAP_POSIX
++#ifdef __wasm__
++    /*
++     * WebAssembly has no pages that are read when they are touched: mapping a file reads all of it, which for the common data are 33 MB. So
++     * only the table of contents is read here, and each item when udata finds it there, into the place it would have in the whole.
++     */
++#   include <atomic>
++#   include <stdlib.h>
++#   include <string.h>
++#   include "ucmndata.h"
++    typedef struct Lazy { struct Lazy *next; char *base; int32_t toc, length; char *path; std::atomic<unsigned char> read[1]; } Lazy;
++    static std::atomic<Lazy *> lazies;
++
++    static UBool readAt(int fd, char *to, int32_t from, int32_t end) {
++        while (from < end) {
++            ssize_t n = pread(fd, to + from, end - from, from);
++            if (n <= 0) { return false; }
++            from += (int32_t)n;
++        }
++        return true;
++    }
++    /* The whole, with only its beginning read; null if this is not common data with offsets. */
++    static void *mapLazily(int fd, const char *path, int32_t length) {
++        struct { DataHeader h; char more[256]; } first;
++        if (length < 0x100000 || pread(fd, &first, sizeof first, 0) != sizeof first || memcmp(first.h.info.dataFormat, "CmnD", 4) || first.h.info.isBigEndian) { return nullptr; }
++        int32_t toc = first.h.dataHeader.headerSize, count;
++        if (pread(fd, &count, 4, toc) != 4 || count <= 0 || count > length / 16) { return nullptr; }
++        UDataOffsetTOCEntry item;
++        if (pread(fd, &item, sizeof item, toc + 4) != sizeof item || item.dataOffset > (uint32_t)(length - toc)) { return nullptr; }
++        void *data = mmap(nullptr, length, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
++        if (data == MAP_FAILED) { return nullptr; }
++        Lazy *l = (Lazy *)calloc(1, sizeof(Lazy) + count);
++        if (l == nullptr || (l->path = strdup(path)) == nullptr || !readAt(fd, (char *)data, 0, toc + (int32_t)item.dataOffset)) { free(l); munmap(data, length); return nullptr; }
++        l->base = (char *)data; l->toc = toc; l->length = length; l->next = lazies.load();
++        while (!lazies.compare_exchange_weak(l->next, l)) {}
++        return data;
++    }
++    /* Before an item of common data is used: it is there afterwards. Threads that ask for the same at once read the same. */
++    U_CFUNC UBool uprv_readItem(const void *toc, int32_t number, uint32_t from, int32_t size) {
++        Lazy *l = lazies.load();
++        while (l != nullptr && l->base + l->toc != (const char *)toc) { l = l->next; }
++        if (l == nullptr || l->read[number].load()) { return true; }
++        int fd = open(l->path, O_RDONLY | O_CLOEXEC);
++        if (fd == -1) { return false; }
++        int32_t at = l->toc + (int32_t)from;
++        UBool ok = readAt(fd, l->base, at, size < 0 ? l->length : at + size);
++        close(fd);
++        if (ok) { l->read[number].store(1); }
++        return ok;
++    }
++#endif
+     U_CFUNC UBool
+     uprv_mapFile(UDataMemory *pData, const char *path, UErrorCode *status) {
+         int fd;
+@@ -229,7 +279,10 @@
+         length=mystat.st_size;
+ 
+         /* get a view of the mapping */
+-#if U_PLATFORM != U_PF_HPUX
++#if defined(__wasm__)
++        data=mapLazily(fd, path, length);
++        if(data==nullptr) { data=mmap(nullptr, length, PROT_READ, MAP_SHARED, fd, 0); }
++#elif U_PLATFORM != U_PF_HPUX
+         data=mmap(nullptr, length, PROT_READ, MAP_SHARED, fd, 0);
+ #else
+         data=mmap(nullptr, length, PROT_READ, MAP_PRIVATE, fd, 0);
+--- a/source/common/ucmndata.cpp
++++ b/source/common/ucmndata.cpp
+@@ -222,6 +222,10 @@
+     return retVal;
+ }
+ 
++#ifdef __wasm__
++U_CFUNC UBool uprv_readItem(const void *toc, int32_t number, uint32_t from, int32_t size); /* umapfile.cpp */
++#endif
++
+ static const DataHeader * U_CALLCONV
+ offsetTOCLookupFn(const UDataMemory *pData,
+                   const char *tocEntryName,
+@@ -252,6 +256,9 @@
+             } else {
+                 *pLength = -1;
+             }
++#ifdef __wasm__
++            if (!uprv_readItem(toc, number, entry->dataOffset, *pLength)) { return nullptr; }
++#endif
+             return (const DataHeader *)(base+entry->dataOffset);
+         } else {
+ #ifdef UDATA_DEBUG
