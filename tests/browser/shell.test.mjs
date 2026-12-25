@@ -45,6 +45,20 @@ for (const build of ['st', 'mt']) describe(`shell language, ${build}`, { timeout
     fs.writeFileSync(user('odd.sh'), `mkdir odd && cd odd\nfor n in ${names.map(n => `'${n}'`).join(' ')}; do echo "$n" > "$n" || echo "refused $n"; done\nls -1 | cat; cat 'Hello.java~'; mv 'a~' 'b~' && ls 'b~'\n`);
     assert.equal(await sh(page, 'sh odd.sh 2>&1', 60000), [...names].sort().join('\n') + '\nHello.java~\nb~');
   });
+  // Chrome keeps pages from making a .git, whose hooks and settings the Git of this computer would run. URE's own have a name in the folder
+  // that no Git outside knows. One that is there already stays the only one, and as Chrome protects it.
+  test('.git can be made, under a name that no program outside takes for a repository', async () => {
+    const { page } = b, there = fs.readdirSync(user()).length;
+    fs.writeFileSync(user('own.sh'), 'mkdir own; cd own; mkdir .git && echo hook > .git/hook; mkdir .hg; echo gitdir: x > x; mkdir w; mv x w/.git; ls -A | sort; ls -A w; cat .git/hook w/.git; mkdir .git; rm -r w; mv .git b; ls -A | sort; mv b .git; ls .git; sync\n');
+    assert.equal(await sh(page, 'sh own.sh 2>&1', 60000), ".git\n.hg\nw\n.git\nhook\ngitdir: x\nmkdir: .git: File exists\n.hg\nb\nhook"); assert.ok(there > 0);
+    assert.deepEqual(fs.readdirSync(user('own')).sort(), ['.gi\u{f074}', '.h\u{f067}']); assert.equal(fs.readFileSync(user('own/.gi\u{f074}/hook'), 'utf8'), 'hook\n');
+  });
+  test('in a .git from outside, only what Chrome allows can be written, and it gets no second one beside it', async () => {
+    const { page } = b; fs.mkdirSync(user('theirs/.git'), { recursive: true }); fs.writeFileSync(user('theirs/.git/config'), 'theirs\n'); fs.mkdirSync(user('file')); fs.writeFileSync(user('file/.git'), 'gitdir: y\n');
+    fs.writeFileSync(user('theirs.sh'), 'cd theirs; cat .git/config; mkdir .git 2>/dev/null || echo there; (echo evil > .git/config) 2>/dev/null || echo refused; (echo evil > .git/hook) 2>/dev/null || echo refused; echo ref > .git/HEAD; cd ../file; cat .git; echo evil > e; mv e .git 2>/dev/null || echo refused; mkdir .git 2>/dev/null || echo there; sync\n');
+    assert.equal(await sh(page, 'sh theirs.sh', 60000), 'theirs\nthere\nrefused\nrefused\ngitdir: y\nrefused\nthere');
+    assert.deepEqual([fs.readdirSync(user('theirs')), fs.readdirSync(user('theirs/.git')).sort(), fs.readFileSync(user('theirs/.git/config'), 'utf8'), fs.readdirSync(user('file')).sort(), fs.readFileSync(user('file/.git'), 'utf8')], [['.git'], ['HEAD', 'config'], 'theirs\n', ['.git', 'e'], 'gitdir: y\n']);
+  });
   // URE has no permission bits, so setting them succeeds and changes nothing, in C programs and in the Rust ones like cp.
   test('cp -r copies a tree without complaint', async () => {
     const { page } = b; fs.mkdirSync(user('tree/a/b'), { recursive: true }); fs.writeFileSync(user('tree/a/b/f'), 'deep');

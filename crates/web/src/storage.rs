@@ -4,7 +4,7 @@ use async_trait::async_trait;
 use js_sys::{Array, Uint8Array};
 use std::{cell::{Cell, RefCell}, collections::{BTreeMap, HashMap, HashSet, VecDeque}, ops::Bound, rc::{Rc, Weak}};
 use usi::{Changes, Code, Error, NodeKind, Result};
-use vfs::{Backend, BackendStat, Blob, Heard, Outside, names::{on_disk, otherwise, shown}, path::{basename, dirname}};
+use vfs::{Backend, BackendStat, Blob, Heard, Outside, names::{on_disk, otherwise, repository, shown}, path::{basename, dirname}};
 use wasm_bindgen::{JsCast, JsValue, closure::Closure};
 use wasm_bindgen_futures::{JsFuture, spawn_local};
 
@@ -65,9 +65,13 @@ fn stat_of(f: &web_sys::File) -> BackendStat { BackendStat { kind: NodeKind::Fil
 const DIR: BackendStat = BackendStat { kind: NodeKind::Dir, size: 0, mtime_ms: 0.0 };
 /// Gives the browser `name` as URE stores it, and if the browser refuses that name, its second form (`vfs::names::otherwise`):
 /// Chrome refuses more names on some systems than URE knows of, such as `mypy.ini` on Windows.
-async fn named<T, F: std::future::Future<Output = std::result::Result<T, JsValue>>>(name: &str, call: impl Fn(String) -> F) -> std::result::Result<T, JsValue> {
+/// A `.git` from outside is what it is for programs too: read, and written as far as the browser allows. URE's own has the second form.
+async fn named<T, F: std::future::Future<Output = std::result::Result<T, JsValue>>>(dir: &DirHandle, name: &str, call: impl Fn(String) -> F) -> std::result::Result<T, JsValue> {
+    if repository(name) { return call(if outside(dir, name).await { name.into() } else { otherwise(name) }).await; }
     match call(on_disk(name)).await { Err(e) if js::get(&e, "name").as_string().as_deref() == Some("TypeError") => call(otherwise(name)).await, r => r }
 }
+/// Whether the folder has something of exactly this name. Any other answer than that there is nothing counts as yes.
+async fn outside(dir: &DirHandle, name: &str) -> bool { !dir.dir(name, &JsValue::UNDEFINED).await.is_err_and(|e| js::get(&e, "name").as_string().as_deref() == Some("NotFoundError")) }
 
 /// `mismatch` is what finding the other kind of entry means for this operation.
 fn translate(e: JsValue, path: &str, mismatch: Code) -> Error {
@@ -201,7 +205,7 @@ impl HandleBackend {
         for part in path.split('/').filter(|s| !s.is_empty()) {
             p = format!("{p}/{part}");
             let hit = self.dirs.borrow().get(&p).cloned();
-            at = match hit { Some(h) => h, None => { let h: DirHandle = named(part, |n| { let at = at.clone(); async move { at.dir(&n, &JsValue::UNDEFINED).await } }).await.map_err(|e| translate(e, &p, Code::ENOTDIR))?.unchecked_into(); self.dirs.borrow_mut().insert(p.clone(), h.clone()); h } };
+            at = match hit { Some(h) => h, None => { let h: DirHandle = named(&at, part, |n| { let at = at.clone(); async move { at.dir(&n, &JsValue::UNDEFINED).await } }).await.map_err(|e| translate(e, &p, Code::ENOTDIR))?.unchecked_into(); self.dirs.borrow_mut().insert(p.clone(), h.clone()); h } };
         }
         Ok(at)
     }
@@ -213,7 +217,7 @@ impl HandleBackend {
         let absent = |e: Error| if e.code == Code::EINVAL && !create { Error::new(Code::ENOENT, path) } else { e };
         for attempt in 0.. {
             let cached = !self.dirs.borrow().is_empty() && (create || now - self.renewed.get() > BELIEVED_MS);
-            let r = match self.dir(dirname(path)).await { Ok(d) => named(basename(path), |n| { let (d, o) = (d.clone(), options.clone()); async move { d.file(&n, &o).await } }).await.map_err(|e| absent(translate(e, path, Code::EISDIR))), Err(e) => Err(absent(e)) };
+            let r = match self.dir(dirname(path)).await { Ok(d) => named(&d, basename(path), |n| { let (d, o) = (d.clone(), options.clone()); async move { d.file(&n, &o).await } }).await.map_err(|e| absent(translate(e, path, Code::EISDIR))), Err(e) => Err(absent(e)) };
             match r { Ok(h) => return Ok(h.unchecked_into()), Err(e) if e.code == Code::ENOENT && cached && attempt == 0 => { self.renewed.set(now); self.dirs.borrow_mut().clear(); } Err(e) => return Err(e) }
         }
         unreachable!()
@@ -264,7 +268,12 @@ impl HandleBackend {
         let mut out = vec![];
         loop {
             let next = JsFuture::from(it.next().map_err(js::io_error)?).await.map_err(|e| translate(e, path, Code::ENOTDIR))?;
-            if js::get(&next, "done").is_truthy() { return Ok(out); }
+            if js::get(&next, "done").is_truthy() {
+                // Somebody put a .git beside URE's own: theirs counts, here as in `named`.
+                let theirs: Vec<String> = out.iter().filter(|e: &&(String, NodeKind, JsValue)| repository(&e.0) && js::get(&e.2, "name").as_string().as_deref() == Some(&e.0)).map(|e| e.0.clone()).collect();
+                out.retain(|e| !theirs.contains(&e.0) || js::get(&e.2, "name").as_string().as_deref() == Some(&e.0));
+                return Ok(out);
+            }
             let pair: Array = js::get(&next, "value").unchecked_into();
             let file = js::get(&pair.get(1), "kind").as_string().as_deref() == Some("file");
             let name = pair.get(0).as_string().unwrap_or_default();
@@ -346,7 +355,8 @@ impl Backend for HandleBackend {
     }
     async fn create_file(&self, path: &str) -> Result<BackendStat> { self.own(&self.made, path); let h = self.file(path, true).await; if h.is_ok() { self.came(path, NodeKind::File); } else { self.made.borrow_mut().remove(path); } let h = h?; let s = self.stat_file(&h, path).await?; self.keep(path, &h); Ok(self.known(path, s)) }
     async fn write(&self, path: &str, data: &[u8]) -> Result<BackendStat> {
-        let kept = if self.in_place { None } else { self.handles.borrow().get(path).cloned() };
+        // In repositories the browser is always asked, see `may_write`.
+        let kept = if self.in_place || path.split('/').any(repository) { None } else { self.handles.borrow().get(path).cloned() };
         let begun = match &kept { Some(h) => h.create_writable().await.ok(), None => None };
         let h = match kept { Some(h) if begun.is_some() => h, _ => self.file(path, true).await? };
         self.stir(path); self.stats.borrow_mut().remove(path); self.files.borrow_mut().remove(path);
@@ -371,11 +381,20 @@ impl Backend for HandleBackend {
         self.keep(path, &h);
         Ok(self.known(path, st))
     }
+    async fn may_write(&self, path: &str) -> Result<()> {
+        let Some(at) = path.match_indices('/').map(|(i, _)| i + 1).find(|&i| repository(path[i..].split('/').next().unwrap_or(""))) else { return Ok(()) };
+        let end = path[at..].find('/').map_or(path.len(), |n| at + n);
+        if !outside(&self.dir(dirname(&path[..end])).await?, &path[at..end]).await { return Ok(()); }
+        // Of a repository that came from outside, the browser lets pages write some files and others not. Only it knows which, and it says so
+        // (Chrome 159) only to who asks for the file to be made, which leaves one that is there alone.
+        match self.file(path, false).await { Err(e) if e.code == Code::ENOENT => return Ok(()), h => h? };
+        self.file(path, true).await.map(drop).map_err(|_| Error::new(Code::EACCES, format!("the browser protects {path}")))
+    }
     async fn mkdir(&self, path: &str) -> Result<()> {
         match self.stat(path).await { Ok(_) => return Err(Error::new(Code::EEXIST, path)), Err(e) if e.code != Code::ENOENT => return Err(e), _ => {} }
         let d = self.dir(dirname(path)).await?;
         self.own(&self.made, path);
-        let made = named(basename(path), |n| { let d = d.clone(); async move { d.dir(&n, &js::create()).await } }).await;
+        let made = named(&d, basename(path), |n| { let d = d.clone(); async move { d.dir(&n, &js::create()).await } }).await;
         made.map_err(|e| { self.made.borrow_mut().remove(path); self.changed(path); translate(e, path, Code::ENOTDIR) })?;
         self.came(path, NodeKind::Dir);
         // Nothing is in it yet.
@@ -385,7 +404,7 @@ impl Backend for HandleBackend {
     async fn remove(&self, path: &str) -> Result<()> {
         let d = self.dir(dirname(path)).await?;
         self.own(&self.taken, path);
-        let gone = named(basename(path), |n| { let d = d.clone(); async move { d.remove_entry(&n).await } }).await;
+        let gone = named(&d, basename(path), |n| { let d = d.clone(); async move { d.remove_entry(&n).await } }).await;
         gone.map_err(|e| { self.taken.borrow_mut().remove(path); self.changed(path); translate(e, path, Code::ENOTDIR) })?;
         self.went(path);
         self.lists.borrow_mut().remove(path);
@@ -399,7 +418,7 @@ impl Backend for HandleBackend {
         let dir = self.dir(dirname(to)).await?;
         if js::get(&h, "move").is_undefined() { return Ok(false); }
         // Any refusal falls back to copying; the source is still in place.
-        let moved = named(basename(to), |n| { let (h, dir) = (h.clone(), dir.clone()); async move { h.move_to(&dir, &n).await } }).await.is_ok();
+        let moved = named(&dir, basename(to), |n| { let (h, dir) = (h.clone(), dir.clone()); async move { h.move_to(&dir, &n).await } }).await.is_ok();
         if moved { self.went(from); self.came(to, NodeKind::File); } else { self.changed(from); self.changed(to); }
         Ok(moved)
     }

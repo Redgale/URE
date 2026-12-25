@@ -31,6 +31,8 @@ pub trait Backend {
     async fn create_file(&self, path: &str) -> Result<BackendStat>;
     /// Replaces the whole file. Readers see the old or the new contents, never a mixture.
     async fn write(&self, path: &str, data: &[u8]) -> Result<BackendStat>;
+    /// Fails if the file is there but may not be replaced. `write` would only tell when a program has long gone on.
+    async fn may_write(&self, path: &str) -> Result<()>;
     async fn mkdir(&self, path: &str) -> Result<()>;
     /// Removes a file or an empty directory.
     async fn remove(&self, path: &str) -> Result<()>;
@@ -69,6 +71,7 @@ impl MemoryBackend {
 }
 #[async_trait(?Send)]
 impl Backend for MemoryBackend {
+    async fn may_write(&self, _: &str) -> Result<()> { Ok(()) }
     fn on_outside(&self, heard: Heard) { *self.heard.borrow_mut() = Some(heard); }
     fn changes(&self) -> Option<Changes> { (!self.unwatched.get()).then(Changes::default) }
     async fn stat(&self, path: &str) -> Result<BackendStat> {

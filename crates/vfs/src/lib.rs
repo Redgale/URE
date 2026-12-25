@@ -220,6 +220,7 @@ impl Inner {
                 let absent = flags.create && self.backend.glance(path).await.is_err_and(|e| e.code == Code::ENOENT);
                 if absent { err(Code::ENOENT, path) } else { self.backend.open(path).await }
             } else { self.backend.glance_open(path).await };
+            if found.is_ok() && (flags.write || flags.truncate) { self.backend.may_write(path).await?; }
             let (st, blob) = match found.map(|(s, b)| (s, Some(b))) {
                 Ok(_) if flags.create && flags.exclusive => return err(Code::EEXIST, path),
                 Err(e) if e.code == Code::EISDIR && flags.create && flags.exclusive => return err(Code::EEXIST, path),
@@ -527,6 +528,7 @@ impl Inner {
     }
     /// At every step the contents exist at the old path, at the new path, or in the journal.
     async fn move_file(&self, from: &str, to: &str) -> Result<()> {
+        self.backend.may_write(to).await?;
         let (mut node, replaced) = (self.node(from), self.node(to));
         for n in [&node, &replaced].into_iter().flatten() { self.load(n).await?; }
         let (mut time, kept) = (None, self.times_kept(from));

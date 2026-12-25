@@ -209,9 +209,15 @@ fn databases(b: &mut [u8], find: &memchr::memmem::Finder, other: &[u8]) -> Res {
         let (mut z, mut plain) = (Decompress::new(true), Vec::with_capacity(size + 1));
         if !matches!(z.decompress_vec(&b[at + 4..], &mut plain, FlushDecompress::Finish), Ok(Status::StreamEnd)) || plain.len() != size { at += 1; continue; }
         let long = z.total_in() as usize;
-        if let Some(new) = renamed(&plain, find, other) {
-            let (mut z, mut packed) = (Compress::new(Compression::best(), true), Vec::with_capacity(long));
-            if !matches!(z.compress_vec(&new, &mut packed, FlushCompress::Finish), Ok(Status::StreamEnd)) { return Err(format!("the block at {at} becomes longer").into()); }
+        // Where the new name takes more room than there is, slashes do: they are the shortest that can be, and lead nowhere either.
+        let slashes = vec![b'/'; other.len()];
+        let fits = |name: &[u8], level| {
+            let new = renamed(&plain, find, name)?;
+            let (mut z, mut packed) = (Compress::new(Compression::new(level), true), Vec::with_capacity(long + 1));
+            (matches!(z.compress_vec(&new, &mut packed, FlushCompress::Finish), Ok(Status::StreamEnd)) && packed.len() <= long).then_some(packed)
+        };
+        if find.find(&plain).is_some() {
+            let packed = [other, &slashes].into_iter().find_map(|name| [9, 8, 7, 6].into_iter().find_map(|level| fits(name, level))).ok_or_else(|| format!("the block at {at} becomes longer"))?;
             b[at + 4..at + 4 + packed.len()].copy_from_slice(&packed); b[at + 4 + packed.len()..at + 4 + long].fill(0);
         }
         at += 4 + long;
@@ -384,6 +390,15 @@ mod tests {
         let mut e = z.by_name("b").unwrap(); assert_eq!(e.compression(), zip::CompressionMethod::Stored);
         let mut b = vec![]; e.read_to_end(&mut b).unwrap(); assert_eq!(un(&b), b"/usr/src/ure__");
         assert_eq!((&f[2].1, &f[3].1[..]), (&plain, &b"PK\x03\x04 and \x1f\x8b"[..]));
+    }
+    #[test]
+    fn a_tight_block_of_an_r_database_gets_slashes() {
+        use std::io::{Read, Write};
+        // Packed as well as it can be, and the name is in it already but for the first letter: another name needs more room.
+        let mut z = flate2::write::ZlibEncoder::new(vec![], flate2::Compression::best()); z.write_all(b"-home/somebody /home/somebody").unwrap(); let packed = z.finish().unwrap();
+        let mut f = vec![("/x.rdb".to_string(), [&29u32.to_be_bytes()[..], &packed].concat())]; let long = f[0].1.len();
+        super::nameless(&mut f, "/home/somebody").unwrap(); assert_eq!(f[0].1.len(), long);
+        let mut o = String::new(); flate2::read::ZlibDecoder::new(&f[0].1[4..]).read_to_string(&mut o).unwrap(); assert_eq!(o, "-home/somebody //////////////");
     }
     #[test]
     fn packages_do_not_tell_it_in_r_databases() {

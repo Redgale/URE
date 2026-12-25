@@ -34,6 +34,7 @@ impl Backend for Disk {
         let (n, most) = self.writing.get(); self.writing.set((n - 1, most));
         self.writes.set(self.writes.get() + 1); let r = self.mem.write(p, d).await; wait(self.late.get().2).await; r
     }
+    async fn may_write(&self, p: &str) -> Result<()> { self.mem.may_write(p).await }
     async fn mkdir(&self, p: &str) -> Result<()> { self.check()?; self.mem.mkdir(p).await }
     async fn remove(&self, p: &str) -> Result<()> { self.check()?; self.asked.set(self.asked.get() + 1); self.mem.remove(p).await?; if self.slow.get() { tokio::time::sleep(Duration::from_millis(5)).await; } Ok(()) }
     async fn move_file(&self, a: &str, b: &str) -> Result<bool> { self.check()?; self.moves.set(self.moves.get() + 1); if self.no_move.get() { return Ok(false); } self.mem.move_file(a, b).await }
@@ -150,6 +151,7 @@ impl JournalStore for Noted<MemoryJournal> {
 }
 #[async_trait::async_trait(?Send)]
 impl Backend for Noted<Disk> {
+    async fn may_write(&self, p: &str) -> Result<()> { self.0.may_write(p).await }
     async fn stat(&self, p: &str) -> Result<BackendStat> { self.0.stat(p).await } async fn list(&self, p: &str) -> Result<Vec<(String, NodeKind)>> { self.0.list(p).await } async fn open(&self, p: &str) -> Result<(BackendStat, Rc<dyn Blob>)> { self.0.open(p).await }
     async fn create_file(&self, p: &str) -> Result<BackendStat> { self.0.create_file(p).await } async fn write(&self, p: &str, d: &[u8]) -> Result<BackendStat> { self.1.borrow_mut().push("write"); self.0.write(p, d).await } async fn mkdir(&self, p: &str) -> Result<()> { self.0.mkdir(p).await }
     async fn remove(&self, p: &str) -> Result<()> { self.1.borrow_mut().push("remove"); self.0.remove(p).await } async fn move_file(&self, _: &str, _: &str) -> Result<bool> { Ok(false) }

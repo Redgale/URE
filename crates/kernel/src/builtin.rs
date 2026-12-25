@@ -197,6 +197,7 @@ impl Arriving {
 }
 #[async_trait::async_trait(?Send)]
 impl Backend for Arriving {
+    async fn may_write(&self, path: &str) -> Result<()> { self.whole(path).await; self.real.may_write(path).await }
     async fn stat(&self, path: &str) -> Result<BackendStat> { self.whole(path).await; let r = self.real.stat(path).await; self.or_folder(path, r) }
     async fn glance(&self, path: &str) -> Result<BackendStat> { self.whole(path).await; let r = self.real.glance(path).await; self.or_folder(path, r) }
     async fn list(&self, path: &str) -> Result<Vec<(String, NodeKind)>> { let r = self.real.list(path).await; self.with(path, r) }
