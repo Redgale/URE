@@ -20,6 +20,8 @@ Unmodified programs (ncurses, less, nano, SQLite, Redis) were built inside URE w
 - **`LIBRARY_PATH`** counts, after the folders that the command names.
 - **The C library takes no names that belong to programs.** Its inner imports are called `__ure_import_*`, and its build stops if another one is left.
 
+- **In a new folder, files arrive in the order in which they are needed** (`first` in `crates/xtask/src/packages.rs`): programs, what compiles C for Linux, C++, and last Linux's own headers and WASI's. A browser writes about 500 files in a second, and Clang itself used to come after 2,700 headers: `cc` waited 12 s, now 6 s. The HTML file is 0.5 MB larger, because files of one kind are further apart.
+
 ## Speed
 
 Chrome 157, multithreaded build, one computer, one run each, in seconds:
@@ -36,7 +38,7 @@ Chrome 157, multithreaded build, one computer, one run each, in seconds:
 ## Limits
 
 - Of common variables with different sizes the largest should win, as on Linux. Here the linker keeps the first, which may be smaller. Programs that declare the same variable alike, as nearly all do, are not affected.
-- In a new folder the first compilation waits about 12 s, until URE has unpacked the compiler there. After that the first one takes 0.3 s.
+- In a new folder the first compilation waits about 6 s, until URE has unpacked the compiler there. After that the first one takes 0.3 s.
 
 ## Alternatives
 
