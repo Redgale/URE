@@ -7,7 +7,7 @@ use usi::{Code, DirEntry, Error, NodeKind, Pid, Result};
 
 /// Clock ticks in a second, which `sysconf(_SC_CLK_TCK)` gives too.
 const TICKS: f64 = 100.0;
-const PER_PROCESS: [&str; 10] = ["cmdline", "comm", "environ", "fd", "maps", "mounts", "net", "stat", "statm", "status"];
+const PER_PROCESS: [&str; 11] = ["cmdline", "comm", "environ", "fd", "maps", "mountinfo", "mounts", "net", "stat", "statm", "status"];
 /// Links to its folder, its program and `/` (`Kernel::proc_link`).
 const LINKS: [&str; 3] = ["cwd", "exe", "root"];
 /// The files of the system. The folders follow from them.
@@ -19,6 +19,8 @@ const SYSTEM: [&str; 27] = ["/proc/cpuinfo", "/proc/filesystems", "/proc/loadavg
 const CPUS: &str = "/sys/devices/system/cpu";
 /// There is one file system: the folder that the user chose, at `/`.
 const MOUNTS: &str = "ure / ure rw,noatime 0 0\n";
+/// The same with the number that its files have as their `st_dev`: 0:1.
+const MOUNT_INFO: &str = "1 0 0:1 / / rw,noatime - ure ure rw\n";
 
 pub(super) enum Node { Top, Process(Rc<Proc>), Fds(Rc<Proc>), Of(Rc<Proc>, &'static str), /** Of the system, not of a process. */ Folder(String), System(&'static str) }
 pub(super) fn inode(path: &str) -> u64 { 0xf000_0000 | path.bytes().fold(0x811c_9dc5u32, |h, b| (h ^ b as u32).wrapping_mul(0x0100_0193)) as u64 & 0x0fff_ffff }
@@ -95,6 +97,7 @@ impl Kernel {
         Ok(match n {
             Node::Of(p, "cmdline") => p.argv.borrow().iter().flat_map(|a| a.bytes().chain([0])).collect(),
             Node::Of(_, "mounts") | Node::System("/proc/mounts") => MOUNTS.into(),
+            Node::Of(_, "mountinfo") => MOUNT_INFO.into(),
             // The memory of a program for WebAssembly is one piece, without its code. But programs look here for the file they come from.
             Node::Of(p, "maps") => {
                 let (all, exe) = (p.memory_bytes.get(), p.exe.borrow());

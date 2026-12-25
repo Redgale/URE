@@ -36,6 +36,7 @@ const CONCERNS = [
   [/^tests\/conformance\//, ['conformance']], [/^tests\/shell\//, ['shell']], [/^tests\/js\//, ['js']],
   [/^tests\/fixtures\/(\w+)/, m => files.filter(f => fs.readFileSync(path.join(ROOT, `tests/browser/${f}.test.mjs`), 'utf8').includes(m[1]))],
   [/^sdk\/bash\//, ['children', 'bash', 'shell', 'unix', 'conformance', 'builtin', 'desktop', 'workspace', 'python', 'autotools', 'node:mt', 'perl:mt', 'ruby:mt', 'r:mt']],
+  [/^crates\/xtask\/src\/(git|nano)\.rs/, ['git', 'builtin']],
   [/^sdk\/gnu\/|^tests\/fixtures\/tools/, ['tools', 'shell', 'unix', 'builtin', 'autotools', 'toolchain', 'cmake', 'children']],
   [/^sdk\/toybox\/|^sdk\/coreutils\/|^crates\/sh\//, ['children', 'bash', 'shell', 'unix', 'builtin', 'autotools', 'toolchain']],
   [/^sdk\/(java|jdk)/, JAVA], [/^sdk\/(javafx|openjfx|webkit)/, ['javafx', 'bluej']], [/^sdk\/(\w+)/, m => files.includes(m[1]) ? [m[1]] : null],

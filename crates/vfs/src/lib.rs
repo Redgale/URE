@@ -124,6 +124,8 @@ impl Inner {
     /// For whatever makes, removes or moves something. What is seen meanwhile is not to be relied on. Saving waits as for writing: it would delay
     /// a program that removes many files, by saving those that it is about to remove.
     fn change(&self) -> Changing<'_> { self.last_change.set(self.clock.now_ms()); self.changing.set(self.changing.get() + 1); self.count(true); Changing(self) }
+    /// Whether whoever opens this file would wait until it has arrived.
+    pub fn on_its_way(&self, path: &str) -> bool { self.backend.on_its_way(path) }
     /// How often anything has changed.
     pub fn changes(&self) -> Changes { let (a, b) = (self.own.get(), self.backend.changes().unwrap_or_default()); Changes { names: a.names.wrapping_add(b.names), contents: a.contents.wrapping_add(b.contents) } }
     /// The same, if what is seen now will be true for as long as this number stays.

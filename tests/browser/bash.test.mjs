@@ -36,7 +36,7 @@ for (const build of ['st', 'mt']) describe(`Bash (${build})`, () => {
   test('text tools', async () => {
     fs.mkdirSync(home('t/d'), { recursive: true }); fs.writeFileSync(home('t/a.txt'), 'one 1\ntwo 2\nthree 3\n'); fs.writeFileSync(home('t/d/b.txt'), 'one 1\ntwo 22\nthree 3\n');
     assert.equal(await sh(page, `cd t; grep -rl two . | sort; awk '{ s += $2 } END { print s }' a.txt`), './a.txt\n./d/b.txt\n6'); assert.equal(await sh(page, `sed -n '2,$s/t/T/p' a.txt`), 'Two 2\nThree 3');
-    assert.equal(await sh(page, 'diff a.txt d/b.txt | tail -n +3'), '@@ -1,3 +1,3 @@\n one 1\n-two 2\n+two 22\n three 3');
+    assert.equal(await sh(page, 'diff -u a.txt d/b.txt | tail -n +3'), '@@ -1,3 +1,3 @@\n one 1\n-two 2\n+two 22\n three 3');
     assert.equal(await sh(page, "find . -name '*.txt' | sort | xargs wc -l"), ' 3 ./a.txt\n 3 ./d/b.txt\n 6 total');
     assert.equal(await sh(page, 'tar czf x.tgz a.txt d; tar tvzf x.tgz | awk "{ print \\$1, \\$NF }" | sort -k2'), '-rw-r--r-- a.txt\ndrwxr-xr-x d/\n-rw-r--r-- d/b.txt');
   });

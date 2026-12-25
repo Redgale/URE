@@ -31,7 +31,7 @@ pub(super) const SHM: &str = "/var/state/shm";
 /// As on Linux today, `/bin` is another name for `/usr/bin`. `/dev/shm` is a folder in `/var/state`.
 pub(super) fn usr(path: String) -> String { if let Some(rest) = path.strip_prefix("/dev/shm").filter(|r| r.is_empty() || r.starts_with('/')) { format!("{SHM}{rest}") } else if path == "/bin" || path.starts_with("/bin/") { format!("/usr{path}") } else { path } }
 pub(super) fn absolute(cwd: &str, path: &str) -> String { if path.starts_with('/') { path.into() } else { format!("{}/{path}", cwd.trim_end_matches('/')) } }
-fn device(path: &str) -> Option<File> { match path { "/dev/null" => Some(File::Null), "/dev/zero" => Some(File::Zero), "/dev/full" => Some(File::Full), "/dev/random" | "/dev/urandom" => Some(File::Random), _ => None } }
+fn device(path: &str) -> Option<File> { match path { "/dev/null" => Some(File::Null), "/dev/zero" => Some(File::Zero), "/dev/full" => Some(File::Full), "/dev/random" => Some(File::Random(8)), "/dev/urandom" => Some(File::Random(9)), _ => None } }
 fn is_device(path: &str) -> bool { path == "/dev/ptmx" || path == clipboard::PATH || path == dsp::PATH || device(path).is_some() }
 
 /// Links in `/dev`, as Linux has them.
@@ -82,6 +82,7 @@ impl Proc {
             return match at.dir.map(|fd| self.fd(fd)).transpose()?.as_deref().map(|d| &d.file) {
                 Some(File::Node(n)) => n.path().map(|path| Place { path, must_be_dir: false }).ok_or(Code::ENOENT.into()),
                 Some(File::Dir { path, .. }) => Ok(Place { path: path.borrow().clone(), must_be_dir: false }),
+                Some(File::Spot(path)) => Ok(Place { path: path.clone(), must_be_dir: false }),
                 _ => Err(Code::ENOENT.into()),
             };
         }
@@ -121,7 +122,9 @@ impl Kernel {
     async fn program(&self, path: String) -> String {
         let Some(n) = path.strip_prefix("/usr/bin/") else { return path };
         let ours = format!("/system/bin/{n}");
-        if self.vfs.look(&path).await.is_err() && self.vfs.look(&ours).await.is_ok() { ours } else { path }
+        // In a new folder GNU's `ls` may still be on its way, and nobody has to wait for it. But scripts for Bash need Bash.
+        let missing = n != "sh" && self.vfs.on_its_way(&path) || self.vfs.look(&path).await.is_err();
+        if missing && self.vfs.look(&ours).await.is_ok() { ours } else { path }
     }
     /// Resolves a path to something that is only looked at.
     /// Where `/proc/PID/exe`, `cwd` or `root` leads, and what comes behind it in the path.
@@ -652,6 +655,10 @@ impl Kernel {
         }
         if f.create && self.fixed(p, &w.path) && self.vfs.look(&w.path).await.is_err() { return Err(Error::new(Code::EACCES, w.path)); }
         let f = OpenFlags { mode: (p.ppid != 0).then(|| f.mode.unwrap_or(0o666) & !p.umask.get()), ..f };
+        if !(f.read || f.write || f.create || f.truncate) && let Ok(s) = self.vfs.look(&w.path).await && matches!(s.kind, NodeKind::Link | NodeKind::Pipe | NodeKind::Socket) {
+            if f.directory || w.must_be_dir { return Err(Error::new(Code::ENOTDIR, w.path)); }
+            return Ok(Val::Num(p.add_fd(self.desc(File::Spot(w.path), flags, f.rights))? as u64));
+        }
         if let Some((ino, mode)) = self.vfs.pipe(&w.path) {
             if f.create && f.exclusive { return Err(Error::new(Code::EEXIST, w.path)); }
             if f.directory || w.must_be_dir { return Err(Error::new(Code::ENOTDIR, w.path)); }
@@ -773,6 +780,7 @@ impl Kernel {
         // Of a pipe with a name that nobody has opened for writing yet, reading finds the end.
         let idle = d.flags.get().nonblock && !match &d.file { File::PipeRead(p) => p.readable(), _ => self.ready(&d, Want::Read) };
         match &d.file {
+            File::Spot(_) => Err(Code::EBADF.into()),
             File::Node(n) => { let b = self.vfs.read(n, at.unwrap_or(d.pos.get()), len).await?; if at.is_none() { d.pos.set(d.pos.get() + b.len() as u64); }
                 if !b.is_empty() && self.watchers.any() && let Some(p) = n.path() { self.watchers.tell(&p, inotify::ACCESS); } Ok(b) }
             File::Dir { .. } => Err(Code::EISDIR.into()),
@@ -787,7 +795,7 @@ impl Kernel {
             File::Null => Ok(vec![]),
             File::Zero | File::Full => Ok(vec![0; len]),
             File::Clipboard(c) => { let part = c.read(at.unwrap_or(d.pos.get()), len); if at.is_none() { d.pos.set(d.pos.get() + part.len() as u64); } Ok(part) }
-            File::Random => { let mut b = vec![0; len]; self.host.random(&mut b); Ok(b) }
+            File::Random(_) => { let mut b = vec![0; len]; self.host.random(&mut b); Ok(b) }
             File::Window(_) => Err(Code::EINVAL.into()),
             File::PipeWrite(_) | File::Sound(_) | File::Dsp(_) => Err(Code::EBADF.into()),
             File::Event(e) => self.interruptible(p, e.take()).await.map(|v| v.to_le_bytes().to_vec()),
@@ -840,6 +848,7 @@ impl Kernel {
         let d = p.fd(fd)?;
         if !d.flags.get().write { return Err(Code::EBADF.into()); }
         match &d.file {
+            File::Spot(_) => return Err(Code::EBADF.into()),
             File::Node(n) => {
                 let pos = if at.is_none() && d.flags.get().append { None } else { Some(at.unwrap_or(d.pos.get())) };
                 let data = if data.is_empty() || p.limits.borrow().is_empty() { data } else { let room = self.room_in_file(p, pos.unwrap_or_else(|| n.size()))?; &data[..data.len().min(room.min(1 << 31) as usize)] };
@@ -869,7 +878,7 @@ impl Kernel {
             File::Datagram(s) => return self.interruptible(p, self.send_datagram(p, s, None, data, !d.flags.get().nonblock)).await?.map(|n| Val::Num(n as u64)),
             File::Dsp(s) => return Ok(Val::Num((if d.flags.get().nonblock { s.write(self, data, true).await } else { self.interruptible(p, s.write(self, data, false)).await? })? as u64)),
             File::Sound(s) => return Ok(Val::Num((if d.flags.get().nonblock { s.write(data, true).await } else { self.interruptible(p, s.write(data, false)).await? })? as u64)),
-            File::Null | File::Zero | File::Random => {}
+            File::Null | File::Zero | File::Random(_) => {}
             File::Full => return Err(Code::ENOSPC.into()),
             File::Clipboard(c) => c.write(data)?,
             File::Event(e) => {
@@ -926,7 +935,14 @@ impl Kernel {
             File::Timer { .. } | File::Signals(_) | File::Epoll(_) => i.kind = FdKind::Event,
             File::Watcher(w) => { i.kind = FdKind::Watcher; i.size = w.len() as u64; }
             File::Made(_) => i.kind = FdKind::File,
-            File::Null | File::Zero | File::Full | File::Random | File::Clipboard(_) | File::Dsp(_) => {}
+            File::Spot(path) => {
+                let s = self.vfs.look(path).await.ok();
+                i.kind = match s.as_ref().map(|s| s.kind) { Some(NodeKind::Pipe) => FdKind::Pipe, Some(NodeKind::Socket) => FdKind::Socket, _ => FdKind::Link };
+                if let Some(s) = s { i.size = s.size; i.mtime_ms = s.mtime_ms; i.atime_ms = s.atime_ms; i.ino = s.ino; i.mode = s.mode; i.links = s.links; }
+            }
+            // Linux's numbers of these devices.
+            File::Null => i.ino = 3, File::Zero => i.ino = 5, File::Full => i.ino = 7, File::Random(n) => i.ino = *n as u64, File::Dsp(_) => i.ino = 14 << 8 | 3,
+            File::Clipboard(_) => {}
         }
         Ok(Val::FdInfo(i))
     }

@@ -65,5 +65,9 @@ The first `find` through `/usr` (4,417 files) went from 13.6 to 4.4 s in `ure-mt
 ## Cannot do
 Owners (the browser API has none). Links, modes and set times are kept by URE itself ([ADR 0037](0037-symbolic-links.md), [ADR 0041](0041-what-the-browser-does-not-store.md)). Directory rename moves file by file: after an interruption each file is in the old or the new place, never lost. A file being modified is held in memory.
 
+**Repositories.** Chrome keeps pages from making a `.git`, and from writing the parts of one that name programs to start. URE respects that. What URE makes under this name is stored as `.gi` and U+F074, which no program outside takes for a repository; a `.git` from outside comes first and stays protected.
+
+**When it saves.** Changed files are saved shortly after the last write. That waits while programs write, remove or move files, at most until the usual limit, because many small saves in between slow both down.
+
 ## Evolution
 Backends implement one small interface (memory, directory handle). OPFS uses the same directory-handle backend and serves browsers without `showDirectoryPicker`, with zip import/export.

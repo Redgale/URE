@@ -274,3 +274,6 @@ t!(times_that_programs_set_are_kept, |d, j| {
     let (v, _) = boot(&d, &j, NEVER).await; assert_eq!((times(&v, "/a").await, times(&v, "/d/b").await, times(&v, "/d").await, times(&v, "/c").await), ((-5000.5, 7000.0), (1e9, b), (2e9, d1), (was, 3e9))); assert!(times(&v, "/w").await.0 > 5.0, "written since");
     v.rename("/d", "/e").await.unwrap(); v.sync().await.unwrap(); let (v, _) = boot(&d, &j, NEVER).await; assert_eq!((times(&v, "/e/b").await, times(&v, "/e").await), ((1e9, b), (2e9, d1))); v.unlink("/a").await.unwrap(); put(&v, "/a", "z").await; assert!(times(&v, "/a").await.0 > 7000.0);
 });
+
+t!(helpers_below_libexec_are_programs, |d, j| { let (v, _) = boot(&d, &j, NEVER).await; v.mkdirp("/usr/libexec/git-core").await.unwrap(); v.mkdirp("/usr/lib/x").await.unwrap();
+    for (p, mode) in [("/usr/libexec/git-core/git-submodule", Some(0o755)), ("/usr/lib/x/script", Some(0o644))] { let f = v.open(p, OpenFlags { mode: Some(0o644), ..W }).await.unwrap(); v.write(&f, None, b"#!/bin/sh\n").await.unwrap(); v.release(f); assert_eq!(v.stat(p).await.unwrap().mode, mode, "{p}"); } });

@@ -210,6 +210,7 @@ impl Backend for Arriving {
     async fn remove(&self, path: &str) -> Result<()> { self.still(path).await; self.real.remove(path).await }
     fn on_outside(&self, heard: vfs::Heard) { self.real.on_outside(heard); }
     fn changed_outside(&self, path: &str) { self.real.changed_outside(path); }
+    fn on_its_way(&self, path: &str) -> bool { self.files.borrow().contains(path) }
     fn changes(&self) -> Option<usi::Changes> { self.real.changes() }
     async fn move_file(&self, from: &str, to: &str) -> Result<bool> { self.still(from).await; self.still(to).await; self.real.move_file(from, to).await }
 }

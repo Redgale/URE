@@ -27,4 +27,8 @@ Each command of coreutils is a program of its own, not one program with a hundre
 
 URE's musl has the `BUFSIZ` of glibc since then, 8192 instead of 1024 bytes. Commands that write much text are two to four times as fast with it, and so are other programs for Linux.
 
+In a new folder, these tools arrive during the first half minute. Until one is there, the one of the same name in `/system/bin` answers instead of letting the user wait. `/bin/sh` does wait, as scripts for Bash need Bash.
+
+They ask more of the system than Toybox did. So since then a link, a named pipe and the place of a socket can be opened as a place only (`O_PATH`), an opened device has the numbers of its path, files take whole blocks of 4 KB, and there is `/proc/self/mountinfo` (`tests/fixtures/linux/places.c`).
+
 **Tested** by `tests/browser/tools.test.mjs`, which compares what `tests/fixtures/tools.sh` prints with GNU's tools on Linux.

@@ -94,6 +94,7 @@ async fn waits<F: Future + Unpin>(f: &mut F) -> bool { tokio::time::timeout(Dura
     real.write("/usr/bin/old", b"o").await.unwrap(); real.write("/usr/bin/cc", b"last version").await.unwrap();
     let b = Arriving::new(real.clone());
     b.coming(["/usr/bin/cc", "/usr/bin/make", "/usr/lib/python/a.py"].map(String::from).into());
+    assert!(b.on_its_way("/usr/bin/cc") && !b.on_its_way("/usr/bin") && !b.on_its_way("/usr/bin/ls"));
     // What is there already, and what is not coming, answers at once.
     assert_eq!(text(&b, "/usr/bin/old").await.unwrap(), "o"); assert_eq!(b.stat("/usr/bin/nope").await.unwrap_err().code, Code::ENOENT); b.write("/tmp/x", b"x").await.unwrap();
     // Folders show what they will contain.

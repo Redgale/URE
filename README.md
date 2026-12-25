@@ -17,7 +17,7 @@ The button next to **URE** on the taskbar turns on full screen. In Chrome and Ed
 Try in the terminal: `help`, `ls /usr/bin /system/bin`, `seq 1 1000 | sort -rn | head`, or copy a `wasm32-wasip1` program into the folder and run it.
 
 ## What to expect
-URE has a desktop with files and shortcuts, a file manager, a text editor, an image viewer, a System Monitor and Settings. Its terminal runs GNU Bash with job control, GNU's own tools (coreutils, `grep`, `sed`, `awk`, `find`, `diff`, `tar`, `gzip`, `patch`), `xz` and `bzip2`, about 45 more such as `ps`, `top` and `vi` (Toybox), and these languages:
+URE has a desktop with files and shortcuts, a file manager, a text editor, an image viewer, a System Monitor and Settings. Its terminal runs GNU Bash with job control, GNU's own tools (coreutils, `grep`, `sed`, `awk`, `find`, `diff`, `tar`, `gzip`, `patch`), `xz` and `bzip2`, the editor `nano` and the pager `less`, about 45 more such as `ps`, `top` and `vi` (Toybox), and these languages:
 
 | Language | Commands | Try |
 |---|---|---|
@@ -36,6 +36,7 @@ URE has a desktop with files and shortcuts, a file manager, a text editor, an im
 | R 4.6, for statistics, with packages from CRAN written in R, C and C++. Not inside the HTML file: copy `r.urepkg` into the folder and double-click it | `R`, `Rscript` | `Rscript -e 'summary(lm(mpg ~ wt, mtcars))'` |
 | Kotlin 2.5, for the JVM. Not inside the HTML file: it needs `java.urepkg` and `kotlin.urepkg` | `kotlinc`, `kotlinr` | `kotlinc a.kt -include-runtime -d a.jar && java -jar a.jar` |
 | Rust, experimental. Not inside the HTML file: copy `rust.urepkg` (59 MB) into the folder and double-click it. Needs `ure-mt.html` | `rustc` | `rustc -O main.rs && ./main` |
+| Git 2.56. Not inside the HTML file: copy `git.urepkg` into the folder and double-click it. Without SSH | `git` | `git clone https://…` |
 
 The first start in a new folder takes some seconds longer, because it unpacks the compilers and Python there (160 MB).
 

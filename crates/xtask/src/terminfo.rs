@@ -21,3 +21,18 @@ pub fn terminfo() -> Res<(Manifest, Files)> {
         license: "X11-distribute-modifications-variant".into(), homepage: "https://invisible-island.net/ncurses/".into(), ..Manifest::default()
     }, f))
 }
+
+/// ncurses itself, for programs in C: its headers in `include`, `libncursesw.a` in `lib`.
+pub fn ncurses() -> Res<std::path::PathBuf> {
+    use std::{fs, process::{Command, Stdio}};
+    let (cc, libc) = (crate::musl::compiler()?, crate::musl::musl()?);
+    crate::unix::kept("ncurses", &[NCURSES.sha256.as_bytes(), &crate::unix::contents(&libc)?, &fs::read(&cc)?, crate::musl::LAST_STEPS.as_bytes()], |dir| {
+        crate::unix::unpack(&NCURSES, dir)?;
+        let source = dir.join("ncurses-6.5");
+        crate::python::quiet(Command::new("./configure").args(["--build=x86_64-pc-linux-gnu", "--host=wasm32-unknown-linux-musl", &format!("--prefix={}", dir.display()), "--enable-widec", "--without-cxx", "--without-cxx-binding", "--without-ada", "--without-manpages", "--without-progs", "--without-tests", "--without-debug", "--disable-stripping", "--with-default-terminfo-dir=/usr/share/terminfo", "--with-terminfo-dirs=/usr/share/terminfo", "--disable-db-install"])
+            .env("CC", &cc).envs([("AR", "llvm-ar"), ("RANLIB", "llvm-ranlib"), ("NM", "llvm-nm"), ("STRICT_CALLS", "1")]).stdout(Stdio::null()), &source)?;
+        // Not together: it makes the same header for each of them.
+        for goal in ["libs", "install.libs", "install.includes"] { crate::python::quiet(Command::new("make").args(["-j8", goal]), &source)?; }
+        Ok(fs::remove_dir_all(&source)?)
+    })
+}

@@ -99,14 +99,15 @@ impl Node {
             FdKind::File => 0o100644, FdKind::Dir => 0o40755, FdKind::Tty | FdKind::Null => 0o20666, FdKind::Pipe => 0o10600, FdKind::Socket | FdKind::Packets | FdKind::Datagram => 0o140777,
             // Linux gives these no kind either.
             FdKind::Window | FdKind::Event | FdKind::Sound | FdKind::Watcher => 0o600,
+            FdKind::Link => 0o120777,
         };
         let mode = i.mode.map_or(mode, |m| mode & 0o170000 | m as u32);
-        let device = match i.kind { FdKind::Null => (1, 3), FdKind::Tty => terminal(i.ino).1, _ => (0, 0) };
-        Node { mode, size: if i.kind == FdKind::File { i.size } else { 0 }, mtime_ms: i.mtime_ms, atime_ms: i.atime_ms, ino: i.ino, links: i.links, device }
+        let device = match i.kind { FdKind::Null if i.ino == 0 => (0, 0), FdKind::Null => (if i.ino > 255 { i.ino as u32 >> 8 } else { 1 }, i.ino as u32 & 255), FdKind::Tty => terminal(i.ino).1, _ => (0, 0) };
+        Node { mode, size: if matches!(i.kind, FdKind::File | FdKind::Link) { i.size } else { 0 }, mtime_ms: i.mtime_ms, atime_ms: i.atime_ms, ino: if i.kind == FdKind::Null { i.ino & 255 } else { i.ino }, links: i.links, device }
     }
     /// `struct statx`, 256 bytes.
     fn statx(&self) -> Vec<u8> {
-        let mut o = Out::default().u32(0xfff).u32(PAGE).u64(0).u32(self.links).u32(UID).u32(UID).u16(self.mode as u16).u16(0).u64(self.ino).u64(self.size).u64(self.size.div_ceil(512)).u64(0);
+        let mut o = Out::default().u32(0xfff).u32(PAGE).u64(0).u32(self.links).u32(UID).u32(UID).u16(self.mode as u16).u16(0).u64(self.ino).u64(self.size).u64(self.size.div_ceil(PAGE as u64) * (PAGE as u64 / 512)).u64(0);
         // Read, made, its data or anything else about it changed.
         for ms in [self.atime_ms, self.mtime_ms, self.mtime_ms, self.mtime_ms] { o = o.time(ms); }
         // The devices, the terminals and everything else are three file systems, as on Linux. Some of their files have the same `ino`.
@@ -231,7 +232,8 @@ async fn link(c: &Core, path: &str) -> Result<Option<String>> {
             Some(fd) => {
                 let i = c.info(fd).await.map_err(|_| Code::ENOENT)?;
                 Some(match i.kind {
-                    FdKind::File | FdKind::Dir => c.sys(Req::PathOf { fd }).await?.text()?,
+                    FdKind::File | FdKind::Dir | FdKind::Link => c.sys(Req::PathOf { fd }).await?.text()?,
+                    FdKind::Pipe | FdKind::Socket if let Ok(Val::Text(path)) = c.sys(Req::PathOf { fd }).await => path,
                     FdKind::Tty => terminal(i.ino).0, FdKind::Null => "/dev/null".into(),
                     FdKind::Pipe => format!("pipe:[{}]", i.ino), FdKind::Socket | FdKind::Packets | FdKind::Datagram => format!("socket:[{}]", i.ino),
                     FdKind::Event => "anon_inode:[eventfd]".into(), FdKind::Watcher => "anon_inode:inotify".into(), FdKind::Window => "anon_inode:[ure-window]".into(), FdKind::Sound => "anon_inode:[ure-sound]".into(),
@@ -276,18 +278,24 @@ async fn at_file(c: &Core, dir: u32, path: u32) -> Result<bool> {
 pub async fn node(c: &Core, dir: u32, path: u32, flags: u32) -> Result<Node> {
     let mut at = at(c, dir, path, flags).await?;
     if let (Some(fd), true) = (at.dir, at.path.is_empty()) { return Ok(Node::open(&c.info(fd).await?)); }
+    // What a process has open is a link itself only if it was opened as one.
+    let mut opened = false;
     if at.dir.is_none() && let Some(to) = link(c, &at.path).await? {
         if flags & AT_SYMLINK_NOFOLLOW != 0 { return Ok(Node { mode: 0o120777, size: 0, mtime_ms: js_sys::Date::now(), atime_ms: js_sys::Date::now(), ino: 1, links: 1, device: (0, 0) }); }
         if !to.starts_with('/') { let fd = at.path.rsplit('/').next().and_then(|n| n.parse().ok()).ok_or(Code::ENOENT)?; return Ok(Node::open(&c.info(fd).await?)); }
-        at.path = to;
+        at.path = to; opened = true;
     }
     let path = at.path.clone();
-    Ok(Node::of(&c.sys(if flags & AT_SYMLINK_NOFOLLOW != 0 { Req::LinkStat { at } } else { Req::Stat { at } }).await?.stat()?, &path))
+    Ok(Node::of(&c.sys(if flags & AT_SYMLINK_NOFOLLOW != 0 || opened { Req::LinkStat { at } } else { Req::Stat { at } }).await?.stat()?, &path))
 }
 
 async fn read(c: &Core, fd: Fd, parts: &[(u32, u32)], place: Option<u64>) -> Result<i32> {
     let total: u64 = parts.iter().map(|p| p.1 as u64).sum();
-    let data = c.sys(Req::Read { fd, len: total.min(usi::MAX_IO as u64) as u32, at: place }).await?.data()?;
+    let data = match c.sys(Req::Read { fd, len: total.min(usi::MAX_IO as u64) as u32, at: place }).await {
+        // A folder that was opened only as a place.
+        Err(e) if e.code == Code::EISDIR && !c.info(fd).await?.flags.read => return no(Code::EBADF),
+        r => r?.data()?,
+    };
     let mut rest = &data[..];
     for (p, l) in parts { let n = rest.len().min(*l as usize); c.memory.put(*p, &rest[..n])?; rest = &rest[n..]; }
     Ok(data.len() as i32)
@@ -659,15 +667,21 @@ pub async fn answer(c: &Rc<Core>, n: u32, a: [u32; 6]) -> Result<i32> {
         }
         49 => done(c, Req::Chdir { path: m.c_text(a[0])? }).await,
         50 => { if c.info(fd).await?.kind != FdKind::Dir { return no(Code::ENOTDIR); } let path = c.sys(Req::PathOf { fd }).await?.text()?; done(c, Req::Chdir { path }).await }
-        52 => match c.info(fd).await?.kind {
+        52 => match c.info(fd).await? {
+            // Opened only as a place.
+            i if !i.flags.read && !i.flags.write => no(Code::EBADF),
+            i => match i.kind {
             FdKind::File | FdKind::Dir | FdKind::Tty => done(c, Req::Chmod { at: At { dir: Some(fd), path: String::new() }, mode: a[1] as u16 & 0o7777 }).await,
             _ => Ok(0),
-        },
+        } },
         53 | 452 => {
             let flags = if n == 452 { a[3] } else { 0 };
             if flags & AT_SYMLINK_NOFOLLOW != 0 && node(c, a[0], a[1], flags).await?.mode & 0o170000 == 0o120000 { return no(Code::ENOTSUP); }
             let mut at = at(c, a[0], a[1], flags).await?;
-            if at.dir.is_none() && let Some(l) = link(c, &at.path).await? && l.starts_with('/') { at.path = l; }
+            if at.dir.is_none() && let Some(l) = link(c, &at.path).await? && l.starts_with('/') {
+                if c.sys(Req::LinkStat { at: l.as_str().into() }).await?.stat()?.kind == NodeKind::Link { return no(Code::ENOTSUP); }
+                at.path = l;
+            }
             done(c, Req::Chmod { at, mode: a[2] as u16 & 0o7777 }).await
         }
         54 | 55 => {
@@ -1007,7 +1021,7 @@ mod tests {
         let b = Node { mode: 0o100644, size: 1025, mtime_ms: 1500.0, atime_ms: 2500.0, ino: 7, links: 2, device: (1, 3) }.statx();
         assert_eq!(b.len(), 256);
         assert_eq!((b[28], b[29]), (0xa4, 0x81));
-        assert_eq!((b[32], b[40..42].to_vec(), b[48]), (7, vec![1, 4], 3));
+        assert_eq!((b[32], b[40..42].to_vec(), b[48]), (7, vec![1, 4], 8));
         assert_eq!((b[136], b[140]), (0, 5), "devices are on a file system of their own");
         // The change time: seconds at 112, nanoseconds at 120. The device's numbers follow at 128.
         assert_eq!((b[112], u32::from_le_bytes([b[120], b[121], b[122], b[123]]), b[128], b[132]), (1, 500_000_000, 1, 3));

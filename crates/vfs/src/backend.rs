@@ -38,6 +38,8 @@ pub trait Backend {
     async fn remove(&self, path: &str) -> Result<()>;
     /// Something here was changed by another hand: what was remembered of it is no longer true.
     fn changed_outside(&self, _path: &str) {}
+    /// Whether somebody is still putting this file in place, so that whoever opens it would wait.
+    fn on_its_way(&self, _path: &str) -> bool { false }
     /// Counts what others changed here, as far as it was heard of. None while nobody would tell.
     fn changes(&self) -> Option<Changes> { None }
     /// Calls this for changes, as far as storage hears of them. Some of them are URE's own.

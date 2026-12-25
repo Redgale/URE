@@ -31,6 +31,10 @@ The package `browser` contains what loads pages in the Browser (`sdk/browser`), 
 
 The package `gnu` contains [GNU](https://www.gnu.org/software/) coreutils 9.13, grep 3.12, sed 4.10, awk 5.4.2, diffutils 3.12, findutils 4.11.0, tar 1.35, gzip 1.15 and patch 2.8.1 (**GPL-3.0-or-later**), [xz](https://tukaani.org/xz/) 5.8.5 (**0BSD**) and [bzip2](https://sourceware.org/bzip2/) 1.0.8 (**bzip2-1.0.6**), unchanged and linked with musl. Their sources, without manuals, translations and tests, and the script that builds them are in the package itself (`/usr/src/gnu`).
 
+The package `nano` contains [GNU nano](https://www.nano-editor.org) 9.4, Copyright (C) Free Software Foundation, Inc. (**GPL-3.0-or-later**), and [less](https://www.greenwoodsoftware.com/less/) 710, Copyright (C) Mark Nudelman (**GPL-3.0-or-later** or the Less License), both unchanged and linked with musl and [ncurses](https://invisible-island.net/ncurses/) 6.5 (**X11-distribute-modifications-variant**). Their sources are in the package itself (`/usr/src/nano`).
+
+The package `git.urepkg`, which is made only on request, contains [Git](https://git-scm.com) 2.56.1, Copyright (C) Linus Torvalds and contributors (**GPL-2.0-only**, parts under licences compatible with it), unchanged and linked with musl, zlib, libcurl and OpenSSL (see below at `curl`). Its source, without its tests, manuals and translations, is in the package itself (`/usr/src/git`).
+
 The package `toybox` contains [Toybox](https://landley.net/toybox/) 0.8.15, 0BSD, linked with wasi-libc. URE's patch is in `sdk/toybox`.
 
 The package `lua` contains [Lua](https://www.lua.org) 5.5.1, Copyright (C) 1994-2026 Lua.org, PUC-Rio, MIT, linked with musl. It is not changed. The licence is in `/usr/share/licenses/lua`.
