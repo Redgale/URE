@@ -380,9 +380,13 @@ impl Inner {
     async fn stat_with(&self, path: &str, fresh: bool) -> Result<Stat> {
         let path = &*self.real(path);
         if let Some(s) = self.stat_link(path) { return Ok(s); }
-        if let Some(n) = self.node(path) && n.st.borrow().dirty { return Ok(Stat { kind: NodeKind::File, size: n.size(), mtime_ms: n.mtime_ms(), atime_ms: n.st.borrow().read_ms.unwrap_or_else(|| n.mtime_ms()), ino: n.ino, mode: self.mode_of(path, &n), links: self.count_names(path) }); }
+        let unsaved = || self.node(path).filter(|n| n.st.borrow().dirty).map(|n| Stat { kind: NodeKind::File, size: n.size(), mtime_ms: n.mtime_ms(), atime_ms: n.st.borrow().read_ms.unwrap_or_else(|| n.mtime_ms()), ino: n.ino, mode: self.mode_of(path, &n), links: self.count_names(path) });
+        if let Some(s) = unsaved() { return Ok(s); }
+        let before = self.times.get(path);
         let s = if fresh { self.backend.stat(path).await? } else { self.backend.glance(path).await? };
-        let set = self.time(path, s.mtime_ms);
+        // Meanwhile it may have been written, and even saved. Then the browser's time is not yet known for what it is, or no longer.
+        if s.kind == NodeKind::File && let Some(s) = unsaved() { return Ok(s); }
+        let set = self.time(path, s.mtime_ms).or(before.filter(|t| t.basis == s.mtime_ms));
         let unknown = s.kind == NodeKind::Dir && s.mtime_ms == 0.0;
         let mode = if s.kind == NodeKind::File { self.mode_seen(path, &s).await } else { self.mode(path) };
         let mtime_ms = set.map_or(if unknown { NO_TIME_MS } else { s.mtime_ms }, |t| t.ms);

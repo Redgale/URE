@@ -9,7 +9,8 @@ impl Clock for TokioClock {
 }
 /// The memory backend plus the failures a real folder can produce.
 #[derive(Default)]
-struct Disk { mem: MemoryBackend, /** What the browser will not write. */ refused: RefCell<String>, /** Files being written now, and the most there were. */ writing: Cell<(u32, u32)>, /** Bytes and times that contents were read. */ reads: Rc<Cell<(u64, u32)>>, revoked: Cell<bool>, full: Cell<bool>, slow: Cell<bool>, no_move: Cell<bool>, moves: Cell<u32>, /** The next reading fails, as when a file changed after it was opened. */ stale: Rc<Cell<bool>>, /** What was seen a moment ago: nothing. */ outdated: Cell<bool>, writes: Cell<u32>, /** Questions asked; each is a slow round trip in a browser. */ asked: Cell<u32> }
+struct Disk { mem: MemoryBackend, /** What the browser will not write. */ refused: RefCell<String>, /** Files being written now, and the most there were. */ writing: Cell<(u32, u32)>, /** Bytes and times that contents were read. */ reads: Rc<Cell<(u64, u32)>>, revoked: Cell<bool>, full: Cell<bool>, slow: Cell<bool>, /** The next `stat` finds what is there after the first of these milliseconds, and says so after the second; writing says that it is done after the third. */ late: Cell<(u64, u64, u64)>, no_move: Cell<bool>, moves: Cell<u32>, /** The next reading fails, as when a file changed after it was opened. */ stale: Rc<Cell<bool>>, /** What was seen a moment ago: nothing. */ outdated: Cell<bool>, writes: Cell<u32>, /** Questions asked; each is a slow round trip in a browser. */ asked: Cell<u32> }
+async fn wait(ms: u64) { if ms > 0 { tokio::time::sleep(Duration::from_millis(ms)).await; } }
 struct Counted(Rc<dyn Blob>, Rc<Cell<(u64, u32)>>, Rc<Cell<bool>>);
 #[async_trait::async_trait(?Send)]
 impl Blob for Counted { async fn read(&self, a: u64, b: u64) -> Result<Vec<u8>> { if self.2.take() { return Err(Code::EIO.into()); } let r = self.0.read(a, b).await?; let (n, times) = self.1.get(); self.1.set((n + r.len() as u64, times + 1)); Ok(r) } }
@@ -19,7 +20,7 @@ impl Disk {
 }
 #[async_trait::async_trait(?Send)]
 impl Backend for Disk {
-    async fn stat(&self, p: &str) -> Result<BackendStat> { self.check()?; self.asked.set(self.asked.get() + 1); self.mem.stat(p).await }
+    async fn stat(&self, p: &str) -> Result<BackendStat> { self.check()?; self.asked.set(self.asked.get() + 1); let (a, b, c) = self.late.get(); self.late.set((0, 0, c)); wait(a).await; let r = self.mem.stat(p).await; wait(b).await; r }
     async fn list(&self, p: &str) -> Result<Vec<(String, NodeKind)>> { self.check()?; self.mem.list(p).await }
     async fn glance(&self, p: &str) -> Result<BackendStat> { if self.outdated.get() { return Err(Error::new(Code::ENOENT, p)); } self.stat(p).await }
     async fn glance_list(&self, p: &str) -> Result<Vec<(String, NodeKind)>> { if self.outdated.get() { return Ok(vec![]); } self.list(p).await }
@@ -31,7 +32,7 @@ impl Backend for Disk {
         let (n, most) = self.writing.get(); self.writing.set((n + 1, most.max(n + 1)));
         if self.slow.get() { tokio::time::sleep(Duration::from_millis(10)).await; }
         let (n, most) = self.writing.get(); self.writing.set((n - 1, most));
-        self.writes.set(self.writes.get() + 1); self.mem.write(p, d).await
+        self.writes.set(self.writes.get() + 1); let r = self.mem.write(p, d).await; wait(self.late.get().2).await; r
     }
     async fn mkdir(&self, p: &str) -> Result<()> { self.check()?; self.mem.mkdir(p).await }
     async fn remove(&self, p: &str) -> Result<()> { self.check()?; self.asked.set(self.asked.get() + 1); self.mem.remove(p).await?; if self.slow.get() { tokio::time::sleep(Duration::from_millis(5)).await; } Ok(()) }
@@ -107,6 +108,10 @@ t!(flush_racing_with_unlink_or_rename_does_not_resurrect, |d, j| { let _ = &d; f
     let (a, b) = futures::join!(async { if op == "unlink" { v.unlink("/a").await } else { v.rename("/a", "/b").await } }, async { tokio::time::sleep(Duration::from_millis(2)).await; v.sync().await }); a.unwrap(); b.unwrap(); v.sync().await.unwrap();
     let l: Vec<_> = d.list("/").await.unwrap().into_iter().map(|e| e.0).collect(); assert_eq!(l, if op == "unlink" { vec![] } else { vec!["b".to_string()] }, "{op}"); } });
 t!(saving_later_does_not_make_a_file_newer, |d, j| { let (v, _) = boot(&d, &j, NEVER).await; put(&v, "/a.o", "x").await; let was = v.stat("/a.o").await.unwrap().mtime_ms; tokio::time::sleep(Duration::from_millis(20)).await; v.sync().await.unwrap(); assert_eq!(v.stat("/a.o").await.unwrap().mtime_ms, was); });
+// An editor that asks for its file's time while the file is being saved would take a later one for a change by somebody else.
+t!(a_file_saved_while_someone_asks_for_its_time_is_not_newer, |d, j| { for late in [(20, 0, 60), (0, 60, 0)] { let (v, _) = boot(&d, &j, NEVER).await; put(&v, "/a", "x").await; v.sync().await.unwrap(); let old = v.stat("/a").await.unwrap().mtime_ms;
+    d.late.set(late); let (seen, new) = futures::join!(async { v.stat("/a").await.unwrap().mtime_ms }, async { tokio::time::sleep(Duration::from_millis(5)).await; put(&v, "/a", "y").await; let new = v.stat("/a").await.unwrap().mtime_ms; v.sync().await.unwrap(); new });
+    d.late.set((0, 0, 0)); assert!(seen == old || seen == new, "{late:?}: {seen}, neither {old} nor {new}"); assert_eq!(v.stat("/a").await.unwrap().mtime_ms, new); } });
 t!(set_time_survives_commit, |d, j| { let (v, _) = boot(&d, &j, NEVER).await; put(&v, "/a", "x").await; v.set_times("/a", Some(5000.0), None).await.unwrap(); assert_eq!(v.stat("/a").await.unwrap().mtime_ms, 5000.0); v.sync().await.unwrap(); assert_eq!(v.stat("/a").await.unwrap().mtime_ms, 5000.0); put(&v, "/a", "y").await; assert_ne!(v.stat("/a").await.unwrap().mtime_ms, 5000.0); });
 t!(parts_of_large_files_are_read_once, |d, j| { let big: Vec<u8> = (0..40usize << 20).map(|i| (i / 777) as u8).collect(); d.mem.write("/big", &big).await.unwrap(); let (v, _) = boot(&d, &j, NEVER).await;
     // As Java reads classes from its library: here and there, a little each time, and again when it is started again.
