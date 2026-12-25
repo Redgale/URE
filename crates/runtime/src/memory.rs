@@ -20,9 +20,9 @@ impl Memory {
     pub fn get(&self, ptr: u32, len: u32) -> Result<Vec<u8>> { Ok(self.range(ptr, len)?.to_vec()) }
     /// A copy outside the program's memory, which can be handed to another thread.
     pub fn copy(&self, ptr: u32, len: u32) -> Result<Uint8Array> { Ok(self.range(ptr, len)?.slice(0, len)) }
-    pub fn all(&self) -> Result<Uint8Array> { self.copy(0, self.size()) }
-    /// Makes the memory what it was when `all` copied it. It may have grown since; what is new holds nothing that was known then.
-    pub fn restore(&self, was: &Uint8Array) -> Result<()> { let v = self.view().ok_or(Code::EFAULT)?; v.set(was, 0); v.fill(0, was.length(), v.length()); Ok(()) }
+    pub fn from(&self, ptr: u32) -> Result<Uint8Array> { self.copy(ptr, self.size().checked_sub(ptr).ok_or(Code::EFAULT)?) }
+    /// Makes the memory what it was when `from` copied it. It may have grown since; what is new holds nothing that was known then.
+    pub fn restore(&self, ptr: u32, was: &Uint8Array) -> Result<()> { let v = self.view().ok_or(Code::EFAULT)?; v.set(was, ptr); v.fill(0, ptr + was.length(), v.length()); Ok(()) }
     pub fn put(&self, ptr: u32, data: &[u8]) -> Result<()> { let r = self.range(ptr, data.len() as u32)?; r.unchecked_ref::<Uint8Array>().copy_from(data); Ok(()) }
     pub fn u32(&self, ptr: u32) -> Result<u32> { let mut b = [0; 4]; self.range(ptr, 4)?.copy_to(&mut b); Ok(u32::from_le_bytes(b)) }
     pub fn u64(&self, ptr: u32) -> Result<u64> { Ok(self.u32(ptr)? as u64 | (self.u32(ptr.checked_add(4).ok_or(Code::EFAULT)?)? as u64) << 32) }

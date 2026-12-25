@@ -108,3 +108,265 @@
    free (dollar_vars[0]);
    dollar_vars[0] = exec_argv0 ? savestring (exec_argv0) : savestring (script_name);
    if (exec_argv0)
+--- a/execute_cmd.c
++++ b/execute_cmd.c
+@@ -94,6 +94,161 @@
+ 
+ #include "input.h"
+ 
++#if defined (__wasi__)
++/* URE: a copy of the shell that only starts a program is not worth making. Such a child runs here instead, in the shell's own memory, on
++   descriptors and signal settings of its own, until it has started the program or ends. Then the memory is put back, and the shell goes
++   on from where the child began (URE's Docs/architecture/decisions/0060-children-in-place.md). */
++#include <setjmp.h>
++#include <stdint.h>
++/* An address begins a child, and what is below it need not be kept. 0 goes back once the child has started a program, and -1 - N ends the
++   child with the code N first. All return the child's number. */
++__attribute__ ((import_module ("ure_v0"), import_name ("borrow"))) int ure_borrow (uintptr_t);
++__attribute__ ((import_module ("wasi_snapshot_preview1"), import_name ("proc_exit"))) _Noreturn void ure_proc_exit (int);
++extern int fail_glob_expansion;
++static enum { NOWHERE, WANTED, CHILD, PARENT } ure_place;
++static jmp_buf ure_begin;
++static uintptr_t ure_stack;
++static pid_t ure_child;
++static sigset_t ure_mask;
++
++static _Noreturn void
++ure_leave (uintptr_t how)
++{
++  pid_t child = ure_borrow (how);
++
++  ure_child = child;
++  ure_place = PARENT;
++  longjmp (ure_begin, 1);
++}
++
++/* The memory is put back to where make_child held signals back already. When it does so once more for the parent, this is what it has to
++   return to in the end. */
++void
++ure_outer_mask (sigset_t *mask)
++{
++  if (ure_place == PARENT)
++    *mask = ure_mask;
++}
++
++/* make_child calls this for fork. */
++pid_t
++ure_place_fork (void)
++{
++  if (ure_place == PARENT)
++    {
++      ure_place = NOWHERE;
++      return ure_child;
++    }
++  if (ure_place == WANTED)
++    {
++      /* What the child adds to the memory stays. So there is room beforehand. */
++      free (malloc (262144));
++      ure_place = CHILD;
++      if (ure_borrow (ure_stack) > 0)
++	return 0;
++      ure_place = NOWHERE;
++    }
++  return fork ();
++}
++
++/* This is where every program ends that has no more to say. */
++_Noreturn void
++_Exit (int code)
++{
++  if (ure_place == CHILD)
++    ure_leave (~(uintptr_t)(code & 255));
++  ure_proc_exit (code);
++}
++
++/* Some expansions fail by leaving for the shell's main loop, and others start programs. Those are not for a child that runs in the shell's
++   memory. Plain variables and patterns do neither. */
++static int
++ure_plain_word (char *s)
++{
++  for (; *s; s++)
++    {
++      if (*s == '`' || ((*s == '<' || *s == '>') && s[1] == '('))
++	return 0;
++      if (*s == '\\' && s[1])
++	s++;
++      else if (*s == '$')
++	{
++	  if (unbound_vars_is_error || (s[1] != '{' && legal_variable_starter ((unsigned char)s[1]) == 0))
++	    return 0;
++	  if (s[1] == '{')
++	    {
++	      for (s += 2; legal_variable_char ((unsigned char)*s); s++)
++		;
++	      if (*s != '}')
++		return 0;
++	    }
++	}
++    }
++  return 1;
++}
++
++/* A child that waits keeps the shell waiting. That makes no difference if the shell waits for the child anyway (WAITS). Otherwise it must
++   not open what could be a named pipe. */
++static int
++ure_plain_redirects (REDIRECT *r, int waits)
++{
++  for (; r; r = r->next)
++    {
++      if (r->rflags & REDIR_VARASSIGN)
++	return 0;
++      switch (r->instruction)
++	{
++	case r_duplicating_input:
++	case r_duplicating_output:
++	case r_move_input:
++	case r_move_output:
++	case r_close_this:
++	  break;
++	default:
++	  if (waits == 0 && strcmp (r->redirectee.filename->word, "/dev/null"))
++	    return 0;
++	  if (ure_plain_word (r->redirectee.filename->word) == 0)
++	    return 0;
++	}
++    }
++  return 1;
++}
++
++/* Whether a part of a pipeline, or a command in the background, does nothing but start a program that is there. */
++static int
++ure_starts_program (SIMPLE_COM *c)
++{
++  WORD_LIST *l;
++  char *name, *s;
++
++  if (c->words == 0 || echo_command_at_execute || fail_glob_expansion || ure_plain_redirects (c->redirects, 0) == 0)
++    return 0;
++  name = c->words->word->word;
++  for (s = name; *s; s++)
++    if (ISALNUM ((unsigned char)*s) == 0 && strchr ("_./+-", *s) == 0)
++      return 0;
++  for (l = c->words; l; l = l->next)
++    if ((l->word->flags & (W_ASSIGNMENT|W_COMPASSIGN)) || ure_plain_word (l->word->word) == 0)
++      return 0;
++  if (find_function (name) || find_shell_builtin (name) || (s = search_for_command (name, 0)) == 0)
++    return 0;
++  free (s);
++  return 1;
++}
++
++/* What make_child does first. The child must find it done, as it cannot be undone. */
++static int
++ure_may_begin (int async)
++{
++  if (job_control || interactive_shell || ure_place != NOWHERE)
++    return 0;
++  if (default_buffered_input != -1 && (async == 0 || default_buffered_input > 0))
++    sync_buffered_stream (default_buffered_input);
++  sigprocmask (SIG_BLOCK, (sigset_t *)NULL, &ure_mask);
++  return 1;
++}
++#endif
++
+ #if defined (ALIAS)
+ #  include "alias.h"
+ #endif
+@@ -4547,6 +4702,19 @@
+ 	 the process/job associated with this child. */
+       fork_flags = async ? FORK_ASYNC : 0;
+       xc = the_printed_command_except_trap;
++#if defined (__wasi__)
++      if (ure_starts_program (simple_command) && ure_may_begin (async))
++	{
++	  /* The child changes the variables. */
++	  const int in = pipe_in, out = pipe_out, was = result;
++
++	  ure_stack = (uintptr_t)__builtin_frame_address (0);
++	  if (setjmp (ure_begin) == 0)
++	    ure_place = WANTED;
++	  else
++	    pipe_in = in, pipe_out = out, result = was;
++	}
++#endif
+       if (make_child (p = xc ? savestring (xc) : savestring (""), fork_flags) == 0)
+ 	{
+ 	  already_forked = 1;
+@@ -5831,6 +5999,14 @@
+   else
+     {
+       fork_flags = async ? FORK_ASYNC : 0;
++#if defined (__wasi__)
++      if (command && ure_plain_redirects (redirects, async == 0 && pipe_in == NO_PIPE && pipe_out == NO_PIPE) && ure_may_begin (async))
++	{
++	  ure_stack = (uintptr_t)__builtin_frame_address (0);
++	  if (setjmp (ure_begin) == 0)
++	    ure_place = WANTED;
++	}
++#endif
+       pid = make_child (p = savestring (command_line), fork_flags);
+     }
+ 
+@@ -6130,7 +6306,11 @@
+   size_t larray;
+ 
+   SETOSTYPE (0);		/* Some systems use for USG/POSIX semantics */
+-  execve (command, args, env);
++  i = execve (command, args, env);
++#if defined (__wasi__)
++  if (i == 0 && ure_place == CHILD)
++    ure_leave (0);
++#endif
+   i = errno;			/* error from execve() */
+   CHECK_TERMSIG;
+   SETOSTYPE (1);
+@@ -6233,6 +6413,23 @@
+ 	}
+     }
+ 
++#if defined (__wasi__)
++  /* The shell whose memory this is must not become the script's. */
++  if (ure_place == CHILD)
++    {
++      larray = strvec_len (args);
++      args = strvec_resize (args, larray + 2);
++      for (i = larray; i > 1; i--)
++	args[i] = args[i - 1];
++      args[larray + 1] = (char *)NULL;
++      args[0] = "bash";
++      args[1] = command;
++      if (execve ("/usr/bin/bash", args, env) == 0)
++	ure_leave (0);
++      return (EX_NOEXEC);
++    }
++#endif
++
+   /* We have committed to attempting to execute the contents of this file
+      as shell commands. */
+ 
+--- a/jobs.c
++++ b/jobs.c
+@@ -2284,6 +2284,12 @@
+ 
+   sigemptyset (&oset);
+   sigprocmask (SIG_BLOCK, &set, &oset);
++#if defined (__wasi__)
++  {
++    extern void ure_outer_mask (sigset_t *);	/* execute_cmd.c */
++    ure_outer_mask (&oset);
++  }
++#endif
+ 
+   /* Blocked in the parent, child will receive it after unblocking SIGTERM */
+   if (interactive_shell)
+@@ -2302,6 +2308,10 @@
+     sync_buffered_stream (default_buffered_input);
+ 
+   /* Create the child, handle severe errors.  Retry on EAGAIN. */
++#if defined (__wasi__)
++#  define fork ure_place_fork	/* execute_cmd.c */
++  extern pid_t ure_place_fork (void);
++#endif
+   while ((pid = fork ()) < 0 && errno == EAGAIN && forksleep < FORKSLEEP_MAX)
+     {
+       /* bash-4.2 */

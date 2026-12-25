@@ -43,7 +43,7 @@ imports! {
     93 ure "socket" 94 ure "bind" 95 ure "listen" 96 ure "connect" 97 ure "accept" 98 ure "socket_name" 99 ure "eventfd"
     100 ure "window_create" 101 ure "window_set" 102 ure "window_cursor" 103 ure "choose" 104 ure "sound_open" 105 ure "sound_control"
     106 ure "datagram" 107 ure "send_to" 108 ure "receive_from" 109 ure "socket_error"
-    110 linux "start_size" 111 linux "start" 112 linux "syscall" 126 linux "syscall64" 113 linux "borrow" 114 ure "limit" 115 ure "chmod" 116 ure "umask" 117 ure "mkfifo" 118 ure "next_mode" 119 ure "priority" 120 ure "cuts" 121 ure "window_pointer" 122 ure "space" 123 ure "chdir" 124 ure "cpu_alarm" 125 ure "await_signal"
+    110 linux "start_size" 111 linux "start" 112 linux "syscall" 126 linux "syscall64" 113 linux "borrow" 127 ure "borrow" 114 ure "limit" 115 ure "chmod" 116 ure "umask" 117 ure "mkfifo" 118 ure "next_mode" 119 ure "priority" 120 ure "cuts" 121 ure "window_pointer" 122 ure "space" 123 ure "chdir" 124 ure "cpu_alarm" 125 ure "await_signal"
 }
 
 #[wasm_bindgen]
@@ -72,7 +72,7 @@ pub fn dispatch(c: Rc<Core>, id: u32, a: Vec<i64>) -> Pin<Box<dyn Future<Output 
             100..=105 => return window(&c, id, &a).await.unwrap_or_else(|e| -if c.linux.get() { crate::linux::errno(e.code) } else { e.code as i32 }),
             110 => return crate::linux::start_size(&c),
             111 => return crate::linux::start(&c, u(&a, 0)).map_or(-1, |_| 0),
-            113 => return crate::linux::borrow(&c, u(&a, 0)).await,
+            113 | 127 => return crate::linux::borrow(&c, u(&a, 0)).await,
             126 => return crate::linux64::call(&c, u(&a, 0), u(&a, 1)).await,
             112 => return crate::linux::call(&c, u(&a, 0), std::array::from_fn(|i| u(&a, i + 1))).await,
             106..=109 | 114..=125 => return process(&c, id, &a).await.unwrap_or_else(|e| -(e.code as i32)),
@@ -195,8 +195,9 @@ async fn process(c: &Core, id: u32, a: &[i64]) -> Result<i32> {
             Ok(pid as i32)
         }
         68 => kill(c, u(a, 0) as i32, u(a, 1)).await,
+        69 if crate::linux::as_child(c) => number(c, Req::Getpid).await,
         69 => Ok(c.init.pid as i32),
-        73 => { let req = Req::Exec { path: c.memory.text(u(a, 0), u(a, 1))?, argv: list(2)?, env: env(4)?, cwd: c.memory.text(u(a, 6), u(a, 7))? }; c.sys(req).await?; Err(Code::EIO.into()) }
+        73 => { let req = Req::Exec { path: c.memory.text(u(a, 0), u(a, 1))?, argv: list(2)?, env: env(4)?, cwd: c.memory.text(u(a, 6), u(a, 7))? }; c.sys(req).await?; if crate::linux::as_child(c) { Ok(0) } else { Err(Code::EIO.into()) } }
         74 => {
             let (pid, flags) = (u(a, 0) as i32, u(a, 1));
             let who = match pid { -1 => usi::Who::Any, 0 => usi::Who::Group(0), p if p < 0 => usi::Who::Group(p.unsigned_abs()), p => usi::Who::Pid(p as u32) };
