@@ -103,6 +103,13 @@ line for cat
 x 1
 file
 1
+0077
+0027
+-rw-------
+drwx------
+-rw-r-----
+-rw-rw-r--
+-rw-r--r--
 i 40
 1 2 3
 1 3
