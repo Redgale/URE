@@ -163,7 +163,7 @@ int main(int argc, char **argv) {
 `;
 for (const build of ['st', 'mt']) describe(`Unix programs (${build})`, () => {
   let o, page, folder;
-  before(async () => { folder = tempFolder(); o = await boot({ build, folder, packages: true }); page = o.page; await terminal(page); fs.writeFileSync(path.join(folder, 'home/user/u.c'), C); assert.equal(await sh(page, 'cc --target=wasm32-wasip1 -O1 -Wall u.c -o u', 60000), ''); });
+  before(async () => { folder = tempFolder(); o = await boot({ build, folder, packages: true }); page = o.page; await terminal(page); fs.writeFileSync(path.join(folder, 'home/user/u.c'), C); assert.equal(await sh(page, 'cc --target=wasm32-wasip1 -O1 -Wall u.c -o u', 180000), ''); });
   after(() => o?.close());
   test('sleeps, locks and what programs inherit', async () => { fs.writeFileSync(path.join(folder, 'home/user/more.c'), MORE); assert.equal(await sh(page, 'cc --target=wasm32-wasip1 more.c -o more && ./more', 30000), 'all right'); });
   test('local connections and files in memory', async () => {

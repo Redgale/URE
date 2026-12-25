@@ -86,6 +86,11 @@ for (const build of ['st', 'mt']) describe(`Bash (${build})`, () => {
     await same('zones', 'zones.c');
     assert.equal(await sh(page, `js -p '[127e10, 178e10].map(t => new Date(t).getTimezoneOffset())+""'`), String([127e10, 178e10].map(t => new Date(t).getTimezoneOffset())));
   });
+  // GNU's script knows the computers that there were when a project copied it. One that knows WebAssembly answers for itself, as does anything else of that name.
+  test('a project\'s config.guess knows URE, also an old one', async () => {
+    fs.writeFileSync(home('g.sh'), 'mkdir -p g && cd g && tar xOf /usr/src/bash/bash-5.3.20.tar bash-5.3/support/config.guess > config.guess && chmod +x config.guess\ngrep -c wasm32 config.guess; sh ./config.guess; ./config.guess; sed "s/^trap.*/echo wasm32 itself; exit/" config.guess > a-config.guess; sh a-config.guess\necho "echo mine" > config.guess; sh config.guess; cd ..; sh g/../g/config.guess\n');
+    assert.equal(await sh(page, 'sh g.sh'), '0\nwasm32-unknown-linux-musl\nwasm32-unknown-linux-musl\nwasm32 itself\nmine\nmine');
+  });
   test('Files shows a link and deletes only the link', async () => {
     await sh(page, 'mkdir far seen; echo kept > far/f'); assert.equal(await sh(page, 'ln -s ../far seen/near; readlink seen/near'), '../far');
     const w = await files(page, '/home/user/seen'); await file(page, 'near').locator('.mark').waitFor(); await file(page, 'near').click(); await page.keyboard.press('Shift+Delete'); await page.locator('.dialog button.primary').last().click();

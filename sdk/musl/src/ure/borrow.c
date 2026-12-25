@@ -7,7 +7,7 @@
 extern char **__environ;
 #include "ure_threads.h"
 /* Begins or ends such a child; with BORROW_COPIED, the end brings the memory back as it was. Returns the child. */
-__attribute__((__import_module__("linux"), __import_name__("borrow"))) int borrow(int);
+__attribute__((__import_module__("linux"), __import_name__("borrow"))) int __ure_import_borrow(int);
 
 /* The field is free: musl keeps the kernel's entry point there on processors that have one. */
 #define INNERMOST(self) (*(struct __ure_borrow **)&(self)->sysinfo)
@@ -18,14 +18,14 @@ hidden int __ure_borrow_begin(struct __ure_borrow *b, int kind)
 	b->environment = __environ;
 	__ure_signals_save(&b->signals);
 	INNERMOST(self) = b;
-	int r = borrow(kind);
+	int r = __ure_import_borrow(kind);
 	if (r < 0) INNERMOST(self) = b->outer, __ure_signals_restore(&b->signals); else __ure_signals_child();
 	return r;
 }
 static struct __ure_borrow *ended;
 hidden _Noreturn void __ure_borrow_end(struct __ure_borrow *b)
 {
-	int child = borrow(BORROW_END);
+	int child = __ure_import_borrow(BORROW_END);
 	b->child = child;
 	INNERMOST(__pthread_self()) = b->outer;
 	__ure_signals_restore(&b->signals);

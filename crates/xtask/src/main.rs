@@ -18,6 +18,7 @@ mod musl;
 mod node;
 mod packages;
 mod perl;
+mod pkgconf;
 mod dotnet;
 mod go;
 mod icu;
@@ -49,6 +50,7 @@ const FIXTURES: &[(&str, packages::Source)] = &[
     // For tests/perl.
     ("perl", perl::PERL),
     ("ruby", ruby::RUBY),
+    ("ffi", packages::Source { url: "https://rubygems.org/downloads/ffi-1.17.4.gem", sha256: "bcd1642e06f0d16fc9e09ac6d49c3a7298b9789bcb58127302f934e437d60acf" }),
     ("r", r::R),
     ("php", php::PHP),
     // Its licence allows no redistribution: only tests fetch it, from Auburn University's own site, and URE never ships it.

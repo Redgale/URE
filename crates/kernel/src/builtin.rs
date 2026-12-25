@@ -82,6 +82,7 @@ pub async fn place(b: &dyn Backend, stream: impl Read, can_wait: &dyn Fn(&str) -
         if wanted { coming.extend(files.iter().map(|f| f.0.clone())); coming.push(at.clone()); }
         work.push(Work { files, at, wanted, now: Installed { manifest, complete: false, previous } });
     }
+    let others = if work.iter().any(|w| w.wanted) { taken_over(b, &mut work.iter_mut().filter(|w| w.wanted).map(|w| (w.at.as_str(), &mut w.now)).collect::<Vec<_>>()).await? } else { vec![] };
     coming.push(STATE.into());
     coming.sort();
     say(Step::Coming(coming));
@@ -104,6 +105,8 @@ pub async fn place(b: &dyn Backend, stream: impl Read, can_wait: &dyn Fn(&str) -
         if wanted {
             save(b, &at, &now).await?;
             for d in files.iter().map(|f| path::dirname(&f.0)).collect::<BTreeSet<_>>() { mkdirp(b, d).await?; }
+            // Only now that the new owner is known.
+            for (_, other_at, other) in others.iter().filter(|o| o.0 == at) { save(b, other_at, other).await?; }
         }
         let (record, from, write, waiting) = (&now, &from, &write, RefCell::new(vec![]));
         let waits = &waiting;
@@ -124,6 +127,30 @@ pub async fn place(b: &dyn Backend, stream: impl Read, can_wait: &dyn Fn(&str) -
     save(b, STATE, &State { id: sum, names }).await?;
     say(Step::Here(STATE.into()));
     Ok(())
+}
+/// Files may move from a package that the user has to one that comes with URE. Notes in the new one how they were, and returns the others'
+/// records without them, each with the record of the package that takes something.
+async fn taken_over(b: &dyn Backend, new: &mut [(&str, &mut Installed)]) -> Result<Vec<(String, String, Installed)>> {
+    let mut changed = vec![];
+    // Between two that are both put in place now, only the notes about the old versions change.
+    for to in 0..new.len() {
+        for from in (0..new.len()).filter(|&from| from != to) {
+            let taken: Vec<_> = new[to].1.manifest.files.keys().filter(|p| !new[from].1.manifest.files.contains_key(*p)).filter_map(|p| Some((p.clone(), new[from].1.previous.get(p)?.clone()))).collect();
+            for (p, was) in taken { new[from].1.previous.remove(&p); new[to].1.previous.insert(p, was); }
+        }
+    }
+    for (name, _) in b.list("/var/packages").await.unwrap_or_default() {
+        let at = format!("/var/packages/{name}");
+        if new.iter().any(|(by, _)| *by == at) { continue; }
+        let Some(mut other) = read(b, &at).await?.and_then(|j| serde_json::from_slice::<Installed>(&j).ok()) else { continue };
+        for (by, now) in new.iter_mut() {
+            let taken: Vec<_> = now.manifest.files.keys().filter_map(|p| { let f = other.manifest.files.remove(p); let was = other.previous.remove(p); Some((p.clone(), f.or(was)?)) }).collect();
+            if taken.is_empty() { continue; }
+            now.previous.extend(taken);
+            changed.push((by.to_string(), at.clone(), other.clone()));
+        }
+    }
+    Ok(changed)
 }
 async fn put(b: &dyn Backend, p: &str, data: &[u8], record: &Installed) -> Result<()> {
     if let Some(c) = read(b, p).await? {

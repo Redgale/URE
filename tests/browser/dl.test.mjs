@@ -157,6 +157,11 @@ undefined symbol: first
     write('gl.sh', 'cc -shared -fPIC gl.c -o libgl-user.so && cc -rdynamic glmain.c -o glmain && ./glmain\n');
     assert.equal(await sh(page, 'sh gl.sh', 60000), String(1000000 + 0x3000 * 10));
   });
+  // Ruby's and Python's interfaces for foreign functions ask for it by name.
+  test('the C library is in the program, whatever file one asks for', async () => {
+    write('c.c', '#include <dlfcn.h>\n#include <stdio.h>\n#include <string.h>\nint main(void) { const char *names[] = {"libc.so.6", "libm.so.6", "libpthread.so.0"}; for (int i = 0; i < 3; i++) { void *h = dlopen(names[i], RTLD_LAZY); size_t (*len)(const char *) = h ? dlsym(h, "strlen") : 0; printf("%d %d\\n", h != 0, len ? (int) len("hello") : -1); } printf("%d\\n", dlopen("libcurious.so", 1) == 0); }\n');
+    write('c.sh', 'cc -rdynamic c.c -o c && ./c\n'); assert.equal(await sh(page, 'sh c.sh', 30000), '1 5\n1 5\n1 5\n1');
+  });
   test('an ordinary program says why it cannot load any', async () => {
     write('plain.c', '#include <dlfcn.h>\n#include <stdio.h>\nint main(void) { void *h = dlopen("./libbase.so", 2); printf("%d %s\\n", h == NULL, dlerror()); }\n');
     assert.match(await sh(page, `cc ${target === 'Linux' ? '--target=wasm32-linux-musl ' : ''}plain.c -o plain && ./plain`, 30000), /^1 \.\/libbase\.so: .*-rdynamic/);

@@ -24,6 +24,11 @@ const RUN: u32 = 256 << 10;
 /// The open file that the program is busy with. `data` is what is in it from `from` on, up to its end if it is `whole`.
 struct Near { fd: Fd, info: Option<FdInfo>, data: Option<Vec<u8>>, from: u64, whole: bool, pos: u64, /** Where the kernel believes it is. */ told: u64, cloexec: bool, until: f64 }
 
+/// How often a program may hold signals back without a question to the kernel, at whose answer waiting ones are handled.
+const HELD_MAX: u32 = 256;
+/// What the kernel knows of the program's signals: those with a handler, those ignored, and those held back. `held` is what it does not know yet.
+struct Masks { told: (u64, u64, u64), held: Option<u64>, times: u32 }
+
 struct Seen { found: usi::Result<usi::Stat>, since: Changes, at: f64 }
 
 #[derive(Default)]
@@ -38,6 +43,7 @@ pub struct Ahead {
     run: Option<(Fd, u64)>,
     /// What the kernel has yet to be told, in this order.
     untold: Vec<Req>,
+    masks: Option<Masks>,
     /// How often something went to the kernel or came from it.
     events: u64,
     /// Other threads that share this memory tell each other what they do without asking the kernel.
@@ -55,9 +61,22 @@ impl Ahead {
             Req::Open { at, flags } | Req::LinkOpen { at, flags } if !flags.create => return self.saw(at, now)?.clone().err().map(Err),
             Req::Chdir { .. } | Req::Renumber { .. } | Req::Dup { to: Some(_), .. } => { self.seen.clear(); self.dirs.clear(); }
             Req::Close { fd } if self.dirs.contains(fd) => { self.dirs.retain(|d| d != fd); self.seen.retain(|at, _| at.dir != Some(*fd)); }
+            Req::Signals { set: Some(set) } => return self.holds(*set).map(Ok),
             _ => {}
         }
         self.near_answer(req, now).map(Ok)
+    }
+    /// A signal for which the program has a handler, or which it ignores, waits in the kernel until the program's next request anyway. So the
+    /// kernel need not know before that request that it is held back, and never if that is over by then. All else it hears at once: a signal
+    /// without a handler acts by itself, and one that it already holds back may be due.
+    fn holds(&mut self, (handled, ignored, blocked): (u64, u64, u64)) -> Option<Val> {
+        if let Some(m) = &mut self.masks && !self.off && (handled, ignored) == (m.told.0, m.told.1) && m.told.2 & !blocked == 0 && blocked & !m.told.2 & !(handled | ignored) == 0 && m.times < HELD_MAX {
+            m.times += 1;
+            m.held = (blocked != m.told.2).then_some(blocked);
+            return Some(Val::Num(ignored));
+        }
+        self.masks = Some(Masks { told: (handled, ignored, blocked), held: None, times: 0 });
+        None
     }
     /// What is known to be there, and still so when the kernel answered last.
     fn saw(&self, at: &At, now: f64) -> Option<&usi::Result<usi::Stat>> {
@@ -141,7 +160,15 @@ impl Ahead {
         if n.pos != n.told { self.untold.push(Req::Seek { fd: n.fd, offset: n.pos as i64, whence: Whence::Set }); }
     }
     /// A request goes to the kernel: what it has to be told first.
-    pub fn leaves(&mut self) -> Vec<Req> { self.settle(); self.events += 1; std::mem::take(&mut self.untold) }
+    pub fn leaves(&mut self) -> Vec<Req> {
+        self.settle();
+        self.events += 1;
+        if let Some(m) = &mut self.masks {
+            m.times = 0;
+            if let Some(b) = m.held.take() { m.told.2 = b; self.untold.push(Req::Signals { set: Some(m.told) }); }
+        }
+        std::mem::take(&mut self.untold)
+    }
     /// An answer came, to whichever thread.
     pub fn came(&mut self, last: Changes, now: f64) { self.settle(); self.events += 1; self.last = (last, now); }
     /// The program ends. Only what it wrote still matters.
@@ -164,6 +191,23 @@ mod tests {
     fn read(len: u32) -> Req { Req::Read { fd: 7, len, at: None } }
     fn data(b: &[u8]) -> Option<Reply> { Some(Ok(Val::Data(b.to_vec()))) }
 
+    /// Bash holds SIGCHLD back twice in every turn of a loop.
+    #[test] fn a_signal_held_back_for_a_moment_is_nobodys_business() {
+        const CHLD: u64 = 1 << 16; const TERM: u64 = 1 << 14; const PIPE: u64 = 1 << 12;
+        let set = |b| Req::Signals { set: Some((CHLD, PIPE, b)) };
+        // Goes to the kernel as the runtime sends it, and says what the kernel hears first.
+        let goes = |a: &mut Ahead, r: &Req| { assert_eq!(a.answer(r, 0.0), None, "{r:?}"); let l = a.leaves(); a.came(A, 0.0); l };
+        let mut a = Ahead::default(); goes(&mut a, &set(0));
+        for _ in 0..3 { assert_eq!(a.answer(&set(CHLD), 0.0), Some(Ok(Val::Num(PIPE)))); assert_eq!(a.answer(&set(0), 0.0), Some(Ok(Val::Num(PIPE)))); }
+        assert_eq!(a.leaves(), [], "it is as it was"); a.came(A, 0.0);
+        assert!(a.answer(&set(CHLD | PIPE), 0.0).is_some()); assert_eq!(a.leaves(), [set(CHLD | PIPE)], "before the next question"); a.came(A, 0.0); assert_eq!(a.leaves(), []);
+        goes(&mut a, &set(CHLD)); assert_eq!(goes(&mut a, &set(0)), [], "what the kernel holds back may be waiting");
+        assert_eq!(goes(&mut a, &set(TERM)), [], "without a handler it would end the program, whatever that does meanwhile"); goes(&mut a, &set(0));
+        assert!(a.answer(&set(CHLD), 0.0).is_some()); assert_eq!(goes(&mut a, &Req::Signals { set: Some((CHLD | TERM, PIPE, CHLD)) }), [], "handlers go at once, with all the rest");
+        // A program that does nothing else hears of its signals now and then.
+        goes(&mut a, &set(0)); let quiet = (0..2000).take_while(|i| a.answer(&set(if i % 2 == 0 { CHLD } else { 0 }), 0.0).is_some()).count(); assert!((100..1000).contains(&quiet), "{quiet}");
+        let mut a = Ahead { off: true, ..Ahead::default() }; goes(&mut a, &set(0)); goes(&mut a, &set(CHLD));
+    }
     #[test] fn only_plain_reading_is_opened_ahead() {
         let mut a = Ahead::default(); let mut o = |flags| a.instead(&Req::Open { at: "f".into(), flags }).map(|r| r.0);
         assert_eq!(o(READ), Some(Req::OpenAhead { at: "f".into(), flags: READ, follow: true }));

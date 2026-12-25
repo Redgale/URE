@@ -14,6 +14,7 @@ pub(crate) struct Time { pub ms: f64, /** It is true for as long as the browser 
 pub(crate) struct Times { all: RefCell<HashMap<String, Time>>, notes: Notes }
 fn line(path: &str, t: &Time) -> String { format!("{}\t{}\t{}{}\n", escape(path), t.ms, t.basis, t.read.map(|r| format!("\t{r}")).unwrap_or_default()) }
 
+impl Times { pub(crate) fn get(&self, path: &str) -> Option<Time> { self.all.borrow().get(path).copied() } }
 impl Inner {
     pub(crate) async fn load_times(&self) -> Result<()> {
         let Some(text) = self.load_notes(FILE, &self.times.notes).await? else { return Ok(()) };
@@ -32,7 +33,7 @@ impl Inner {
         self.save_notes(FILE, &self.times.notes, || self.times.all.borrow().values().filter(|t| t.kept).count(), || self.times.all.borrow().iter().filter(|(_, t)| t.kept).map(|(p, t)| line(p, t)).collect()).await
     }
     /// What is true instead of the browser's time.
-    pub(crate) fn time(&self, path: &str, browsers: f64) -> Option<Time> { self.times.all.borrow().get(path).filter(|t| t.basis == browsers).copied() }
+    pub(crate) fn time(&self, path: &str, browsers: f64) -> Option<Time> { self.times.get(path).filter(|t| t.basis == browsers) }
     pub(crate) fn put_time(&self, path: &str, t: Time) {
         let was = self.times.all.borrow_mut().insert(path.into(), t);
         if t.kept { if was != Some(t) { self.times.notes.add(&line(path, &t)); } } else if was.is_some_and(|w| w.kept) { self.times.notes.add(&format!("{}\n", escape(path))); }

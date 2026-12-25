@@ -59,3 +59,52 @@
    /* Generally we check the first line for NULs. If the first line looks like
       a `#!' interpreter specifier, we look for NULs in the first two lines. */
    nline = (sample[0] == '#' && sample[1] == '!') ? 2 : 1;
+--- a/shell.c
++++ b/shell.c
+@@ -1568,6 +1568,35 @@
+ #endif
+ }
+ 
++#if defined (__wasm__)
++/* URE: projects bring GNU's config.guess along, which only knows the computers that there were when it was copied. Where it does not
++   know WebAssembly, the system's own answers, as distributions of Linux put theirs in its place. */
++static int
++known_computer (int fd, const char *name)
++{
++  static const char own[] = "config.guess";
++  size_t n = strlen (name), have = 0, size = 262144;
++  ssize_t r;
++  char *text;
++  int other;
++
++  if (n < sizeof own - 1 || strcmp (name + n - (sizeof own - 1), own) || (text = malloc (size + 1)) == 0)
++    return fd;
++  while (have < size && (r = read (fd, text + have, size - have)) > 0)
++    have += r;
++  text[have] = 0;
++  if (strstr (text, "guess a canonical system name") && strstr (text, "wasm32") == 0 && (other = open ("/usr/share/misc/config.guess", O_RDONLY)) >= 0)
++    {
++      close (fd);
++      fd = other;
++    }
++  else
++    lseek (fd, 0, SEEK_SET);
++  free (text);
++  return fd;
++}
++#endif
++
+ static int
+ open_shell_script (char *script_name)
+ {
+@@ -1610,6 +1639,10 @@
+       sh_exit ((e == ENOENT) ? EX_NOTFOUND : EX_NOINPUT);
+     }
+ 
++#if defined (__wasm__)
++  fd = known_computer (fd, filename);
++#endif
++
+   free (dollar_vars[0]);
+   dollar_vars[0] = exec_argv0 ? savestring (exec_argv0) : savestring (script_name);
+   if (exec_argv0)

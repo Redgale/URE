@@ -112,7 +112,7 @@ for (const build of ['st', 'mt']) describe(`C and C++, ${build}`, { timeout: 400
   after(async () => { await b?.close(); fs.rmSync(folder, { recursive: true, force: true }); });
   afterEach(() => assert.deepEqual(b.errors.splice(0), [], 'the page reported no errors'));
 
-  test('the installed package is complete', async () => { assert.equal(await sh(b.page, 'pkg check; clang --version | head -n 1 | cut -d " " -f 1-3', 180000), 'bash: ok\nbrowser: ok\nclang: ok\njs: ok\nlua: ok\nmake: ok\npython: ok\ntoybox: ok\ntzdata: ok\nclang version 22.1.6'); });
+  test('the installed package is complete', async () => { assert.equal(await sh(b.page, 'pkg check; clang --version | head -n 1 | cut -d " " -f 1-3', 180000), 'bash: ok\nbrowser: ok\nclang: ok\njs: ok\nlua: ok\nmake: ok\npkgconf: ok\npython: ok\ntoybox: ok\ntzdata: ok\nclang version 22.1.6'); });
   test('a C project with a static library builds, runs, and reads the keyboard', async () => {
     const { page } = b; put(C, 'rpn'); fs.mkdirSync(disk('home/user/rpn/log'));
     await timed('C project', async () => assert.equal(await sh(page, 'cd rpn; clang -Wall -Werror -O2 -c stack.c && ar rcs libstack.a stack.o && clang -Wall -Werror -O2 rpn.c -L. -lstack -lm -o rpn; echo "built $?"', 60000), 'built 0'));
@@ -145,6 +145,36 @@ for (const build of ['st', 'mt']) describe(`C and C++, ${build}`, { timeout: 400
   for (const target of ['', ' --target=wasm32-wasip1']) for (const [name, flags = ''] of [['processes'], ['posix'], ['linux'], ['ffi', '-lffi']]) test(`${name}.c does the same as on Linux${target}`, async () => {
     const { page } = b, source = path.join(ROOT, `tests/fixtures/${name}.c`), dir = tempFolder(); execFileSync('cc', ['-o', path.join(dir, 'p'), source, ...flags.split(' ').filter(Boolean)]); const want = execFileSync('./p', { cwd: dir, encoding: 'utf8' }); fs.rmSync(dir, { recursive: true });
     put({ 'p.c': fs.readFileSync(source, 'utf8') }, name); assert.equal(await sh(page, `cd ${name}; clang${target} -Wall -Werror p.c ${flags} -o p; echo "built $?"`, 60000), 'built 0'); assert.equal(await sh(page, './p > log 2>&1; cd ..; echo; sync', 60000), ''); assert.equal(fs.readFileSync(disk(`home/user/${name}/log`), 'utf8'), want);
+  });
+  // Clang writes this word by word: it took a minute.
+  test('the text of a large header comes quickly, however it is taken', async () => {
+    put({ 'all.cc': '#include <iostream>\nint last;\n' }, 'text'); await sh(b.page, 'cd ~/text; c++ -E all.cc > warm', 90000);
+    const t = Date.now(); assert.equal(await sh(b.page, 'c++ -E all.cc > a; c++ -E all.cc | cat > b; c++ -E all.cc -o c; cmp a b && cmp a c && tail -n 1 a; c++ -S all.cc && grep -c last: all.s; cd', 90000), 'int last;\n1'); assert.ok(Date.now() - t < 45000, `${Date.now() - t} ms`);
+  });
+  test('optimizing while linking, and variables that several files declare', async () => {
+    put({ 'jump.c': '#include <setjmp.h>\n#include <stdio.h>\nstatic jmp_buf b; static void __attribute__((noinline)) go(int n) { longjmp(b, n); }\nint main(void) { volatile int v = 3; int r = setjmp(b); if (!r) go(4); printf("%d\\n", v + r); return 0; }\n',
+      'throw.cc': '#include <cstdio>\n#include <stdexcept>\nint f(int n) { if (n) throw std::runtime_error("caught"); return n; }\nint main(int c, char **) { try { f(c); } catch (std::exception &e) { puts(e.what()); } }\n',
+      'one.c': 'int shared, own = 5; char text[9]; void set(void) { shared = 37; text[8] = 1; }\n', 'two.c': '#include <stdio.h>\nint shared, own; char text[9]; void set(void); int main(void) { set(); printf("%d %d\\n", shared + own, text[8]); return 0; }\n',
+      'attr.h': '__attribute__((__common__)) int each;\n', 'a1.c': '#include "attr.h"\nvoid set(void) { each = 6; }\n', 'a2.c': '#include "attr.h"\n#include <stdio.h>\nvoid set(void); int main(void) { set(); printf("%d\\n", each); return 0; }\n',
+      'go.sh': 'cc -flto -O2 jump.c -o j && ./j; c++ -flto -O2 throw.cc -o t && ./t\nfor o in "" -flto; do cc -fcommon -O2 -MD $o one.c two.c -o c && ./c; cc $o a1.c a2.c -o a && ./a; done; cc -fcommon -MD -g -c one.c && cat one.d\ncc one.c two.c -o no 2>&1 | grep -c "duplicate symbol"\n' }, 'common');
+    assert.equal(await sh(b.page, 'cd ~/common; sh go.sh; cd', 90000), '7\ncaught\n42 1\n6\n42 1\n6\none.o: one.c\n3');
+  });
+  test('an object file is replaced as a whole, or not at all', async () => {
+    put({ 'one.c': 'int f(void) { return 1; }\n', 'two.c': 'int f(void) { return 2; }\n', 'bad.c': 'int f(void) { return x; }\n', 'three.s': '.globl f\nf:\n.functype f () -> (i32)\ni32.const 3\nend_function\n', 'main.c': '#include <stdio.h>\nint f(void); int main(void) { printf("%d\\n", f()); }\n',
+      'go.sh': 'cc -c main.c; cc -c one.c -o f.o; ln f.o kept.o; cc -c two.c -o f.o; cc f.o main.o -o t && ./t; cc kept.o main.o -o t && ./t\ncc -c bad.c -o f.o 2>/dev/null; echo "bad $?"; cc f.o main.o -o t && ./t; cc -c bad.c 2>/dev/null; ls bad.o 2>/dev/null\ncc -c one.c -o /dev/null; echo "null $?"; test -c /dev/null && echo device\ncc -c three.s && cc three.o main.o -o t && ./t\ncc -c -MD -MF - one.c; cc -c one.c -o - | cmp - one.o && echo same; cc -c one.c -o no/one.o 2>/dev/null; echo "folder $?"; ls *.tmp 2>/dev/null; true\n' }, 'objects');
+    assert.equal(await sh(b.page, 'cd ~/objects; sh go.sh; cd', 90000), '2\n1\nbad 1\n2\nnull 0\ndevice\n3\none.o: one.c\nsame\nfolder 1');
+  });
+  // What the C library calls in URE is none of the program's business: these are names that it had taken once.
+  test('a program has all names for itself that do not belong to C or POSIX', async () => {
+    const functions = 'alarm_computing alarm_real borrow call_ure computed_ms deeper exit_thread interrupt_thread poll_signals start_thread take_signals tell_kernel wait_for wait_for_signal wait_thread wake_thread yield_thread'.split(' ');
+    put({ 'names.c': `#include <pthread.h>\n#include <signal.h>\n#include <stdio.h>\n#include <sys/wait.h>\n#include <unistd.h>\nlong fill = -8, start_size = 3; static int mine;\n${functions.map(f => `int ${f}(void) { return ++mine; }`).join('\n')}\nstatic void *run(void *a) { usleep(1000); return a; }\nstatic void note(int n) { }\nint main(void) { pthread_t t; void *r = 0; int s = 0; signal(SIGALRM, note); alarm(1); pause(); pthread_create(&t, 0, run, &t); pthread_join(t, &r); pid_t p = fork(); if (!p) _exit(7); waitpid(p, &s, 0); printf("%d %d %d %ld\\n", mine, r == &t, WEXITSTATUS(s), fill + start_size); return ${functions.map(f => `${f}()`).join(' + ')} != 153; }\n` }, 'names');
+    assert.equal(await sh(b.page, 'cd ~/names; cc -pthread names.c -o names && ./names; echo "ended $?"; cd', 60000), '0 1 7 -5\nended 0');
+  });
+  test('pkg-config says what a library needs', async () => {
+    put({ 'lib/pkgconfig/pear.pc': 'prefix=/home/user/pc\nName: pear\nDescription: A fruit\nVersion: 2.5\nCflags: -I${prefix}/include -DPEARS=3\nLibs: -L${prefix}/lib -lpear\nLibs.private: -lm\nRequires.private: libffi\n', 'include/pear.h': 'int pear(void);\n', 'pear.c': 'int pear(void) { return 14 * PEARS; }\n',
+      'main.c': '#include <pear.h>\n#include <stdio.h>\nint main(void) { printf("%d\\n", pear()); }\n',
+      'go.sh': 'export PKG_CONFIG_PATH=~/pc/lib/pkgconfig\npkg-config --modversion pear\npkg-config --exists "pear >= 3" || echo older\npkg-config --exists libffi && echo ffi\npkg-config --exists curious || echo none\npkg-config --libs --static pear\ncc -c pear.c $(pkg-config --cflags pear) && ar rcs lib/libpear.a pear.o && cc main.c $(pkg-config --cflags --libs pear) -o main && ./main\nunset PKG_CONFIG_PATH; export LIBRARY_PATH=~/pc/lib; rm main; pkg-config --libs ~/pc/lib/pkgconfig/pear.pc; cc main.c -Iinclude -lpear -o main && ./main\n' }, 'pc');
+    assert.equal(await sh(b.page, 'cd ~/pc; sh go.sh; cd', 60000), '2.5\nolder\nffi\nnone\n-L/home/user/pc/lib -lpear -lm -lffi\n42\n-lpear\n42');
   });
   // Children that go on beside their parent, from wherever `fork` was called.
   for (const optimize of ['', ' -O2']) test(`forks.c does the same as on Linux${optimize}`, async () => {
@@ -234,6 +264,6 @@ int main(void) {
     } finally { await n.close(); fs.rmSync(other, { recursive: true, force: true }); }
   });
   test('removing the package leaves the projects', async () => {
-    assert.match(await sh(b.page, 'pkg remove python make lua clang js browser toybox bash tzdata; pkg list; ls rpn/rpn', 60000), /^Removed python\.\nRemoved make\.\nRemoved lua\.\nRemoved clang\.\nRemoved js\.\nRemoved browser\.\nRemoved toybox\.\nRemoved bash\.\nRemoved tzdata\.\nNo packages are installed\.\nrpn\/rpn$/); await until(() => !fs.existsSync(disk('usr/lib/llvm')), 'the files to be gone from disk', 30000); assert.ok(fs.existsSync(disk('usr/bin')));
+    assert.match(await sh(b.page, 'pkg remove pkgconf python make lua clang js browser toybox bash tzdata; pkg list; ls rpn/rpn', 60000), /^Removed pkgconf\.\nRemoved python\.\nRemoved make\.\nRemoved lua\.\nRemoved clang\.\nRemoved js\.\nRemoved browser\.\nRemoved toybox\.\nRemoved bash\.\nRemoved tzdata\.\nNo packages are installed\.\nrpn\/rpn$/); await until(() => !fs.existsSync(disk('usr/lib/llvm')), 'the files to be gone from disk', 30000); assert.ok(fs.existsSync(disk('usr/bin')));
   });
 });

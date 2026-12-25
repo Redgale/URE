@@ -13,6 +13,8 @@ fn start_with(argv: Vec<String>, stdio: [Fd; 3], env: Option<Vec<(String, String
         Err(e) => { eprintln!("clang: cannot start {tool}: {e}"); exit(1) }
     }
 }
+/// The environment for a tool that writes many small pieces to this descriptor, which may arrive together.
+fn gathering(fd: Fd) -> Option<Vec<(String, String)>> { Some(std::env::vars().chain([("URE_GATHER".to_string(), fd.to_string())]).collect()) }
 fn wait(pid: Pid) -> ExitStatus { sys(Req::Wait { pid }).and_then(Val::status).unwrap_or(ExitStatus { code: 1, signal: None, error: None }) }
 
 /// LLVM 22's linker crashes over the debugging information of code compiled with `-g -fPIC` that has a global variable, unless that is in
@@ -29,6 +31,40 @@ fn link(line: Vec<String>) -> ExitStatus {
         return wait(start(line.into_iter().chain(["--strip-debug".to_string()]).collect(), [0, 1, 2]));
     }
     write_all(2, &said).ok();
+    end
+}
+/// Compiles, in two halves if there are common variables.
+fn compile(line: Vec<String>) -> ExitStatus {
+    let Some((first, mut rest)) = cc::common(&line) else { return object(line) };
+    let Ok(Val::Fds(r, w)) = sys(Req::Pipe) else { eprintln!("clang: cannot create a pipe"); exit(1) };
+    let pid = start_with(first, [0, w, 2], gathering(1));
+    close(w);
+    let ir = read_to_end(r).unwrap_or_default();
+    close(r);
+    let end = wait(pid);
+    if end.code != 0 || end.error.is_some() { return end; }
+    let own = sys(Req::Getpid).and_then(Val::num).unwrap_or_default();
+    let file = format!("/tmp/common-{own}.ll");
+    if let Err(e) = std::fs::write(&file, cc::weak(&String::from_utf8_lossy(&ir))) { eprintln!("clang: {file}: {e}"); exit(1); }
+    rest.push(file.clone());
+    let end = object(rest);
+    std::fs::remove_file(&file).ok();
+    end
+}
+/// Writes the object file at once when it is complete (`cc::piped`).
+fn object(mut line: Vec<String>) -> ExitStatus {
+    let Ok(Val::Fds(r, w)) = sys(Req::Pipe) else { return wait(start(line, [0, 1, 2])) };
+    let Some(file) = cc::piped(&mut line) else { close(r); close(w); return wait(start_with(line, [0, 1, 2], gathering(1))) };
+    let pid = start_with(line, [0, w, 2], gathering(1));
+    close(w);
+    let object = read_to_end(r);
+    close(r);
+    let mut end = wait(pid);
+    if end.code != 0 || end.error.is_some() { return end; }
+    // As Clang does: another name of the old file keeps what it had. A device is written to.
+    if std::fs::metadata(&file).is_ok_and(|m| m.is_file()) { std::fs::remove_file(&file).ok(); }
+    let written = object.map_err(|e| e.to_string()).and_then(|o| std::fs::write(&file, o).map_err(|e| e.to_string()));
+    if let Err(e) = written { eprintln!("error: unable to write output file '{file}': '{e}'"); end.code = 1; }
     end
 }
 /// The linker under the name that scripts look for.
@@ -63,8 +99,7 @@ fn main() {
 
     let Ok(Val::Fds(r, w)) = sys(Req::Pipe) else { eprintln!("clang: cannot create a pipe"); exit(1) };
     // Clang writes its plan byte by byte.
-    let env = std::env::vars().chain([("URE_GATHER".into(), "2".into())]).collect();
-    let pid = start_with(command(&["-###"]), [0, w, w], Some(env));
+    let pid = start_with(command(&["-###"]), [0, w, w], gathering(2));
     close(w);
     let out = String::from_utf8_lossy(&read_to_end(r).unwrap_or_default()).into_owned();
     close(r);
@@ -72,7 +107,9 @@ fn main() {
     write_all(2, messages(&out).as_bytes()).ok();
     if args.iter().any(|a| a == "-v") { write_all(2, about(&out, linux).as_bytes()).ok(); }
     if planned.code != 0 { exit(planned.code); }
-    let todo = steps(&out).unwrap_or_else(|e| { eprintln!("clang: {e}"); exit(1) });
+    let mut todo = steps(&out).unwrap_or_else(|e| { eprintln!("clang: {e}"); exit(1) });
+    let folders = std::env::var("LIBRARY_PATH").ok();
+    for s in &mut todo { cc::library_path(s, folders.as_deref()); }
 
     // Clang would delete these itself.
     let mut temporary: Vec<String> = todo.iter().filter_map(|s| Some(s[s.iter().position(|a| a == "-o")? + 1..].first()?.clone())).filter(|f| f.starts_with("/tmp/") && !args.contains(f)).collect();
@@ -101,7 +138,7 @@ fn main() {
         }
         let s = if linux { linux_link_line(s) } else { link_line(s) };
         let (made, program) = (library(&s).map(String::from), linux_program(&s).filter(|_| linux).map(String::from));
-        let end = if s[0] == "wasm-ld" { link(s) } else { wait(start(s, [0, 1, 2])) };
+        let end = if s[0] == "wasm-ld" { link(s) } else { compile(s) };
         if let Some(e) = end.error { eprintln!("clang: {e}"); }
         if end.code != 0 { code = end.code; break; }
         if let Some(f) = made && let Ok(mut b) = std::fs::read(&f) {

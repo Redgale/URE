@@ -111,6 +111,7 @@ pub fn bash() -> Res<(Manifest, Files)> {
     let f = vec![
         ("/usr/bin/bash".into(), fs::read(dir.join("bash.wasm"))?),
         ("/usr/bin/sh".into(), applet("/usr/bin/bash")),
+        ("/usr/share/misc/config.guess".into(), fs::read(ours.join("config.guess"))?),
         ("/usr/share/licenses/bash/COPYING".into(), fs::read(dir.join("COPYING"))?),
         ("/usr/share/licenses/bash/wasi-libc.txt".into(), fs::read(root().join("crates/xtask/licenses/wasi-libc.txt"))?),
         ("/usr/src/bash/bash-5.3.20.tar".into(), fs::read(dir.join("bash-5.3.20.tar"))?),

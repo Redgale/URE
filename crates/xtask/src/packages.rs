@@ -115,7 +115,7 @@ pub fn applet(target: &str) -> Vec<u8> { format!("#!ure-applet {target}\n").into
 /// The packages that every HTML file contains: their id, and all of them compressed.
 pub fn builtin() -> Res<(String, Vec<u8>)> {
     let sdk = sdk()?;
-    let stream = kernel::builtin::pack(vec![crate::browser::browser()?, crate::unix::bash()?, crate::unix::toybox()?, zones()?, make(&sdk)?, js(&sdk)?, clang(&sdk)?, crate::python::python()?, crate::lua::lua()?])?;
+    let stream = kernel::builtin::pack(vec![crate::browser::browser()?, crate::unix::bash()?, crate::unix::toybox()?, zones()?, make(&sdk)?, js(&sdk)?, clang(&sdk)?, crate::python::python()?, crate::lua::lua()?, crate::pkgconf::pkgconf()?])?;
     let id = kernel::builtin::id(&stream);
     // Compressing takes half a minute, so the result is kept.
     let dir = root().join("target/builtin");

@@ -1,0 +1,3 @@
+#!/bin/sh
+# What computer this is, for configure. Bash runs this in place of copies of GNU's config.guess that do not know WebAssembly (ure.patch).
+echo wasm32-unknown-linux-musl

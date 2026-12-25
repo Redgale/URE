@@ -22,7 +22,8 @@ for (const build of ['st', 'mt']) describe(`Linux programs, ${build}`, { timeout
   afterEach(() => assert.deepEqual(b.errors.splice(0), [], 'the page reported no errors'));
 
   test('the compiler knows Linux', async () => {
-    assert.equal(await sh(b.page, `echo '__linux__ __unix__ __wasm32__ __wasi__' | ${LINUX} -E -P -x c -`, 60000), '1 1 1 __wasi__');
+    // In a new folder the first compilation waits until URE has set up the compiler there: 12 s alone, over a minute beside seven other browsers.
+    assert.equal(await sh(b.page, `echo '__linux__ __unix__ __wasm32__ __wasi__' | ${LINUX} -E -P -x c -`, 180000), '1 1 1 __wasi__');
   });
   test('every form of main gets its arguments and environment', async () => {
     put({ 'mains.c': read('mains.c'), 'all.sh': `for n in 0 2 3; do\n  ${LINUX} -Wall -Werror -DN=$n "-DFORM=\\"main$n\\"" mains.c -o m$n && GIVEN=yes ./m$n word\n  echo "code $?"\ndone\n` }, 'mains');

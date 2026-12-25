@@ -1,4 +1,5 @@
 // Ruby as its authors publish it, with sdk/ruby/ure.patch. Needs `cargo xtask build` and `cargo xtask packages ruby`. Its own test suite: tests/ruby/run.mjs.
+import { execFileSync } from 'node:child_process';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -32,6 +33,25 @@ for (const build of Object.keys(BUILDS)) describe(`Ruby, ${build}`, { timeout: 6
     fs.mkdirSync(user('app')); fs.writeFileSync(user('app/Gemfile'), 'gem "greets", "~> 1.0"\ngem "rake"\n'); fs.writeFileSync(user('app/a.rb'), 'require "bundler/setup"; require "greets"; puts Greets.hello, Gem.loaded_specs["greets"].version\n');
     const [code, out] = await run('(cd greets && gem build greets.gemspec) | grep File; gem install --local greets/greets-1.0.gem | grep Success; greet; cd app; bundle install --local | grep complete; bundle exec ruby a.rb; gem list | grep greets', 120000);
     assert.equal(out, '  File: greets-1.0.gem\nSuccessfully installed greets-1.0\nhello from a gem\nBundle complete! 2 Gemfile dependencies, 2 gems now installed.\nhello from a gem\n1.0\ngreets (1.0)\n'); assert.equal(code, '0');
+  });
+  // It has a table of C's types for each computer, but none for WebAssembly: Ruby's package brings one (sdk/ruby/operating_system.rb).
+  test('the gem ffi calls the C library, and is called by it', async () => {
+    fs.copyFileSync(execFileSync('cargo', ['xtask', 'fixture', 'ffi'], { cwd: ROOT, encoding: 'utf8' }).trim().split('\n').at(-1), user('ffi-1.17.4.gem'));
+    fs.writeFileSync(user('ffi.rb'), `require 'ffi'
+module C
+  extend FFI::Library; ffi_lib FFI::Library::LIBC
+  callback :order, [:pointer, :pointer], :int
+  attach_function :strlen, [:string], :size_t
+  attach_function :snprintf, [:pointer, :size_t, :string, :varargs], :int
+  attach_function :qsort, [:pointer, :size_t, :size_t, :order], :void
+  attach_function :lseek, [:int, :off_t, :int], :off_t
+end
+p C.strlen('hello'), FFI.type_size(:time_t), FFI.type_size(:off_t), FFI.type_size(:long), FFI.type_size(:size_t)
+m = FFI::MemoryPointer.new(:int, 4); m.write_array_of_int([3, 1, 4, 2]); C.qsort(m, 4, 4) { |a, b| a.read_int <=> b.read_int }; p m.read_array_of_int(4)
+b = FFI::MemoryPointer.new(99); C.snprintf(b, 99, '%d %.2f %s %lld', :int, 7, :double, 2.5, :string, 'hi', :long_long, 1 << 40); p b.read_string
+File.open('big', 'w') { |f| p C.lseek(f.fileno, 3 << 30, 0) }
+`);
+    const [code, out] = await run('gem install --local ./ffi-1.17.4.gem > log 2>&1 || cat log; ruby ffi.rb', 120000); assert.equal(out, '5\n8\n8\n4\n4\n[1, 2, 3, 4]\n"7 2.50 hi 1099511627776"\n3221225472\n'); assert.equal(code, '0');
   });
   test('a gem with C is compiled in URE; the garbage collector sees what its code holds; blocks, exceptions, children', async () => {
     const at = (...p) => user('fast', ...p); fs.mkdirSync(at('lib'), { recursive: true }); fs.mkdirSync(at('ext/fast'), { recursive: true });

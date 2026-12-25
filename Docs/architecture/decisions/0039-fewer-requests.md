@@ -22,6 +22,8 @@ Status: accepted, 2026-12-22; reading on added 2026-12-23.
 
 **Gathering.** Clang writes its plan (`-###`) byte by byte, which cost `cc` 1,450 messages on each side. With `URE_GATHER=2` in its environment, small writes of a program to descriptor 2 go together with its next request. `cc` sets this for that one step.
 
+**Signals held back (2026-12-25).** Bash holds SIGCHLD back twice in every turn of a loop, once it has run a program, and each time asked the kernel. A signal that has a handler, or is ignored, waits in the kernel until the program's next request anyway. So holding such signals back is now noted in the program and travels with that request, or not at all if it is over by then. The kernel hears at once of any other signal, and of one that was already held back, as it may be due. After 256 such changes in a row the kernel is asked, so that a waiting signal is handled. A turn of an empty loop: 95 → 11 µs.
+
 **Also found.** Closing a file looked at every file that URE knew. Now that happens only when the kept contents exceed their limit.
 
 **Measured** (Chrome, the third run of each, in ms, before and after):

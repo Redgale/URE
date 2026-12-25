@@ -135,7 +135,7 @@ static struct library *load(const char *asked, const char *path, int flags) {
   if (linked.construct) linked.construct();
   return l;
 }
-void *dlopen(const char *path, int flags) { return !path ? &program : strchr(path, '/') ? load(path, path, flags) : search(path, NULL, NULL, flags); }
+void *dlopen(const char *path, int flags) { return !path || (!strchr(path, '/') && in_program(path)) ? &program : strchr(path, '/') ? load(path, path, flags) : search(path, NULL, NULL, flags); }
 /* Before anything of the program runs: the libraries it was linked with. */
 hidden void __ure_libraries_begin(void) {
   char name[1024], own[4096] = "";
