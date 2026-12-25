@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import https from 'node:https';
 import path from 'node:path';
 import { after, afterEach, before, describe, test } from 'node:test';
-import { ROOT, boot, sh, tempFolder, terminal, until } from './helpers.mjs';
+import { ROOT, boot, screen, sh, tempFolder, terminal, until } from './helpers.mjs';
 import { certificate, wisp } from './wisp.mjs';
 
 for (const build of ['st', 'mt']) describe(`curl, ${build}`, { timeout: 300000 }, () => {
@@ -37,5 +37,16 @@ for (const build of ['st', 'mt']) describe(`curl, ${build}`, { timeout: 300000 }
     fs.writeFileSync(user('get.c'), '#include <curl/curl.h>\n#include <stdio.h>\nint main(int n, char **v) {\n  CURL *c = curl_easy_init(); curl_easy_setopt(c, CURLOPT_URL, v[1]); curl_easy_setopt(c, CURLOPT_CAINFO, v[2]);\n  CURLcode r = curl_easy_perform(c); long code = 0; curl_easy_getinfo(c, CURLINFO_RESPONSE_CODE, &code); printf("%d %ld\\n", r, code); curl_easy_cleanup(c); return 0;\n}\n');
     fs.writeFileSync(user('sum.c'), '#include <openssl/evp.h>\n#include <stdio.h>\nint main(void) { unsigned char d[32]; unsigned n; EVP_Digest("abc", 3, d, &n, EVP_sha256(), NULL); for (unsigned i = 0; i < n; i++) printf("%02x", d[i]); puts(""); }\n');
     assert.equal(await script('cc get.c $(pkg-config --cflags --libs libcurl) -o get && ./get https://files.test/hello ca.pem\ncc sum.c $(pkg-config --cflags --libs libcrypto) -o sum && ./sum\ncc get.c $(curl-config --cflags --static-libs) -o get2 && ./get2 https://files.test/hello ca.pem\n'), 'hello\n0 200\nba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad\nhello\n0 200\n');
+  });
+  test('openssl makes keys and certificates, signs, encrypts, and connects', async () => {
+    assert.equal(await script(`openssl version | cut -d' ' -f1,2; printf abc | openssl dgst -sha256 -r
+openssl req -x509 -newkey rsa:2048 -nodes -keyout k.pem -out c.pem -days 9 -subj /CN=ure.test 2>/dev/null; openssl x509 -in c.pem -noout -subject; openssl verify -CAfile c.pem c.pem; stat -c %a k.pem
+openssl pkeyutl -sign -inkey k.pem -rawin -digest sha256 -in run.sh -out s && openssl pkeyutl -verify -certin -inkey c.pem -rawin -digest sha256 -in run.sh -sigfile s
+echo hidden | openssl enc -aes-256-cbc -pbkdf2 -pass pass:x -a -out e && openssl enc -d -aes-256-cbc -pbkdf2 -pass pass:x -a -in e; openssl enc -d -aes-256-cbc -pbkdf2 -pass pass:y -a -in e > /dev/null 2>&1; echo $?
+openssl rand -hex 8 | wc -c; printf 'GET /hello HTTP/1.0\\r\\n\\r\\n' | openssl s_client -quiet -verify_return_error -CAfile ca.pem -servername files.test -connect files.test:443 2>/dev/null | tail -1
+`), 'OpenSSL 3.5.10\nba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad *stdin\nsubject=CN=ure.test\nc.pem: OK\n600\nSignature Verified Successfully\nhidden\n1\n17\nhello\n');
+    // It asks for a password without showing it.
+    await b.page.keyboard.type('clear; openssl enc -d -aes-256-cbc -pbkdf2 -a -in e\n'); await until(async () => /password:/.test(await screen(b.page)), 'the question');
+    await b.page.keyboard.type('x\n'); await until(async () => /password:\s*hidden/.test(await screen(b.page)), () => screen(b.page));
   });
 });

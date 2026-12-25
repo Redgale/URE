@@ -25,6 +25,7 @@ pub fn package() -> Res<(Manifest, Files)> {
     let from = crate::php::libraries(&crate::musl::compiler()?)?;
     let mut f = Files::new();
     for n in ["curl", "wcurl"] { f.push((format!("/usr/bin/{n}"), fs::read(from.join("bin").join(n))?)); }
+    f.push(("/usr/bin/openssl".into(), fs::read(crate::openssl::command()?)?));
     // What it says of where it lies, where that is in URE.
     let config: String = fs::read_to_string(from.join("bin/curl-config"))?.lines().map(|l| match l.trim_start() {
         t if t.starts_with("prefix=") => "prefix=/usr\n".into(),
@@ -45,7 +46,7 @@ pub fn package() -> Res<(Manifest, Files)> {
     f.push(told("libcurl", "8.24.0", "Transfers files with HTTP, FTP and others", "libssl libcrypto zlib", "-lcurl"));
     Ok((Manifest {
         name: "curl".into(), version: "8.24.0".into(), title: "curl".into(),
-        description: "Downloads and sends files from the command line: curl https://example.org. With libcurl and OpenSSL 3.5.10 for programs in C and C++: cc program.c $(pkg-config --cflags --libs libcurl).".into(),
+        description: "Downloads and sends files from the command line: curl https://example.org. With the command openssl, and libcurl and OpenSSL 3.5.10 for programs in C and C++: cc program.c $(pkg-config --cflags --libs libcurl).".into(),
         license: "curl AND Apache-2.0".into(), homepage: "https://curl.se".into(), ..Manifest::default()
     }, f))
 }

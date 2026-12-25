@@ -18,6 +18,7 @@ mod lua;
 mod maven;
 mod musl;
 mod node;
+mod openssl;
 mod packages;
 mod perl;
 mod pkgconf;
