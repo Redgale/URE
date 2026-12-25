@@ -54,6 +54,14 @@ Chrome checks files that could be programs, like downloads, and waits meanwhile.
 
 Creating 700 files went from 4.5 s to 1.1 s, unpacking 1,600 from a tar file from about 14 s to 9 s in `ure.html` and 6.5 s in `ure-mt.html`. In a new folder all of this is slower until URE's own files are written.
 
+## Going through many files (2026-12-25)
+`find`, `ls -l`, `grep -r` and package managers list a folder and then ask about each file in it. Each such question took two trips to the browser, one after the other: one for the handle, one for the state.
+
+- A listing brings a handle for everything in it, and URE keeps those. It also says what is a folder, so that is not asked again.
+- From the third file in a row of one folder on, the next ones by name are asked about together: 4, then 8, 16 and 32. Most programs look at only one or two files of a folder, and for those nothing changes.
+
+The first `find` through `/usr` (4,417 files) went from 13.6 to 4.4 s in `ure-mt.html` and from 14.2 to 5.0 s in `ure.html`, both beside a running test suite. On a quiet computer it now takes 3.1 and 3.6 s.
+
 ## Cannot do
 Owners (the browser API has none). Links, modes and set times are kept by URE itself ([ADR 0037](0037-symbolic-links.md), [ADR 0041](0041-what-the-browser-does-not-store.md)). Directory rename moves file by file: after an interruption each file is in the old or the new place, never lost. A file being modified is held in memory.
 
