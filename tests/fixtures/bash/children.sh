@@ -79,3 +79,5 @@ hash -r; type -t cat; cat /dev/null; hash | grep -c cat
 i=0; while [ $i -lt 40 ]; do /bin/true; i=$((i+1)); done; say "i $i"
 x=(1 2 3); /bin/echo "${x[@]}"; unset 'x[1]'; /bin/echo "${x[@]}"; set -- p q; /bin/echo "$@" $#; /bin/true lastarg; say "$_"
 (exec /bin/echo replaced; echo never); exec /bin/echo end
+# The mask for new files, around programs that start in between
+umask 077; : > m1; mkdir m2; /bin/true; umask; (umask 027; : > m3; umask); umask 002; touch m4; umask 022; : > m5; ls -ld m1 m2 m3 m4 m5 | cut -c1-10

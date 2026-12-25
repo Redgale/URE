@@ -48,6 +48,8 @@ pub struct Ahead {
     open: (BTreeSet<Fd>, bool),
     /// Whether these stay behind when another program takes this one's place.
     stays: HashMap<Fd, bool>,
+    /// The mask for the modes of new files, once it is known. Only the program itself changes it.
+    umask: Option<u16>,
     /// The kernel should hear what is untold now.
     urgent: bool,
     /// How often something went to the kernel or came from it.
@@ -81,10 +83,11 @@ impl Ahead {
         if self.dirs.contains(&fd) { self.dirs.retain(|d| *d != fd); self.seen.retain(|at, _| at.dir != Some(fd)); self.moved = true; }
     }
     /// Whether the answer to this names descriptors that are open from then on.
-    pub fn opens(req: &Req) -> bool { matches!(req, Req::Pipe | Req::Open { .. } | Req::LinkOpen { .. } | Req::Dup { .. } | Req::DupAbove { .. } | Req::CloseOnExec { .. }) }
+    pub fn opens(req: &Req) -> bool { matches!(req, Req::Pipe | Req::Open { .. } | Req::LinkOpen { .. } | Req::Dup { .. } | Req::DupAbove { .. } | Req::CloseOnExec { .. } | Req::Umask { .. }) }
     pub fn is_open(&mut self, req: &Req, val: &Val) {
         let mut opened = |fd, stays: Option<bool>| { self.open.0.insert(fd); match stays { Some(s) => self.stays.insert(fd, s), None => self.stays.remove(&fd) }; };
         match (req, val) {
+            (Req::Umask { to }, Val::Num(was)) => self.umask = Some(to.map_or(*was as u16, |m| m & 0o777)),
             (_, Val::Fds(a, b)) => for fd in [*a, *b] { opened(fd, Some(false)); },
             (Req::CloseOnExec { fd, .. }, Val::Num(n)) => opened(*fd, Some(*n != 0)),
             (Req::DupAbove { cloexec, .. }, Val::Num(fd)) => opened(*fd as Fd, Some(*cloexec)),
@@ -97,7 +100,7 @@ impl Ahead {
     /// signals wait for it.
     pub fn child(&mut self) -> Ahead {
         Ahead {
-            seen: std::mem::take(&mut self.seen), dirs: self.dirs.clone(), last: self.last, open: (self.open.0.clone(), false), stays: self.stays.clone(), off: self.off,
+            seen: std::mem::take(&mut self.seen), dirs: self.dirs.clone(), last: self.last, open: (self.open.0.clone(), false), stays: self.stays.clone(), umask: self.umask, off: self.off,
             masks: self.masks.as_ref().map(|m| Masks { told: m.told, held: None, times: 0, waits: false }), ..Ahead::default()
         }
     }
@@ -106,13 +109,15 @@ impl Ahead {
         if child.moved || child.dirs != self.dirs { self.dirs.clear(); } else { self.seen = child.seen; }
         self.came(child.last.0, waits, child.last.1);
     }
-    /// Nothing can go wrong with these where the descriptor is open, but others may wait for a pipe to be closed.
+    /// What the program itself decides. Nothing can go wrong with these where the descriptor is open, but others may wait for a pipe to be closed.
     fn known_open(&mut self, req: &Req) -> Option<Val> {
         if self.off { return None; }
         let open = &mut self.open.0;
         let r = match req {
             Req::Close { fd } => open.remove(fd).then_some(Val::Unit),
             Req::Dup { fd, to: Some(to) } if open.contains(fd) && (*to <= 2 || open.contains(to)) => { open.insert(*to); Some(Val::Num(*to as u64)) }
+            Req::Umask { to: None } => return self.umask.map(|m| Val::Num(m as u64)),
+            Req::Umask { to: Some(to) } => self.umask.map(|was| { self.umask = Some(to & 0o777); Val::Num(was as u64) }),
             Req::CloseOnExec { fd, to: None } if open.contains(fd) => return self.stays.get(fd).map(|s| Val::Num(*s as u64)),
             Req::CloseOnExec { fd, to: Some(to) } if open.contains(fd) => { self.stays.insert(*fd, *to); Some(Val::Num(*to as u64)) }
             // It is another file then, or none.
@@ -325,6 +330,17 @@ mod tests {
         a.leaves(); a.came(A, false, 0.0); let (root, five) = (look(&mut a, 1000), look(&mut a, 5));
         a.answer(&Req::Dup { fd: 4, to: Some(1) }, 0.0); a.tells(); a.came(A, false, 0.0); assert!(a.answer(&root, 0.0).is_some() && a.answer(&five, 0.0).is_some());
         a.answer(&Req::Dup { fd: 4, to: Some(5) }, 0.0); a.leaves(); a.came(A, false, 0.0); assert!(a.answer(&root, 0.0).is_some()); assert_eq!(a.answer(&five, 0.0), None);
+    }
+    /// Bash learns its mask by setting another one and then the old one again, for each program that it starts.
+    #[test] fn the_mask_for_new_files_is_asked_for_once() {
+        let set = |to| Req::Umask { to }; let is = |n| Some(Ok(Val::Num(n)));
+        let mut a = Ahead::default(); a.begin(&usi::Begin { fds: vec![0, 1, 2], ..usi::Begin::default() }, 0.0);
+        assert_eq!(a.answer(&set(Some(0)), 0.0), None); assert!(Ahead::opens(&set(None))); a.is_open(&set(Some(0)), &Val::Num(0o22));
+        assert_eq!(a.answer(&set(Some(0o1022)), 0.0), is(0), "what it was before"); assert_eq!(a.tells(), Some(Req::Told { what: vec![set(Some(0o1022))] }));
+        assert_eq!(a.answer(&set(None), 0.0), is(0o22)); assert_eq!(a.tells(), None, "a question changes nothing");
+        assert_eq!(a.child().answer(&set(None), 0.0), is(0o22)); let mut c = a.child(); c.answer(&set(Some(0o77)), 0.0); a.child_left(c, false); assert_eq!(a.answer(&set(None), 0.0), is(0o22), "a child has its own");
+        let mut b = Ahead::default(); b.is_open(&set(None), &Val::Num(0o27)); assert_eq!(b.answer(&set(None), 0.0), is(0o27)); assert!(!b.open.0.contains(&0o27), "it is no descriptor");
+        b.off = true; assert_eq!(b.answer(&set(None), 0.0), None, "another thread may have set it");
     }
     /// Bash asks this of each descriptor that it saves, several times.
     #[test] fn whether_a_descriptor_stays_behind_is_known() {
