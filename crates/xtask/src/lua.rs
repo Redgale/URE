@@ -37,3 +37,30 @@ pub fn lua() -> Res<(Manifest, Files)> {
         license: "MIT".into(), homepage: "https://www.lua.org".into(), ..Manifest::default()
     }, f))
 }
+
+const LUAROCKS: Source = Source { url: "https://luarocks.github.io/luarocks/releases/luarocks-3.13.0.tar.gz", sha256: "245bf6ec560c042cb8948e3d661189292587c5949104677f1eecddc54dbe7e37" };
+/// What its `configure` would write, which wants to run the Lua that it finds. Packages cannot write in /etc.
+const CONFIGURED: &str = "prefix=/usr\nsysconfdir=/usr/share\nrocks_tree=/usr/local\nLUA_VERSION=5.5\nLUA=/usr/bin/lua\nLUA_DIR=/usr\nLUA_BINDIR=/usr/bin\nLUA_INCDIR=/usr/include/wasm32-linux-musl\nLUA_LIBDIR=/usr/lib/wasm32-linux-musl\n";
+/// Where the compiler has the libraries of other packages.
+const PLACES: &str = "external_deps_dirs = { \"/usr/local\", \"/usr\" }\nexternal_deps_subdirs = { bin = \"bin\", lib = { \"lib/wasm32-linux-musl\", \"lib\" }, include = { \"include/wasm32-linux-musl\", \"include\" } }\n";
+/// Lua's package manager, unchanged.
+pub fn luarocks() -> Res<(Manifest, Files)> {
+    let dir = kept("luarocks", &[LUAROCKS.sha256.as_bytes(), include_bytes!("lua.rs")], |dir| {
+        unpack(&LUAROCKS, dir)?;
+        let source = dir.join("luarocks-3.13.0");
+        std::fs::write(source.join("config.unix"), CONFIGURED)?;
+        quiet(Command::new("make").arg(format!("DESTDIR={}", dir.display())).arg("install"), &source)?;
+        std::fs::copy(source.join("COPYING"), dir.join("COPYING"))?;
+        let config = dir.join("usr/share/luarocks/config-5.5.lua");
+        std::fs::write(&config, std::fs::read_to_string(&config)? + PLACES)?;
+        Ok(std::fs::remove_dir_all(&source)?)
+    })?;
+    let mut f = Files::new();
+    add(&mut f, &dir.join("usr"), "/usr", &|_| true)?;
+    f.push(("/usr/share/licenses/luarocks/COPYING".into(), std::fs::read(dir.join("COPYING"))?));
+    Ok((Manifest {
+        name: "luarocks".into(), version: "3.13.0".into(), title: "LuaRocks".into(),
+        description: "The package manager of Lua: luarocks install inspect. Modules in C are compiled here. Needs the package curl to download.".into(),
+        license: "MIT".into(), homepage: "https://luarocks.org".into(), ..Manifest::default()
+    }, f))
+}

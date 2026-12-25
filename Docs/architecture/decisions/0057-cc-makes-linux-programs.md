@@ -44,3 +44,5 @@ One computer, Chrome 157, multithreaded build. Compiling and linking `hello.c`: 
 
 - Compiling everything as position-independent code: slower programs, and objects made with other options would still fail.
 - Letting the browser write new addresses into the program's code at each start: the browser could not keep the compiled program.
+
+**`gcc` and `g++` (2026-12-25).** Both start Clang, as on macOS: many build scripts and package managers, such as LuaRocks, call them by name. `gcc --version` says that it is Clang. `/usr/local/bin` comes first in `PATH`, as on Linux, since `make install` puts programs there.

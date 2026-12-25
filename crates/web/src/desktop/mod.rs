@@ -35,7 +35,7 @@ use wm::{Positions, Wm};
 
 const CONFIG: &str = "/home/user/.config/ure/desktop.json";
 /// Where programs are found by name.
-pub const PATH: &str = "/usr/bin:/system/bin";
+pub const PATH: &str = "/usr/local/bin:/usr/bin:/system/bin";
 /// What programs started by the user may reach: everything readable, and their usual places writable.
 pub fn shell_grants() -> Vec<Grant> { [Grant::ro("/")].into_iter().chain(["/home", "/tmp", "/usr", "/opt", "/apps", "/var"].map(Grant::rw)).collect() }
 pub fn shell_env() -> Vec<(String, String)> { [("HOME", "/home/user"), ("USER", "user"), ("PATH", PATH), ("TERM", "xterm-256color"), ("LANG", "C.UTF-8"), ("TMPDIR", "/tmp"), ("DISPLAY", ":0"), ("CONFIG_SITE", "/etc/config.site")].map(|(k, v)| (k.into(), v.into())).into() }

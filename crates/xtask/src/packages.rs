@@ -127,7 +127,7 @@ fn first(path: &str) -> u8 {
 /// The packages that every HTML file contains: their id, and all of them compressed.
 pub fn builtin() -> Res<(String, Vec<u8>)> {
     let sdk = sdk()?;
-    let mut all = vec![crate::browser::browser()?, crate::unix::bash()?, crate::unix::toybox()?, zones()?, crate::terminfo::terminfo()?, make(&sdk)?, js(&sdk)?, clang(&sdk)?, crate::python::python()?, crate::lua::lua()?, crate::pkgconf::pkgconf()?, crate::curl::zlib()?];
+    let mut all = vec![crate::browser::browser()?, crate::unix::bash()?, crate::unix::toybox()?, zones()?, crate::terminfo::terminfo()?, make(&sdk)?, js(&sdk)?, clang(&sdk)?, crate::python::python()?, crate::lua::lua()?, crate::pkgconf::pkgconf()?, crate::curl::zlib()?, crate::unzip::unzip()?];
     let home = std::env::var("HOME").unwrap_or_default();
     for (_, files) in &mut all { nameless(files, &home); }
     let stream = kernel::builtin::pack(all, &first)?;
@@ -149,7 +149,7 @@ pub fn builtin() -> Res<(String, Vec<u8>)> {
 }
 
 /// Rust is only made on request: nobody here has rebuilt its compiler from source (ADR 0012).
-pub fn build(name: Option<&str>) -> Res { match name { Some("rust") => save(rust()?), Some("kotlin") => save(crate::kotlin::kotlin()?), Some("r") => save(crate::r::package()?), Some("go") => save(crate::go::package()?), Some("dotnet") => save(crate::dotnet::package()?), Some("python") => save(crate::python::python()?), Some("java") => save(crate::java::java()?), Some("javafx") => save(crate::javafx::javafx()?), Some("maven") => save(crate::maven::maven()?), Some("jedit") => save(crate::jedit::jedit()?), Some("bluej") => save(crate::bluej::bluej()?), Some("node") => save(crate::node::node()?), Some("x11") => save(crate::x11::x11()?), Some("sdl") => save(crate::x11::sdl()?), Some("fltk") => save(crate::x11::fltk()?), Some("perl") => save(crate::perl::perl()?), Some("ruby") => save(crate::ruby::ruby()?), Some("php") => save(crate::php::php()?), Some("autotools") => save(crate::autotools::package()?), Some("curl") => save(crate::curl::package()?), Some("browser") => save(crate::browser::browser()?), _ => Err("which package: rust, python, java, javafx, maven, jedit, bluej, node, x11, sdl, fltk, perl, ruby, php, go, dotnet, r, kotlin, curl or autotools?".into()) } }
+pub fn build(name: Option<&str>) -> Res { match name { Some("rust") => save(rust()?), Some("kotlin") => save(crate::kotlin::kotlin()?), Some("r") => save(crate::r::package()?), Some("go") => save(crate::go::package()?), Some("dotnet") => save(crate::dotnet::package()?), Some("python") => save(crate::python::python()?), Some("java") => save(crate::java::java()?), Some("javafx") => save(crate::javafx::javafx()?), Some("maven") => save(crate::maven::maven()?), Some("jedit") => save(crate::jedit::jedit()?), Some("bluej") => save(crate::bluej::bluej()?), Some("node") => save(crate::node::node()?), Some("x11") => save(crate::x11::x11()?), Some("sdl") => save(crate::x11::sdl()?), Some("fltk") => save(crate::x11::fltk()?), Some("perl") => save(crate::perl::perl()?), Some("ruby") => save(crate::ruby::ruby()?), Some("php") => save(crate::php::php()?), Some("autotools") => save(crate::autotools::package()?), Some("luarocks") => save(crate::lua::luarocks()?), Some("curl") => save(crate::curl::package()?), Some("browser") => save(crate::browser::browser()?), _ => Err("which package: rust, python, java, javafx, maven, jedit, bluej, node, x11, sdl, fltk, perl, ruby, php, go, dotnet, r, kotlin, curl, luarocks or autotools?".into()) } }
 /// Compilers write into programs where their sources lay, and so the name of who builds URE. That becomes a folder of the same length, as lengths are written there too.
 fn nameless(files: &mut Files, home: &str) {
     if home.len() < 2 { return; }
@@ -253,7 +253,8 @@ fn clang(sdk: &Sdk) -> Res<(Manifest, Files)> {
     if !resources.exists() { fs::create_dir_all(&resources)?; run(Command::new("tar").arg("xf").arg(yowasp.join("llvm-resources.tar")).arg("-C").arg(&resources))?; }
     let mut f: Files = vec![("/usr/lib/llvm/llvm.wasm".into(), fs::read(yowasp.join("llvm.core.wasm"))?), ("/usr/lib/llvm/driver.wasm".into(), guest("cc")?)];
     for t in ["clang", "clang++", "wasm-ld"] { f.push((format!("/usr/lib/llvm/bin/{t}"), applet("/usr/lib/llvm/llvm.wasm"))); }
-    for t in ["clang", "clang++", "cc", "c++", "ld"] { f.push((format!("/usr/bin/{t}"), applet("/usr/lib/llvm/driver.wasm"))); }
+    // Many build scripts ask for GCC by name.
+    for t in ["clang", "clang++", "cc", "c++", "gcc", "g++", "ld"] { f.push((format!("/usr/bin/{t}"), applet("/usr/lib/llvm/driver.wasm"))); }
     for t in ["wasm-ld", "addr2line", "ar", "c++filt", "dwarfdump", "nm", "objcopy", "objdump", "ranlib", "readobj", "size", "strip", "symbolizer"] {
         if t != "wasm-ld" { f.push((format!("/usr/bin/llvm-{t}"), applet("/usr/lib/llvm/llvm.wasm"))); }
         if !matches!(t, "dwarfdump" | "readobj" | "symbolizer") { f.push((format!("/usr/bin/{t}"), applet("/usr/lib/llvm/llvm.wasm"))); }
