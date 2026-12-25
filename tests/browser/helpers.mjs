@@ -90,7 +90,8 @@ export async function terminal(page) { await app(page, 'Terminal'); await until(
 /** Types a command and waits until the prompt is back. Returns only this command's output. */
 export async function sh(page, cmd, ms) {
   // The mark shows that the screen was cleared by this command, and not just empty.
-  await page.keyboard.type('clear; echo @@\n'); await until(async () => /^@@\n\S+ \$\s*$/.test((await screen(page)).trim()), () => screen(page));
+  // While URE saves what was just installed, and other browsers write to the same disk, this has taken 15 s.
+  await page.keyboard.type('clear; echo @@\n'); await until(async () => /^@@\n\S+ \$\s*$/.test((await screen(page)).trim()), () => screen(page), 40000);
   await page.keyboard.type(`${cmd}\n`);
   const lines = await until(async () => { const l = (await screen(page)).trimEnd().split('\n'); const n = l[0] === '@@' ? 1 : 0; return l.length > n + 1 && /^\S+ \$\s*$/.test(l.at(-1)) ? l.slice(n) : null; }, async () => `the prompt after ${cmd}:\n${await screen(page)}`, ms);
   return lines.slice(1, -1).join('\n');

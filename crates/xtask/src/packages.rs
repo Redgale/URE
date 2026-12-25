@@ -112,10 +112,22 @@ pub fn add(files: &mut Files, from: &Path, to: &str, want: &dyn Fn(&str) -> bool
 pub fn only_entry(dir: &Path) -> Res<PathBuf> { Ok(fs::read_dir(dir)?.next().ok_or("empty archive")??.path()) }
 pub fn applet(target: &str) -> Vec<u8> { format!("#!ure-applet {target}\n").into_bytes() }
 
+/// What is needed first in a new folder, where a browser writes about 500 files in a second: programs, then what compiles C for Linux, then
+/// C++, and last what few ask for: Linux's own headers and WASI's.
+fn first(path: &str) -> u8 {
+    let within = |dirs: &[&str]| dirs.iter().any(|d| path.starts_with(d));
+    if within(&["/usr/bin/", "/usr/lib/llvm/"]) { return 0; }
+    if within(&["/usr/include/wasm32-linux-musl/"]) { return if within(&["linux", "drm", "rdma", "sound", "misc", "mtd", "xen", "video", "scsi"].map(|d| format!("/usr/include/wasm32-linux-musl/{d}/")).each_ref().map(String::as_str)) { 3 } else { 1 }; }
+    // The libraries of both compress much better beside each other.
+    if within(&["/usr/lib/wasm32-linux-musl/", "/usr/lib/wasm32-wasip1/", "/usr/lib/clang/"]) { return 1; }
+    if within(&["/usr/include/wasm32-wasip1/"]) { return 3; }
+    2
+}
+
 /// The packages that every HTML file contains: their id, and all of them compressed.
 pub fn builtin() -> Res<(String, Vec<u8>)> {
     let sdk = sdk()?;
-    let stream = kernel::builtin::pack(vec![crate::browser::browser()?, crate::unix::bash()?, crate::unix::toybox()?, zones()?, make(&sdk)?, js(&sdk)?, clang(&sdk)?, crate::python::python()?, crate::lua::lua()?, crate::pkgconf::pkgconf()?])?;
+    let stream = kernel::builtin::pack(vec![crate::browser::browser()?, crate::unix::bash()?, crate::unix::toybox()?, zones()?, make(&sdk)?, js(&sdk)?, clang(&sdk)?, crate::python::python()?, crate::lua::lua()?, crate::pkgconf::pkgconf()?], &first)?;
     let id = kernel::builtin::id(&stream);
     // Compressing takes half a minute, so the result is kept.
     let dir = root().join("target/builtin");

@@ -5,7 +5,7 @@
 //! nobody can tell that a change made since should have been seen. What the kernel must know goes along with the next request.
 //!
 //! The same goes for a large file that a program reads from front to back in small pieces: from the second piece on, more comes along.
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use usi::{AHEAD_MAX, At, Changes, Code, Error, Fd, FdInfo, OpenFlags, Reply, Req, Val, Whence};
 
 /// A program that waits before it reads may expect to find what others have written meanwhile.
@@ -27,7 +27,7 @@ struct Near { fd: Fd, info: Option<FdInfo>, data: Option<Vec<u8>>, from: u64, wh
 /// How often a program may hold signals back without a question to the kernel, at whose answer waiting ones are handled.
 const HELD_MAX: u32 = 256;
 /// What the kernel knows of the program's signals: those with a handler, those ignored, and those held back. `held` is what it does not know yet.
-struct Masks { told: (u64, u64, u64), held: Option<u64>, times: u32 }
+struct Masks { told: (u64, u64, u64), held: Option<u64>, times: u32, /** What is held back had come when the kernel answered last. */ waits: bool }
 
 struct Seen { found: usi::Result<usi::Stat>, since: Changes, at: f64 }
 
@@ -44,6 +44,10 @@ pub struct Ahead {
     /// What the kernel has yet to be told, in this order.
     untold: Vec<Req>,
     masks: Option<Masks>,
+    /// Descriptors that are surely open, and whether there are no others.
+    open: (BTreeSet<Fd>, bool),
+    /// The kernel should hear what is untold now.
+    urgent: bool,
     /// How often something went to the kernel or came from it.
     events: u64,
     /// Other threads that share this memory tell each other what they do without asking the kernel.
@@ -61,10 +65,26 @@ impl Ahead {
             Req::Open { at, flags } | Req::LinkOpen { at, flags } if !flags.create => return self.saw(at, now)?.clone().err().map(Err),
             Req::Chdir { .. } | Req::Renumber { .. } | Req::Dup { to: Some(_), .. } => { self.seen.clear(); self.dirs.clear(); }
             Req::Close { fd } if self.dirs.contains(fd) => { self.dirs.retain(|d| d != fd); self.seen.retain(|at, _| at.dir != Some(*fd)); }
+            Req::FdInfo { fd } if self.open.1 && !self.open.0.contains(fd) => return Some(Err(Code::EBADF.into())),
             Req::Signals { set: Some(set) } => return self.holds(*set).map(Ok),
             _ => {}
         }
-        self.near_answer(req, now).map(Ok)
+        self.near_answer(req, now).or_else(|| self.known_open(req)).map(Ok)
+    }
+    /// Nothing can go wrong with these where the descriptor is open, but others may wait for a pipe to be closed.
+    fn known_open(&mut self, req: &Req) -> Option<Val> {
+        if self.off { return None; }
+        let open = &mut self.open.0;
+        let r = match req {
+            Req::Close { fd } => open.remove(fd).then_some(Val::Unit),
+            Req::Dup { fd, to: Some(to) } if open.contains(fd) && (*to <= 2 || open.contains(to)) => { open.insert(*to); Some(Val::Num(*to as u64)) }
+            // It is another file then, or none.
+            Req::Renumber { from, .. } => { open.remove(from); None }
+            _ => None,
+        }?;
+        self.untold.push(req.clone());
+        self.urgent = true;
+        Some(r)
     }
     /// A signal for which the program has a handler, or which it ignores, waits in the kernel until the program's next request anyway. So the
     /// kernel need not know before that request that it is held back, and never if that is over by then. All else it hears at once: a signal
@@ -75,9 +95,25 @@ impl Ahead {
             m.held = (blocked != m.told.2).then_some(blocked);
             return Some(Val::Num(ignored));
         }
-        self.masks = Some(Masks { told: (handled, ignored, blocked), held: None, times: 0 });
+        // What was held back may be waiting, and is due before the program goes on. Nobody waits for all the rest.
+        if let Some(m) = &mut self.masks && !self.off && (!m.waits || m.told.2 & !blocked == 0) && m.times < HELD_MAX {
+            m.times += 1;
+            (m.told, m.held) = ((handled, ignored, blocked), None);
+            self.untold.push(Req::Signals { set: Some(m.told) });
+            self.urgent = true;
+            return Some(Val::Num(ignored & !handled));
+        }
+        self.masks = Some(Masks { told: (handled, ignored, blocked), held: None, times: 0, waits: true });
         None
     }
+    /// A process begins, and its kernel sent this along.
+    pub fn begin(&mut self, begin: &usi::Begin, now: f64) {
+        self.masks = Some(Masks { told: begin.signals, held: None, times: 0, waits: begin.waits });
+        if !self.off { self.open = (begin.fds.iter().copied().collect(), true); }
+        if let Some((at, stat, since)) = &begin.cwd && !self.off { self.last = (*since, now); self.dirs.extend(at.dir); self.seen.insert(at.clone(), Seen { found: Ok(stat.clone()), since: *since, at: now }); }
+    }
+    /// What the kernel should hear now, although the program has its answer already.
+    pub fn tells(&mut self) -> Option<Req> { std::mem::take(&mut self.urgent).then(|| Req::Told { what: self.leaves() }) }
     /// What is known to be there, and still so when the kernel answered last.
     fn saw(&self, at: &At, now: f64) -> Option<&usi::Result<usi::Stat>> {
         let s = self.seen.get(at)?;
@@ -164,13 +200,12 @@ impl Ahead {
         self.settle();
         self.events += 1;
         if let Some(m) = &mut self.masks {
-            m.times = 0;
             if let Some(b) = m.held.take() { m.told.2 = b; self.untold.push(Req::Signals { set: Some(m.told) }); }
         }
         std::mem::take(&mut self.untold)
     }
     /// An answer came, to whichever thread.
-    pub fn came(&mut self, last: Changes, now: f64) { self.settle(); self.events += 1; self.last = (last, now); }
+    pub fn came(&mut self, last: Changes, waits: bool, now: f64) { self.settle(); self.events += 1; self.last = (last, now); self.open.1 = false; if let Some(m) = &mut self.masks { (m.times, m.waits) = (0, waits); } }
     /// The program ends. Only what it wrote still matters.
     pub fn ends(&mut self) -> Vec<Req> { self.near = None; self.untold.drain(..).filter(|r| matches!(r, Req::Write { .. })).collect() }
 }
@@ -184,7 +219,7 @@ mod tests {
     const READ: OpenFlags = OpenFlags { asks: false, read: true, write: false, append: false, nonblock: false, create: false, exclusive: false, truncate: false, directory: false, rights: (0, 0), mode: None };
     fn info(size: u64) -> FdInfo { FdInfo { kind: FdKind::File, size, mtime_ms: 5.0, atime_ms: 5.0, ino: 9, flags: FdFlags { read: true, ..FdFlags::default() }, rights: (0, 0), preopen: None, mode: None, links: 1 } }
     fn open(a: &mut Ahead, data: Option<&[u8]>) {
-        let asked = a.events; a.leaves(); a.came(A, 0.0);
+        let asked = a.events; a.leaves(); a.came(A, false, 0.0);
         let size = data.map_or(1 << 20, |d| d.len() as u64);
         assert_eq!(a.opened(Ok(Val::Opened { fd: 7, info: Some(info(size)), data: data.map(<[u8]>::to_vec) }), asked, 0.0), Ok(Val::Num(7)));
     }
@@ -196,17 +231,52 @@ mod tests {
         const CHLD: u64 = 1 << 16; const TERM: u64 = 1 << 14; const PIPE: u64 = 1 << 12;
         let set = |b| Req::Signals { set: Some((CHLD, PIPE, b)) };
         // Goes to the kernel as the runtime sends it, and says what the kernel hears first.
-        let goes = |a: &mut Ahead, r: &Req| { assert_eq!(a.answer(r, 0.0), None, "{r:?}"); let l = a.leaves(); a.came(A, 0.0); l };
+        let goes = |a: &mut Ahead, r: &Req| { assert_eq!(a.answer(r, 0.0), None, "{r:?}"); let l = a.leaves(); a.came(A, true, 0.0); l };
         let mut a = Ahead::default(); goes(&mut a, &set(0));
         for _ in 0..3 { assert_eq!(a.answer(&set(CHLD), 0.0), Some(Ok(Val::Num(PIPE)))); assert_eq!(a.answer(&set(0), 0.0), Some(Ok(Val::Num(PIPE)))); }
-        assert_eq!(a.leaves(), [], "it is as it was"); a.came(A, 0.0);
-        assert!(a.answer(&set(CHLD | PIPE), 0.0).is_some()); assert_eq!(a.leaves(), [set(CHLD | PIPE)], "before the next question"); a.came(A, 0.0); assert_eq!(a.leaves(), []);
-        goes(&mut a, &set(CHLD)); assert_eq!(goes(&mut a, &set(0)), [], "what the kernel holds back may be waiting");
-        assert_eq!(goes(&mut a, &set(TERM)), [], "without a handler it would end the program, whatever that does meanwhile"); goes(&mut a, &set(0));
-        assert!(a.answer(&set(CHLD), 0.0).is_some()); assert_eq!(goes(&mut a, &Req::Signals { set: Some((CHLD | TERM, PIPE, CHLD)) }), [], "handlers go at once, with all the rest");
+        assert_eq!(a.leaves(), [], "it is as it was"); a.came(A, false, 0.0);
+        assert!(a.answer(&set(CHLD | PIPE), 0.0).is_some()); assert_eq!(a.leaves(), [set(CHLD | PIPE)], "before the next question"); a.came(A, true, 0.0); assert_eq!(a.leaves(), []);
+        goes(&mut a, &set(CHLD)); a.came(A, true, 0.0); assert_eq!(goes(&mut a, &set(0)), [], "what the kernel holds back may be waiting");
+        assert!(a.answer(&set(CHLD), 0.0).is_some()); assert!(a.answer(&Req::Signals { set: Some((CHLD | TERM, PIPE, CHLD)) }, 0.0).is_some()); assert_eq!(a.tells(), Some(Req::Told { what: vec![Req::Signals { set: Some((CHLD | TERM, PIPE, CHLD)) }] }), "handlers go at once, with all the rest"); a.came(A, true, 0.0);
         // A program that does nothing else hears of its signals now and then.
         goes(&mut a, &set(0)); let quiet = (0..2000).take_while(|i| a.answer(&set(if i % 2 == 0 { CHLD } else { 0 }), 0.0).is_some()).count(); assert!((100..1000).contains(&quiet), "{quiet}");
         let mut a = Ahead { off: true, ..Ahead::default() }; goes(&mut a, &set(0)); goes(&mut a, &set(CHLD));
+    }
+    /// Bash's children set their signals three times before they give way to a program.
+    #[test] fn nobody_waits_for_signals_to_be_set() {
+        const CHLD: u64 = 1 << 16; const INT: u64 = 1 << 1; const TERM: u64 = 1 << 14;
+        let set = |h, i, b| Req::Signals { set: Some((h, i, b)) }; let told = |h, i, b| Some(Req::Told { what: vec![set(h, i, b)] }); let ok = |i| Some(Ok(Val::Num(i)));
+        let begin = usi::Begin { signals: (CHLD, TERM, CHLD | INT), ..usi::Begin::default() };
+        let mut a = Ahead::default(); a.begin(&begin, 0.0);
+        assert_eq!(a.answer(&set(CHLD, TERM, 0), 0.0), ok(TERM), "nothing waits for a child yet"); assert_eq!(a.tells(), told(CHLD, TERM, 0)); assert_eq!(a.tells(), None);
+        assert_eq!(a.answer(&set(0, 0, 0), 0.0), ok(0)); assert_eq!(a.tells(), told(0, 0, 0)); assert_eq!(a.leaves(), [], "once is enough");
+        // Without a handler this one would end the program, whatever that does meanwhile.
+        a.came(A, false, 0.0); assert_eq!(a.answer(&set(0, 0, INT), 0.0), ok(0)); assert_eq!(a.tells(), told(0, 0, INT));
+        a.leaves(); a.came(A, true, 0.0); assert_eq!(a.answer(&set(0, 0, 0), 0.0), None, "it has come, and is due before the program goes on"); a.leaves(); a.came(A, false, 0.0);
+        // What the program has yet to say otherwise goes first.
+        a.answer(&set(CHLD, 0, 0), 0.0); a.tells(); a.untold.push(Req::Close { fd: 9 }); a.answer(&set(0, 0, 0), 0.0); assert_eq!(a.tells(), Some(Req::Told { what: vec![Req::Close { fd: 9 }, set(0, 0, 0)] }));
+        // One that has come is due before the program goes on.
+        let mut a = Ahead::default(); a.begin(&usi::Begin { waits: true, ..begin }, 0.0); assert_eq!(a.answer(&set(CHLD, TERM, 0), 0.0), None);
+        // Who does nothing else hears of its signals now and then.
+        a.leaves(); a.came(A, false, 0.0); let quiet = (0..2000).take_while(|i| { let r = a.answer(&set(if i % 2 == 0 { INT } else { 0 }, 0, 0), 0.0); a.tells(); r.is_some() }).count(); assert!((100..1000).contains(&quiet), "{quiet}");
+    }
+    /// The C library looks for folders among a program's descriptors, and whether the working directory is there.
+    #[test] fn a_program_begins_without_questions() {
+        let cwd = At { dir: Some(usi::PREOPENS), path: "home/user".into() }; let begin = usi::Begin { fds: vec![0, 1, 2, 5], cwd: Some((cwd.clone(), stat(NodeKind::Dir), A)), ..usi::Begin::default() };
+        let mut a = Ahead::default(); a.begin(&begin, 100.0);
+        assert_eq!(a.answer(&Req::FdInfo { fd: 3 }, 101.0), Some(Err(Code::EBADF.into()))); assert_eq!(a.answer(&Req::FdInfo { fd: 5 }, 101.0), None);
+        assert_eq!(a.answer(&Req::Stat { at: cwd.clone() }, 101.0), Some(Ok(Val::Stat(stat(NodeKind::Dir))))); assert_eq!(a.answer(&Req::Stat { at: cwd }, 200.0), None, "after a while");
+        a.leaves(); a.came(A, false, 101.0); assert_eq!(a.answer(&Req::FdInfo { fd: 3 }, 101.0), None, "it may have opened something");
+    }
+    /// The parts of a pipeline put their ends of the pipes in place, and close the others.
+    #[test] fn nobody_waits_for_descriptors_to_be_put_in_place() {
+        let begin = usi::Begin { fds: vec![0, 1, 2, 5, 6, 255], ..usi::Begin::default() }; let mut a = Ahead::default(); a.begin(&begin, 0.0);
+        let told = |r: &Req| Some(Req::Told { what: vec![r.clone()] }); let close = |fd| Req::Close { fd }; let dup = |fd, to| Req::Dup { fd, to: Some(to) };
+        for (r, v) in [(close(255), Val::Unit), (dup(5, 0), Val::Num(0)), (close(5), Val::Unit)] { assert_eq!(a.answer(&r, 0.0), Some(Ok(v))); assert_eq!(a.tells(), told(&r)); }
+        for r in [close(5), dup(5, 1), dup(6, 9)] { assert_eq!(a.answer(&r, 0.0), None, "the kernel says what is wrong: {r:?}"); }
+        a.leaves(); a.came(A, false, 0.0); assert_eq!(a.answer(&close(6), 0.0), Some(Ok(Val::Unit)), "it is still open"); a.tells();
+        a.answer(&Req::Renumber { from: 2, to: 1 }, 0.0); assert_eq!(a.answer(&close(2), 0.0), None);
+        let mut a = Ahead { off: true, ..Ahead::default() }; a.begin(&begin, 0.0); assert_eq!(a.answer(&close(255), 0.0), None);
     }
     #[test] fn only_plain_reading_is_opened_ahead() {
         let mut a = Ahead::default(); let mut o = |flags| a.instead(&Req::Open { at: "f".into(), flags }).map(|r| r.0);
@@ -231,11 +301,11 @@ mod tests {
     }
     #[test] fn what_may_have_changed_is_asked_again() {
         let mut a = Ahead::default(); open(&mut a, Some(b"hello")); assert_eq!(a.answer(&read(3), 60.0), None, "after a while");
-        open(&mut a, Some(b"hello")); a.came(A, 0.0); assert_eq!(a.answer(&read(3), 1.0), None, "another thread heard something");
-        let asked = a.events; a.leaves(); a.leaves(); a.came(A, 0.0);
+        open(&mut a, Some(b"hello")); a.came(A, false, 0.0); assert_eq!(a.answer(&read(3), 1.0), None, "another thread heard something");
+        let asked = a.events; a.leaves(); a.leaves(); a.came(A, false, 0.0);
         a.opened(Ok(Val::Opened { fd: 7, info: Some(info(1)), data: Some(vec![1]) }), asked, 0.0).unwrap(); assert_eq!(a.answer(&read(3), 1.0), None, "another thread asked meanwhile");
         let (o, one) = (Req::Open { at: "f".into(), flags: READ }, |fd| Ok(Val::Opened { fd, info: Some(info(1)), data: Some(vec![1]) }));
-        let asked = a.instead(&o).unwrap().1; a.leaves(); a.instead(&o); a.leaves(); a.came(A, 0.0); a.opened(one(7), asked, 0.0).unwrap(); assert_eq!(a.answer(&read(3), 1.0), None, "two threads open files at once");
+        let asked = a.instead(&o).unwrap().1; a.leaves(); a.instead(&o); a.leaves(); a.came(A, false, 0.0); a.opened(one(7), asked, 0.0).unwrap(); assert_eq!(a.answer(&read(3), 1.0), None, "two threads open files at once");
         open(&mut a, None); assert_eq!(a.answer(&Req::FdInfo { fd: 7 }, 1.0), Some(Ok(Val::FdInfo(info(1 << 20))))); assert_eq!(a.answer(&read(3), 1.0), None, "a large file");
         assert_eq!(a.answer(&Req::Seek { fd: 7, offset: -1, whence: Whence::Set }, 1.0), None, "the kernel says what is wrong");
         assert_eq!(a.answer(&Req::Close { fd: 8 }, 1.0), None);
@@ -247,7 +317,7 @@ mod tests {
         let instead = a.instead(&req); let told = a.leaves();
         for t in &told { if let Req::Seek { offset, whence: Whence::Set, .. } = t { *pos = *offset as u64; } }
         let part = |n: u32| f[(*pos as usize).min(f.len())..(*pos as usize + n as usize).min(f.len())].to_vec();
-        a.came(A, now);
+        a.came(A, false, now);
         let Some((on, asked)) = instead else { let d = part(len); *pos += d.len() as u64; return (d, Some(told)); };
         let Req::ReadOn { len, more, .. } = on else { panic!("{on:?}") };
         let data = part(len + more); *pos += (len as u64).min(data.len() as u64); let at = *pos;
@@ -261,22 +331,22 @@ mod tests {
     #[test] fn reading_on_never_hides_anything() {
         let f = vec![7; 900_000]; let new = || { let (mut a, mut pos) = (Ahead::default(), 0); for _ in 0..3 { piece(&mut a, &f, &mut pos, 100, 0.0); } (a, pos) };
         // What was read here is told before anything else, and then nothing is known any more.
-        let (mut a, _) = new(); assert_eq!(a.leaves(), [Req::Seek { fd: 7, offset: 300, whence: Whence::Set }]); a.came(A, 0.0); assert_eq!(a.answer(&read(100), 0.0), None);
+        let (mut a, _) = new(); assert_eq!(a.leaves(), [Req::Seek { fd: 7, offset: 300, whence: Whence::Set }]); a.came(A, false, 0.0); assert_eq!(a.answer(&read(100), 0.0), None);
         let (mut a, _) = new(); assert_eq!(a.answer(&read(100), 60.0), None, "after a while"); assert_eq!(a.answer(&Req::FdInfo { fd: 7 }, 0.0), None); assert_eq!(a.answer(&Req::Read { fd: 8, len: 100, at: None }, 0.0), None);
         assert_eq!(a.answer(&Req::Seek { fd: 7, offset: 0, whence: Whence::Cur }, 0.0), Some(Ok(Val::Num(300)))); assert_eq!(a.answer(&Req::Seek { fd: 7, offset: 0, whence: Whence::End }, 0.0), None);
         // Back to what is not here any more, and beyond it.
         a.answer(&Req::Seek { fd: 7, offset: 10, whence: Whence::Set }, 0.0); assert_eq!(a.answer(&read(5), 0.0), None); a.answer(&Req::Seek { fd: 7, offset: 800_000, whence: Whence::Set }, 0.0); assert_eq!(a.answer(&read(5), 0.0), None);
         assert_eq!(a.leaves(), [Req::Seek { fd: 7, offset: 800_000, whence: Whence::Set }]);
         // Whoever does something else in between is not helped, nor who reads large pieces.
-        let mut a = Ahead::default(); for _ in 0..3 { assert_eq!(a.instead(&read(100)), None); a.leaves(); a.came(A, 0.0); a.leaves(); a.came(A, 0.0); }
-        let mut a = Ahead::default(); for _ in 0..3 { assert_eq!(a.instead(&read(1 << 20)), None); a.leaves(); a.came(A, 0.0); }
+        let mut a = Ahead::default(); for _ in 0..3 { assert_eq!(a.instead(&read(100)), None); a.leaves(); a.came(A, false, 0.0); a.leaves(); a.came(A, false, 0.0); }
+        let mut a = Ahead::default(); for _ in 0..3 { assert_eq!(a.instead(&read(1 << 20)), None); a.leaves(); a.came(A, false, 0.0); }
         // From a pipe only what was asked for came.
         let on = Req::ReadOn { fd: 7, len: 100, more: 100 }; assert_eq!(a.ran(&on, Ok(Val::Data(vec![1])), 0, 0.0), Ok(Val::Data(vec![1]))); assert!(a.near.is_none());
     }
     const A: Changes = Changes { names: 4, contents: 8 };
     fn looked(a: &mut Ahead, path: &str, found: usi::Result<usi::Stat>, now: f64) {
         let Some((Req::Look { at, .. }, _)) = a.instead(&Req::Stat { at: path.into() }) else { panic!("it is not asked for") };
-        a.leaves(); a.came(A, now); let want = found.clone().map(Val::Stat); assert_eq!(a.looked(at, Ok(Val::Looked { found, since: Some(A) }), now), want);
+        a.leaves(); a.came(A, false, now); let want = found.clone().map(Val::Stat); assert_eq!(a.looked(at, Ok(Val::Looked { found, since: Some(A) }), now), want);
     }
     fn stat(kind: NodeKind) -> usi::Stat { usi::Stat { kind, size: 5, mtime_ms: 1.0, atime_ms: 1.0, ino: 3, mode: None, links: 1 } }
     fn file() -> usi::Result<usi::Stat> { Ok(stat(NodeKind::File)) }
@@ -292,14 +362,14 @@ mod tests {
         let f = Req::Stat { at: "/f".into() }; let d = Req::Stat { at: "/d".into() }; let n = Req::Stat { at: "/none".into() };
         let new = || { let mut a = Ahead::default(); looked(&mut a, "/f", file(), 0.0); looked(&mut a, "/d", Ok(stat(NodeKind::Dir)), 0.0); looked(&mut a, "/none", none("/none"), 0.0); a };
         let knows = |a: &mut Ahead, now| [&f, &d, &n].map(|r| a.answer(r, now).is_some());
-        let mut a = new(); assert_eq!(knows(&mut a, 1.0), [true; 3]); a.came(Changes { contents: 9, ..A }, 1.0); assert_eq!(knows(&mut a, 1.0), [false, true, true]);
-        a.came(Changes { names: 5, contents: 9 }, 1.0); assert_eq!(knows(&mut a, 1.0), [false; 3]);
-        let mut a = new(); assert_eq!(knows(&mut a, 60.0), [false; 3], "nothing was heard for a while"); a.came(A, 60.0); assert_eq!(knows(&mut a, 61.0), [true; 3]); a.came(A, 20_000.0); assert_eq!(knows(&mut a, 20_001.0), [false; 3], "long ago");
+        let mut a = new(); assert_eq!(knows(&mut a, 1.0), [true; 3]); a.came(Changes { contents: 9, ..A }, false, 1.0); assert_eq!(knows(&mut a, 1.0), [false, true, true]);
+        a.came(Changes { names: 5, contents: 9 }, false, 1.0); assert_eq!(knows(&mut a, 1.0), [false; 3]);
+        let mut a = new(); assert_eq!(knows(&mut a, 60.0), [false; 3], "nothing was heard for a while"); a.came(A, false, 60.0); assert_eq!(knows(&mut a, 61.0), [true; 3]); a.came(A, false, 20_000.0); assert_eq!(knows(&mut a, 20_001.0), [false; 3], "long ago");
         let mut a = Ahead::default(); a.looked("/f".into(), Ok(Val::Looked { found: file(), since: None }), 0.0).unwrap(); assert_eq!(a.answer(&f, 1.0), None);
     }
     #[test] fn paths_lead_elsewhere_from_another_folder() {
         let at = |dir| At { dir, path: "f".into() }; let r = |dir| Req::Stat { at: at(dir) };
-        let new = || { let mut a = Ahead::default(); a.came(A, 0.0); for dir in [None, Some(3), Some(5)] { a.looked(at(dir), Ok(Val::Looked { found: file(), since: Some(A) }), 0.0).unwrap(); } a };
+        let new = || { let mut a = Ahead::default(); a.came(A, false, 0.0); for dir in [None, Some(3), Some(5)] { a.looked(at(dir), Ok(Val::Looked { found: file(), since: Some(A) }), 0.0).unwrap(); } a };
         let knows = |a: &mut Ahead| [None, Some(3), Some(5)].map(|d| a.answer(&r(d), 1.0).is_some());
         let mut a = new(); assert_eq!(knows(&mut a), [true; 3]); a.answer(&Req::Close { fd: 3 }, 1.0); assert_eq!(knows(&mut a), [true, false, true]);
         a.answer(&Req::Chdir { path: "/x".into() }, 1.0); assert_eq!(knows(&mut a), [false; 3]);

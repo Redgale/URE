@@ -22,13 +22,14 @@ struct State { id: String, names: BTreeSet<String> }
 #[derive(Serialize, Deserialize)]
 struct Header { packages: Vec<(String, Vec<(String, u64)>)> }
 
-/// Makes the stream. The same input always gives the same bytes.
-pub fn pack(packages: Vec<(Manifest, Vec<(String, Vec<u8>)>)>) -> Result<Vec<u8>> {
+/// Makes the stream. The same input always gives the same bytes. In a new folder, files arrive in this order: those of a package that `when`
+/// gives the lowest number first.
+pub fn pack(packages: Vec<(Manifest, Vec<(String, Vec<u8>)>)>, when: &dyn Fn(&str) -> u8) -> Result<Vec<u8>> {
     let mut data = vec![];
     let packages = packages.into_iter().map(|(mut m, mut files)| {
         m.files = files.iter().map(|(p, d)| (p.clone(), hash(d))).collect();
         // The programs menu waits for all shortcuts. Otherwise, files of one kind next to each other compress better.
-        files.sort_by(|(a, _), (b, _)| { let key = |p: &str| (!p.contains("/share/applications/"), path::basename(p).rsplit_once('.').map(|e| e.1.to_string()), p.to_string()); key(a).cmp(&key(b)) });
+        files.sort_by(|(a, _), (b, _)| { let key = |p: &str| (!p.contains("/share/applications/"), when(p), path::basename(p).rsplit_once('.').map(|e| e.1.to_string()), p.to_string()); key(a).cmp(&key(b)) });
         Ok((serde_json::to_string(&m).map_err(json)?, files.into_iter().map(|(p, d)| { data.extend(&d); (p, d.len() as u64) }).collect()))
     }).collect::<Result<_>>()?;
     let header = usi::encode(&Header { packages });

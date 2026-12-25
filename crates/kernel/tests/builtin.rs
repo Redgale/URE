@@ -6,7 +6,7 @@ use vfs::{Backend, MemoryBackend};
 
 async fn text(b: &dyn Backend, p: &str) -> Option<String> { let (s, f) = b.open(p).await.ok()?; Some(String::from_utf8(f.read(0, s.size).await.unwrap()).unwrap()) }
 fn set(version: &str, packages: &[(&str, &[(&str, &str)])]) -> Vec<u8> {
-    builtin::pack(packages.iter().map(|(n, files)| (Manifest { name: n.to_string(), version: version.into(), ..Manifest::default() }, files.iter().map(|(p, c)| (p.to_string(), c.as_bytes().to_vec())).collect())).collect()).unwrap()
+    builtin::pack(packages.iter().map(|(n, files)| (Manifest { name: n.to_string(), version: version.into(), ..Manifest::default() }, files.iter().map(|(p, c)| (p.to_string(), c.as_bytes().to_vec())).collect())).collect(), &|p| if p.starts_with("/usr/bin/") { 0 } else { 1 }).unwrap()
 }
 async fn current(b: &dyn Backend, s: &[u8]) -> bool { text(b, builtin::STATE).await.is_some_and(|t| builtin::is_current(t.as_bytes(), &builtin::id(s))) }
 async fn place(b: &dyn Backend, s: &[u8]) { builtin::place(b, s, &|_| false, &|_| {}).await.unwrap() }
@@ -61,6 +61,12 @@ async fn record(b: &dyn Backend, n: &str) -> Installed { serde_json::from_str(&t
     builtin::place(&b, &s[..s.len() - 2], &|_| false, &|_| {}).await.unwrap_err(); assert!(!record(&b, "cc").await.complete); assert!(!current(&b, &s).await);
     place(&b, &s).await; assert!(record(&b, "cc").await.complete); assert_eq!(text(&b, "/usr/bin/b").await.unwrap(), "5678"); assert_eq!(text(&b, "/usr/bin/a.yours").await, None);
     let _: BTreeMap<String, String> = record(&b, "cc").await.previous;
+}
+// A program that is large, and of a kind that sorts last, would otherwise come after thousands of headers.
+#[tokio::test] async fn what_programs_need_first_comes_first() {
+    let (b, s) = (MemoryBackend::default(), set("1", &[("cc", &[("/usr/include/b.h", "b"), ("/usr/bin/z.wasm", "z"), ("/usr/bin/a", "a"), ("/usr/share/applications/cc.desktop", "d"), ("/usr/include/a.h", "a")])]));
+    let seen = RefCell::new(vec![]); builtin::place(&b, &s[..], &|_| false, &|x| if let Step::Here(p) = x { seen.borrow_mut().push(p) }).await.unwrap();
+    assert_eq!(seen.into_inner()[..5], ["/usr/share/applications/cc.desktop", "/usr/bin/a", "/usr/bin/z.wasm", "/usr/include/a.h", "/usr/include/b.h"]);
 }
 #[tokio::test] async fn what_can_wait_comes_last() {
     let (b, s) = (MemoryBackend::default(), set("1", &[("zones", &[("/z/a", "a"), ("/z/mine", "m"), ("/z/z", "z")]), ("cc", &[("/usr/bin/cc", "c")])]));
