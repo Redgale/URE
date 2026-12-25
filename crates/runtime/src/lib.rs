@@ -97,7 +97,7 @@ impl Core {
         if let Some(Req::Exit { .. } | Req::Exec { .. }) = plain { self.flush(matches!(plain, Some(Req::Exit { .. }))).await; }
         let instead = if let Some(r) = &plain {
             let mut ahead = self.ahead.borrow_mut();
-            if let Some(v) = ahead.answer(r, wasi::performance_now()) { self.spurious.set(false); return usi::encode(&v); }
+            if let Some(v) = ahead.answer(r, wasi::performance_now()) { self.spurious.set(false); if let Some(t) = ahead.tells() { self.post(0, Some(&usi::encode(&t)), None); } return usi::encode(&v); }
             ahead.instead(r).map(|(r, asked)| (usi::encode(&r), r, asked))
         } else { None };
         // What this process's handlers are for waits until it speaks for itself again.
@@ -243,6 +243,7 @@ impl Process {
         {
             let mut a = core.ahead.borrow_mut();
             a.off = core.init.thread.is_some() || core.init.shared_memory.is_some();
+            a.begin(&core.init.begin, core.init.fork.is_some(), wasi::performance_now());
             a.gathers = core.init.env.iter().find(|(k, _)| k == "URE_GATHER").and_then(|(_, v)| v.parse().ok());
         }
         let c = core.clone();

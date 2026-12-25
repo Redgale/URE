@@ -1,6 +1,8 @@
 // Process worker. Appended to the wasm-bindgen output of crates/runtime.
 // Only what Rust cannot express lives here: instantiating the program, JSPI wrapping, and fork.
-onmessage = async e => {
+// First only the runtime, so that this worker is ready when a program comes. Whatever is wrong with it shows then.
+onmessage = e => { try { wasm_bindgen.initSync({ module: e.data.runtime }); } catch {} onmessage = start; };
+const start = async e => {
  try {
   const { runtime, program, init, port, shared, memory, image } = e.data;
   onmessage = null;

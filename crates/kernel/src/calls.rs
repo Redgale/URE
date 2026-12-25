@@ -30,7 +30,7 @@ pub(super) fn working_directory(env: &mut Vec<(String, String)>, cwd: &str, info
 pub(super) const SHM: &str = "/var/state/shm";
 /// As on Linux today, `/bin` is another name for `/usr/bin`. `/dev/shm` is a folder in `/var/state`.
 pub(super) fn usr(path: String) -> String { if let Some(rest) = path.strip_prefix("/dev/shm").filter(|r| r.is_empty() || r.starts_with('/')) { format!("{SHM}{rest}") } else if path == "/bin" || path.starts_with("/bin/") { format!("/usr{path}") } else { path } }
-pub(super) fn absolute(cwd: &str, path: &str) -> String { if path.starts_with('/') { path.into() } else { format!("{cwd}/{path}") } }
+pub(super) fn absolute(cwd: &str, path: &str) -> String { if path.starts_with('/') { path.into() } else { format!("{}/{path}", cwd.trim_end_matches('/')) } }
 fn device(path: &str) -> Option<File> { match path { "/dev/null" => Some(File::Null), "/dev/zero" => Some(File::Zero), "/dev/full" => Some(File::Full), "/dev/random" | "/dev/urandom" => Some(File::Random), _ => None } }
 fn is_device(path: &str) -> bool { path == "/dev/ptmx" || path == clipboard::PATH || path == dsp::PATH || device(path).is_some() }
 
@@ -100,8 +100,9 @@ impl Proc {
     }
     /// Where that is if there are no links.
     fn plainly(&self, at: &At) -> Option<String> {
-        if at.path.is_empty() { return None; }
-        match at.dir { None => Some(absolute(&self.cwd.borrow(), &at.path)), Some(fd) => match &self.fd(fd).ok()?.file { File::Dir { path, .. } => Some(absolute(&path.borrow(), &at.path)), _ => None } }
+        let name = at.path.trim_start_matches("./");
+        if name.is_empty() { return None; }
+        match at.dir { None => Some(absolute(&self.cwd.borrow(), name)), Some(fd) => match &self.fd(fd).ok()?.file { File::Dir { path, .. } => Some(absolute(&path.borrow(), name)), _ => None } }
     }
     pub(super) fn add_fd(&self, d: Rc<Desc>) -> Result<Fd> { self.add_fd_above(0, d) }
     pub(super) fn add_fd_above(&self, least: Fd, d: Rc<Desc>) -> Result<Fd> {
@@ -190,6 +191,7 @@ impl Kernel {
                 if !p.alive() { return Err(Code::ESRCH.into()); }
                 Box::pin(self.dispatch(p, *req, attached)).await
             }
+            Req::Told { what } => { for r in what { Box::pin(self.dispatch(p, r, None)).await.ok(); } Ok(Val::Unit) }
             Req::Close { fd } => { p.close_on_exec.borrow_mut().remove(&fd); let d = p.fds.borrow_mut().remove(&fd).ok_or(Code::EBADF)?; self.closed(p, &d); Ok(Val::Unit) }
             Req::Read { fd, len, at } => self.read(p, fd, (len as usize).min(usi::MAX_IO), at).await.map(Val::Data),
             Req::Comm { to, argv } => {
@@ -514,7 +516,7 @@ impl Kernel {
                 self.room_for_worker()?;
                 let tid = p.next_thread.replace(p.next_thread.get() + 1);
                 let w = p.worker.borrow();
-                w.as_ref().ok_or(Code::ENOTSUP)?.start_thread(ProcessInit { booted_ms: self.booted_ms, pid: p.pid, argv: p.argv.borrow().clone(), env: p.env.borrow().clone(), thread: Some((tid, arg)), shared_memory: None, fork: None })?;
+                w.as_ref().ok_or(Code::ENOTSUP)?.start_thread(ProcessInit { booted_ms: self.booted_ms, pid: p.pid, argv: p.argv.borrow().clone(), env: p.env.borrow().clone(), thread: Some((tid, arg)), shared_memory: None, fork: None, begin: p.begin(None) })?;
                 p.threads.set(p.threads.get() + 1);
                 Ok(Val::Num(tid as u64))
             }
@@ -1047,9 +1049,17 @@ impl Kernel {
         let first = if info.high_preopens { usi::PREOPENS } else { 3 };
         list.into_iter().zip(first..).map(|((name, p), fd)| Ok((fd, self.desc(File::Dir { path: RefCell::new(self.vfs.follow(&p, true, |p| p)?), preopen: Some(name) }, FdFlags { read: true, ..FdFlags::default() }, (0, 0))))).collect()
     }
+    /// The working directory, as the C library of a program looks at it first of all.
+    pub(super) async fn finds(&self, p: &Rc<Proc>, cwd: &str, info: &ModuleInfo) -> Option<(At, usi::Stat, usi::Changes)> {
+        if !info.enters_cwd || !info.high_preopens || cwd == "/" { return None; }
+        let Ok(Val::Looked { found: Ok(s), since: Some(since) }) = Box::pin(self.dispatch(p, Req::Look { at: cwd.into(), follow: true }, None)).await else { return None };
+        Some((At { dir: Some(usi::PREOPENS), path: cwd.trim_start_matches('/').into() }, s, since))
+    }
     pub(super) async fn spawn(&self, parent: &Proc, args: SpawnArgs, given: BTreeMap<Fd, Rc<Desc>>) -> Result<Pid> {
         let name = args.argv.first().filter(|a| !a.is_empty()).ok_or(Error::new(Code::EINVAL, "no program given"))?.clone();
         let cwd = self.vfs.follow(&absolute(&parent.cwd.borrow(), args.cwd.as_deref().unwrap_or(".")), true, usr)?;
+        // Who may see less is told nothing here.
+        let fewer = args.grants.is_some();
         let grants = match args.grants {
             None => parent.grants.borrow().clone(),
             Some(g) => {
@@ -1066,6 +1076,7 @@ impl Kernel {
         if info.shared_memory.is_some() && !self.host.threads() { return Err(Error::new(Code::ENOEXEC, format!("{path}: this program uses threads, which need the multithreaded build of URE"))); }
         working_directory(&mut env, &cwd, &info);
         let preopens = self.preopens(args.preopens, &cwd, &info).await?;
+        let there = match self.proc(parent.pid) { Some(q) if !fewer => self.finds(&q, &cwd, &info).await, _ => None };
         let session = (parent.ppid != 0).then_some(parent.session);
         self.room_for_worker()?;
         self.room_for_process(parent)?;
@@ -1078,7 +1089,7 @@ impl Kernel {
             fds.extend(given);
             fds.extend(preopens);
         }
-        match self.host.start(ProcessInit { booted_ms: self.booted_ms, pid: p.pid, argv, env, thread: None, shared_memory: info.shared_memory, fork: None }, &module, None) {
+        match self.host.start(ProcessInit { booted_ms: self.booted_ms, pid: p.pid, argv, env, thread: None, shared_memory: info.shared_memory, fork: None, begin: p.begin(there) }, &module, None) {
             Ok(w) => { *p.worker.borrow_mut() = Some(w); self.computes(&p); }
             Err(e) => { self.finish(&p, ExitStatus { code: 126, signal: None, error: Some(e.to_string()) }); return Err(e); }
         }

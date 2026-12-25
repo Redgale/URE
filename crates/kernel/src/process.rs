@@ -10,6 +10,7 @@ pub struct Signals { handled: Cell<u64>, ignored: Cell<u64>, blocked: Cell<u64>,
 impl Signals {
     /// The program has a handler to run.
     pub fn waiting(&self) -> bool { self.due() != 0 }
+    pub fn masks(&self) -> (u64, u64, u64) { (self.handled.get(), self.ignored.get(), self.blocked.get()) }
     pub fn pending(&self) -> u64 { self.pending.get() }
     fn due(&self) -> u64 { self.pending.get() & self.handled.get() & !self.blocked.get() }
     fn set(&self, (handled, ignored, blocked): (u64, u64, u64)) {
@@ -292,7 +293,7 @@ impl Kernel {
         if info.shared_memory.is_some() { return Err(Error::new(Code::ENOTSUP, "a program with threads cannot fork")); }
         self.room_for_worker()?; self.room_for_process(p)?;
         let c = self.copy(p);
-        self.launch(&c, module, info, Some((stack, image)))?;
+        self.launch(&c, module, info, Some((stack, image)), None)?;
         Ok(c.pid)
     }
     /// Children that run in the memory of `p`, which it loses.
@@ -324,6 +325,7 @@ impl Kernel {
         if info.shared_memory.is_some() && !self.host.threads() { return Err(Error::new(Code::ENOEXEC, format!("{at}: this program uses threads, which need the multithreaded build of URE"))); }
         calls::working_directory(&mut env, &cwd, &info);
         let preopens = self.preopens(None, &cwd, &info).await?;
+        let there = self.finds(p, &cwd, &info).await;
         // Nothing can fail from here on, except starting the worker.
         let (worker, closing) = {
             let (mut fds, cloexec) = (p.fds.borrow_mut(), std::mem::take(&mut *p.close_on_exec.borrow_mut()));
@@ -339,13 +341,13 @@ impl Kernel {
         *p.exe.borrow_mut() = at; *p.name.borrow_mut() = None; *p.argv.borrow_mut() = argv; *p.env.borrow_mut() = env; *p.cwd.borrow_mut() = cwd;
         let g = &p.signals;
         g.set((0, g.ignored.get(), g.blocked.get()));
-        self.launch(p, module, info, None)
+        self.launch(p, module, info, None, there)
     }
     /// Starts a process's worker. `fork` is where a fork continues, and its memory.
-    fn launch(&self, p: &Proc, module: Module, info: Rc<ModuleInfo>, fork: Option<(u32, Box<dyn Any>)>) -> Result<()> {
+    fn launch(&self, p: &Proc, module: Module, info: Rc<ModuleInfo>, fork: Option<(u32, Box<dyn Any>)>, there: Option<(usi::At, usi::Stat, usi::Changes)>) -> Result<()> {
         let (stack, image) = fork.unzip();
         *p.program.borrow_mut() = Some((module.clone(), info.clone()));
-        let init = ProcessInit { booted_ms: self.booted_ms, pid: p.pid, argv: p.argv.borrow().clone(), env: p.env.borrow().clone(), thread: None, shared_memory: info.shared_memory, fork: stack };
+        let init = ProcessInit { booted_ms: self.booted_ms, pid: p.pid, argv: p.argv.borrow().clone(), env: p.env.borrow().clone(), thread: None, shared_memory: info.shared_memory, fork: stack, begin: p.begin(there) };
         match self.host.start(init, &module, image) {
             Ok(w) => { *p.worker.borrow_mut() = Some(w); self.computes(p); }
             Err(e) => { if stack.is_some() { self.reap(p); } self.finish(p, ExitStatus { code: 126, signal: None, error: Some(e.to_string()) }); return Err(e); }

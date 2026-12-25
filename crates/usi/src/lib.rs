@@ -408,6 +408,8 @@ pub enum Req {
     /// By which of Linux's policies a process gets computing time (`SCHED_…`, with `SCHED_RESET_ON_FORK`), after setting it if asked. It is
     /// remembered and passed on; the browser alone decides who computes.
     Policy { /** 0: the caller. */ pid: Pid, to: Option<(u32, u32)> },
+    /// What the kernel should hear at once, though nobody waits for an answer. It gives none.
+    Told { what: Vec<Req> },
 }
 impl Req {
     /// The paths that it names.
@@ -590,7 +592,11 @@ pub const AHEAD_MAX: u64 = 128 << 10;
 
 /// Values the kernel hands to a new process worker.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct ProcessInit { /** When the system started, by `Date.now`. */ pub booted_ms: f64, pub pid: Pid, pub argv: Vec<String>, pub env: Vec<(String, String)>, pub thread: Option<(u32, i32)>, pub shared_memory: Option<(u32, u32)>, /** The process continues from a fork, with this stack pointer. */ pub fork: Option<u32> }
+pub struct ProcessInit { /** When the system started, by `Date.now`. */ pub booted_ms: f64, pub pid: Pid, pub argv: Vec<String>, pub env: Vec<(String, String)>, pub thread: Option<(u32, i32)>, pub shared_memory: Option<(u32, u32)>, /** The process continues from a fork, with this stack pointer. */ pub fork: Option<u32>, /** What most programs ask first. */ pub begin: Begin }
+/// What a process would hear if it asked at once: its descriptors, how its signals are set (`Req::Signals`), and its working directory as
+/// `Req::Look` tells of it.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Begin { pub fds: Vec<Fd>, pub signals: (u64, u64, u64), pub cwd: Option<(At, Stat, Changes)> }
 
 /// WASI right bits that the kernel acts on when a program gives them up.
 pub const RIGHT_READ: u64 = 1 << 1;

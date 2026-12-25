@@ -3,7 +3,7 @@ use crate::{idb::IdbJournal, js::{self, BrowserClock, DirHandle}, proto::{Arriva
 use async_trait::async_trait;
 use js_sys::{Array, Function, Uint8Array, WebAssembly};
 use kernel::{Host, Kernel, Link, Module, Network, SoundChange, Terminal, WindowChange, Worker, builtin::Arriving, root::{self, Image, Root}};
-use std::{cell::{Cell, RefCell}, collections::HashMap, rc::Rc};
+use std::{cell::{Cell, RefCell}, collections::{HashMap, VecDeque}, rc::Rc};
 use usi::{Code, Error, ExitStatus, Grant, Pid, ProcessInit, Req, Result};
 use vfs::{Backend, JournalStore, MemoryBackend, MemoryJournal, Options, Vfs};
 use wasm_bindgen::{JsCast, JsValue, prelude::*};
@@ -16,11 +16,13 @@ fn send(m: &FromKernel) { let b = Uint8Array::from(&usi::encode(m)[..]); scope()
 // ---- Process workers ----
 
 type Shared = Rc<State>;
+/// A line of a shell script often starts this many programs at once.
+const SPARE: usize = 4;
 struct State {
     /// Compiled crates/runtime, and a blob URL of its worker script.
     runtime: JsValue, script: String,
-    /// A worker started ahead of time: starting one takes longer than everything else in a launch.
-    spare: RefCell<Option<web_sys::Worker>>,
+    /// Workers started ahead of time, which have the runtime already: that takes longer than everything else in a launch.
+    spare: RefCell<VecDeque<web_sys::Worker>>, /** More of them are on their way. */ filling: Cell<bool>, me: std::rc::Weak<State>,
     backend: RefCell<Option<(Rc<dyn Backend>, bool)>>, arriving: RefCell<Option<Rc<Arriving>>>, kernel: RefCell<Option<Rc<Kernel>>>, desktop: Cell<Pid>, terms: RefCell<HashMap<u32, Rc<Terminal>>>,
     /// A process table update is already on its way.
     announcing: Cell<bool>,
@@ -31,10 +33,16 @@ struct Thread { worker: web_sys::Worker, port: MessagePort, #[cfg(feature = "thr
 struct BrowserWorker { state: Shared, pid: Pid, module: JsValue, memory: JsValue, threads: RefCell<Vec<Thread>> }
 
 impl State {
+    fn new_worker(&self) -> Result<web_sys::Worker> { let w = web_sys::Worker::new(&self.script).map_err(js::io_error)?; w.post_message(&js::object(&[("runtime", self.runtime.clone())])).map_err(js::io_error)?; Ok(w) }
     fn worker(&self) -> Result<web_sys::Worker> {
-        let new = || web_sys::Worker::new(&self.script).map_err(js::io_error);
-        let w = match self.spare.take() { Some(w) => w, None => new()? };
-        *self.spare.borrow_mut() = new().ok();
+        let ready = self.spare.borrow_mut().pop_front();
+        // The one that was started first is the likeliest to be ready.
+        let w = match ready { Some(w) => w, None => self.new_worker()? };
+        // The program comes first.
+        if !self.filling.replace(true) {
+            let me = self.me.clone();
+            js::after(0.0, move || if let Some(s) = me.upgrade() { s.filling.set(false); while s.spare.borrow().len() < SPARE { let Ok(w) = s.new_worker() else { break }; s.spare.borrow_mut().push_back(w); } });
+        }
         Ok(w)
     }
     fn kernel(&self) -> Result<Rc<Kernel>> { self.kernel.borrow().clone().ok_or(Error::new(Code::EBUSY, "no folder is open yet")) }
@@ -57,11 +65,12 @@ fn serve(state: &Shared, pid: Pid, port: &MessagePort, shared: JsValue) -> Closu
         let _ = &shared;
         let attached = Some(a.get(3)).filter(|v| !v.is_undefined()).map(|v| Box::new(v) as Box<dyn std::any::Any>);
         spawn_local(async move {
+            let told = matches!(req, Ok(Req::Told { .. }));
             // A program never continues after exiting or giving way to another, so those calls get no answer.
             let exiting = matches!(req, Ok(Req::Exit { .. }));
             let replacing = matches!(req, Ok(Req::Exec { .. }));
             let reply = match req { Ok(r) => k.call_with(pid, r, attached).await, Err(e) => Err(e) };
-            if exiting || (replacing && reply.is_ok()) { return; }
+            if told || exiting || (replacing && reply.is_ok()) { return; }
             let (signals, changes) = (k.signals_waiting(pid), k.changes());
             let bytes = usi::encode(&reply);
             #[cfg(feature = "threads")]
@@ -311,7 +320,7 @@ async fn handle(s: Shared, id: u32, m: ToKernel, attached: JsValue) {
 /// Entry point of the kernel worker.
 #[wasm_bindgen]
 pub fn start_kernel(runtime: JsValue, process_script: String) {
-    let s: Shared = Rc::new(State { runtime, script: process_script, spare: RefCell::default(), backend: RefCell::default(), arriving: RefCell::default(), kernel: RefCell::default(), desktop: Cell::default(), terms: RefCell::default(), announcing: Cell::default(), choosing: RefCell::default(), next_choice: Cell::default() });
+    let s: Shared = Rc::new_cyclic(|me| State { runtime, script: process_script, spare: RefCell::default(), filling: Cell::default(), me: me.clone(), backend: RefCell::default(), arriving: RefCell::default(), kernel: RefCell::default(), desktop: Cell::default(), terms: RefCell::default(), announcing: Cell::default(), choosing: RefCell::default(), next_choice: Cell::default() });
     let on_message = Closure::<dyn Fn(MessageEvent)>::new(move |e: MessageEvent| {
         let a: Array = e.data().unchecked_into();
         let Ok(m) = usi::decode::<ToKernel>(&a.get(1).unchecked_into::<Uint8Array>().to_vec()) else { return };
