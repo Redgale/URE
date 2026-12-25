@@ -162,6 +162,10 @@ undefined symbol: first
     write('c.c', '#include <dlfcn.h>\n#include <stdio.h>\n#include <string.h>\nint main(void) { const char *names[] = {"libc.so.6", "libm.so.6", "libpthread.so.0"}; for (int i = 0; i < 3; i++) { void *h = dlopen(names[i], RTLD_LAZY); size_t (*len)(const char *) = h ? dlsym(h, "strlen") : 0; printf("%d %d\\n", h != 0, len ? (int) len("hello") : -1); } printf("%d\\n", dlopen("libcurious.so", 1) == 0); }\n');
     write('c.sh', 'cc -rdynamic c.c -o c && ./c\n'); assert.equal(await sh(page, 'sh c.sh', 30000), '1 5\n1 5\n1 5\n1');
   });
+  test('a program that asked the loader in vain can fork', async () => {
+    write('vain.c', '#include <dlfcn.h>\n#include <stdio.h>\n#include <sys/wait.h>\n#include <unistd.h>\nint main(void) {\n  int s; void *l = dlopen("nowhere.so", RTLD_NOW); printf("%d %d\\n", !l, !!dlerror()); fflush(stdout);\n  if (!fork()) { printf("child\\n"); fflush(stdout); _exit(3); }\n  wait(&s); printf("ended %d\\n", WEXITSTATUS(s)); return 0;\n}\n');
+    assert.equal(await sh(page, 'cc vain.c -o vain && ./vain', 60000), '1 1\nchild\nended 3');
+  });
   test('an ordinary program says why it cannot load any', async () => {
     write('plain.c', '#include <dlfcn.h>\n#include <stdio.h>\nint main(void) { void *h = dlopen("./libbase.so", 2); printf("%d %s\\n", h == NULL, dlerror()); }\n');
     assert.match(await sh(page, `cc ${target === 'Linux' ? '--target=wasm32-linux-musl ' : ''}plain.c -o plain && ./plain`, 30000), /^1 \.\/libbase\.so: .*-rdynamic/);

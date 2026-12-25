@@ -206,7 +206,8 @@ impl Inner {
         let _names = self.names.lock().await;
         let path = &*self.real(path);
         if self.is_link(path) { return err(if flags.create && flags.exclusive { Code::EEXIST } else { Code::ELOOP }, path); }
-        let mut made = false;
+        // `empty`: nobody else can have seen it yet.
+        let (mut made, mut empty) = (false, false);
         let existing = self.node(path).filter(|n| n.st.borrow().dirty);
         let node = if let Some(n) = existing {
             if flags.create && flags.exclusive { return err(Code::EEXIST, path); }
@@ -224,7 +225,7 @@ impl Inner {
                     let _change = self.change();
                     let st = match self.backend.create_file(path).await { Err(e) if e.code == Code::EISDIR && flags.exclusive => return err(Code::EEXIST, path), r => r? };
                     if st.size == 0 { self.known(path, &st); }
-                    self.born(path, flags.mode, false); made = flags.mode.is_some();
+                    self.born(path, flags.mode, false); made = flags.mode.is_some(); empty = st.size == 0;
                     // Somebody else made it since anyone looked. Of an empty file that cannot be told.
                     if st.size > 0 && flags.exclusive { return err(Code::EEXIST, path); }
                     self.changed(path::dirname(path)); if st.size == 0 { (st, None) } else { self.backend.open(path).await.map(|(s, b)| (s, Some(b)))? } 
@@ -240,7 +241,8 @@ impl Inner {
             node
         };
         { let mut s = node.st.borrow_mut(); s.refs += 1; s.new |= made; }
-        if flags.truncate && node.size() > 0 { self.truncate(&node, 0).await?; }
+        // A file that was empty already becomes newer too, as on Linux: `: > stamp`.
+        if flags.truncate && !(empty && node.size() == 0) { self.truncate(&node, 0).await?; }
         Ok(node)
     }
     pub fn release(&self, node: NodeRef) {

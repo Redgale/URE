@@ -133,7 +133,8 @@ const libraries = (x, host, tls = [], named = null) => {
     // For the child of a fork (prelude.js): what was added to the program outside its memory. Libraries as bytes, because on a page from a
     // file Chrome does not deliver compiled modules through a MessagePort. `size` is how long its table was when it began.
     keep: size => {
-      if (libs.length === 1 && table.length === size) return null;
+      // Without a table: a program that asked for a library in vain, or only for an error.
+      if (libs.length === 1 && (table?.length ?? 0) === size) return null;
       const names = new Map(), added = [];
       libs.forEach((l, i) => { for (const [n, f] of Object.entries(l.symbols ?? {})) if (typeof f === 'function' && !names.has(f)) names.set(f, [i, n]); });
       for (const [name, at] of graphics) names.set(table.get(at), ['gl', name]);
