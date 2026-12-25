@@ -5,6 +5,7 @@
 //! WebAssembly's `call_indirect` checks the type and traps. Here such a call goes to a function that looks at what is in the table and
 //! calls it as it is: with the same arguments if its type is the call's, which is the usual case; otherwise with fewer of them, or
 //! more (zeros), or a result dropped or made zero, as a native call would. What fits none of these traps as before.
+mod fork;
 mod library;
 mod program;
 mod spill;
@@ -12,6 +13,7 @@ mod spill;
 pub use library::forgive as library;
 pub use program::{forgive as program, forgive_but as program_but, forgive_only as program_only, without_names};
 
+pub use fork::forkable;
 pub use spill::spill;
 
 use wasm_encoder::ValType;

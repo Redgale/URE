@@ -14,9 +14,9 @@ shutil.copytree(installed / "usr/include/python3.15", out / "usr/include/python3
 (lib / "lib-dynload").mkdir(exist_ok=True)
 (lib / "lib-dynload/README.txt").write_text("Compiled modules of Python itself go here. In URE they are all part of the program.\n")
 
-# What building extensions asks for: the compiler in URE instead of the one here.
+# What building extensions asks for: the compiler in URE instead of the one here. Python is a WASI program, and so are they.
 DRIVER = {
-    "CC": "cc", "CXX": "c++", "LINKCC": "cc", "AR": "ar", "RANLIB": "ranlib", "READELF": "readelf", "CCSHARED": "-fPIC", "LDSHARED": "cc -shared", "BLDSHARED": "cc -shared", "LDCXXSHARED": "c++ -shared",
+    "CC": "cc --target=wasm32-wasip1", "CXX": "c++ --target=wasm32-wasip1", "LINKCC": "cc --target=wasm32-wasip1", "AR": "ar", "RANLIB": "ranlib", "READELF": "readelf", "CCSHARED": "-fPIC", "LDSHARED": "cc --target=wasm32-wasip1 -shared", "BLDSHARED": "cc --target=wasm32-wasip1 -shared", "LDCXXSHARED": "c++ --target=wasm32-wasip1 -shared",
     "BASECFLAGS": "-fno-strict-overflow -Wsign-compare", "OPT": "-DNDEBUG -O2 -Wall", "CFLAGS": "-fno-strict-overflow -Wsign-compare -DNDEBUG -O2 -Wall", "PY_CFLAGS": "-fno-strict-overflow -Wsign-compare -DNDEBUG -O2 -Wall",
     "LDFLAGS": "", "PY_LDFLAGS": "", "CPPFLAGS": "", "PY_CPPFLAGS": "", "CONFIGURE_CFLAGS": "", "CONFIGURE_LDFLAGS": "", "CONFIGURE_CPPFLAGS": "", "CONFIG_ARGS": "", "BUILDPYTHON": "python3.15", "HOSTRUNNER": "",
 }

@@ -1,4 +1,5 @@
-use cc::{LINUX, about, asks_target, defaults, ld_says, for_wasm, library, linux_program, link_line, linux_defaults, linux_link_line, messages, steps, take_linux, take_pointers, translate};
+use cc::shared::{Shared, take};
+use cc::{LINUX, LINUX_LIBRARIES, about, asks_target, defaults, ld_says, for_wasm, library, linux_program, link_line, linux_defaults, linux_link_line, messages, steps, take_linux, take_pointers, translate};
 use std::process::exit;
 use ure_sys::{ExitStatus, Fd, Pid, Req, SpawnArgs, Val, close, read_to_end, sys, write_all};
 
@@ -74,11 +75,30 @@ fn main() {
     let todo = steps(&out).unwrap_or_else(|e| { eprintln!("clang: {e}"); exit(1) });
 
     // Clang would delete these itself.
-    let temporary: Vec<String> = todo.iter().filter_map(|s| Some(s[s.iter().position(|a| a == "-o")? + 1..].first()?.clone())).filter(|f| f.starts_with("/tmp/") && !args.contains(f)).collect();
+    let mut temporary: Vec<String> = todo.iter().filter_map(|s| Some(s[s.iter().position(|a| a == "-o")? + 1..].first()?.clone())).filter(|f| f.starts_with("/tmp/") && !args.contains(f)).collect();
     let mut code = 0;
     for s in todo {
         let mut s = for_wasm(s);
         let pointers = take_pointers(&mut s);
+        let mut named = Shared::default();
+        if linux && s[0] == "wasm-ld" {
+            s.extend(["-L/usr/local/lib", "-L/usr/lib"].map(String::from));
+            if linux_program(&s).is_some() && !args.iter().any(|a| a == "-static") {
+                s.insert(1, format!("-L{LINUX_LIBRARIES}"));
+                let at;
+                (named, at) = take(&mut s, &|f| std::fs::read(f).ok(), &|f| std::path::Path::new(f).exists());
+                if !named.is_empty() {
+                    // Beside the program, which nobody else makes at the same time.
+                    let made = linux_program(&s).unwrap_or("a.out").to_string();
+                    let own = [(format!("{made}.variables.a"), named.variables()), (format!("{made}.functions.so"), named.functions().into_bytes())];
+                    for (f, b) in &own { if let Err(e) = std::fs::write(f, b) { eprintln!("clang: {f}: {e}"); exit(1); } }
+                    temporary.extend(own.iter().map(|(f, _)| f.clone()));
+                    s.splice(at..at, own.map(|(f, _)| f));
+                    // The libraries need the program's C library.
+                    if !s.iter().any(|a| a == "--export-dynamic" || a == "-E") { s.push("--export-dynamic".into()); }
+                }
+            }
+        }
         let s = if linux { linux_link_line(s) } else { link_line(s) };
         let (made, program) = (library(&s).map(String::from), linux_program(&s).filter(|_| linux).map(String::from));
         let end = if s[0] == "wasm-ld" { link(s) } else { wait(start(s, [0, 1, 2])) };
@@ -91,7 +111,7 @@ fn main() {
             if b != before && let Err(e) = std::fs::write(&f, b) { eprintln!("clang: {f}: {e}"); code = 1; break; }
         }
         // Calls through function pointers of another type work on Linux (ADR 0044).
-        if let Some(f) = program && let Err(e) = std::fs::read(&f).map_err(casts::Error::from).and_then(|old| { let new = casts::program(&old)?; if new != old { std::fs::write(&f, new)?; } Ok(()) }) { eprintln!("clang: {f}: {e}"); code = 1; break; }
+        if let Some(f) = program && let Err(e) = std::fs::read(&f).map_err(casts::Error::from).and_then(|old| { let mut own = casts::forkable(&old).unwrap_or_else(|e| { eprintln!("clang: warning: {f}: `fork` lets a child borrow the memory: {e}"); old.clone() }); usi::module::own_variables(&mut own); let new = casts::program(&own)?; let new = if named.is_empty() { new } else { named.finish(&new)? }; if new != old { std::fs::write(&f, new)?; } Ok(()) }) { eprintln!("clang: {f}: {e}"); code = 1; break; }
     }
     for f in temporary { std::fs::remove_file(f).ok(); }
     exit(code);

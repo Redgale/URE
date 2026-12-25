@@ -54,7 +54,8 @@ Build config: +assertions
 }
 #[test] fn linux_is_a_target_of_its_own() {
     for t in ["--target=wasm32-linux-musl a.c", "-target wasm32-unknown-linux-musl a.c", "a.c --target=wasm32-unknown-linux"] { let mut a = v(t); assert!(cc::take_linux(&mut a), "{t}"); assert_eq!(a, ["a.c"]); }
-    for t in ["a.c", "--target=wasm32-wasip1 a.c", "-target wasm32-wasip1 a.c"] { let mut a = v(t); assert!(!cc::take_linux(&mut a)); assert_eq!(a, v(t)); }
+    { let mut a = v("a.c"); assert!(cc::take_linux(&mut a), "programs are for Linux unless another target is named"); }
+    for t in ["--target=wasm32-wasip1 a.c", "-target wasm32-wasip1 a.c", "--target=x86_64-linux-gnu a.c"] { let mut a = v(t); assert!(!cc::take_linux(&mut a)); assert_eq!(a, v(t)); }
     let d = cc::linux_defaults(&v("a.c -o a"), None).join(" ");
     for f in ["-Xclang -triple -Xclang wasm32-unknown-linux-musl", "-nostdlibinc -Xclang -c-isystem -Xclang /usr/include/wasm32-linux-musl -cxx-isystem /usr/include/wasm32-linux-musl/c++/v1 -cxx-isystem /usr/include/c++/v1 -cxx-isystem /usr/include/wasm32-linux-musl", "-matomics", "-mllvm -wasm-enable-sjlj", "-fvisibility=default"] { assert!(d.contains(f), "{f}: {d}"); }
     assert!(!d.contains("WASI") && !d.contains("/usr/include/ure"), "{d}");
@@ -75,7 +76,7 @@ Build config: +assertions
     assert!(cc::crashed_over_debugging("wasm-ld: warning: x\nAssertion failed: gotIndex != INVALID_INDEX (lld/wasm/Symbols.h: getGOTIndex: 133)\n")); assert!(!cc::crashed_over_debugging("wasm-ld: error: undefined symbol: f\n"));
 }
 #[test] fn the_target_may_be_given_twice() {
-    let mut a = v("--target=wasm32-linux-musl -shared --target=wasm32-linux-musl a.o -target wasm32-linux-musl"); assert!(cc::take_linux(&mut a)); assert_eq!(a, v("-shared a.o")); assert!(!cc::take_linux(&mut a));
+    let mut a = v("--target=wasm32-linux-musl -shared --target=wasm32-linux-musl a.o -target wasm32-linux-musl"); assert!(cc::take_linux(&mut a)); assert_eq!(a, v("-shared a.o"));
 }
 #[test] fn assembler_files_are_a_step_too() {
     assert_eq!(steps(" \"/usr/bin/clang\" \"clang\" \"-cc1as\" \"-triple\" \"wasm32\" \"a.s\"\n").unwrap(), [v("clang -cc1as -triple wasm32 a.s")]);

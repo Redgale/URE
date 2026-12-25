@@ -58,6 +58,16 @@ fn keep_templates(dir: &Path) -> Res {
     Ok(())
 }
 pub fn patch(dir: &Path, level: &str, file: &Path) -> Res { run(Command::new("patch").args(["--quiet", level, "-d"]).arg(dir).arg("-i").arg(file)) }
+/// Makes a finished program smaller. It also loses the zeros that it begins with anyway: there are megabytes of them in large ones.
+pub fn optimize(program: &[u8]) -> Res<Vec<u8>> {
+    let (from, to) = (root().join("target/system").join(format!("pack-{}", std::process::id())), root().join("target/system").join(format!("packed-{}", std::process::id())));
+    fs::write(&from, program)?;
+    let features = ["exception-handling", "bulk-memory", "bulk-memory-opt", "mutable-globals", "sign-ext", "nontrapping-float-to-int", "multivalue", "reference-types", "gc"].map(|f| format!("--enable-{f}"));
+    run(Command::new(only_entry(&fetch(&BINARYEN)?)?.join("bin/wasm-opt")).args(features).arg("-O2").arg(&from).arg("-o").arg(&to))?;
+    let packed = fs::read(&to)?;
+    fs::remove_file(from)?; fs::remove_file(to)?;
+    Ok(packed)
+}
 /// Lets a program that imports `ure_v0.fork` save its call stack and come back to it.
 pub fn forkable(program: &Path, out: &Path, more: &[&str]) -> Res {
     // Before Binaryen takes the place of thread-local variables for a constant and writes it into the code.

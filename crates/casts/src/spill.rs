@@ -1,18 +1,18 @@
-//! Shows a garbage collector what the functions of a library hold.
+//! Shows a garbage collector what the functions of a library or a program hold.
 //!
 //! Collectors such as Ruby's look through the stack for whatever may be the address of an object. WebAssembly keeps a function's variables,
 //! and what waits to be an argument, where no program can look. An object that only an extension's variable names would be freed while
 //! it is in use. Here every function that calls others takes a part of the C stack and writes to it each 32-bit variable whenever it
-//! changes, and what else has to outlast a call. Binaryen's `--spill-pointers` does the same for whole programs; it is not in URE.
+//! changes, and what else has to outlast a call. Binaryen's `--spill-pointers` does the same; it is not in URE.
 use crate::Error;
 use std::convert::Infallible;
 use wasm_encoder::{BlockType, CodeSection, Function, GlobalType, ImportSection, Instruction, MemArg, ValType, reencode::{self, Reencode, utils}};
 use wasmparser::{CompositeInnerType, ContType, FrameKind, FuncType, FunctionBody, ModuleArity, Operator, Parser, Payload, RefType, SubType, TypeRef};
 
 #[derive(Default)]
-struct Facts { types: Vec<SubType>, /** The type of each function. */ functions: Vec<u32>, tags: Vec<u32>, imported: u32, /** Global variables that come from outside. */ globals: u32, stack_pointer: Option<u32>, calls: bool }
+pub(crate) struct Facts { types: Vec<SubType>, /** The type of each function. */ functions: Vec<u32>, tags: Vec<u32>, imported: u32, /** Global variables that come from outside. */ globals: u32, stack_pointer: Option<u32>, calls: bool }
 impl Facts {
-    fn read(wasm: &[u8]) -> Result<Facts, Error> {
+    pub(crate) fn read(wasm: &[u8]) -> Result<Facts, Error> {
         let mut f = Facts::default();
         for p in Parser::new(0).parse_all(wasm) {
             match p? {
@@ -27,6 +27,8 @@ impl Facts {
                     }
                 },
                 Payload::FunctionSection(s) => for t in s { f.functions.push(t?); },
+                // A program's own.
+                Payload::ExportSection(s) => for e in s { let e = e?; if e.name == "__stack_pointer" { f.stack_pointer = Some(e.index); } },
                 Payload::TagSection(s) => for t in s { f.tags.push(t?.func_type_idx); },
                 Payload::CodeSectionEntry(b) => if !f.calls { for o in b.get_operators_reader()? { if is_call(&o?) { f.calls = true; break; } } },
                 _ => {}
@@ -128,7 +130,7 @@ impl Reencode for Spill {
     }
 }
 
-/// The library, or the same bytes if none of its functions calls another. It gets the program's `__stack_pointer`.
+/// The library or program, or the same bytes if none of its functions calls another. A library gets the program's `__stack_pointer`.
 pub fn spill(wasm: &[u8]) -> Result<Vec<u8>, Error> {
     let facts = Facts::read(wasm)?;
     if !facts.calls { return Ok(wasm.to_vec()); }

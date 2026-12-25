@@ -70,12 +70,14 @@ static pid_t back(void)
 }
 pid_t __ure_vfork(int again) { return again ? back() : begin(BORROW_SHARED); }
 
-/* The child runs first, until it starts a program or ends; what it writes to memory is then undone. A child that waits for its
+/* The child is a process of its own that goes on from the same place, if URE can leave and enter all functions that are open: not those of
+   libraries, not in signal handlers, not while one holds a caught exception (fork.c). Otherwise it borrows the memory:
+   the child runs first, until it starts a program or ends; what it writes to memory is then undone. A child that waits for its
    parent would wait for ever, and one that returns from the function that called fork has nowhere to come back to: a program that
    needs either must be built for a real fork (fork.c), which it then gets here. Other threads would lose what they do meanwhile, so with them only `environ` is undone,
    which is how libuv gives a child its environment. */
 weak hidden void __fork_handler(int);
-weak hidden int __ure_true_fork(void);
+hidden int __ure_true_fork(void);
 pid_t __ure_fork(int again)
 {
 	pthread_t self = __pthread_self();
@@ -87,7 +89,7 @@ pid_t __ure_fork(int again)
 		r = back();
 	} else {
 		if (__fork_handler) __fork_handler(-1);
-		if (__ure_true_fork && !INNERMOST(self) && (r = __ure_true_fork()) != -ENOSYS && r != -ENOTSUP) {
+		if (!INNERMOST(self) && (r = __ure_true_fork()) != -ENOSYS && r != -ENOTSUP) {
 			free(next);
 			next = 0;
 			if (!r) __ure_signals_forked();

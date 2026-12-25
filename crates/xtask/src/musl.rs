@@ -31,6 +31,8 @@ void __ure_keep_mask(sigjmp_buf, int);
 
 ";
 
+/// Waiting for a thread that nobody may wait for is an error that the program hears of, as with glibc. musl ends the program.
+const JOINING: [(&str, &str); 1] = [("if (state >= DT_DETACHED) a_crash();", "if (state >= DT_DETACHED) { __pthread_setcancelstate(cs, 0); return EINVAL; }")];
 /// A name lookup whose questions nobody could take, because there is no network, fails at once instead of after 5 seconds or more.
 const ASKING: [(&str, &str); 2] = [
     ("\t\t\t/* Query all configured namservers in parallel */\n", "\t\t\tint sent = 0;\n"),
@@ -43,12 +45,10 @@ fn copy(from: &Path, to: &Path) -> Res { run(Command::new("cp").arg("-r").arg(fr
 
 /// `include/` and `lib/`.
 pub fn musl() -> Res<PathBuf> { build("musl", TARGET) }
-/// The form of WebAssembly's exceptions that Asyncify knows (`compiler_forks`). One program cannot have both.
-fn older(target: &str) -> String { target.replace("-wasm-use-legacy-eh=false", "-wasm-use-legacy-eh=true") }
 fn build(name: &str, target: &str) -> Res<PathBuf> {
     let (source, port) = (only_entry(&fetch(&MUSL)?)?, root().join("sdk/musl"));
     let version = Command::new("clang").arg("--version").output()?.stdout;
-    kept(name, &[MUSL.sha256.as_bytes(), target.as_bytes(), &version, &contents(&port)?, ASKING.map(|(a, b)| [a, b].concat()).concat().as_bytes()], |out| {
+    kept(name, &[MUSL.sha256.as_bytes(), target.as_bytes(), &version, &contents(&port)?, [&ASKING[..], &JOINING[..]].concat().iter().map(|(a, b)| [*a, *b].concat()).collect::<String>().as_bytes()], |out| {
         let work = out.join("source");
         copy(&source, &work)?;
         copy(&port.join("."), &work)?;
@@ -58,10 +58,12 @@ fn build(name: &str, target: &str) -> Res<PathBuf> {
             let end = text.rfind("#ifdef __cplusplus\n}").ok_or_else(|| format!("the end of {name}"))?;
             fs::write(&at, format!("{}{more}{}", &text[..end], &text[end..]))?;
         }
-        let at = work.join("src/network/res_msend.c");
-        let mut text = fs::read_to_string(&at)?;
-        for (from, to) in ASKING { if text.matches(from).count() != 1 { return Err(format!("musl's res_msend.c has changed: {from}").into()); } text = text.replace(from, to); }
-        fs::write(&at, text)?;
+        for (file, changes) in [("src/network/res_msend.c", &ASKING[..]), ("src/thread/pthread_join.c", &JOINING[..])] {
+            let at = work.join(file);
+            let mut text = fs::read_to_string(&at)?;
+            for (from, to) in changes { if text.matches(from).count() != 1 { return Err(format!("musl's {file} has changed: {from}").into()); } text = text.replace(from, to); }
+            fs::write(&at, text)?;
+        }
         fs::write(work.join("config.mak"), format!("ARCH = wasm32\nsrcdir = .\nprefix = {}\nCC = clang {target} -nostdlibinc\nCFLAGS = -O2 -fno-builtin -Wno-everything -Werror=implicit-function-declaration\nCFLAGS_AUTO = -pipe\nAR = llvm-ar\nRANLIB = llvm-ranlib\n", out.display()))?;
         run(make(&work).args(["lib/libc.a", "lib/crt1.o", "lib/crtn.o", "install-headers"]).stdout(std::process::Stdio::null()))?;
         fs::create_dir_all(out.join("lib"))?;
@@ -103,7 +105,9 @@ for a; do case $a in -c|-E|-S|-M|-MM) compile=1;; -shared) shared=1;; -rdynamic|
 for a; do shift; case $a in -Wl,--start-group|-Wl,--end-group|-Wl,--as-needed|-Wl,--no-as-needed|-Wl,--no-undefined) ;; -pthread) set -- "$@" -D_REENTRANT;; -rdynamic) ;; *) set -- "$@" "$a";; esac; done
 set -- {TARGET} -O2 -fvisibility=default -nostdlibinc -isystem '{musl}/include' -idirafter '{}' "$@"
 [ "$compile" ] && exec clang "$@"
-# As URE's cc, it makes calls through pointers of another type work (crates/casts), unless they have to be as fast as they can.
+# As URE's cc, it makes calls through pointers of another type work (crates/casts), unless they have to be as fast as they can, and `fork`.
+# A build that only wants to know what links, and never runs its probes, says so by PROBES_ONLY_LINK. Garbage collectors that search the stack
+# for whatever looks like a pointer ask for POINTERS_ON_STACK: WebAssembly keeps variables elsewhere.
 for a; do [ "$prev" = -o ] && out=$a; prev=$a; done
 # Libraries for dlopen, and programs that load them: as in crates/cc.
 if [ "$shared" ]; then
@@ -113,29 +117,14 @@ fi
 [ "$loads" ] && set -- "$@" -Wl,--export-all,--export-table,--growable-table,--allow-multiple-definition,--export-if-defined=__c_longjmp,--export-if-defined=__cpp_exception,--whole-archive '{}/libsetjmp.a' '{musl}/lib/libc.a' -Wl,--no-whole-archive
 clang -Wno-unused-command-line-argument -B '{ld}' --ld-path='{ld}/wasm-ld' -nostdlib -Wl,-z,stack-size=8388608 -Wl,--stack-first -Wl,--export=__stack_pointer -Wl,--export-if-defined=__tls_base '{musl}/lib/crt1.o' "$@" -x none -L'{musl}/lib' '{}/libsetjmp.a' -lstart -lc '{}' '{musl}/lib/crtn.o' || exit
 case " $* " in *" -shared "*|*" -r "*) exit;; esac
+[ "$PROBES_ONLY_LINK" ] && case ${{out##*/}} in conftest*) exit;; esac
 [ "$STRICT_CALLS" ] || exec '{xtask}' finish-program "${{out:-a.out}}"
 "#, linux.join("include").display(), sdk.builtins.display(), sdk.libraries.display(), sdk.libraries.display(), sdk.builtins.display(), musl = musl.display(), ld = ld.display(), xtask = std::env::current_exe()?.display()))?;
     fs::set_permissions(&at, fs::Permissions::from_mode(0o755))?;
     Ok(at)
 }
-/// The same for programs whose children go on beside them after `fork` (sdk/musl/src/ure/fork.c, ADR 0047). They are larger and slower.
-pub fn compiler_forks() -> Res<PathBuf> {
-    let (cc, musl, libc) = (compiler()?, musl()?.display().to_string(), build("musl-forks", &older(TARGET))?);
-    let text = older(&fs::read_to_string(&cc)?).replace(&musl, &libc.display().to_string());
-    let xtask = std::env::current_exe()?.display().to_string();
-    let (link, last) = ("-Wl,--stack-first ", format!("exec '{xtask}' finish-program \"${{out:-a.out}}\""));
-    if text.matches(link).count() != 1 || text.matches(&last).count() != 1 { return Err("the compiler for Linux has changed".into()); }
-    // Garbage collectors that search the stack for whatever looks like a pointer ask for POINTERS_ON_STACK: WebAssembly keeps variables elsewhere.
-    // The passes before it give every value a variable, also those that only wait on WebAssembly's stack of operands.
-    // A build that only wants to know what links, and never runs its probes, says so by PROBES_ONLY_LINK.
-    // Asyncify goes first. It does not know all that crates/casts writes, and need not: those functions only pass a call on, so to leave
-    // them and to call them again is the same as with the call that they stand for.
-    let text = text.replace("\n[ \"$STRICT_CALLS\" ]", &format!("\n[ \"$PROBES_ONLY_LINK\" ] && case ${{out##*/}} in conftest*) exit;; esac\n'{xtask}' forkable \"${{out:-a.out}}\" ${{POINTERS_ON_STACK:+--flatten --simplify-locals-nonesting --vacuum --coalesce-locals --spill-pointers}} || exit\n[ \"$STRICT_CALLS\" ]"));
-    let at = cc.with_file_name("linux-cc-forks");
-    fs::write(&at, text.replace(link, &format!("{link}-Wl,-u,__ure_true_fork ")))?;
-    fs::set_permissions(&at, fs::Permissions::from_mode(0o755))?;
-    Ok(at)
-}
+/// What the last steps of these compilers depend on, besides their text.
+pub const LAST_STEPS: &str = concat!(include_str!("../../casts/src/fork.rs"), include_str!("../../casts/src/spill.rs"), include_str!("../../casts/src/program.rs"), include_str!("../../usi/src/module.rs"), include_str!("unix.rs"));
 /// The same for C++, with libc++ (cxx.rs) and exceptions.
 pub fn compiler_cxx() -> Res<PathBuf> {
     let cc = compiler()?;
@@ -167,6 +156,16 @@ pub fn fastfetch() -> Res<PathBuf> {
     Ok(made.join("fastfetch"))
 }
 /// What the package `clang` has for Linux programs. `setjmp` comes with the C library for WASI, and asks nothing of either.
+/// libffi for Linux programs: the same as for WASI, whose calls into the browser are the same.
+fn ffi() -> Res<PathBuf> {
+    let (cc, own) = (compiler()?, root().join("sdk/libc"));
+    let parts = ["ffi.c", "ure.h", "include/ffi.h"].map(|n| own.join(n));
+    kept("ffi-linux", &[&fs::read(&cc)?, &fs::read(&parts[0])?, &fs::read(&parts[1])?, &fs::read(&parts[2])?], |out| {
+        fs::copy(&parts[2], out.join("ffi.h"))?;
+        run(Command::new(&cc).args(["-O2", "-fPIC", "-Wall", "-Werror", "-c", "-I"]).arg(out).arg(&parts[0]).arg("-o").arg(out.join("ffi.o")))?;
+        run(Command::new("llvm-ar").arg("rcs").arg(out.join("libffi.a")).arg(out.join("ffi.o")))
+    })
+}
 pub fn files(setjmp: &Path) -> Res<Files> {
     let (musl, linux, mut f) = (musl()?, linux_headers()?, Files::new());
     add(&mut f, &linux.join("include"), "/usr/include/wasm32-linux-musl", &|_| true)?;
@@ -178,6 +177,10 @@ pub fn files(setjmp: &Path) -> Res<Files> {
     f.extend(own);
     add(&mut f, &musl.join("lib"), "/usr/lib/wasm32-linux-musl", &|_| true)?;
     f.push(("/usr/lib/wasm32-linux-musl/libsetjmp.a".into(), fs::read(setjmp)?));
+    let ffi = ffi()?;
+    f.push(("/usr/lib/wasm32-linux-musl/libffi.a".into(), fs::read(ffi.join("libffi.a"))?));
+    f.push(("/usr/include/wasm32-linux-musl/ffi.h".into(), fs::read(ffi.join("ffi.h"))?));
+    f.push(("/usr/lib/pkgconfig/libffi.pc".into(), b"Name: libffi\nDescription: Library supporting Foreign Function Interfaces\nVersion: 3.4.6\nLibs: -lffi\nCflags:\n".to_vec()));
     f.push(("/usr/share/licenses/clang/musl.txt".into(), fs::read(musl.join("COPYRIGHT"))?));
     f.push(("/usr/share/licenses/clang/linux-headers.txt".into(), [fs::read(linux.join("COPYING"))?, fs::read(linux.join("Linux-syscall-note"))?].concat()));
     Ok(f)

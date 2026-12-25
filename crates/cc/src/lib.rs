@@ -1,13 +1,15 @@
 //! Clang's driver normally starts the compiler and the linker as programs, which WASI cannot do. This reads the steps from
 //! `clang -###` and starts them itself, adding the options that make ordinary Unix sources work in URE.
 
+pub mod shared;
+
 const RESOURCES: &str = "/usr/lib/clang/22";
 /// Headers that add what libure.a has (sdk/libc). They include the C library's own.
 const HEADERS: &str = "/usr/include/ure";
 const LIBRARIES: &str = "/usr/lib/wasm32-wasip1";
 /// musl and the kernel's headers, and musl's libraries (sdk/musl).
 const LINUX_HEADERS: &str = "/usr/include/wasm32-linux-musl";
-const LINUX_LIBRARIES: &str = "/usr/lib/wasm32-linux-musl";
+pub const LINUX_LIBRARIES: &str = "/usr/lib/wasm32-linux-musl";
 /// As on Linux. LLVM's default for WASM is 64 KB, and overflowing it silently corrupts memory.
 const STACK: &str = "stack-size=8388608";
 
@@ -51,15 +53,14 @@ fn unquote(line: &str) -> Option<Vec<String>> {
     }
 }
 
-/// Takes out the option that asks for a program that makes Linux's system calls (ADR 0032). Clang's driver knows how to compile for
-/// this target but not how to link for it, so it is told WASI, and the compiler proper Linux.
+/// Whether to make a program for Linux (ADR 0032), as everything is that names no other target. Clang's driver knows how to compile for this
+/// target but not how to link for it, so the option is taken out, the driver is told WASI, and the compiler proper Linux.
 pub fn take_linux(args: &mut Vec<String>) -> bool {
     let linux = |t: &str| matches!(t, "wasm32-linux-musl" | "wasm32-unknown-linux-musl" | "wasm32-linux" | "wasm32-unknown-linux");
-    let before = args.len();
     // Libtool says it twice.
     args.retain(|a| !a.strip_prefix("--target=").is_some_and(linux));
     while let Some(i) = args.windows(2).position(|w| w[0] == "-target" && linux(&w[1])) { args.drain(i..i + 2); }
-    args.len() != before
+    !args.iter().any(|a| a.starts_with("--target=") || a == "-target")
 }
 /// Options that go before the user's, so that the user's win. `columns` is the width of the terminal, if output goes to one.
 pub fn defaults(args: &[String], columns: Option<u16>) -> Vec<String> {
@@ -175,6 +176,8 @@ pub fn linux_link_line(mut l: Vec<String>) -> Vec<String> {
     }
     if let Some(c) = l.iter().position(|a| a == "-lc++abi") && !l.iter().any(|a| a == "-lunwind") { l.insert(c + 1, "-lunwind".into()); }
     l.splice(1..1, ["-z", STACK, "--stack-first", "--export=__stack_pointer", "--export-if-defined=__tls_base", &format!("-L{LINUX_LIBRARIES}")].map(String::from));
+    // libffi puts the functions it makes in the table.
+    if l.iter().any(|a| a == "-lffi") && !l.iter().any(|a| a == "--export-table") { l.splice(1..1, ["--export-table", "--growable-table"].map(String::from)); }
     // It marks the end of the thread-local variables, so it must be the last.
     l.push(format!("{LINUX_LIBRARIES}/crtn.o"));
     l

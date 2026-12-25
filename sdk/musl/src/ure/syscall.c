@@ -15,7 +15,8 @@ FROM_URE("ure_v0", "thread_wait") int wait_thread(int *at, double ms, int signal
 FROM_URE("ure_v0", "thread_wake") int wake_thread(int *at, int n);
 FROM_URE("ure_v0", "thread_yield") void yield_thread(void);
 FROM_URE("ure_v0", "thread_ms") double computed_ms(void *thread);
-/* Set by URE when a thread has had its turn for long. */
+/* Set by URE when a thread has had its turn for long. At the end of its system call the others have theirs, as a kernel's scheduler does it:
+   they may only sleep, or want a lock that it always takes again at once. */
 static volatile int hurry;
 __attribute__((__export_name__("ure_thread_hurry"))) void __ure_thread_hurry(void) { hurry = 1; }
 
@@ -40,7 +41,7 @@ static long futex(int *at, int op, int value, const long long *time, int *other,
 	switch (op & 127) {
 	case FUTEX_WAIT: return wait_until(at, value, left(time, op));
 	case 9: return bits ? wait_until(at, value, left(time, op)) : -EINVAL;
-	case FUTEX_WAKE: case 10: { int n = wake_thread(at, value); if (hurry) { hurry = 0; yield_thread(); } return n; }
+	case FUTEX_WAKE: case 10: if (wake_thread(at, value)) hurry = 1; return 0;
 	/* Those moved to the other address wake up here instead, which programs must allow for anyway. */
 	case FUTEX_REQUEUE: case FUTEX_CMP_REQUEUE: return (op & 127) == FUTEX_CMP_REQUEUE && *at != bits ? -EAGAIN : wake_thread(at, INT_MAX);
 	/* Locks that lend the waiting thread's priority to the owner. All threads here have the same. The kernel's part is to know the owner. */
@@ -93,11 +94,15 @@ static long answer(long n, long a, long b, long c, long d, long e, long f)
 	/* WebAssembly has no page protection, and the browser decides about paging: programs may ask, and nothing changes. */
 	case SYS_mprotect: return a & 4095 ? -EINVAL : 0;
 	case SYS_madvise: return a & 4095 ? -EINVAL : 0;
+	/* All of it is in memory. */
+	case SYS_mincore: if (a & 4095) return -EINVAL; for (unsigned long i = 0; i < ((unsigned long)b + 4095) / 4096; i++) ((char *)c)[i] = 1; return 0;
 	/* There is no room behind the data to grow into, so the C library takes its memory from mmap. */
 	case SYS_brk: return 0;
 	case SYS_futex_time64: return futex((int *)a, b, c, (void *)d, (int *)e, f);
 	case SYS_clock_gettime64: { int r = (a == CLOCK_PROCESS_CPUTIME_ID || a == CLOCK_THREAD_CPUTIME_ID || a < 0) && b && !__ure_is_child() ? computed(a, (void *)b) : 0; if (r) return r < 0 ? r : 0; break; }
 	case SYS_sched_yield: yield_thread(); return 0;
+	/* The browser does not tell. */
+	case SYS_getcpu: if (a) *(unsigned *)a = 0; if (b) *(unsigned *)b = 0; return 0;
 	/* URE's kernel only knows processes. */
 	case SYS_gettid: return __pthread_self()->tid;
 	/* The first thread's end is the process's. Others are linked in only where threads are made. */
@@ -129,6 +134,7 @@ hidden long __ure_syscall(long n, long a, long b, long c, long d, long e, long f
 	struct __ure_thread *t = &__ure_mine;
 	unsigned ran = t->ran;
 	long r = answer(n, a, b, c, d, e, f);
+	if (hurry) { hurry = 0; yield_thread(); }
 	if (((t->held[0] & ~t->blocked[0]) | (t->held[1] & ~t->blocked[1])) && !__ure_is_child()) __ure_run_handlers();
 	/* The C library looks again at what it waits for. It hears of a signal only if that has to end the wait. */
 	if (r == -EINTR && n == SYS_futex_time64 && (ran == t->ran || t->restart)) r = 0;

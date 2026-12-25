@@ -7,7 +7,7 @@ onmessage = async e => {
   wasm_bindgen.initSync({ module: runtime });
   const proc = new wasm_bindgen.Process(init, port, shared), imports = {}, missing = [], needs = WebAssembly.Module.imports(program);
   // Threads need suspending even where other programs simply block. Every Linux program can wait for one; only some make them.
-  const linux = needs.some(i => i.module === 'linux');
+  const linux = needs.some(i => i.module === 'linux'), shared_libraries = needs.some(i => i.module === 'env' && i.kind === 'function') ? named(program) : null;
   const threaded = needs.some(i => i.module === 'ure_v0' && (shared && linux ? i.name === 'thread_start' : i.name.startsWith('thread_'))), suspend = !shared || (threaded && !!WebAssembly.Suspending);
   // Libraries whose thread-local variables each thread has its own copy of (dl.js, threads.js).
   const tls = [], own = threaded && suspend ? threads(() => x, proc, tls, (f, ...args) => again(f, args)) : null, lone = alone(proc);
@@ -23,10 +23,13 @@ onmessage = async e => {
     Error.stackTraceLimit = most;
     return new Set(calls).size > 1;
   };
+  let kept = Infinity;
   const fork = at => {
-    if (!x.asyncify_start_unwind || !x.__stack_pointer || handling || deeper || dl && among()) return linux ? -38 : -52;
+    // A function that holds a caught exception cannot be left (crates/casts/src/fork.rs). Those that it calls have their place below its own.
+    const held = x.__ure_unforkable?.value >>> 0;
+    if (!x.asyncify_start_unwind || !x.__stack_pointer || held && x.__stack_pointer.value >>> 0 <= held || handling || deeper || dl && among()) return linux ? -38 : -52;
     if (x.asyncify_get_state() === 2) { x.asyncify_stop_rewind(); return forked; }
-    new Uint32Array(x.memory.buffer, at, 2).set([at + 8, cut = own?.free() ?? x.__stack_pointer.value]);
+    new Uint32Array(x.memory.buffer, at, 2).set([at + 8, cut = Math.min(own?.free() ?? x.__stack_pointer.value, kept)]);
     x.asyncify_start_unwind(forking = at);
     return 0;
   };
@@ -43,9 +46,10 @@ onmessage = async e => {
     const [length, used, at, known, thread, pointer] = new Uint32Array(b.buffer, 0, 6), from = 24 + known;
     proc.learn(b.subarray(24, from));
     x.memory.grow((length - x.memory.buffer.byteLength) / 65536);
-    const rest = loaded && (dl = libraries(x, host, tls)).again(loaded), all = new Uint8Array(x.memory.buffer);
+    const rest = loaded && (dl = libraries(x, host, tls, shared_libraries)).again(loaded), all = new Uint8Array(x.memory.buffer);
     all.set(b.subarray(from, from + used)); all.set(b.subarray(from + used), stack);
-    if (thread) { const base = x.ure_thread_enter(thread); if (x.__tls_base) x.__tls_base.value = base; }
+    // The child's only thread has its stack elsewhere. What was on the first one's stays, for whoever has a pointer to it.
+    if (thread) { kept = stack; const base = x.ure_thread_enter(thread); if (x.__tls_base) x.__tls_base.value = base; }
     x.__stack_pointer.value = pointer; rest?.();
     x.asyncify_start_rewind(at);
     return thread;
@@ -62,7 +66,8 @@ onmessage = async e => {
     }
   };
   const host = (module, name) => {
-    if (module === 'ure_v0' && name.startsWith('dl_')) return (...args) => (dl ??= libraries(x, host, tls))[name](...args);
+    if (module === 'ure_v0' && name.startsWith('dl_')) return (...args) => (dl ??= libraries(x, host, tls, shared_libraries))[name](...args);
+    if (module === 'env') return shared_libraries && Object.hasOwn(shared_libraries.calls, name) ? shared_libraries.calls[name] : null;
     if (module === 'ure_v0' && name.startsWith('ffi_')) return (...args) => (ffi ??= foreign(x, memory ?? x.memory))[name](...args);
     const pausing = f => suspend ? new WebAssembly.Suspending(f) : f;
     // OpenGL ES and EGL (gl.js). Only showing a picture waits, for the page; GL's other calls are the worker's own.

@@ -247,7 +247,7 @@ fn clang(sdk: &Sdk) -> Res<(Manifest, Files)> {
     add(&mut f, &lib.join("eh"), "/usr/lib/wasm32-wasip1", &|p| p.ends_with(".a") && !p.contains('/') && p != "libunwind.a")?;
     add(&mut f, &crate::cxx::pic(sdk)?, "/usr/lib/wasm32-wasip1/pic", &|_| true)?;
     f.push(("/usr/lib/wasm32-wasip1/ure-start.o".into(), fs::read(crate::image::start_object()?)?));
-    f.push(("/usr/include/wasm32-wasip1/ure.h".into(), fs::read(root().join("sdk/c/ure.h"))?));
+    for t in ["wasip1", "linux-musl"] { f.push((format!("/usr/include/wasm32-{t}/ure.h"), fs::read(root().join("sdk/c/ure.h"))?)); }
     f.push(("/usr/share/ure/examples/paint.c".into(), fs::read(root().join("sdk/c/paint.c"))?));
     // OpenGL ES and EGL (ADR 0025). Their licences are in the headers.
     add(&mut f, &root().join("sdk/c/khronos"), "/usr/include", &|p| p.ends_with(".h"))?;

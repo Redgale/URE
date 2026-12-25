@@ -8,7 +8,7 @@ description = "Makes calls through function pointers of another type work in Web
 
 [dependencies]
 wasm-encoder = { version = "0.245", default-features = false, features = ["wasmparser"] }
-wasmparser = { version = "0.245", default-features = false, features = ["features", "simd"] }
+wasmparser = { version = "0.245", default-features = false, features = ["features", "simd", "validate"] }
 
 [dev-dependencies]
 wasmparser = { version = "0.245", default-features = false, features = ["validate"] }

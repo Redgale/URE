@@ -1,5 +1,5 @@
 /* Windows and sound for C and C++ programs in URE. Everything here is a system call; there is nothing to link.
-   Compile with `clang paint.c -o paint`. Functions return a negative WASI error number (-errno) when they fail. */
+   Compile with `clang paint.c -o paint`. Functions return a negative error number (-errno) when they fail. */
 #ifndef URE_H
 #define URE_H
 #include <stdint.h>

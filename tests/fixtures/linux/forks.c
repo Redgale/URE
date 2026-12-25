@@ -34,10 +34,18 @@ static void *splits(void *p) {
   *(int *) p = ended(c); mine++; if (!(c = fork())) return 0; /* The last thread's end is the program's. */
   ((int *) p)[1] = ended(c); ((int *) p)[2] = mine; return p;
 }
+/* A thread forks, a thread of its child forks again, and so on. What the program had in its variables, on the heap and on main's stack is there each time. */
+static int depth = 100; static char *on_heap; static int *of_main;
+static void *deeper(void *p) {
+  int mine = depth; if (mine == 103) return 0;
+  pid_t c = fork(); if (!c) { pthread_t t; depth++; if (strcmp(on_heap, "kept") || *of_main != 77 || pthread_create(&t, 0, deeper, 0) || pthread_join(t, 0)) _exit(1); _exit(mine); }
+  SAY("depth %d: %d\n", mine, ended(c)); return 0;
+}
 static void threads(void) {
   pthread_t w, t; pid_t p; int r[3] = { 0 }; void *back = 0; pthread_mutex_lock(&held); pthread_create(&w, 0, waits, 0); usleep(20000);
   if (!(p = fork())) { int n = 0; for (int i = 0; i < 3; i++) if (pthread_create(&t, 0, adds, &n) || pthread_join(t, 0)) _exit(1); free(malloc(100000)); _exit(20 + n); }
   SAY("beside a thread: %d\n", ended(p));
+  { int here = 77; of_main = &here; on_heap = strdup("kept"); pthread_create(&t, 0, deeper, 0); pthread_join(t, 0); }
   if (!(p = fork())) pthread_exit(0);
   SAY("the child's only thread ended: %d\n", ended(p));
   /* Nobody is left in the child who would take a signal that this thread blocks. */

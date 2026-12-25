@@ -163,11 +163,11 @@ int main(int argc, char **argv) {
 `;
 for (const build of ['st', 'mt']) describe(`Unix programs (${build})`, () => {
   let o, page, folder;
-  before(async () => { folder = tempFolder(); o = await boot({ build, folder, packages: true }); page = o.page; await terminal(page); fs.writeFileSync(path.join(folder, 'home/user/u.c'), C); assert.equal(await sh(page, 'cc -O1 -Wall u.c -o u', 60000), ''); });
+  before(async () => { folder = tempFolder(); o = await boot({ build, folder, packages: true }); page = o.page; await terminal(page); fs.writeFileSync(path.join(folder, 'home/user/u.c'), C); assert.equal(await sh(page, 'cc --target=wasm32-wasip1 -O1 -Wall u.c -o u', 60000), ''); });
   after(() => o?.close());
-  test('sleeps, locks and what programs inherit', async () => { fs.writeFileSync(path.join(folder, 'home/user/more.c'), MORE); assert.equal(await sh(page, 'cc more.c -o more && ./more', 30000), 'all right'); });
+  test('sleeps, locks and what programs inherit', async () => { fs.writeFileSync(path.join(folder, 'home/user/more.c'), MORE); assert.equal(await sh(page, 'cc --target=wasm32-wasip1 more.c -o more && ./more', 30000), 'all right'); });
   test('local connections and files in memory', async () => {
-    fs.writeFileSync(path.join(folder, 'home/user/local.c'), LOCAL); assert.equal(await sh(page, 'cc -Wall -D_GNU_SOURCE local.c -o local && ./local && cat mapped && echo', 30000), 'Temporary failure in name resolution\nall right\nx1w345678!');
+    fs.writeFileSync(path.join(folder, 'home/user/local.c'), LOCAL); fs.writeFileSync(path.join(folder, 'home/user/local.sh'), 'cc --target=wasm32-wasip1 -Wall -D_GNU_SOURCE local.c -o local && ./local && cat mapped && echo\n'); assert.equal(await sh(page, '. ./local.sh', 30000), 'Temporary failure in name resolution\nall right\nx1w345678!');
   });
   test('limits hold for those started later', async () => {
     fs.writeFileSync(path.join(folder, 'home/user/limits.sh'), 'ulimit -n 64; ulimit -Sf 100\nbash -c "ulimit -Sn; ulimit -Hn; ulimit -f; ulimit -Hf; ulimit -n 65 2>/dev/null; echo \\$?"\n');
