@@ -66,7 +66,8 @@ for (const n of names) {
 }
 const times = json('times.json', {}), failedBefore = new Set(json('failed.json', []));
 // Each of these keeps several cores busy. More than four at once took nearly twice as long each, and ran out of time.
-const HEAVY = new Set([...JAVA, 'dotnet', 'go', 'rust', 'r', 'autotools']), weight = j => HEAVY.has(jobs.get(j).f) ? 1.5 : 1;
+// So do those that install packages: thousands of files each.
+const HEAVY = new Set([...JAVA, 'dotnet', ...files.filter(f => fs.readFileSync(path.join(ROOT, `tests/browser/${f}.test.mjs`), 'utf8').includes('pkg install'))]), weight = j => HEAVY.has(jobs.get(j).f) ? 1.5 : 1;
 // These measure times, or need the screen for themselves.
 const ALONE = new Set(['desktop', 'jgrasp', 'firefox']);
 const order = [...jobs.keys()].sort((a, b) => failedBefore.has(b) - failedBefore.has(a) || (times[b] ?? 120) - (times[a] ?? 120));
@@ -82,12 +83,13 @@ function freeze() {
   const lock = path.join(STATE, 'running'); try { process.kill(+fs.readFileSync(lock, 'utf8'), 0); console.error('another run is using the copy'); process.exit(2); } catch (e) { if (e.code === 'EPERM') throw e; }
   fs.writeFileSync(lock, String(process.pid)); process.on('exit', () => fs.rmSync(lock, { force: true }));
   fs.mkdirSync(path.join(COPY, 'target'), { recursive: true });
-  for (const d of ['crates', 'sdk', 'tests', 'dist', 'target/system']) fs.rmSync(path.join(COPY, d), { recursive: true, force: true });
+  for (const d of ['crates', 'sdk', 'tests', 'dist', 'target/system', 'target/testing']) fs.rmSync(path.join(COPY, d), { recursive: true, force: true });
   // With their times, so that cargo builds only what is new.
   const l = git('ls-files', '-z', '--cached', '--others', '--exclude-standard').split('\0').filter(f => f && !f.startsWith('Docs/') && fs.lstatSync(path.join(ROOT, f), { throwIfNoEntry: false })).join('\0');
   execFileSync('xargs', ['-0', 'cp', '--parents', '-Pp', '-t', COPY], { cwd: ROOT, input: l, stdio: ['pipe', 'inherit', 'inherit'] });
   fs.mkdirSync(path.join(COPY, 'dist')); for (const n of fs.readdirSync(path.join(ROOT, 'dist'))) if (n.endsWith('.html') || n.endsWith('.urepkg')) fs.copyFileSync(path.join(ROOT, 'dist', n), path.join(COPY, 'dist', n));
-  execFileSync('cp', ['-a', 'target/system', path.join(COPY, 'target/')], { cwd: ROOT, stdio: 'inherit' });
+  // `target/testing` is the build for the conformance tests.
+  for (const d of ['system', 'testing']) if (fs.existsSync(path.join(ROOT, 'target', d))) execFileSync('cp', ['-a', `target/${d}`, path.join(COPY, 'target/')], { cwd: ROOT, stdio: 'inherit' });
   // The compilers are scripts that say where they are.
   for (const n of fs.readdirSync(path.join(COPY, 'target/system'))) { const f = path.join(COPY, 'target/system', n), st = fs.lstatSync(f); if (!st.isFile() || st.size > 65536) continue; const t = fs.readFileSync(f, 'utf8'); if (t.startsWith('#!')) fs.writeFileSync(f, t.replaceAll(`${ROOT}/target/system`, `${COPY}/target/system`).replaceAll(`${ROOT}/target/debug`, `${COPY}/target/debug`).replaceAll(`${ROOT}/sdk`, `${COPY}/sdk`)); }
   for (const s of ['node_modules', 'reference', 'target/downloads', 'target/unix', 'target/fixtures', 'target/go', 'target/make']) if (fs.existsSync(path.join(ROOT, s)) && !fs.existsSync(path.join(COPY, s))) fs.symlinkSync(path.join(ROOT, s), path.join(COPY, s));
@@ -110,13 +112,15 @@ function run(job, again) {
   children.add(p);
   let told = 0;
   const failures = () => {
-    const all = [...fs.readFileSync(file, 'utf8').matchAll(/^( *)not ok \d+ - (.*)\n\1  ---\n([\s\S]*?)\n\1  \.\.\./gm)].filter(m => !/type: 'suite'|subtestsFailed/.test(m[3]));
+    const all = [...fs.readFileSync(file, 'utf8').matchAll(/^( *)not ok \d+ - (.*)\n\1  ---\n([\s\S]*?)\n\1  \.\.\./gm)].filter(m => !/subtestsFailed|cancelledByParent/.test(m[3]));
     for (const m of all.slice(told)) console.log(`${clock()} FAIL ${job}: ${m[2]}\n${m[3].split('\n').filter(l => !/duration_ms|type:|location:|failureType|^\s*$/.test(l)).slice(0, 14).map(l => `       ${l.trim().slice(0, 160)}`).join('\n')}`);
     told = all.length;
   };
   const watch = setInterval(failures, 3000);
+  // A test that failed may leave something open that keeps it from ending.
+  const most = Math.max(300, 3 * (times[job] ?? 200)), limit = setTimeout(() => { console.log(`${clock()} FAIL ${job}: stopped after ${most} s`); p.kill('SIGTERM'); setTimeout(() => p.kill('SIGKILL'), 10000).unref(); }, most * 1000);
   return new Promise(done => p.on('close', code => {
-    clearInterval(watch); children.delete(p); fs.closeSync(fd); failures();
+    clearInterval(watch); clearTimeout(limit); children.delete(p); fs.closeSync(fd); failures();
     const tap = fs.readFileSync(file, 'utf8'), n = k => +(tap.match(new RegExp(`^# ${k} (\\d+)`, 'm'))?.[1] ?? 0), s = Math.round((Date.now() - start) / 1000);
     const ok = code === 0 && n('pass') + n('skipped') > 0 && !n('fail') && !n('cancelled'); if (ok) times[job] = s;
     console.log(`${clock()} ${ok ? 'ok  ' : 'FAIL'} ${job}, ${s} s, ${n('pass')} passed${n('skipped') ? `, ${n('skipped')} skipped` : ''}`);
