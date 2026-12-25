@@ -247,7 +247,9 @@ pub fn x11() -> Res<(Manifest, Files)> {
     let out = built()?.join("out");
     let mut f = fonts()?;
     let unwanted = |p: &str| p.contains(".so") || ["usr/share/man/", "usr/share/doc/", "usr/share/aclocal/", "usr/share/xcb/", "usr/lib/python"].iter().any(|u| p.starts_with(u)) || p.starts_with("usr/bin/") && !["Xure", "xkbcomp", "xeyes", "xclock", "xcalc", "xev", "xdpyinfo", "fc-list", "fc-match"].contains(&&p[8..]);
-    add(&mut f, &out, "", &|p| !unwanted(p))?;
+    // Built in, in the package `zlib`.
+    let elsewhere = |p: &str| ["/libz.a", "/zlib.pc", "/zlib.h", "/zconf.h"].iter().any(|n| p.ends_with(n));
+    add(&mut f, &out, "", &|p| !unwanted(p) && !elsewhere(p))?;
     f.push((format!("{LIB}/libXaw.a"), fs::read(out.join(LIB.trim_start_matches('/')).join("libXaw7.a"))?));
     let dejavu = crate::packages::only_entry(&crate::packages::fetch(&DEJAVU)?)?;
     for font in ["Sans", "Sans-Bold", "Sans-Oblique", "SansMono", "SansMono-Bold", "Serif", "Serif-Bold"] { f.push((format!("/usr/share/fonts/dejavu/DejaVu{font}.ttf"), fs::read(dejavu.join(format!("ttf/DejaVu{font}.ttf")))?)); }
@@ -281,6 +283,13 @@ fn toolkit(name: &str, source: &Source, options: &[&str], whole: &str, needs: &s
 fn toolkit_files(out: &Path) -> Res<Files> {
     let mut f = Files::new();
     add(&mut f, out, "", &|p| !["usr/bin/", "usr/share/man/", "usr/share/doc/"].iter().any(|u| p.starts_with(u)) && !p.ends_with("_test.a"))?;
+    // CMake writes down where it found the libraries that this one needs: in URE they lie in the same places, without the folder before.
+    let built = libraries()?.join("out").display().to_string();
+    for (p, b) in f.iter_mut().filter(|(p, _)| p.ends_with(".cmake") || p.ends_with(".pc")) {
+        let t = String::from_utf8(std::mem::take(b)).map_err(|_| format!("{p} is no text"))?.replace(&built, "");
+        if t.contains(&root().display().to_string()) { return Err(format!("{p} names a folder of this computer").into()); }
+        *b = t.into_bytes();
+    }
     Ok(f)
 }
 /// Games and other programs draw and play with it.

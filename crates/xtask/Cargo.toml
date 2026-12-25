@@ -19,6 +19,7 @@ wasm-bindgen-cli-support = "=0.2.130"
 wasm-encoder = { version = "0.245", features = ["wasmparser"] }
 wasmparser = "0.245"
 jiff-tzdb = "=0.1.10"
+memchr = "2"
 
 [dev-dependencies]
 wasmi = "2"

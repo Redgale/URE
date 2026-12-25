@@ -2561,6 +2561,7 @@ dependencies = [
  "jiff-tzdb",
  "kernel",
  "lzma-rust2",
+ "memchr",
  "pkg",
  "serde_json",
  "usi",

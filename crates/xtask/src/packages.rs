@@ -127,7 +127,10 @@ fn first(path: &str) -> u8 {
 /// The packages that every HTML file contains: their id, and all of them compressed.
 pub fn builtin() -> Res<(String, Vec<u8>)> {
     let sdk = sdk()?;
-    let stream = kernel::builtin::pack(vec![crate::browser::browser()?, crate::unix::bash()?, crate::unix::toybox()?, zones()?, crate::terminfo::terminfo()?, make(&sdk)?, js(&sdk)?, clang(&sdk)?, crate::python::python()?, crate::lua::lua()?, crate::pkgconf::pkgconf()?], &first)?;
+    let mut all = vec![crate::browser::browser()?, crate::unix::bash()?, crate::unix::toybox()?, zones()?, crate::terminfo::terminfo()?, make(&sdk)?, js(&sdk)?, clang(&sdk)?, crate::python::python()?, crate::lua::lua()?, crate::pkgconf::pkgconf()?, crate::curl::zlib()?];
+    let home = std::env::var("HOME").unwrap_or_default();
+    for (_, files) in &mut all { nameless(files, &home); }
+    let stream = kernel::builtin::pack(all, &first)?;
     let id = kernel::builtin::id(&stream);
     // Compressing takes half a minute, so the result is kept.
     let dir = root().join("target/builtin");
@@ -146,8 +149,20 @@ pub fn builtin() -> Res<(String, Vec<u8>)> {
 }
 
 /// Rust is only made on request: nobody here has rebuilt its compiler from source (ADR 0012).
-pub fn build(name: Option<&str>) -> Res { match name { Some("rust") => save(rust()?), Some("kotlin") => save(crate::kotlin::kotlin()?), Some("r") => save(crate::r::package()?), Some("go") => save(crate::go::package()?), Some("dotnet") => save(crate::dotnet::package()?), Some("python") => save(crate::python::python()?), Some("java") => save(crate::java::java()?), Some("javafx") => save(crate::javafx::javafx()?), Some("maven") => save(crate::maven::maven()?), Some("jedit") => save(crate::jedit::jedit()?), Some("bluej") => save(crate::bluej::bluej()?), Some("node") => save(crate::node::node()?), Some("x11") => save(crate::x11::x11()?), Some("sdl") => save(crate::x11::sdl()?), Some("fltk") => save(crate::x11::fltk()?), Some("perl") => save(crate::perl::perl()?), Some("ruby") => save(crate::ruby::ruby()?), Some("php") => save(crate::php::php()?), Some("autotools") => save(crate::autotools::package()?), Some("browser") => save(crate::browser::browser()?), _ => Err("which package: rust, python, java, javafx, maven, jedit, bluej, node, x11, sdl, fltk, perl, ruby, php, go, dotnet, r, kotlin or autotools?".into()) } }
-fn save((m, files): (Manifest, Files)) -> Res {
+pub fn build(name: Option<&str>) -> Res { match name { Some("rust") => save(rust()?), Some("kotlin") => save(crate::kotlin::kotlin()?), Some("r") => save(crate::r::package()?), Some("go") => save(crate::go::package()?), Some("dotnet") => save(crate::dotnet::package()?), Some("python") => save(crate::python::python()?), Some("java") => save(crate::java::java()?), Some("javafx") => save(crate::javafx::javafx()?), Some("maven") => save(crate::maven::maven()?), Some("jedit") => save(crate::jedit::jedit()?), Some("bluej") => save(crate::bluej::bluej()?), Some("node") => save(crate::node::node()?), Some("x11") => save(crate::x11::x11()?), Some("sdl") => save(crate::x11::sdl()?), Some("fltk") => save(crate::x11::fltk()?), Some("perl") => save(crate::perl::perl()?), Some("ruby") => save(crate::ruby::ruby()?), Some("php") => save(crate::php::php()?), Some("autotools") => save(crate::autotools::package()?), Some("curl") => save(crate::curl::package()?), Some("browser") => save(crate::browser::browser()?), _ => Err("which package: rust, python, java, javafx, maven, jedit, bluej, node, x11, sdl, fltk, perl, ruby, php, go, dotnet, r, kotlin, curl or autotools?".into()) } }
+/// Compilers write into programs where their sources lay, and so the name of who builds URE. That becomes a folder of the same length, as lengths are written there too.
+fn nameless(files: &mut Files, home: &str) {
+    if home.len() < 2 { return; }
+    let home = home.as_bytes();
+    let other: Vec<u8> = b"/usr/src/ure".iter().copied().chain(std::iter::repeat(b'_')).take(home.len()).collect();
+    let find = memchr::memmem::Finder::new(home);
+    for (_, b) in files {
+        let at: Vec<usize> = find.find_iter(b).collect();
+        for i in at { b[i..i + home.len()].copy_from_slice(&other); }
+    }
+}
+fn save((m, mut files): (Manifest, Files)) -> Res {
+    nameless(&mut files, &std::env::var("HOME").unwrap_or_default());
     let out = root().join("dist").join(format!("{}.urepkg", m.name));
     let b = pkg::pack(m, files)?;
     fs::create_dir_all(root().join("dist"))?;
@@ -280,3 +295,17 @@ fn clang(sdk: &Sdk) -> Res<(Manifest, Files)> {
         license: "Apache-2.0 WITH LLVM-exception AND MIT AND BSD-2-Clause AND BSD-3-Clause AND CC0-1.0".into(), homepage: "https://github.com/YoWASP/clang".into(), ..Manifest::default()
     }, f))
 }
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn packages_do_not_tell_who_built_them() {
+        let text = |t: &[u8]| { let mut f = vec![("/a".to_string(), t.to_vec())]; super::nameless(&mut f, "/home/somebody"); f.remove(0).1 };
+        assert_eq!(text(b"\0\x13/home/somebody/x.c\0/home/somebody"), b"\0\x13/usr/src/ure__/x.c\0/usr/src/ure__");
+        assert_eq!(text(b"/home/somebod/home/som"), b"/home/somebod/home/som");
+        let mut f = vec![("/a".to_string(), b"/root/x /".to_vec())];
+        super::nameless(&mut f, "/root"); assert_eq!(f[0].1, b"/usr//x /");
+        super::nameless(&mut f, "/"); super::nameless(&mut f, ""); assert_eq!(f[0].1, b"/usr//x /");
+    }
+}
+
