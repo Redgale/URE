@@ -31,6 +31,22 @@ fn link(line: Vec<String>) -> ExitStatus {
     write_all(2, &said).ok();
     end
 }
+/// Compiles, and writes the object file at once when it is complete (`cc::piped`).
+fn compile(mut line: Vec<String>) -> ExitStatus {
+    let Ok(Val::Fds(r, w)) = sys(Req::Pipe) else { return wait(start(line, [0, 1, 2])) };
+    let Some(file) = cc::piped(&mut line) else { close(r); close(w); return wait(start(line, [0, 1, 2])) };
+    let pid = start(line, [0, w, 2]);
+    close(w);
+    let object = read_to_end(r);
+    close(r);
+    let mut end = wait(pid);
+    if end.code != 0 || end.error.is_some() { return end; }
+    // As Clang does: another name of the old file keeps what it had. A device is written to.
+    if std::fs::metadata(&file).is_ok_and(|m| m.is_file()) { std::fs::remove_file(&file).ok(); }
+    let written = object.map_err(|e| e.to_string()).and_then(|o| std::fs::write(&file, o).map_err(|e| e.to_string()));
+    if let Err(e) = written { eprintln!("error: unable to write output file '{file}': '{e}'"); end.code = 1; }
+    end
+}
 /// The linker under the name that scripts look for.
 fn ld(args: Vec<String>) -> i32 {
     let line: Vec<String> = for_wasm(["wasm-ld".to_string()].into_iter().chain(args.iter().cloned()).collect());
@@ -103,7 +119,7 @@ fn main() {
         }
         let s = if linux { linux_link_line(s) } else { link_line(s) };
         let (made, program) = (library(&s).map(String::from), linux_program(&s).filter(|_| linux).map(String::from));
-        let end = if s[0] == "wasm-ld" { link(s) } else { wait(start(s, [0, 1, 2])) };
+        let end = if s[0] == "wasm-ld" { link(s) } else { compile(s) };
         if let Some(e) = end.error { eprintln!("clang: {e}"); }
         if end.code != 0 { code = end.code; break; }
         if let Some(f) = made && let Ok(mut b) = std::fs::read(&f) {

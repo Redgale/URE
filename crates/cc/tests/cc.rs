@@ -26,6 +26,12 @@ Build config: +assertions
     let own = link_line(v("wasm-ld crt1-command.o -z stack-size=65536 -lc")); assert!(own.iter().position(|a| a == "stack-size=8388608") < own.iter().position(|a| a == "stack-size=65536"), "the user's choice comes last and wins");
     let bare = v("wasm-ld --no-entry a.o -o a.wasm"); assert_eq!(link_line(bare.clone()), bare, "without the C library nothing is added");
 }
+/// LLVM changes an object file at thousands of places once it is written, each with several calls. In a pipe it cannot, and does that in memory.
+#[test] fn objects_come_through_a_pipe() {
+    let mut c = v("clang -cc1 -emit-obj -main-file-name a.c -o a.o -x c a.c"); assert_eq!(cc::piped(&mut c).as_deref(), Some("a.o")); assert_eq!(c, v("clang -cc1 -emit-obj -main-file-name a.c -o - -x c a.c"));
+    let mut s = v("clang -cc1as -filetype obj -main-file-name a.s -o a.o a.s"); assert_eq!(cc::piped(&mut s).as_deref(), Some("a.o"));
+    for other in ["clang -cc1 -S -o a.s a.c", "clang -cc1 -emit-obj -o - a.c", "clang -cc1 -emit-obj -dependency-file - -o a.o a.c", "clang -cc1 -emit-llvm-bc -o a.bc a.c", "wasm-ld -o a.o a.c", "clang -cc1as -filetype asm -o a.s b.s"] { let mut o = v(other); assert_eq!(cc::piped(&mut o), None, "{other}"); assert_eq!(o, v(other)); }
+}
 /// As GCC and Clang on Linux: pkg-config leaves out what LIBRARY_PATH has, because the compiler looks there.
 #[test] fn library_path_names_more_folders() {
     let mut l = v("wasm-ld -L/a x.o -lc"); cc::library_path(&mut l, Some("/b::/c d")); assert_eq!(l, ["wasm-ld", "-L/a", "x.o", "-lc", "-L/b", "-L.", "-L/c d"]);

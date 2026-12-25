@@ -104,6 +104,18 @@ pub fn translate(arg: String) -> String { match arg.as_str() { "-rdynamic" => "-
 pub fn library(l: &[String]) -> Option<&str> { if l[0] != "wasm-ld" || !l.iter().any(|a| a == "-shared") { return None; } l.get(l.iter().position(|a| a == "-o")? + 1).map(String::as_str) }
 /// The program that this linker command makes, rather than a library or an object file.
 pub fn linux_program(l: &[String]) -> Option<&str> { if l[0] != "wasm-ld" || l.iter().any(|a| matches!(a.as_str(), "-shared" | "-r" | "--relocatable")) { return None; } l.get(l.iter().position(|a| a == "-o")? + 1).map(String::as_str) }
+/// Makes a compiler command write its object file to standard output, and says which file that was. LLVM first writes an object and then
+/// goes back to every place that refers to something else, with several calls for each: most of the time that a large file took. Where it
+/// cannot go back, as in a pipe, it does that in memory.
+pub fn piped(l: &mut [String]) -> Option<String> {
+    let has = |a: &str, b: &str| l.windows(2).any(|w| w[0] == a && w[1] == b);
+    let object = match l.get(1)?.as_str() { "-cc1" => l.iter().any(|a| a == "-emit-obj"), "-cc1as" => has("-filetype", "obj"), _ => false };
+    // What else goes to standard output would be mixed with it.
+    if l[0] == "wasm-ld" || !object || has("-dependency-file", "-") { return None; }
+    let at = l.iter().position(|a| a == "-o")? + 1;
+    if l.get(at)? == "-" { return None; }
+    Some(std::mem::replace(&mut l[at], "-".into()))
+}
 /// Leaves out what makes sense only for ELF files, and which `wasm-ld` does not know. Libraries need no groups: it goes back to earlier ones.
 pub fn for_wasm(l: Vec<String>) -> Vec<String> {
     const ALONE: [&str; 21] = ["--start-group", "--end-group", "-(", "-)", "--as-needed", "--no-as-needed", "--no-undefined", "--sort-common", "-Bsymbolic-functions", "--enable-new-dtags", "--disable-new-dtags", "--warn-common",

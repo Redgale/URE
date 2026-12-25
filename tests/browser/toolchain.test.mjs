@@ -146,6 +146,11 @@ for (const build of ['st', 'mt']) describe(`C and C++, ${build}`, { timeout: 400
     const { page } = b, source = path.join(ROOT, `tests/fixtures/${name}.c`), dir = tempFolder(); execFileSync('cc', ['-o', path.join(dir, 'p'), source, ...flags.split(' ').filter(Boolean)]); const want = execFileSync('./p', { cwd: dir, encoding: 'utf8' }); fs.rmSync(dir, { recursive: true });
     put({ 'p.c': fs.readFileSync(source, 'utf8') }, name); assert.equal(await sh(page, `cd ${name}; clang${target} -Wall -Werror p.c ${flags} -o p; echo "built $?"`, 60000), 'built 0'); assert.equal(await sh(page, './p > log 2>&1; cd ..; echo; sync', 60000), ''); assert.equal(fs.readFileSync(disk(`home/user/${name}/log`), 'utf8'), want);
   });
+  test('an object file is replaced as a whole, or not at all', async () => {
+    put({ 'one.c': 'int f(void) { return 1; }\n', 'two.c': 'int f(void) { return 2; }\n', 'bad.c': 'int f(void) { return x; }\n', 'three.s': '.globl f\nf:\n.functype f () -> (i32)\ni32.const 3\nend_function\n', 'main.c': '#include <stdio.h>\nint f(void); int main(void) { printf("%d\\n", f()); }\n',
+      'go.sh': 'cc -c main.c; cc -c one.c -o f.o; ln f.o kept.o; cc -c two.c -o f.o; cc f.o main.o -o t && ./t; cc kept.o main.o -o t && ./t\ncc -c bad.c -o f.o 2>/dev/null; echo "bad $?"; cc f.o main.o -o t && ./t; cc -c bad.c 2>/dev/null; ls bad.o 2>/dev/null\ncc -c one.c -o /dev/null; echo "null $?"; test -c /dev/null && echo device\ncc -c three.s && cc three.o main.o -o t && ./t\ncc -c -MD -MF - one.c; cc -c one.c -o - | cmp - one.o && echo same; cc -c one.c -o no/one.o 2>/dev/null; echo "folder $?"; ls *.tmp 2>/dev/null; true\n' }, 'objects');
+    assert.equal(await sh(b.page, 'cd ~/objects; sh go.sh; cd', 90000), '2\n1\nbad 1\n2\nnull 0\ndevice\n3\none.o: one.c\nsame\nfolder 1');
+  });
   // What the C library calls in URE is none of the program's business: these are names that it had taken once.
   test('a program has all names for itself that do not belong to C or POSIX', async () => {
     const functions = 'alarm_computing alarm_real borrow call_ure computed_ms deeper exit_thread interrupt_thread poll_signals start_thread take_signals tell_kernel wait_for wait_for_signal wait_thread wake_thread yield_thread'.split(' ');
