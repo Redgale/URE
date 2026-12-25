@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import https from 'node:https';
 import path from 'node:path';
 import { after, afterEach, before, describe, test } from 'node:test';
-import { ROOT, boot, screen, sh, tempFolder, terminal, until } from './helpers.mjs';
+import { ROOT, boot, screen, sh, tempFolder, terminal, until, wispAt } from './helpers.mjs';
 import { certificate, wisp } from './wisp.mjs';
 
 for (const build of ['st', 'mt']) describe(`curl, ${build}`, { timeout: 300000 }, () => {
@@ -19,7 +19,7 @@ for (const build of ['st', 'mt']) describe(`curl, ${build}`, { timeout: 300000 }
     web.on('tlsClientError', () => {}); await new Promise(ok => web.listen(0, '127.0.0.1', ok));
     server = await wisp({ tcp: { '192.0.2.3:443': web.address().port }, names: { 'files.test': '192.0.2.3' } });
     folder = tempFolder(); b = await boot({ build, folder, packages: true, online: true, viewport: { width: 1200, height: 800 } }); await until(() => fs.existsSync(path.join(folder, 'var/state/builtin.json')), 'the built-in packages', 120000);
-    fs.writeFileSync(path.join(folder, 'etc/wisp.conf'), `${server.url}\n`); fs.writeFileSync(user('ca.pem'), ca); fs.copyFileSync(path.join(ROOT, 'dist/curl.urepkg'), user('curl.urepkg'));
+    wispAt(folder, `${server.url}\n`); fs.writeFileSync(user('ca.pem'), ca); fs.copyFileSync(path.join(ROOT, 'dist/curl.urepkg'), user('curl.urepkg'));
     await terminal(b.page);
   });
   after(async () => { await b?.close(); server?.close(); web?.close(); fs.rmSync(folder, { recursive: true, force: true }); });

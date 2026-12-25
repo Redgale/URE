@@ -16,6 +16,7 @@ mod socket;
 mod sound;
 use sound::Sound;
 pub mod builtin;
+pub mod packed;
 pub mod root;
 mod tty;
 mod wait;
@@ -79,7 +80,7 @@ const UNASKED_KEPT: usize = 10_000;
 
 /// What an open descriptor refers to. Shared by every descriptor inherited or duplicated from it.
 struct Desc { file: File, pos: Cell<u64>, flags: Cell<FdFlags>, rights: Cell<(u64, u64)>, vfs: Vfs, locks: Rc<lock::Locks>, watchers: Rc<inotify::Watchers> }
-enum File { Node(NodeRef), Dir { /** Another one when it moves. */ path: RefCell<String>, preopen: Option<String> }, PipeRead(Rc<Pipe>), PipeWrite(Rc<Pipe>), /** One with a name, opened for both. */ PipeBoth(Rc<Pipe>), Tty(Rc<Tty>), /** The other end of a pseudo-terminal, for the program that plays the screen. */ Screen(Rc<Tty>), Null, Zero, /** Reads like `Zero` and has no room. */ Full, Random, Clipboard(clipboard::Clip), Dsp(dsp::Dsp), Window(Rc<Window>), Sound(Rc<Sound>), Socket(Rc<socket::Socket>), Datagram(Rc<socket::Datagram>), Event(Rc<event::Event>), Epoll(Rc<watch::Epoll>), Timer { timer: Rc<watch::Timer>, since_start: bool }, Signals(watch::SignalFd), Watcher(Rc<inotify::Watcher>), /** Text made when it was opened, like the files in `/proc`. */ Made(Rc<Vec<u8>>) }
+enum File { Node(NodeRef), Dir { /** Another one when it moves. */ path: RefCell<String>, preopen: Option<String> }, PipeRead(Rc<Pipe>), PipeWrite(Rc<Pipe>), /** One with a name, opened for both. */ PipeBoth(Rc<Pipe>), Tty(Rc<Tty>), /** The other end of a pseudo-terminal, for the program that plays the screen. */ Screen(Rc<Tty>), Null, Zero, /** Reads like `Zero` and has no room. */ Full, /** Its number: Linux has two. */ Random(u8), /** What cannot be read as it is, opened only as a place (Linux's `O_PATH`): a link itself, a named pipe, the place of a socket. */ Spot(String), Clipboard(clipboard::Clip), Dsp(dsp::Dsp), Window(Rc<Window>), Sound(Rc<Sound>), Socket(Rc<socket::Socket>), Datagram(Rc<socket::Datagram>), Event(Rc<event::Event>), Epoll(Rc<watch::Epoll>), Timer { timer: Rc<watch::Timer>, since_start: bool }, Signals(watch::SignalFd), Watcher(Rc<inotify::Watcher>), /** Text made when it was opened, like the files in `/proc`. */ Made(Rc<Vec<u8>>) }
 impl Drop for Desc {
     fn drop(&mut self) {
         self.locks.desc_gone(self);

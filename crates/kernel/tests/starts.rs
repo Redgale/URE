@@ -10,6 +10,7 @@ use vfs::{Backend, BackendStat, Blob, MemoryBackend, MemoryJournal, Options, Vfs
 struct Asked(MemoryBackend, RefCell<Vec<String>>);
 #[async_trait::async_trait(?Send)]
 impl Backend for Asked {
+    async fn may_write(&self, p: &str) -> Result<()> { self.0.may_write(p).await }
     async fn stat(&self, p: &str) -> Result<BackendStat> { self.1.borrow_mut().push(p.into()); self.0.stat(p).await }
     async fn glance(&self, p: &str) -> Result<BackendStat> { self.0.stat(p).await }
     async fn list(&self, p: &str) -> Result<Vec<(String, NodeKind)>> { self.0.list(p).await }

@@ -43,6 +43,7 @@ const SMALL_MAX: u64 = 256 << 10;
 const OPEN_FILE_DELAY_MS: f64 = 2000.0;
 /// While a program goes on changing files, saving waits for a pause, so that it does not hold the program up: so many times the usual delay at most,
 const PATIENCE: f64 = 20.0;
+const TELLING_MS: f64 = 100.0;
 /// and not when this much waits already. The journal has it all meanwhile.
 const WAITING_MAX: u64 = 64 << 20;
 /// The journal may get so long before what is saved is taken out of it, if there is a file that the browser will not save.
@@ -100,7 +101,7 @@ pub struct Inner {
     /// Serialises changes to the namespace and node table.
     names: Mutex<()>, syncing: Mutex<()>,
     links: links::Links, modes: modes::Modes, times: times::Times,
-    timer: Cell<(u64, f64)>, /** When something was changed last, and since when it waits to be saved. */ last_change: Cell<f64>, waiting: Cell<Option<f64>>, blocked: RefCell<Option<String>>,
+    told: RefCell<Option<Unsaved>>, telling: Cell<bool>, timer: Cell<(u64, f64)>, /** When something was changed last, and since when it waits to be saved. */ last_change: Cell<f64>, waiting: Cell<Option<f64>>, blocked: RefCell<Option<String>>,
 }
 impl std::ops::Deref for Vfs { type Target = Inner; fn deref(&self) -> &Inner { &self.0 } }
 
@@ -110,7 +111,7 @@ fn err<T>(code: Code, path: &str) -> Result<T> { Err(Error::new(code, path)) }
 impl Vfs {
     pub fn new(backend: Rc<dyn Backend>, journal: Rc<dyn JournalStore>, clock: Rc<dyn Clock>, options: Options) -> Vfs {
         Vfs(Rc::new_cyclic(|me| Inner { me: me.clone(), backend, journal, clock, options, nodes: Default::default(), inos: Default::default(), next_ino: Cell::new(2), next_journal: Cell::new(1), logged: Cell::default(), part_uses: Cell::new(0), own: Default::default(), changing: Default::default(), spare: Cell::new(0),
-            known: Default::default(), names: Mutex::new(()), syncing: Mutex::new(()), links: Default::default(), modes: Default::default(), times: Default::default(), timer: Cell::new((0, f64::INFINITY)), last_change: Cell::new(0.0), waiting: Cell::new(None), blocked: RefCell::new(None) }))
+            known: Default::default(), names: Mutex::new(()), syncing: Mutex::new(()), links: Default::default(), modes: Default::default(), times: Default::default(), told: Default::default(), telling: Default::default(), timer: Cell::new((0, f64::INFINITY)), last_change: Cell::new(0.0), waiting: Cell::new(None), blocked: RefCell::new(None) }))
     }
 }
 
@@ -120,8 +121,11 @@ impl Drop for Changing<'_> { fn drop(&mut self) { self.0.count(true); self.0.cha
 
 impl Inner {
     fn count(&self, names: bool) { let mut c = self.own.get(); if names { c.names = c.names.wrapping_add(1); } c.contents = c.contents.wrapping_add(1); self.own.set(c); }
-    /// For whatever makes, removes or moves something. What is seen meanwhile is not to be relied on.
-    fn change(&self) -> Changing<'_> { self.changing.set(self.changing.get() + 1); self.count(true); Changing(self) }
+    /// For whatever makes, removes or moves something. What is seen meanwhile is not to be relied on. Saving waits as for writing: it would delay
+    /// a program that removes many files, by saving those that it is about to remove.
+    fn change(&self) -> Changing<'_> { self.last_change.set(self.clock.now_ms()); self.changing.set(self.changing.get() + 1); self.count(true); Changing(self) }
+    /// Whether whoever opens this file would wait until it has arrived.
+    pub fn on_its_way(&self, path: &str) -> bool { self.backend.on_its_way(path) }
     /// How often anything has changed.
     pub fn changes(&self) -> Changes { let (a, b) = (self.own.get(), self.backend.changes().unwrap_or_default()); Changes { names: a.names.wrapping_add(b.names), contents: a.contents.wrapping_add(b.contents) } }
     /// The same, if what is seen now will be true for as long as this number stays.
@@ -218,6 +222,7 @@ impl Inner {
                 let absent = flags.create && self.backend.glance(path).await.is_err_and(|e| e.code == Code::ENOENT);
                 if absent { err(Code::ENOENT, path) } else { self.backend.open(path).await }
             } else { self.backend.glance_open(path).await };
+            if found.is_ok() && (flags.write || flags.truncate) { self.backend.may_write(path).await?; }
             let (st, blob) = match found.map(|(s, b)| (s, Some(b))) {
                 Ok(_) if flags.create && flags.exclusive => return err(Code::EEXIST, path),
                 Err(e) if e.code == Code::EISDIR && flags.create && flags.exclusive => return err(Code::EEXIST, path),
@@ -348,7 +353,7 @@ impl Inner {
         self.last_change.set(s.mtime_ms);
         let linked = s.path.is_some();
         drop(s);
-        if linked { self.schedule(self.options.flush_delay_ms.max(OPEN_FILE_DELAY_MS)); }
+        if linked { self.schedule(self.options.flush_delay_ms.max(OPEN_FILE_DELAY_MS)); self.notify(); }
     }
     /// Writes at an offset, or at the end when `at` is None. Returns the offset after the write.
     pub async fn write(&self, node: &Node, at: Option<u64>, bytes: &[u8]) -> Result<u64> {
@@ -525,6 +530,7 @@ impl Inner {
     }
     /// At every step the contents exist at the old path, at the new path, or in the journal.
     async fn move_file(&self, from: &str, to: &str) -> Result<()> {
+        self.backend.may_write(to).await?;
         let (mut node, replaced) = (self.node(from), self.node(to));
         for n in [&node, &replaced].into_iter().flatten() { self.load(n).await?; }
         let (mut time, kept) = (None, self.times_kept(from));
@@ -603,7 +609,18 @@ impl Inner {
         let dirty = || nodes.values().filter(|n| n.st.borrow().dirty);
         Unsaved { files: dirty().count(), bytes: dirty().map(|n| n.size()).sum(), blocked: self.blocked.borrow().clone() }
     }
-    fn notify(&self) { if let Some(f) = &self.options.on_unsaved { f(self.unsaved()); } }
+    /// At once, but not more often than every `TELLING_MS`: counting takes longer than what a program does to one of many files.
+    fn notify(&self) {
+        if self.options.on_unsaved.is_none() || self.telling.get() { return; }
+        self.tell();
+        self.telling.set(true);
+        let me = self.me.clone();
+        self.clock.after(TELLING_MS, async move { if let Some(me) = me.upgrade() { me.telling.set(false); me.tell(); } }.boxed_local());
+    }
+    fn tell(&self) {
+        let now = self.unsaved();
+        if let Some(f) = &self.options.on_unsaved && self.told.borrow().as_ref() != Some(&now) { f(now.clone()); *self.told.borrow_mut() = Some(now); }
+    }
     fn schedule(&self, delay: f64) {
         let now = self.clock.now_ms();
         if self.waiting.get().is_none() { self.waiting.set(Some(now)); }

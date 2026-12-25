@@ -1,4 +1,5 @@
 //! Packages, inside the HTML files and as dist/*.urepkg, made from upstream releases that are pinned by hash.
+use base64::prelude::{BASE64_STANDARD, Engine as _};
 use crate::{Res, image::guest, root, run};
 use pkg::Manifest;
 use std::{fs, io::Write, path::{Path, PathBuf}, process::Command};
@@ -133,32 +134,38 @@ fn first(path: &str) -> u8 {
     2
 }
 
-/// The packages that every HTML file contains: their id, and all of them compressed.
-pub fn builtin() -> Res<(String, Vec<u8>)> {
+/// The contents of the built-in programs are unpacked in pieces of this size, several at the same time.
+const PIECE: usize = 32 << 20;
+/// The programs that every HTML file contains: their id, and a line in base64 that says what there is, before one for each piece.
+pub fn builtin() -> Res<(String, String)> {
     let sdk = sdk()?;
-    let mut all = vec![crate::browser::browser()?, crate::unix::bash()?, crate::unix::toybox()?, zones()?, crate::terminfo::terminfo()?, make(&sdk)?, js(&sdk)?, clang(&sdk)?, crate::python::python()?, crate::lua::lua()?, crate::pkgconf::pkgconf()?, crate::curl::zlib()?, crate::unzip::unzip()?];
+    let mut all = vec![crate::browser::browser()?, crate::unix::bash()?, crate::unix::toybox()?, crate::gnu::package()?, crate::nano::package()?, zones()?, crate::terminfo::terminfo()?, make(&sdk)?, js(&sdk)?, clang(&sdk)?, crate::python::python()?, crate::lua::lua()?, crate::pkgconf::pkgconf()?, crate::curl::zlib()?, crate::unzip::unzip()?];
     let home = std::env::var("HOME").unwrap_or_default();
     for (_, files) in &mut all { nameless(files, &home)?; }
-    let stream = kernel::builtin::pack(all, &first)?;
-    let id = kernel::builtin::id(&stream);
-    // Compressing takes half a minute, so the result is kept.
+    let (index, contents) = kernel::builtin::pack(all, &first)?;
+    // Compressing takes a while, so the result is kept.
     let dir = root().join("target/builtin");
-    let at = dir.join(format!("{id}.xz"));
-    if let Ok(b) = fs::read(&at) { return Ok((id, b)); }
-    println!("compressing the built-in packages ({:.0} MB)", stream.len() as f64 / 1e6);
-    // In blocks of the dictionary's size, which several threads compress: 1.4 % larger and three times as fast as one block.
-    let mut o = lzma_rust2::XzOptions::with_preset(9);
-    o.set_block_size(std::num::NonZeroU64::new(64 << 20));
-    let mut z = lzma_rust2::XzWriterMt::new(vec![], o, 8)?;
-    z.write_all(&stream)?;
-    let b = z.finish()?;
+    let at = dir.join(format!("{}.txt", index.id));
+    if let Ok(b) = fs::read_to_string(&at) { return Ok((index.id, b)); }
+    println!("compressing the built-in programs ({:.0} MB)", contents.len() as f64 / 1e6);
+    let xz = |b: &[u8]| -> std::io::Result<Vec<u8>> {
+        let mut o = lzma_rust2::XzOptions::with_preset(9);
+        // Unpacking takes this much memory for each piece.
+        o.lzma_options.dict_size = PIECE as u32;
+        let mut z = lzma_rust2::XzWriter::new(vec![], o)?;
+        z.write_all(b)?;
+        z.finish()
+    };
+    let pieces = std::thread::scope(|s| contents.chunks(PIECE).map(|c| s.spawn(move || xz(c))).collect::<Vec<_>>().into_iter().map(|t| t.join().expect("no panic")).collect::<Result<Vec<_>, _>>())?;
+    let head = kernel::builtin::Head { pieces: contents.chunks(PIECE).map(|c| c.len() as u64).collect(), index: xz(&usi::encode(&index))? };
+    let text = std::iter::once(usi::encode(&head)).chain(pieces).map(|b| BASE64_STANDARD.encode(b)).collect::<Vec<_>>().join("\n");
     fs::remove_dir_all(&dir).ok(); fs::create_dir_all(&dir)?;
-    fs::write(&at, &b)?;
-    Ok((id, b))
+    fs::write(&at, &text)?;
+    Ok((index.id, text))
 }
 
 /// Rust is only made on request: nobody here has rebuilt its compiler from source (ADR 0012).
-pub fn build(name: Option<&str>) -> Res { match name { Some("rust") => save(rust()?), Some("kotlin") => save(crate::kotlin::kotlin()?), Some("r") => save(crate::r::package()?), Some("go") => save(crate::go::package()?), Some("dotnet") => save(crate::dotnet::package()?), Some("python") => save(crate::python::python()?), Some("java") => save(crate::java::java()?), Some("javafx") => save(crate::javafx::javafx()?), Some("maven") => save(crate::maven::maven()?), Some("jedit") => save(crate::jedit::jedit()?), Some("bluej") => save(crate::bluej::bluej()?), Some("node") => save(crate::node::node()?), Some("x11") => save(crate::x11::x11()?), Some("sdl") => save(crate::x11::sdl()?), Some("fltk") => save(crate::x11::fltk()?), Some("perl") => save(crate::perl::perl()?), Some("ruby") => save(crate::ruby::ruby()?), Some("php") => save(crate::php::php()?), Some("autotools") => save(crate::autotools::package()?), Some("cmake") => save(crate::cmake::package()?), Some("luarocks") => save(crate::lua::luarocks()?), Some("curl") => save(crate::curl::package()?), Some("browser") => save(crate::browser::browser()?), _ => Err("which package: rust, python, java, javafx, maven, jedit, bluej, node, x11, sdl, fltk, perl, ruby, php, go, dotnet, r, kotlin, curl, luarocks, cmake or autotools?".into()) } }
+pub fn build(name: Option<&str>) -> Res { match name { Some("rust") => save(rust()?), Some("kotlin") => save(crate::kotlin::kotlin()?), Some("r") => save(crate::r::package()?), Some("go") => save(crate::go::package()?), Some("dotnet") => save(crate::dotnet::package()?), Some("python") => save(crate::python::python()?), Some("java") => save(crate::java::java()?), Some("javafx") => save(crate::javafx::javafx()?), Some("maven") => save(crate::maven::maven()?), Some("jedit") => save(crate::jedit::jedit()?), Some("bluej") => save(crate::bluej::bluej()?), Some("node") => save(crate::node::node()?), Some("x11") => save(crate::x11::x11()?), Some("sdl") => save(crate::x11::sdl()?), Some("fltk") => save(crate::x11::fltk()?), Some("perl") => save(crate::perl::perl()?), Some("ruby") => save(crate::ruby::ruby()?), Some("php") => save(crate::php::php()?), Some("autotools") => save(crate::autotools::package()?), Some("cmake") => save(crate::cmake::package()?), Some("luarocks") => save(crate::lua::luarocks()?), Some("curl") => save(crate::curl::package()?), Some("git") => save(crate::git::package()?), Some("browser") => save(crate::browser::browser()?), _ => Err("which package: rust, python, java, javafx, maven, jedit, bluej, node, x11, sdl, fltk, perl, ruby, php, go, dotnet, r, kotlin, curl, luarocks, cmake, git or autotools?".into()) } }
 /// Compilers write into programs where their sources lay, and so the name of who builds URE. That becomes a folder of the same length, as lengths are written there too.
 fn nameless(files: &mut Files, home: &str) -> Res {
     if home.len() < 2 { return Ok(()); }
@@ -209,9 +216,15 @@ fn databases(b: &mut [u8], find: &memchr::memmem::Finder, other: &[u8]) -> Res {
         let (mut z, mut plain) = (Decompress::new(true), Vec::with_capacity(size + 1));
         if !matches!(z.decompress_vec(&b[at + 4..], &mut plain, FlushDecompress::Finish), Ok(Status::StreamEnd)) || plain.len() != size { at += 1; continue; }
         let long = z.total_in() as usize;
-        if let Some(new) = renamed(&plain, find, other) {
-            let (mut z, mut packed) = (Compress::new(Compression::best(), true), Vec::with_capacity(long));
-            if !matches!(z.compress_vec(&new, &mut packed, FlushCompress::Finish), Ok(Status::StreamEnd)) { return Err(format!("the block at {at} becomes longer").into()); }
+        // Where the new name takes more room than there is, slashes do: they are the shortest that can be, and lead nowhere either.
+        let slashes = vec![b'/'; other.len()];
+        let fits = |name: &[u8], level| {
+            let new = renamed(&plain, find, name)?;
+            let (mut z, mut packed) = (Compress::new(Compression::new(level), true), Vec::with_capacity(long + 1));
+            (matches!(z.compress_vec(&new, &mut packed, FlushCompress::Finish), Ok(Status::StreamEnd)) && packed.len() <= long).then_some(packed)
+        };
+        if find.find(&plain).is_some() {
+            let packed = [other, &slashes].into_iter().find_map(|name| [9, 8, 7, 6].into_iter().find_map(|level| fits(name, level))).ok_or_else(|| format!("the block at {at} becomes longer"))?;
             b[at + 4..at + 4 + packed.len()].copy_from_slice(&packed); b[at + 4 + packed.len()..at + 4 + long].fill(0);
         }
         at += 4 + long;
@@ -384,6 +397,15 @@ mod tests {
         let mut e = z.by_name("b").unwrap(); assert_eq!(e.compression(), zip::CompressionMethod::Stored);
         let mut b = vec![]; e.read_to_end(&mut b).unwrap(); assert_eq!(un(&b), b"/usr/src/ure__");
         assert_eq!((&f[2].1, &f[3].1[..]), (&plain, &b"PK\x03\x04 and \x1f\x8b"[..]));
+    }
+    #[test]
+    fn a_tight_block_of_an_r_database_gets_slashes() {
+        use std::io::{Read, Write};
+        // Packed as well as it can be, and the name is in it already but for the first letter: another name needs more room.
+        let mut z = flate2::write::ZlibEncoder::new(vec![], flate2::Compression::best()); z.write_all(b"-home/somebody /home/somebody").unwrap(); let packed = z.finish().unwrap();
+        let mut f = vec![("/x.rdb".to_string(), [&29u32.to_be_bytes()[..], &packed].concat())]; let long = f[0].1.len();
+        super::nameless(&mut f, "/home/somebody").unwrap(); assert_eq!(f[0].1.len(), long);
+        let mut o = String::new(); flate2::read::ZlibDecoder::new(&f[0].1[4..]).read_to_string(&mut o).unwrap(); assert_eq!(o, "-home/somebody //////////////");
     }
     #[test]
     fn packages_do_not_tell_it_in_r_databases() {

@@ -51,7 +51,7 @@ impl Epoll {
     fn contains(&self, d: &Rc<Desc>, depth: u32) -> bool { depth == 0 || self.items().iter().filter_map(|i| i.of.upgrade()).any(|o| Rc::ptr_eq(&o, d) || matches!(&o.file, File::Epoll(e) if e.contains(d, depth - 1))) }
     pub fn control(&self, own: &Rc<Desc>, fd: Fd, d: &Rc<Desc>, change: EpollChange) -> Result<()> {
         if Rc::ptr_eq(own, d) { return Err(Code::EINVAL.into()); }
-        if matches!(d.file, File::Node(_) | File::Dir { .. } | File::Made(_) | File::Null | File::Zero | File::Full | File::Random) { return Err(Code::EPERM.into()); }
+        if matches!(d.file, File::Node(_) | File::Dir { .. } | File::Made(_) | File::Null | File::Zero | File::Full | File::Random(_)) { return Err(Code::EPERM.into()); }
         if let (File::Epoll(e), EpollChange::Add(_)) = (&d.file, &change) && e.contains(own, DEEPEST) { return Err(Code::ELOOP.into()); }
         let at = self.items().iter().position(|i| i.fd == fd && std::ptr::eq(i.of.as_ptr(), Rc::as_ptr(d)));
         let mut items = self.items.borrow_mut();
@@ -99,7 +99,7 @@ impl Desc {
             File::Watcher(w) => f(&w.changed),
             File::Clipboard(c) => f(c.changed()),
             File::Dsp(s) => s.changed(f),
-            File::Node(_) | File::Dir { .. } | File::Null | File::Zero | File::Full | File::Random | File::Made(_) => {}
+            File::Node(_) | File::Dir { .. } | File::Null | File::Zero | File::Full | File::Random(_) | File::Spot(_) | File::Made(_) => {}
         }
     }
     pub(super) fn watch(&self, cx: &mut Context<'_>) { if let File::Epoll(e) = &self.file { e.watch(cx); } else { self.sources(|w| w.add(cx.waker())); } }

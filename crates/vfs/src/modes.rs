@@ -14,7 +14,11 @@ pub(crate) struct Modes { all: RefCell<BTreeMap<String, u32>>, notes: Notes, /**
 fn closes(mode: u32) -> bool { mode & DIR != 0 && mode & 0o100 == 0 }
 fn usual(dir: bool) -> u16 { if dir { 0o755 } else { 0o644 } }
 fn starts_like_program(head: &[u8]) -> bool { head.starts_with(b"#!") || head.starts_with(b"\0asm") }
-fn among_programs(path: &str) -> bool { matches!(crate::path::basename(crate::path::dirname(path)), "bin" | "sbin" | "libexec") }
+fn among_programs(path: &str) -> bool {
+    let folder = crate::path::dirname(path);
+    // Packages put the helpers of a program into a folder of its own there.
+    matches!(crate::path::basename(folder), "bin" | "sbin" | "libexec") || folder.starts_with("/usr/libexec/")
+}
 /// Only files with such names are looked into when somebody asks for their mode: to read a bit of every file would be slow.
 fn named_like_program(path: &str) -> bool { crate::path::basename(path).rsplit_once('.').is_none_or(|(_, e)| matches!(e, "sh" | "out" | "wasm")) }
 

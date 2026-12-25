@@ -175,7 +175,7 @@ pub fn toybox() -> Res<(Manifest, Files)> {
     f.push(("/usr/share/licenses/toybox/wasi-libc.txt".into(), fs::read(root().join("crates/xtask/licenses/wasi-libc.txt"))?));
     Ok((Manifest {
         name: "toybox".into(), version: "0.8.15".into(), title: "Text and file tools (Toybox)".into(),
-        description: "The tools scripts use besides the basic ones: grep, sed, awk, find, xargs, tar, gzip, diff, patch, vi, less-like paging and others, as one small program.".into(),
+        description: "The tools scripts use besides the basic ones and GNU's: tar, gzip, patch, vi, less-like paging, ps and others, as one small program.".into(),
         license: "0BSD".into(), homepage: "https://landley.net/toybox/".into(), ..Manifest::default()
     }, f))
 }

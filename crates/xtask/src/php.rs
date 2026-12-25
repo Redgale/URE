@@ -7,7 +7,7 @@ use std::{fs, path::{Path, PathBuf}, process::Command, thread::available_paralle
 pub const PHP: Source = Source { url: "https://www.php.net/distributions/php-8.6.1.tar.xz", sha256: "0f10e14e6ba8727db99623ec63f71db63f7057bb64553b6da5b6332673cb95dd" };
 /// From GitHub, as the next three: the SHA-256 that it, or the project beside its release, gives.
 const COMPOSER: Source = Source { url: "https://github.com/composer/composer/releases/download/2.11.4/composer.phar", sha256: "564e8ef1c09f08d3e3244b652e61379ee5153a8ea014debce0490ac9f81ec8de" };
-const CURL: Source = Source { url: "https://github.com/curl/curl/releases/download/curl-8_24_0/curl-8.24.0.tar.xz", sha256: "fc2186817a3966cc99567da5d7284bcd5ed0538d654a634f666ebeeeebe4b174" };
+pub const CURL: Source = Source { url: "https://github.com/curl/curl/releases/download/curl-8_24_0/curl-8.24.0.tar.xz", sha256: "fc2186817a3966cc99567da5d7284bcd5ed0538d654a634f666ebeeeebe4b174" };
 const LIBZIP: Source = Source { url: "https://github.com/nih-at/libzip/releases/download/v1.12.1/libzip-1.12.1.tar.xz", sha256: "c40062022a1963c80573d48f6070792297cecd7c6bffe3aefcac0d8b9bee8913" };
 const ONIGURUMA: Source = Source { url: "https://github.com/kkos/oniguruma/releases/download/v6.9.10/onig-6.9.10.tar.gz", sha256: "2a5cfc5ae259e4e97f86b68dfffc152cdaffe94e2060b770cb827238d769fc05" };
 /// From GNOME, which gives this SHA-256.

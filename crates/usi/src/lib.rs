@@ -32,7 +32,7 @@ pub type Pid = u32;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum NodeKind { File, Dir, /** Like `/dev/null`: there is nothing to keep. */ Device, /** A symbolic link itself, not what it leads to. */ Link, /** With a name, by `mkfifo`. */ Pipe, /** The place of a socket. */ Socket }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum FdKind { File, Dir, Pipe, Tty, Null, Window, Socket, Event, Sound, Datagram, /** `Req::Watcher`; the size says how many bytes wait. */ Watcher, /** A connection that keeps messages apart. */ Packets }
+pub enum FdKind { File, Dir, Pipe, Tty, Null, Window, Socket, Event, Sound, Datagram, /** `Req::Watcher`; the size says how many bytes wait. */ Watcher, /** A connection that keeps messages apart. */ Packets, /** A symbolic link itself, opened only as a place. */ Link }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Stat { pub kind: NodeKind, pub size: u64, pub mtime_ms: f64, /** When it was read, if somebody said so, or else changed. */ pub atime_ms: f64, pub ino: u64, /** Who may do what (Linux's 12 bits), if somebody has set it. */ pub mode: Option<u16>, /** How many names a file has. */ pub links: u32 }

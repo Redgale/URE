@@ -64,65 +64,6 @@
  #else
  #error
  #endif
---- a/toys/other/timeout.c
-+++ b/toys/other/timeout.c
-@@ -48,9 +48,33 @@
-   return ts->tv_sec*1000+ts->tv_nsec/1000000;
- }
- 
-+// As GNU's does: timeout and its command are one group, all of which hears.
-+static void tell(int sig)
-+{
-+  sigset_t child, old;
-+
-+  // The handler for its end does not come back.
-+  sigemptyset(&child);
-+  sigaddset(&child, SIGCHLD);
-+  sigprocmask(SIG_BLOCK, &child, &old);
-+  kill(TT.pid, sig);
-+  if (!FLAG(foreground)) {
-+    signal(sig, SIG_IGN);
-+    kill(0, sig);
-+    if (sig!=SIGKILL && sig!=SIGCONT) {
-+      kill(TT.pid, SIGCONT);
-+      signal(SIGCONT, SIG_IGN);
-+      kill(0, SIGCONT);
-+    }
-+  }
-+  sigprocmask(SIG_SETMASK, &old, 0);
-+}
-+
- static void callback(char *argv[])
- {
--  if (!FLAG(foreground)) setpgid(0, 0);
-+  int ii, all[] = {SIGTERM, SIGINT, SIGHUP, SIGQUIT};
-+
-+  for (ii = 0; ii<ARRAY_LEN(all); ii++) signal(all[ii], SIG_DFL);
- }
- 
- void timeout_main(void)
-@@ -70,7 +94,12 @@
-   if (sigsetjmp(TT.sj, 1)) goto done;
-   xsignal_flags(SIGCHLD, handler, SA_NOCLDSTOP|SA_SIGINFO);
- 
-+  if (!FLAG(foreground)) setpgid(0, 0);
-   TT.pid = xpopen_setup(toys.optargs+1, FLAG(i) ? TT.fds : 0, callback);
-+  xsignal_flags(SIGTERM, tell, SA_RESTART);
-+  xsignal_flags(SIGINT, tell, SA_RESTART);
-+  xsignal_flags(SIGHUP, tell, SA_RESTART);
-+  xsignal_flags(SIGQUIT, tell, SA_RESTART);
-   xsignal(SIGTTIN, SIG_IGN);
-   xsignal(SIGTTOU, SIG_IGN);
-   xsignal(SIGTSTP, SIG_IGN);
-@@ -83,7 +112,7 @@
-         perror_msg("sending signal %s to command %s", num_to_sig(nextsig),
-           toys.optargs[1]);
-       toys.exitval = (nextsig==9) ? 137 : 124;
--      kill(FLAG(foreground) ? TT.pid : -TT.pid, nextsig);
-+      tell(nextsig);
-       if (!TT.k || nextsig==SIGKILL) break;
-       nextsig = SIGKILL;
-       ms = nantomil(&kts);
 --- a/toys/pending/hexdump.c
 +++ b/toys/pending/hexdump.c
 @@ -49,7 +49,7 @@
@@ -182,76 +123,6 @@
  
    loopfiles(toys.optargs, do_hexdump);
    printf("%0*llx\n", 7+FLAG(C), TT.pos);
---- a/toys/posix/env.c
-+++ b/toys/posix/env.c
-@@ -34,7 +34,7 @@
- 
- void env_main(void)
- {
--  char **ev = toys.optargs, **ee = 0, **set QUIET, *path = getenv("PATH");
-+  char **ev = toys.optargs, **ee = 0, **set QUIET, *path = getenv("PATH") ? : "/usr/bin:/bin";
-   struct string_list *sl = 0;
-   struct arg_list *u;
- 
---- a/toys/posix/nice.c
-+++ b/toys/posix/nice.c
-@@ -4,7 +4,7 @@
-  *
-  * See http://opengroup.org/onlinepubs/9699919799/utilities/nice.html
- 
--USE_NICE(NEWTOY(nice, "^<1n#", TOYFLAG_BIN))
-+USE_NICE(NEWTOY(nice, "^n#", TOYFLAG_BIN))
- 
- config NICE
-   bool "nice"
-@@ -24,6 +24,7 @@
- 
- #define FOR_nice
- #include "toys.h"
-+#include <sys/resource.h>
- 
- GLOBALS(
-   long n;
-@@ -31,12 +32,17 @@
- 
- void nice_main(void)
- {
-+  if (!*toys.optargs) {
-+    if (toys.optflags) help_exit("needs a command");
-+    xprintf("%d\n", getpriority(PRIO_PROCESS, 0));
-+    return;
-+  }
-   if (!toys.optflags) TT.n = 10;
- 
-   errno = 0;
-   if (nice(TT.n)==-1 && errno) {
--    toys.exitval = 125;
--    perror_exit("Can't set priority");
-+    perror_msg("cannot set niceness");
-+    toys.exitval = 0;
-   }
-   xexec(toys.optargs);
- }
---- a/toys/posix/sed.c
-+++ b/toys/posix/sed.c
-@@ -425,7 +425,7 @@
-         if (x != -1) {
-           toybuf[off++] = '\\';
-           toybuf[off++] = "\\abfrtvn"[x];
--        } else if (line[i] >= ' ') toybuf[off++] = line[i];
-+        } else if (line[i] >= ' ' && line[i] != 127) toybuf[off++] = line[i];
-         else off += sprintf(toybuf+off, "\\%03o", line[i]);
-       }
-       toybuf[off++] = '$';
-@@ -731,7 +731,7 @@
-       }
-     // Length 1 range (X-X with same X) is "undefined" and makes regcomp err,
-     // but the perl build does it, so we need to filter it out.
--    } else if (mode && *from == '-' && from[-1] == from[1]) {
-+    } else if (mode == ']' && *from == '-' && from[-1] == from[1]) {
-       from+=2;
-       continue;
-     } else if (*from == '\\') {
 --- a/toys/posix/ps.c
 +++ b/toys/posix/ps.c
 @@ -45,7 +45,7 @@
@@ -497,30 +368,6 @@
      printf("%.*s\n", TT.width, toybuf);
    if (!(FLAG(k)||FLAG(M))) TT.show_process = show_ps;
    TT.match_process = ps_match_process;
---- a/toys/posix/grep.c
-+++ b/toys/posix/grep.c
-@@ -305,7 +305,7 @@
- 
-     if (matched) {
-       // Finish off pending line color fragment.
--      if (FLAG(color) && !FLAG(o)) {
-+      if (FLAG(color) && !FLAG(o) && !FLAG(c)) {
-         xputsn(TT.grey);
-         if (ulen > start-line) xputsl(start, ulen-(start-line));
-         xputc(TT.delim);
---- a/toys/other/stat.c
-+++ b/toys/other/stat.c
-@@ -92,8 +92,8 @@
-   else if (type == 'D') out('x', stat->st_dev);
-   else if (type == 'f') out('x', stat->st_mode);
-   else if (type == 'F') {
--    char *t = "character device\0directory\0block device\0" \
--              "regular file\0symbolic link\0socket\0FIFO (named pipe)";
-+    char *t = "character special file\0directory\0block special file\0" \
-+              "regular file\0symbolic link\0socket\0fifo";
-     int i, filetype = stat->st_mode & S_IFMT;
- 
-     for (i = 1; filetype != (i*8192) && i < 7; i++) t += strlen(t)+1;
 --- a/toys/pending/man.c
 +++ b/toys/pending/man.c
 @@ -200,7 +200,7 @@

@@ -36,6 +36,8 @@ const CONCERNS = [
   [/^tests\/conformance\//, ['conformance']], [/^tests\/shell\//, ['shell']], [/^tests\/js\//, ['js']],
   [/^tests\/fixtures\/(\w+)/, m => files.filter(f => fs.readFileSync(path.join(ROOT, `tests/browser/${f}.test.mjs`), 'utf8').includes(m[1]))],
   [/^sdk\/bash\//, ['children', 'bash', 'shell', 'unix', 'conformance', 'builtin', 'desktop', 'workspace', 'python', 'autotools', 'node:mt', 'perl:mt', 'ruby:mt', 'r:mt']],
+  [/^crates\/xtask\/src\/(git|nano)\.rs/, ['git', 'builtin']],
+  [/^sdk\/gnu\/|^tests\/fixtures\/tools/, ['tools', 'shell', 'unix', 'builtin', 'autotools', 'toolchain', 'cmake', 'children']],
   [/^sdk\/toybox\/|^sdk\/coreutils\/|^crates\/sh\//, ['children', 'bash', 'shell', 'unix', 'builtin', 'autotools', 'toolchain']],
   [/^sdk\/(java|jdk)/, JAVA], [/^sdk\/(javafx|openjfx|webkit)/, ['javafx', 'bluej']], [/^sdk\/(\w+)/, m => files.includes(m[1]) ? [m[1]] : null],
   [/^crates\/web\/src\/desktop\//, ['desktop', 'windows', 'workspace', 'clipboard', 'fullscreen', 'modes', 'browser', 'x11', 'firefox', 'java:mt', 'jedit:mt']],
@@ -104,7 +106,7 @@ async function prepare() {
   const { boot, tempFolder } = await import(path.join(dir, 'tests/browser/helpers.mjs')), folder = tempFolder(), ready = path.join(STATE, here ? 'prepared-here' : 'prepared');
   const b = await boot({ build: 'st', folder, packages: true, fresh: true });
   try {
-    for (const end = Date.now() + 120000; !fs.existsSync(path.join(folder, 'var/state/builtin.json'));) { if (Date.now() > end) throw new Error('the built-in programs were not unpacked in two minutes'); await new Promise(r => setTimeout(r, 200)); }
+    for (const end = Date.now() + 300000; !fs.existsSync(path.join(folder, 'var/state/builtin.json'));) { if (Date.now() > end) throw new Error('the built-in programs were not unpacked in five minutes'); await new Promise(r => setTimeout(r, 200)); }
     // What URE itself still saves.
     await new Promise(r => setTimeout(r, 2000));
   } finally { await b.close(); }
@@ -145,8 +147,11 @@ function run(job, again) {
     done(ok);
   }));
 }
+// How much of the processors was free in the last seconds. The load average also counts what waits for the few that a build may use.
+const spent = () => os.cpus().reduce((a, { times: t }) => [a[0] + t.idle, a[1] + t.idle + t.user + t.nice + t.sys + t.irq], [0, 0]);
+let before = spent(), free = 1; setInterval(() => { const now = spent(); if (now[1] > before[1]) free = (now[0] - before[0]) / (now[1] - before[1]); before = now; }, 3000).unref();
 /** Room for one more: tests that wait for a busy computer fail for no reason. */
-const room = n => n < 2 || os.loadavg()[0] < os.cpus().length * 0.9 && +fs.readFileSync('/proc/meminfo', 'utf8').match(/MemAvailable:\s+(\d+)/)[1] > 5 << 20;
+const room = n => n < 2 || free > 0.15 && +fs.readFileSync('/proc/meminfo', 'utf8').match(/MemAvailable:\s+(\d+)/)[1] > 5 << 20;
 const failed = [], waiting = order.filter(j => !ALONE.has(jobs.get(j).f)), running = new Set(); let used = 0;
 while (waiting.length || running.size) {
   const next = waiting.findIndex(j => used + weight(j) <= most);

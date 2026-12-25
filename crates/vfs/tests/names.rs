@@ -17,7 +17,7 @@ fn ordinary_names_are_left_alone() {
 #[test]
 fn a_name_the_browser_refuses_anyway_has_a_second_form_without_its_ending() {
     // Chrome on Windows refuses names whose ending it counts as dangerous, such as Python's mypy.ini.
-    for (n, d) in [("mypy.ini", "mypy\u{f02e}ini"), ("a.b.reg", "a.b\u{f02e}reg"), (".bashrc", ".bashr\u{f063}"), ("Makefile", "Makefil\u{f065}"), ("a*b.ini", "a\u{f02a}b\u{f02e}ini")] {
+    for (n, d) in [("mypy.ini", "mypy\u{f02e}ini"), ("a.b.reg", "a.b\u{f02e}reg"), (".git", ".gi\u{f074}"), (".bashrc", ".bashr\u{f063}"), ("Makefile", "Makefil\u{f065}"), ("a*b.ini", "a\u{f02a}b\u{f02e}ini")] {
         assert_eq!(otherwise(n), d); assert_eq!(shown(&otherwise(n)), n); assert_ne!(otherwise(n), on_disk(n));
     }
     // Written by hand, it is a name of its own.

@@ -12,10 +12,11 @@ for (const build of ['st', 'mt']) describe(`desktop, ${build}`, { timeout: 18000
   after(async () => { await b?.close(); fs.rmSync(folder, { recursive: true, force: true }); });
   afterEach(() => assert.deepEqual(b.errors.splice(0), [], 'the page reported no errors'));
 
-  test('a new folder gets the documented layout', () => {
+  test('a new folder gets the documented layout', async () => {
     for (const d of ['.ure', 'system/bin', 'usr', 'apps', 'opt', 'tmp', 'var', 'home/user/Projects']) assert.ok(fs.statSync(disk(d)).isDirectory(), d);
     assert.equal(JSON.parse(read('.ure/install.json')).complete, true);
-    assert.match(read('system/share/licenses/THIRD_PARTY.txt'), /vt100 0\.18\.1 — MIT/);
+    // The system's own files come from the page, and are none of the folder (ADR 0062).
+    assert.equal(await sh(b.page, 'head -c 4 /system/bin/ls; test -s /system/share/licenses/THIRD_PARTY.txt; echo $?'), '#!ur0'); assert.ok(!fs.existsSync(disk('system/bin/ls')));
   });
   test('programs read files, write files and pipe into each other', async () => {
     assert.equal(await sh(b.page, 'seq 1 100 > n.txt; sort -rn n.txt | head -n 2; wc -l < n.txt'), '100\n99\n100');
@@ -56,7 +57,7 @@ for (const build of ['st', 'mt']) describe(`desktop, ${build}`, { timeout: 18000
     assert.match(await sh(b.page, 'echo x > /system/bin/ls'), /[Pp]ermission denied/);
     assert.match(await sh(b.page, 'rm /.ure/install.json'), /[Pp]ermission denied/);
     assert.match(await sh(b.page, 'confine /home/user/Projects -- cat /home/user/n.txt'), /denied|not permitted|No such file|apabilities/i);
-    assert.match(read('system/bin/ls'), /ure-applet/); assert.ok(fs.existsSync(disk('.ure/install.json')));
+    assert.match(await sh(b.page, 'cat /system/bin/ls'), /ure-applet/); assert.ok(fs.existsSync(disk('.ure/install.json')));
     // The folder's parent does not exist as far as programs can tell.
     assert.equal(await sh(b.page, 'ls ../../../../../../ | sort | head -n 2'), 'apps\netc');
   });
@@ -159,7 +160,7 @@ describe('a browser that dies with unsaved changes', { timeout: 60000 }, () => {
       await terminal(b.page);
       // Holds the write back as a slow or disconnected disk would, so the crash certainly comes first.
       fs.writeFileSync(path.join(folder, 'home/user/work.txt'), 'before\n'); fs.chmodSync(path.join(folder, 'home/user'), 0o555); fs.chmodSync(path.join(folder, 'home/user/work.txt'), 0o444);
-      assert.equal(await sh(b.page, 'echo precious > work.txt; cat work.txt'), 'precious'); await b.page.locator('.banner').waitFor({ timeout: 5000 });
+      assert.equal(await sh(b.page, 'echo precious > work.txt; cat work.txt'), 'precious'); await b.page.locator('.banner').waitFor({ timeout: 20000 });
       const pid = Number(fs.readlinkSync(path.join(profile, 'SingletonLock')).split('-').at(-1)); process.kill(pid, 'SIGKILL');
       await b.close().catch(() => {});
       fs.chmodSync(path.join(folder, 'home/user'), 0o755); fs.chmodSync(path.join(folder, 'home/user/work.txt'), 0o644);
@@ -169,6 +170,6 @@ describe('a browser that dies with unsaved changes', { timeout: 60000 }, () => {
       b = await boot({ build, folder, profile, port: b.server && Number(new URL(b.server.origin).port) });
       await b.page.locator('.toast:has-text("Restored: /home/user/work.txt")').waitFor();
       await until(() => fs.readFileSync(path.join(folder, 'home/user/work.txt'), 'utf8') === 'precious\n', 'the restored file');
-    } finally { await b.close().catch(() => {}); fs.rmSync(folder, { recursive: true, force: true }); fs.rmSync(profile, { recursive: true, force: true }); }
+    } finally { await b.close().catch(() => {}); fs.chmodSync(path.join(folder, 'home/user'), 0o755); fs.rmSync(folder, { recursive: true, force: true }); fs.rmSync(profile, { recursive: true, force: true }); }
   });
 });

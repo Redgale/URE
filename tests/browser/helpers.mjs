@@ -55,8 +55,9 @@ export async function launch({ build, packages = false, dir = packages ? path.jo
   page.on('console', m => { if (m.type() === 'error') errors.push(m.text()); });
   page.on('pageerror', e => errors.push(String(e)));
   if (init) await page.addInitScript(init);
-  await page.goto(url);
-  return { page, context, errors, url, user, server, close: async () => { await context.close(); server?.close(); if (!profile) fs.rmSync(user, { recursive: true, force: true }); } };
+  const close = async () => { await context.close(); server?.close(); if (!profile) fs.rmSync(user, { recursive: true, force: true }); };
+  try { await page.goto(url, { timeout: 90000 }); } catch (e) { await close(); throw e; }
+  return { page, context, errors, url, user, server, close };
 }
 /** Drops a real folder on an element, which gives the page a handle to it like the picker does. */
 export async function dropFolder(page, selector, folder) {
@@ -65,8 +66,12 @@ export async function dropFolder(page, selector, folder) {
   for (const type of ['dragEnter', 'dragOver', 'drop']) await cdp.send('Input.dispatchDragEvent', { type, x, y, data });
   await cdp.detach();
 }
+/** Names the files of the built-in programs that were removed. There is none until the folder has all programs. */
+export const removedList = folder => { const d = path.join(folder, '.ure/programs'), n = fs.readdirSync(d).find(n => n.endsWith('.removed')); return path.join(d, n ?? 'none.removed'); };
 export const tempFolder = () => fs.mkdtempSync(path.join(os.tmpdir(), 'ure-root-'));
 
+/** Which server the network goes through. A new folder has no etc/ yet: the page shows its own files there. */
+export const wispAt = (folder, text) => { fs.mkdirSync(path.join(folder, 'etc'), { recursive: true }); fs.writeFileSync(path.join(folder, 'etc/wisp.conf'), text); };
 export const until = async (f, what, ms = 10000) => { const end = Date.now() + ms; for (;;) { const v = await f(); if (v) return v; if (Date.now() > end) throw new Error(`timed out waiting for ${typeof what === 'function' ? await what() : what}`); await new Promise(r => setTimeout(r, 40)); } };
 export const win = (page, app) => page.locator(`.window[data-app=${app}]`).last();
 export const screen = page => win(page, 'terminal').locator('.term-screen').innerText();
@@ -78,13 +83,12 @@ export async function boot(o) {
   if (ready && o.packages && !o.fresh && !o.profile && o.folder && !fs.readdirSync(o.folder).length) fs.cpSync(ready, o.folder, { recursive: true, preserveTimestamps: true });
   const b = await launch(o);
   try {
-    await b.page.waitForSelector('.boot, .taskbar');
+    await b.page.waitForSelector('.boot, .taskbar', { timeout: 90000 });
     // A folder that is remembered from the last time opens by itself.
     try { await dropFolder(b.page, '.boot', o.folder); } catch (e) { if (!o.profile) throw e; }
     // The built-in programs are thousands of files, which take a while when other tests write to the same disk.
     await b.page.waitForSelector('.taskbar', { timeout: o.packages ? 120000 : 30000 });
-    const conf = o.folder && path.join(o.folder, 'etc/wisp.conf');
-    if (conf && !o.online && !fs.existsSync(conf)) { fs.mkdirSync(path.dirname(conf), { recursive: true }); fs.writeFileSync(conf, 'off\n'); }
+    if (o.folder && !o.online && !fs.existsSync(path.join(o.folder, 'etc/wisp.conf'))) wispAt(o.folder, 'off\n');
     return b;
     // An open browser would keep the tests from ever ending.
   } catch (e) { await b.close(); throw e; }

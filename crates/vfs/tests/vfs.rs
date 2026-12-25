@@ -34,6 +34,7 @@ impl Backend for Disk {
         let (n, most) = self.writing.get(); self.writing.set((n - 1, most));
         self.writes.set(self.writes.get() + 1); let r = self.mem.write(p, d).await; wait(self.late.get().2).await; r
     }
+    async fn may_write(&self, p: &str) -> Result<()> { self.mem.may_write(p).await }
     async fn mkdir(&self, p: &str) -> Result<()> { self.check()?; self.mem.mkdir(p).await }
     async fn remove(&self, p: &str) -> Result<()> { self.check()?; self.asked.set(self.asked.get() + 1); self.mem.remove(p).await?; if self.slow.get() { tokio::time::sleep(Duration::from_millis(5)).await; } Ok(()) }
     async fn move_file(&self, a: &str, b: &str) -> Result<bool> { self.check()?; self.moves.set(self.moves.get() + 1); if self.no_move.get() { return Ok(false); } self.mem.move_file(a, b).await }
@@ -150,6 +151,7 @@ impl JournalStore for Noted<MemoryJournal> {
 }
 #[async_trait::async_trait(?Send)]
 impl Backend for Noted<Disk> {
+    async fn may_write(&self, p: &str) -> Result<()> { self.0.may_write(p).await }
     async fn stat(&self, p: &str) -> Result<BackendStat> { self.0.stat(p).await } async fn list(&self, p: &str) -> Result<Vec<(String, NodeKind)>> { self.0.list(p).await } async fn open(&self, p: &str) -> Result<(BackendStat, Rc<dyn Blob>)> { self.0.open(p).await }
     async fn create_file(&self, p: &str) -> Result<BackendStat> { self.0.create_file(p).await } async fn write(&self, p: &str, d: &[u8]) -> Result<BackendStat> { self.1.borrow_mut().push("write"); self.0.write(p, d).await } async fn mkdir(&self, p: &str) -> Result<()> { self.0.mkdir(p).await }
     async fn remove(&self, p: &str) -> Result<()> { self.1.borrow_mut().push("remove"); self.0.remove(p).await } async fn move_file(&self, _: &str, _: &str) -> Result<bool> { Ok(false) }
@@ -180,6 +182,13 @@ t!(a_folder_moves_several_files_at_once, |d, j| { let (v, _) = boot(&d, &j, NEVE
 t!(saving_waits_while_files_are_being_made_but_not_forever, |d, j| { let (v, _) = boot(&d, &j, 40.0).await; let nap = |ms| tokio::time::sleep(Duration::from_millis(ms));
     for n in 0..10 { put(&v, &format!("/{n}"), "x").await; nap(15).await; } assert_eq!(d.writes.get(), 0, "150 ms of work"); nap(200).await; assert_eq!(d.writes.get(), 10);
     for n in 0..60 { put(&v, &format!("/more{n}"), "x").await; nap(15).await; } assert!(d.writes.get() > 20, "900 ms of work: {}", d.writes.get()); });
+// What a program removes right after it made it is never written, and the removal does not wait behind that.
+t!(removing_postpones_saving_as_writing_does, |d, j| { let (v, _) = boot(&d, &j, 40.0).await; let nap = |ms| tokio::time::sleep(Duration::from_millis(ms));
+    for n in 0..12 { put(&v, &format!("/{n}"), "x").await; } for n in 0..11 { v.unlink(&format!("/{n}")).await.unwrap(); nap(15).await; } assert_eq!(d.writes.get(), 0, "165 ms of removing"); nap(200).await; assert_eq!(d.writes.get(), 1); });
+t!(what_is_unsaved_is_told_now_and_then, |d, j| { let told = Rc::new(RefCell::new(vec![])); let t = told.clone();
+    let v = Vfs::new(d.clone(), j.clone(), Rc::new(TokioClock), Options { flush_delay_ms: NEVER, on_unsaved: Some(Box::new(move |u| t.borrow_mut().push(u.files))) }); v.recover().await.unwrap(); told.borrow_mut().clear();
+    for n in 0..500 { put(&v, &format!("/{n}"), "x").await; } tokio::time::sleep(Duration::from_millis(250)).await;
+    let told = told.borrow(); assert_eq!(told.last(), Some(&500), "how it ended"); assert!(told.len() < 60, "told {} times", told.len()); });
 t!(many_small_files_are_saved_at_once_and_few_large_ones, |d, j| { let (v, _) = boot(&d, &j, 20.0).await; d.slow.set(true);
     for n in 0..200 { put(&v, &format!("/{n}"), "small").await; } tokio::time::sleep(Duration::from_millis(30)).await; v.sync().await.unwrap(); assert_eq!(d.writing.replace((0, 0)), (0, 64)); assert_eq!(d.text("/199").await, "small");
     let large = "x".repeat(300 << 10); for n in 0..20 { put(&v, &format!("/{n}"), &large).await; } v.sync().await.unwrap(); assert_eq!(d.writing.get(), (0, 8)); assert_eq!(d.text("/19").await.len(), 300 << 10); });
@@ -265,3 +274,6 @@ t!(times_that_programs_set_are_kept, |d, j| {
     let (v, _) = boot(&d, &j, NEVER).await; assert_eq!((times(&v, "/a").await, times(&v, "/d/b").await, times(&v, "/d").await, times(&v, "/c").await), ((-5000.5, 7000.0), (1e9, b), (2e9, d1), (was, 3e9))); assert!(times(&v, "/w").await.0 > 5.0, "written since");
     v.rename("/d", "/e").await.unwrap(); v.sync().await.unwrap(); let (v, _) = boot(&d, &j, NEVER).await; assert_eq!((times(&v, "/e/b").await, times(&v, "/e").await), ((1e9, b), (2e9, d1))); v.unlink("/a").await.unwrap(); put(&v, "/a", "z").await; assert!(times(&v, "/a").await.0 > 7000.0);
 });
+
+t!(helpers_below_libexec_are_programs, |d, j| { let (v, _) = boot(&d, &j, NEVER).await; v.mkdirp("/usr/libexec/git-core").await.unwrap(); v.mkdirp("/usr/lib/x").await.unwrap();
+    for (p, mode) in [("/usr/libexec/git-core/git-submodule", Some(0o755)), ("/usr/lib/x/script", Some(0o644))] { let f = v.open(p, OpenFlags { mode: Some(0o644), ..W }).await.unwrap(); v.write(&f, None, b"#!/bin/sh\n").await.unwrap(); v.release(f); assert_eq!(v.stat(p).await.unwrap().mode, mode, "{p}"); } });

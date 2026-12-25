@@ -29,7 +29,7 @@ for (const build of ['st', 'mt']) describe(`Linux programs, ${build}`, { timeout
     put({ 'mains.c': read('mains.c'), 'all.sh': `for n in 0 2 3; do\n  ${LINUX} -Wall -Werror -DN=$n "-DFORM=\\"main$n\\"" mains.c -o m$n && GIVEN=yes ./m$n word\n  echo "code $?"\ndone\n` }, 'mains');
     assert.equal(await sh(b.page, 'cd ~/mains; sh all.sh', 60000), 'main0 0 - yes\ncode 0\nmain2 2 word yes\ncode 2\nmain3 2 word yes\ncode 2');
   });
-  for (const name of ['files', 'links', 'processes', 'events', 'threads', 'system', 'interfaces', 'watches', 'passing', 'rights', 'modes', 'fifo', 'hardlinks', 'refusals', 'large', 'shared', 'splice', 'names', 'packets', 'senders', 'scheduling', 'clocks', 'convert', 'append']) test(`${name}.c does the same as on Linux`, async () => {
+  for (const name of ['files', 'links', 'processes', 'events', 'threads', 'system', 'interfaces', 'watches', 'passing', 'rights', 'modes', 'places', 'fifo', 'hardlinks', 'refusals', 'large', 'shared', 'splice', 'names', 'packets', 'senders', 'scheduling', 'clocks', 'convert', 'append']) test(`${name}.c does the same as on Linux`, async () => {
     const { page } = b, want = native(`${name}.c`); put({ 'p.c': read(`${name}.c`) }, name); fs.mkdirSync(disk('home/user', name, 'work'));
     assert.equal(await sh(page, `cd ~/${name}; ${LINUX} -Wall -Werror p.c -o p; echo "built $?"`, 60000), 'built 0');
     assert.equal(await sh(page, 'cd work; ../p > ../log 2>&1; cd; sync; echo ran', 60000), 'ran');
@@ -114,6 +114,9 @@ for i in 1 2 3 4 5 6 7 8 9 10; do ./tmux capture-pane -p -t one | grep -q '[$]' 
     assert.equal(line('Swap'), 'Disabled');
     assert.match(line('Disk (/)'), / - ure$/);
     assert.equal(fs.readFileSync(disk('home/user/ff/err'), 'utf8'), '');
+  });
+  test('grep prints to the terminal, which it does not take for /dev/null', async () => {
+    assert.equal(await sh(b.page, 'echo needle | grep needle; echo needle | grep needle > /dev/null; echo $?'), 'needle\n0');
   });
   test('says which system this is', async () => {
     put({ 'u.c': '#include <stdio.h>\n#include <sys/utsname.h>\n#include <unistd.h>\nint main(void) { struct utsname u; if (uname(&u)) return 1; printf("%s %s %s %s|%d %d\\n", u.sysname, u.release, u.machine, u.nodename, getuid(), getpid() > 0); }\n' }, 'uname');

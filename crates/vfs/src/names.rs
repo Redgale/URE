@@ -29,6 +29,9 @@ pub fn otherwise(name: &str) -> String {
     if let Some(c) = d.get_mut(at) && (*c as u32) < 0x100 { *c = char::from_u32(BASE + *c as u32).unwrap_or(*c); }
     d.into_iter().collect()
 }
+/// Chrome keeps pages from making these, because the Git, Mercurial or Jujutsu of the computer would run what a page wrote into their hooks
+/// and settings. URE's own repositories are stored under `otherwise(name)`, which none of them takes for one.
+pub fn repository(name: &str) -> bool { [".git", ".hg", ".jj"].iter().any(|r| name.eq_ignore_ascii_case(r)) }
 /// The name that programs see.
 pub fn shown(stored: &str) -> String {
     let name: String = stored.chars().map(|c| (c as u32).checked_sub(BASE).filter(|n| (1..0x100).contains(n)).and_then(char::from_u32).unwrap_or(c)).collect();

@@ -47,6 +47,7 @@ t!(processes_in_proc, |t| {
     assert_eq!((t.kind(&format!("/proc/{c}/cwd/bin")).await.0, t.kind(&format!("/proc/{c}/exe")).await.0), (NodeKind::Dir, NodeKind::File)); assert!(t.names(&format!("/proc/{c}")).await.contains(&"exe".into()));
     // One file system, the user's folder, as the JDK's file stores look it up.
     assert_eq!(t.whole(t.d, "/proc/mounts").await.unwrap(), "ure / ure rw,noatime 0 0\n");
+    assert_eq!(t.whole(c, "/proc/self/mountinfo").await.unwrap(), "1 0 0:1 / / rw,noatime - ure ure rw\n");
     assert_eq!(t.whole(c, "/proc/self/mounts").await.unwrap(), "ure / ure rw,noatime 0 0\n");
     let up = t.whole(t.d, "/proc/uptime").await.unwrap();
     assert!(up.ends_with('\n') && up.split(' ').count() == 2, "{up}");
@@ -56,7 +57,7 @@ t!(processes_in_proc, |t| {
     assert_eq!(t.kind(&format!("/proc/{c}/stat")).await, (NodeKind::File, 0));
     let top = t.names("/proc").await;
     for n in [c.to_string(), t.d.to_string(), "self".into(), "stat".into(), "uptime".into(), "mounts".into()] { assert!(top.contains(&n), "{n} in {top:?}"); }
-    assert_eq!(t.names(&format!("/proc/{c}")).await, ["cmdline", "comm", "environ", "fd", "maps", "mounts", "net", "stat", "statm", "status", "cwd", "exe", "root"]);
+    assert_eq!(t.names(&format!("/proc/{c}")).await, ["cmdline", "comm", "environ", "fd", "maps", "mountinfo", "mounts", "net", "stat", "statm", "status", "cwd", "exe", "root"]);
     let fds = t.names(&format!("/proc/{c}/fd")).await;
     assert_eq!(fds[..3], ["0", "1", "2"]);
     let more = t.fd(c, "/proc/self/comm", R).await.unwrap();

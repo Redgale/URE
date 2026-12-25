@@ -8,9 +8,7 @@ pub enum ToKernel {
     Inspect,
     /// Opens the inspected root, installing or upgrading first when needed. Attachment: the system image.
     Open,
-    /// Puts the built-in packages into a temporary root. Attachment: the packages.
-    Place,
-    /// Another worker puts the built-in packages into the open root.
+    /// The built-in programs for the open root, which other workers unpack.
     Arriving(Arrival),
     Call(Req),
     /// Changes another process's permissions. Only the desktop can ask for this.
@@ -30,13 +28,24 @@ pub enum ToKernel {
     /// The user's answer to `FromKernel::Choose`: None when cancelled.
     Chosen { choice: u32, paths: Option<Vec<String>> },
 }
-/// How far the worker is that puts the built-in packages in place.
+/// How far the workers are that unpack the built-in programs and put them into the folder.
 #[derive(Debug, Serialize, Deserialize)]
-pub enum Arrival { Coming(Vec<String>), Here(Vec<String>), /** In percent. */ Progress(u32), /** Nothing more comes. */ Settled }
+pub enum Arrival {
+    /// First: which programs there are, the sizes of the pieces that their contents come in, which files the user has removed, and those
+    /// in the folder that are about to give way.
+    Show { index: kernel::builtin::Index, pieces: Vec<u64>, removed: Vec<String>, busy: Vec<String> },
+    /// Attachment: the piece, as a Blob.
+    Piece(u32),
+    /// These have given way.
+    Here(Vec<String>),
+    /** In percent. */ Progress(u32),
+    /// Nothing more comes. Whether the folder has the programs now.
+    Settled(bool),
+}
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum RootState { Empty, Foreign { files: usize }, Ready { version: String }, Incomplete, Newer { format: u32 }, Damaged }
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-pub struct Opened { pub upgraded: bool, pub restored: Vec<String>, pub conflicts: Vec<(String, String)>, /** Why crash protection is off, if it is. */ pub no_journal: Option<String>, /** Why the built-in packages are missing, if they are. */ pub no_packages: Option<String> }
+pub struct Opened { pub upgraded: bool, /** The id of the built-in programs that the folder has. */ pub programs: Option<String>, pub restored: Vec<String>, pub conflicts: Vec<(String, String)>, /** Why crash protection is off, if it is. */ pub no_journal: Option<String>, /** Why the built-in packages are missing, if they are. */ pub no_packages: Option<String> }
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct UnsavedInfo { pub files: usize, pub bytes: u64, pub blocked: Option<String> }
 

@@ -94,7 +94,7 @@ pub fn build(version: &str) -> Res<Image> {
         ("/system/bin/pkg".into(), guest("pkg")?),
         ("/system/bin/confine".into(), b"#!ure-applet /system/bin/sh\n".to_vec()),
         ("/system/lib/coreutils.wasm".into(), fs::read(coreutils)?),
-        ("/etc/passwd".into(), b"root:x:0:0:root:/:/bin/bash\nuser:x:1000:1000:user:/home/user:/bin/bash\n".to_vec()),
+        ("/etc/passwd".into(), b"root:x:0:0:root:/:/bin/bash\nuser:x:1000:1000:user:/home/user:/bin/bash\nnobody:x:65534:65534:nobody:/:/usr/bin/nologin\n".to_vec()),
         ("/etc/bash.bashrc".into(), fs::read(root().join("sdk/bash/bash.bashrc"))?),
         ("/etc/termcap".into(), fs::read(root().join("sdk/bash/termcap"))?),
         ("/etc/os-release".into(), format!("NAME=URE\nID=ure\nPRETTY_NAME=\"URE {v}\"\nVERSION=\"{v}\"\nVERSION_ID={v}\n", v = env!("CARGO_PKG_VERSION")).into_bytes()),
@@ -107,7 +107,7 @@ pub fn build(version: &str) -> Res<Image> {
         ("/etc/hostname".into(), b"ure\n".to_vec()),
         ("/etc/shells".into(), b"/bin/sh\n/bin/bash\n/usr/bin/bash\n".to_vec()),
         ("/etc/nsswitch.conf".into(), b"passwd: files\ngroup: files\nhosts: files dns\nservices: files\nprotocols: files\n".to_vec()),
-        ("/etc/group".into(), b"root:x:0:\nuser:x:1000:user\n".to_vec()),
+        ("/etc/group".into(), b"root:x:0:\nuser:x:1000:user\nnobody:x:65534:\n".to_vec()),
         ("/system/share/licenses/URE.txt".into(), format!("URE is licensed under either of the following, at your choice.\n\n{}\n{}\n{}", fs::read_to_string(root().join("LICENSE-MIT"))?, "=".repeat(78), fs::read_to_string(root().join("LICENSE-APACHE"))?).into_bytes()),
         ("/system/share/licenses/THIRD_PARTY.txt".into(), licences()?.into_bytes()),
     ];
@@ -116,7 +116,9 @@ pub fn build(version: &str) -> Res<Image> {
     let shortcuts = root().join("crates/web/assets/applications");
     for e in fs::read_dir(&shortcuts)? { let e = e?; files.push((format!("/system/share/applications/{}", e.file_name().to_string_lossy()), fs::read(e.path())?)); }
     files.extend(APPLETS.lines().map(|a| (format!("/system/bin/{a}"), b"#!ure-applet /system/lib/coreutils.wasm\n".to_vec())));
-    Ok(Image { version: version.into(), files })
+    let mut image = Image { id: String::new(), version: version.into(), files };
+    image.id = pkg::hash(&usi::encode(&image));
+    Ok(image)
 }
 
 /// Licence texts of everything compiled into one of our crates.

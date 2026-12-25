@@ -31,11 +31,15 @@ pub trait Backend {
     async fn create_file(&self, path: &str) -> Result<BackendStat>;
     /// Replaces the whole file. Readers see the old or the new contents, never a mixture.
     async fn write(&self, path: &str, data: &[u8]) -> Result<BackendStat>;
+    /// Fails if the file is there but may not be replaced. `write` would only tell when a program has long gone on.
+    async fn may_write(&self, path: &str) -> Result<()>;
     async fn mkdir(&self, path: &str) -> Result<()>;
     /// Removes a file or an empty directory.
     async fn remove(&self, path: &str) -> Result<()>;
     /// Something here was changed by another hand: what was remembered of it is no longer true.
     fn changed_outside(&self, _path: &str) {}
+    /// Whether somebody is still putting this file in place, so that whoever opens it would wait.
+    fn on_its_way(&self, _path: &str) -> bool { false }
     /// Counts what others changed here, as far as it was heard of. None while nobody would tell.
     fn changes(&self) -> Option<Changes> { None }
     /// Calls this for changes, as far as storage hears of them. Some of them are URE's own.
@@ -69,6 +73,7 @@ impl MemoryBackend {
 }
 #[async_trait(?Send)]
 impl Backend for MemoryBackend {
+    async fn may_write(&self, _: &str) -> Result<()> { Ok(()) }
     fn on_outside(&self, heard: Heard) { *self.heard.borrow_mut() = Some(heard); }
     fn changes(&self) -> Option<Changes> { (!self.unwatched.get()).then(Changes::default) }
     async fn stat(&self, path: &str) -> Result<BackendStat> {

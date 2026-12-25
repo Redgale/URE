@@ -37,6 +37,8 @@ static void ends(void)
 	ptsname_r(m, name, sizeof name); SAY("%.9s number %d\n", name, atoi(name + 9) >= 0);
 	errno = 0; s = open(name, O_RDWR | O_NOCTTY); SAY("locked: %d %s\n", s, strerrorname_np(errno)); TRY(grantpt(m)); TRY(unlockpt(m)); s = open(name, O_RDWR | O_NOCTTY); TRY(s);
 	fstat(s, &st); stat(name, &by); SAY("%d,%d %o; the same by name %d; ttyname %d\n", major(st.st_rdev), minor(st.st_rdev) == atoi(name + 9), st.st_mode, st.st_ino == by.st_ino && st.st_rdev == by.st_rdev, !strcmp(ttyname(s), name));
+	/* grep and others look so whether they write to /dev/null. Terminals have a file system of their own. */
+	struct stat null, dot; stat("/dev/null", &null); stat(".", &dot); SAY("file systems of their own: %d %d %d\n", st.st_dev != null.st_dev, st.st_dev != dot.st_dev, null.st_dev != dot.st_dev);
 	snprintf(link, sizeof link, "/proc/self/fd/%d", s); ssize_t n = readlink(link, at, sizeof at - 1); at[n] = 0; SAY("link %d; ", !strcmp(at, name)); snprintf(link, sizeof link, "/proc/self/fd/%d", m); n = readlink(link, at, sizeof at - 1); at[n] = 0; SAY("%s\n", strrchr(at, '/'));
 	ioctl(s, TIOCGWINSZ, &w); SAY("size %d %d\n", w.ws_row, w.ws_col); w.ws_row = 12; w.ws_col = 34; TRY(ioctl(m, TIOCSWINSZ, &w)); memset(&w, 0, sizeof w); ioctl(s, TIOCGWINSZ, &w); SAY("size %d %d\n", w.ws_row, w.ws_col);
 
