@@ -25,6 +25,6 @@ for (const build of ['st', 'mt']) describe(`CMake, ${build}`, { timeout: 600000 
   });
   test('only what changed is built again', async () => {
     fs.appendFileSync(user('shapes/src/main.cc'), '// changed\n');
-    assert.equal(await script('cd shapes; cmake --build make | grep -c "Building\\|Linking C"; cmake --build ninja | tail -1; cmake --build ninja'), '2\n[2/2] Linking CXX executable shapes\nninja: no work to do.\n');
+    assert.equal(await script('cd shapes; cmake --build make | grep -cE "Building|Linking C"; cmake --build ninja | tail -1; cmake --build ninja'), '2\n[2/2] Linking CXX executable shapes\nninja: no work to do.\n');
   });
 });
