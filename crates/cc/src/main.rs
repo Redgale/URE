@@ -13,6 +13,8 @@ fn start_with(argv: Vec<String>, stdio: [Fd; 3], env: Option<Vec<(String, String
         Err(e) => { eprintln!("clang: cannot start {tool}: {e}"); exit(1) }
     }
 }
+/// The environment for a tool that writes many small pieces to this descriptor, which may arrive together.
+fn gathering(fd: Fd) -> Option<Vec<(String, String)>> { Some(std::env::vars().chain([("URE_GATHER".to_string(), fd.to_string())]).collect()) }
 fn wait(pid: Pid) -> ExitStatus { sys(Req::Wait { pid }).and_then(Val::status).unwrap_or(ExitStatus { code: 1, signal: None, error: None }) }
 
 /// LLVM 22's linker crashes over the debugging information of code compiled with `-g -fPIC` that has a global variable, unless that is in
@@ -35,7 +37,7 @@ fn link(line: Vec<String>) -> ExitStatus {
 fn compile(line: Vec<String>) -> ExitStatus {
     let Some((first, mut rest)) = cc::common(&line) else { return object(line) };
     let Ok(Val::Fds(r, w)) = sys(Req::Pipe) else { eprintln!("clang: cannot create a pipe"); exit(1) };
-    let pid = start(first, [0, w, 2]);
+    let pid = start_with(first, [0, w, 2], gathering(1));
     close(w);
     let ir = read_to_end(r).unwrap_or_default();
     close(r);
@@ -52,8 +54,8 @@ fn compile(line: Vec<String>) -> ExitStatus {
 /// Writes the object file at once when it is complete (`cc::piped`).
 fn object(mut line: Vec<String>) -> ExitStatus {
     let Ok(Val::Fds(r, w)) = sys(Req::Pipe) else { return wait(start(line, [0, 1, 2])) };
-    let Some(file) = cc::piped(&mut line) else { close(r); close(w); return wait(start(line, [0, 1, 2])) };
-    let pid = start(line, [0, w, 2]);
+    let Some(file) = cc::piped(&mut line) else { close(r); close(w); return wait(start_with(line, [0, 1, 2], gathering(1))) };
+    let pid = start_with(line, [0, w, 2], gathering(1));
     close(w);
     let object = read_to_end(r);
     close(r);
@@ -97,8 +99,7 @@ fn main() {
 
     let Ok(Val::Fds(r, w)) = sys(Req::Pipe) else { eprintln!("clang: cannot create a pipe"); exit(1) };
     // Clang writes its plan byte by byte.
-    let env = std::env::vars().chain([("URE_GATHER".into(), "2".into())]).collect();
-    let pid = start_with(command(&["-###"]), [0, w, w], Some(env));
+    let pid = start_with(command(&["-###"]), [0, w, w], gathering(2));
     close(w);
     let out = String::from_utf8_lossy(&read_to_end(r).unwrap_or_default()).into_owned();
     close(r);

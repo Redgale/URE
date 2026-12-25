@@ -146,6 +146,11 @@ for (const build of ['st', 'mt']) describe(`C and C++, ${build}`, { timeout: 400
     const { page } = b, source = path.join(ROOT, `tests/fixtures/${name}.c`), dir = tempFolder(); execFileSync('cc', ['-o', path.join(dir, 'p'), source, ...flags.split(' ').filter(Boolean)]); const want = execFileSync('./p', { cwd: dir, encoding: 'utf8' }); fs.rmSync(dir, { recursive: true });
     put({ 'p.c': fs.readFileSync(source, 'utf8') }, name); assert.equal(await sh(page, `cd ${name}; clang${target} -Wall -Werror p.c ${flags} -o p; echo "built $?"`, 60000), 'built 0'); assert.equal(await sh(page, './p > log 2>&1; cd ..; echo; sync', 60000), ''); assert.equal(fs.readFileSync(disk(`home/user/${name}/log`), 'utf8'), want);
   });
+  // Clang writes this word by word: it took a minute.
+  test('the text of a large header comes quickly, however it is taken', async () => {
+    put({ 'all.cc': '#include <iostream>\nint last;\n' }, 'text'); await sh(b.page, 'cd ~/text; c++ -E all.cc > warm', 90000);
+    const t = Date.now(); assert.equal(await sh(b.page, 'c++ -E all.cc > a; c++ -E all.cc | cat > b; c++ -E all.cc -o c; cmp a b && cmp a c && tail -n 1 a; c++ -S all.cc && grep -c last: all.s; cd', 90000), 'int last;\n1'); assert.ok(Date.now() - t < 45000, `${Date.now() - t} ms`);
+  });
   test('optimizing while linking, and variables that several files declare', async () => {
     put({ 'jump.c': '#include <setjmp.h>\n#include <stdio.h>\nstatic jmp_buf b; static void __attribute__((noinline)) go(int n) { longjmp(b, n); }\nint main(void) { volatile int v = 3; int r = setjmp(b); if (!r) go(4); printf("%d\\n", v + r); return 0; }\n',
       'throw.cc': '#include <cstdio>\n#include <stdexcept>\nint f(int n) { if (n) throw std::runtime_error("caught"); return n; }\nint main(int c, char **) { try { f(c); } catch (std::exception &e) { puts(e.what()); } }\n',

@@ -32,7 +32,8 @@ Build config: +assertions
 #[test] fn objects_come_through_a_pipe() {
     let mut c = v("clang -cc1 -emit-obj -main-file-name a.c -o a.o -x c a.c"); assert_eq!(cc::piped(&mut c).as_deref(), Some("a.o")); assert_eq!(c, v("clang -cc1 -emit-obj -main-file-name a.c -o - -x c a.c"));
     let mut s = v("clang -cc1as -filetype obj -main-file-name a.s -o a.o a.s"); assert_eq!(cc::piped(&mut s).as_deref(), Some("a.o"));
-    for other in ["clang -cc1 -S -o a.s a.c", "clang -cc1 -emit-obj -o - a.c", "clang -cc1 -emit-obj -dependency-file - -o a.o a.c", "clang -cc1 -emit-llvm-bc -o a.bc a.c", "wasm-ld -o a.o a.c", "clang -cc1as -filetype asm -o a.s b.s"] { let mut o = v(other); assert_eq!(cc::piped(&mut o), None, "{other}"); assert_eq!(o, v(other)); }
+    for text in ["-S -o a.o", "-E -o a.o", "-emit-llvm -o a.o"] { let mut t = v(&format!("clang -cc1 {text} -x c a.c")); assert_eq!(cc::piped(&mut t).as_deref(), Some("a.o"), "what is written word by word too: {text}"); }
+    for other in ["clang -cc1 -E -o - a.c", "clang -cc1 -emit-obj -o - a.c", "clang -cc1 -emit-obj -dependency-file - -o a.o a.c", "clang -cc1 -emit-llvm-bc -o a.bc a.c", "wasm-ld -o a.o a.c", "clang -cc1as -filetype asm -o a.s b.s"] { let mut o = v(other); assert_eq!(cc::piped(&mut o), None, "{other}"); assert_eq!(o, v(other)); }
 }
 /// Variables that several files declare without `extern`: old C, or `__attribute__((common))`. LLVM has none for WebAssembly.
 #[test] fn common_variables_become_weak() {
