@@ -1,5 +1,6 @@
 # What a script sees of the programs it starts. The same everywhere (tests/browser/children.test.mjs).
 d=$(mktemp -d); cd "$d" || exit 1
+SHLVL=1 # It depends on who starts this.
 say() { printf '%s\n' "$*"; }
 # How programs end
 true; say "true $?"; /bin/false; say "false $?"

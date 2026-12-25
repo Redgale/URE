@@ -72,7 +72,7 @@ pattern
 3
 30000 168894
 168893
-3 3 4
+1 1 2
 a function
 in here
 f 5
