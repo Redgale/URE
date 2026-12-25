@@ -81,7 +81,7 @@ fn main() {
         // A program that tests run as its makers publish it: its path, downloaded once.
         // Prints the path of a compiler for Linux programs, which tests/musl uses.
         Some("linux-openssl") => musl::compiler().and_then(|cc| { let of = std::fs::read(&cc)?; tls::openssl(&(cc, of)) }).map(|p| println!("{}", p.display())),
-        Some("linux-cc") => musl::compiler_cxx().map(|p| println!("{}\n{}", p.with_file_name("linux-cc").display(), p.display())),
+        Some("linux-cc") => unix::alone(&root().join("target/system/.linux-cc.lock")).and_then(|_alone| musl::compiler_cxx()).map(|p| println!("{}\n{}", p.with_file_name("linux-cc").display(), p.display())),
         // Compiles the Go program in a directory for URE.
         Some("linux-go") if args.len() == 3 => fs::canonicalize(&args[1]).map_err(Into::into).and_then(|from| go::program(&from, &std::path::absolute(&args[2])?)),
         Some("fixture") if args.len() == 2 && args[1] == "lua" => lua_tests().map(|p| println!("{}", p.display())),

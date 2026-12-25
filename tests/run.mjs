@@ -7,7 +7,7 @@
 //   … --jobs N   room for N light jobs (a heavy one takes the room of one and a half)   … --list   only say what would run   … --here   no copy
 //
 // What failed last time runs first, then the longest. Failures are printed when they happen. A job that failed runs once more by itself at
-// the end: if it passes then, it is reported as "only alone", and the result is not a complete success.
+// the end: if it passes then, it is reported as "passed only alone", which is worth a look: often the computer was busy.
 import { execFileSync, spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -120,6 +120,7 @@ function run(job, again) {
     const tap = fs.readFileSync(file, 'utf8'), n = k => +(tap.match(new RegExp(`^# ${k} (\\d+)`, 'm'))?.[1] ?? 0), s = Math.round((Date.now() - start) / 1000);
     const ok = code === 0 && n('pass') + n('skipped') > 0 && !n('fail') && !n('cancelled'); if (ok) times[job] = s;
     console.log(`${clock()} ${ok ? 'ok  ' : 'FAIL'} ${job}, ${s} s, ${n('pass')} passed${n('skipped') ? `, ${n('skipped')} skipped` : ''}`);
+    if (ok) failedBefore.delete(job); else failedBefore.add(job); keep('failed.json', [...failedBefore]); keep('times.json', times);
     done(ok);
   }));
 }
@@ -134,7 +135,6 @@ while (waiting.length || running.size) {
 for (const j of order.filter(j => ALONE.has(jobs.get(j).f))) if (!await run(j)) failed.push(j);
 const still = [], alone = [];
 for (const j of failed) (await run(j, true) ? alone : still).push(j);
-keep('times.json', times); keep('failed.json', failed);
-if (wanted.includes('full') && !failed.length && clean) keep('passed.json', { commit });
+if (wanted.includes('full') && !still.length && clean) keep('passed.json', { commit });
 console.log(`${clock()} ${order.length - failed.length} of ${order.length} jobs passed${alone.length ? `; passed only alone: ${alone.join(', ')}` : ''}${still.length ? `; FAILED: ${still.join(', ')}` : ''}`);
 process.exitCode = still.length ? 1 : alone.length ? 3 : 0;

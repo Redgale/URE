@@ -31,10 +31,19 @@ const BASH_PATCHES: [&str; 20] = [
 const TOYBOX: Source = Source { url: "https://landley.net/toybox/downloads/toybox-0.8.15.tar.gz", sha256: "44e2bab43dfe2c171743297631ce558c6d9ed38b87a66fd751cef617574b375e" };
 pub const BINARYEN: Source = Source { url: "https://github.com/WebAssembly/binaryen/releases/download/version_133/binaryen-version_133-x86_64-linux.tar.gz", sha256: "2dc9c7813f5375db93d96ead4b78222fcc3e2677bbb832297af4797782a37489" };
 
+/// Waits until no other process holds this lock. It is free again when the result is dropped, or the process ends.
+pub fn alone(lock: &Path) -> Res<fs::File> {
+    if let Some(d) = lock.parent() { fs::create_dir_all(d)?; }
+    let f = fs::File::create(lock)?; f.lock()?;
+    Ok(f)
+}
 /// Makes one directory from a name, or returns what was made from the same inputs before: these builds take a minute.
 pub fn kept(name: &str, inputs: &[&[u8]], make: impl FnOnce(&Path) -> Res) -> Res<PathBuf> {
     let key: String = inputs.iter().map(|i| pkg::hash(i)).collect();
     let out = root().join("target/unix").join(format!("{name}-{}", &pkg::hash(key.as_bytes())[..16]));
+    if out.exists() { return Ok(out); }
+    // Another run may be making the same one, perhaps from a copy of the project (tests/run.mjs).
+    let _alone = alone(&root().join("target/unix").join(format!(".{name}.lock")))?;
     if out.exists() { return Ok(out); }
     println!("building {name}");
     let part = root().join("target/unix").join(format!("{name}-building"));
@@ -186,4 +195,13 @@ exec clang -B '{ld}' --ld-path='{ld}/wasm-ld' -nostdlib -Wl,-z,stack-size=838860
     fs::set_permissions(&at, fs::Permissions::from_mode(0o755))?;
     let version = Command::new("clang").arg("--version").output()?.stdout;
     Ok((at, [script.into_bytes(), version, contents(&root().join("sdk/libc"))?, fs::read(root().join("tools/ure-start.c"))?].concat()))
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test] fn only_one_at_a_time() {
+        let lock = std::env::temp_dir().join(format!("ure-lock-{}", std::process::id())); let held = alone(&lock).unwrap();
+        let (l, (tx, rx)) = (lock.clone(), std::sync::mpsc::channel()); let other = std::thread::spawn(move || { let _a = alone(&l).unwrap(); tx.send(()).unwrap(); });
+        assert!(rx.recv_timeout(std::time::Duration::from_millis(100)).is_err(), "it waits"); drop(held); rx.recv_timeout(std::time::Duration::from_secs(10)).unwrap(); other.join().unwrap(); fs::remove_file(lock).ok();
+    }
 }
