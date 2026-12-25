@@ -34,6 +34,28 @@ async fn record(b: &dyn Backend, n: &str) -> Installed { serde_json::from_str(&t
     b.remove(builtin::STATE).await.unwrap(); assert!(!current(&b, &s).await); place(&b, &s).await; assert_eq!(text(&b, "/usr/bin/js").await.unwrap(), "j2");
     b.write("/usr/bin/cc", b"broken").await.unwrap(); b.remove(builtin::STATE).await.unwrap(); place(&b, &s).await; assert_eq!((text(&b, "/usr/bin/cc").await.unwrap(), text(&b, "/usr/bin/cc.yours").await.unwrap()), ("c2".into(), "broken".into()));
 }
+/// pkg-config was a part of the package autotools before URE had it itself.
+#[tokio::test] async fn takes_over_files_of_installed_packages() {
+    let b = MemoryBackend::default();
+    place(&b, &set("1", &[("auto", &[("/usr/bin/auto", "a"), ("/usr/bin/conf", "c1"), ("/usr/share/same", "s"), ("/usr/bin/edited", "e1")])])).await;
+    b.write("/usr/bin/edited", b"mine").await.unwrap();
+    let s = set("2", &[("conf", &[("/usr/bin/conf", "c2"), ("/usr/share/same", "s"), ("/usr/bin/edited", "e2")])]); place(&b, &s).await;
+    let (auto, conf) = (record(&b, "auto").await, record(&b, "conf").await);
+    assert_eq!(auto.manifest.files.keys().collect::<Vec<_>>(), ["/usr/bin/auto"], "no file belongs to two packages"); assert!(auto.complete && auto.previous.is_empty() && conf.complete && conf.previous.is_empty()); assert_eq!(conf.manifest.files.len(), 3);
+    assert_eq!((text(&b, "/usr/bin/conf").await.unwrap(), text(&b, "/usr/bin/conf.yours").await), ("c2".into(), None), "nobody changed it");
+    assert_eq!((text(&b, "/usr/bin/edited").await.unwrap(), text(&b, "/usr/bin/edited.yours").await.unwrap()), ("e2".into(), "mine".into()));
+}
+#[tokio::test] async fn files_move_between_packages_that_come_together() {
+    for order in [["a", "b"], ["b", "a"]] {
+        let b = MemoryBackend::default(); let files = |v: &str| -> Vec<u8> {
+            let (old, new): (&[(&str, &str)], &[(&str, &str)]) = if v == "1" { (&[("/usr/a", "a"), ("/usr/same", "s"), ("/usr/other", "o1")], &[("/usr/b", "b")]) } else { (&[("/usr/a", "a2")], &[("/usr/b", "b"), ("/usr/same", "s"), ("/usr/other", "o2")]) };
+            set(v, &order.map(|n| (n, if n == "a" { old } else { new })))
+        };
+        place(&b, &files("1")).await; place(&b, &files("2")).await;
+        assert_eq!((text(&b, "/usr/same").await, text(&b, "/usr/other").await, text(&b, "/usr/other.yours").await), (Some("s".into()), Some("o2".into()), None), "{order:?}");
+        let (one, two) = (record(&b, "a").await, record(&b, "b").await); assert_eq!((one.manifest.version.as_str(), one.manifest.files.len(), two.manifest.files.len()), ("2", 1, 3), "{order:?}"); assert!(one.complete && two.complete);
+    }
+}
 #[tokio::test] async fn continues_after_an_interruption_and_refuses_damage() {
     let (b, s) = (MemoryBackend::default(), set("1", &[("cc", &[("/usr/bin/a", "1234"), ("/usr/bin/b", "5678")])]));
     builtin::place(&b, &s[..s.len() - 2], &|_| false, &|_| {}).await.unwrap_err(); assert!(!record(&b, "cc").await.complete); assert!(!current(&b, &s).await);
