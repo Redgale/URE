@@ -33,7 +33,7 @@ The package `gnu` contains [GNU](https://www.gnu.org/software/) coreutils 9.13, 
 
 The package `nano` contains [GNU nano](https://www.nano-editor.org) 9.4, Copyright (C) Free Software Foundation, Inc. (**GPL-3.0-or-later**), and [less](https://www.greenwoodsoftware.com/less/) 710, Copyright (C) Mark Nudelman (**GPL-3.0-or-later** or the Less License), both unchanged and linked with musl and [ncurses](https://invisible-island.net/ncurses/) 6.5 (**X11-distribute-modifications-variant**). Their sources are in the package itself (`/usr/src/nano`).
 
-The package `git.urepkg`, which is made only on request, contains [Git](https://git-scm.com) 2.56.1, Copyright (C) Linus Torvalds and contributors (**GPL-2.0-only**, parts under licences compatible with it), unchanged and linked with musl, zlib, libcurl and OpenSSL (see below at `curl`). Its source, without its tests, manuals and translations, is in the package itself (`/usr/src/git`).
+The package `git.urepkg`, which is made only on request, contains [Git](https://git-scm.com) 2.56.1, Copyright (C) Linus Torvalds and contributors (**GPL-2.0-only**, parts under licences compatible with it), unchanged and linked with musl, zlib, libcurl (see below at `curl`) and [Mbed TLS](https://www.trustedfirmware.org/projects/mbed-tls/) 4.1.2, Copyright The Mbed TLS Contributors, used here under **GPL-2.0-or-later** (or else Apache-2.0). Its source, without its tests, manuals and translations, is in the package itself (`/usr/src/git`).
 
 The package `toybox` contains [Toybox](https://landley.net/toybox/) 0.8.15, 0BSD, linked with wasi-libc. URE's patch is in `sdk/toybox`.
 
