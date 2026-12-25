@@ -13,12 +13,12 @@
 #include "ure_threads.h"
 #define FROM_URE(n) __attribute__((__import_module__("ure_v0"), __import_name__(n)))
 /* Tells the kernel, if `set`, and returns which signals the process ignores. */
-FROM_URE("signals") int tell_kernel(int set, unsigned handled, unsigned ignored, unsigned blocked);
-FROM_URE("take_signals") int take_signals(void);
-FROM_URE("wait_for") int wait_for(int pid, int options, int *status);
-FROM_URE("alarm") int alarm_real(int ms);
-FROM_URE("cpu_alarm") int alarm_computing(int signal, int ms);
-FROM_URE("pause") int wait_for_signal(void);
+FROM_URE("signals") int __ure_import_tell_kernel(int set, unsigned handled, unsigned ignored, unsigned blocked);
+FROM_URE("take_signals") int __ure_import_take_signals(void);
+FROM_URE("wait_for") int __ure_import_wait_for(int pid, int options, int *status);
+FROM_URE("alarm") int __ure_import_alarm_real(int ms);
+FROM_URE("cpu_alarm") int __ure_import_alarm_computing(int signal, int ms);
+FROM_URE("pause") int __ure_import_wait_for_signal(void);
 
 /* Those above are the C library's own, between threads. */
 enum { URE_SIGNAL_SENDER = 0x10001 /* crates/runtime/src/linux.rs */, LAST = 31, NOTHING = -1 };
@@ -46,7 +46,7 @@ static void copy_table(struct table *to) { *to = *here(); memset(to->interval, 0
 #define interval (here()->interval)
 #define known (here()->known)
 static const int timer_signal[3] = { SIGALRM, SIGVTALRM, SIGPROF };
-static int set_alarm(int which, int ms) { return which ? alarm_computing(timer_signal[which], ms) : alarm_real(ms); }
+static int set_alarm(int which, int ms) { return which ? __ure_import_alarm_computing(timer_signal[which], ms) : __ure_import_alarm_real(ms); }
 static int milliseconds(const long *t) { return t[0] * 1000 + (t[1] + 999) / 1000; }
 hidden _Thread_local struct __ure_thread __ure_mine;
 #define mine __ure_mine
@@ -58,7 +58,7 @@ static void learn(void)
 {
 	if (known) return;
 	known = 1;
-	ignored = tell_kernel(0, 0, 0, 0);
+	ignored = __ure_import_tell_kernel(0, 0, 0, 0);
 	for (int n = 1; n <= LAST; n++) if (ignored & bit(n)) actions[n].handler = SIG_IGN;
 }
 static unsigned blocked_by_all(void)
@@ -67,7 +67,7 @@ static unsigned blocked_by_all(void)
 	if (!__ure_is_child()) for (struct __ure_thread *t = all; t; t = t->next) if (!t->aside) b &= t->blocked[0];
 	return b;
 }
-static void tell(void) { learn(); tell_kernel(1, handled, ignored, told = blocked_by_all()); }
+static void tell(void) { learn(); __ure_import_tell_kernel(1, handled, ignored, told = blocked_by_all()); }
 
 hidden long __ure_sigaction(int n, const void *set, void *old)
 {
@@ -202,7 +202,7 @@ static long with_mask(const unsigned *set, long (*wait)(const long *), const lon
 	block(was[0], was[1]);
 	return r;
 }
-static long until_handled(const long *none) { unsigned ran = mine.ran; do wait_for_signal(); while (ran == mine.ran && !__ure_is_child()); return -EINTR; }
+static long until_handled(const long *none) { unsigned ran = mine.ran; do __ure_import_wait_for_signal(); while (ran == mine.ran && !__ure_is_child()); return -EINTR; }
 hidden long __ure_sigsuspend(const unsigned *set) { return with_mask(set, until_handled, 0); }
 static long ask_all(const long *a) { return __ure_ask(a[0], a[1], a[2], a[3], a[4], a[5], a[6]); }
 hidden long __ure_masked(const unsigned *mask, long n, long a, long b, long c, long d, long e, long f) { return with_mask(mask, ask_all, (long[]){ n, a, b, c, d, e, f }); }
@@ -234,7 +234,7 @@ static siginfo_t about(int n, int directed)
 {
 	if (n > LAST || directed) return (siginfo_t){ .si_signo = n, .si_code = directed ? SI_TKILL : SI_USER, .si_pid = __syscall(SYS_getpid), .si_uid = __syscall(SYS_getuid) };
 	siginfo_t i = { .si_signo = n, .si_code = SI_KERNEL };
-	int s, child = n == SIGCHLD ? wait_for(-1, WNOHANG | WUNTRACED | WCONTINUED | WNOWAIT, &s) : 0;
+	int s, child = n == SIGCHLD ? __ure_import_wait_for(-1, WNOHANG | WUNTRACED | WCONTINUED | WNOWAIT, &s) : 0;
 	i.si_pid = child > 0 ? child : __syscall(URE_SIGNAL_SENDER, n);
 	if (i.si_pid > 0) i.si_uid = __syscall(SYS_getuid), i.si_code = SI_USER;
 	if (child <= 0) return i;
@@ -289,7 +289,7 @@ __attribute__((__export_name__("ure_signals"))) int __ure_run_handlers(void)
 	/* A handler of the parent's, whose thread is the child just now. The kernel keeps the signal. */
 	if (__ure_is_child()) return 2;
 	for (;;) {
-		for (unsigned came = take_signals(); came; came &= came - 1) route(__builtin_ctz(came) + 1);
+		for (unsigned came = __ure_import_take_signals(); came; came &= came - 1) route(__builtin_ctz(came) + 1);
 		unsigned low = mine.held[0] & ~mine.blocked[0], high = mine.held[1] & ~mine.blocked[1];
 		if (!low && !high) break;
 		int n = low ? __builtin_ctz(low) + 1 : __builtin_ctz(high) + 33, directed = !!(mine.directed[word(n)] & bit(n));

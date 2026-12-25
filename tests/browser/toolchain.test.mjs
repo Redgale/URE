@@ -112,7 +112,7 @@ for (const build of ['st', 'mt']) describe(`C and C++, ${build}`, { timeout: 400
   after(async () => { await b?.close(); fs.rmSync(folder, { recursive: true, force: true }); });
   afterEach(() => assert.deepEqual(b.errors.splice(0), [], 'the page reported no errors'));
 
-  test('the installed package is complete', async () => { assert.equal(await sh(b.page, 'pkg check; clang --version | head -n 1 | cut -d " " -f 1-3', 180000), 'bash: ok\nbrowser: ok\nclang: ok\njs: ok\nlua: ok\nmake: ok\npython: ok\ntoybox: ok\ntzdata: ok\nclang version 22.1.6'); });
+  test('the installed package is complete', async () => { assert.equal(await sh(b.page, 'pkg check; clang --version | head -n 1 | cut -d " " -f 1-3', 180000), 'bash: ok\nbrowser: ok\nclang: ok\njs: ok\nlua: ok\nmake: ok\npkgconf: ok\npython: ok\ntoybox: ok\ntzdata: ok\nclang version 22.1.6'); });
   test('a C project with a static library builds, runs, and reads the keyboard', async () => {
     const { page } = b; put(C, 'rpn'); fs.mkdirSync(disk('home/user/rpn/log'));
     await timed('C project', async () => assert.equal(await sh(page, 'cd rpn; clang -Wall -Werror -O2 -c stack.c && ar rcs libstack.a stack.o && clang -Wall -Werror -O2 rpn.c -L. -lstack -lm -o rpn; echo "built $?"', 60000), 'built 0'));
@@ -145,6 +145,12 @@ for (const build of ['st', 'mt']) describe(`C and C++, ${build}`, { timeout: 400
   for (const target of ['', ' --target=wasm32-wasip1']) for (const [name, flags = ''] of [['processes'], ['posix'], ['linux'], ['ffi', '-lffi']]) test(`${name}.c does the same as on Linux${target}`, async () => {
     const { page } = b, source = path.join(ROOT, `tests/fixtures/${name}.c`), dir = tempFolder(); execFileSync('cc', ['-o', path.join(dir, 'p'), source, ...flags.split(' ').filter(Boolean)]); const want = execFileSync('./p', { cwd: dir, encoding: 'utf8' }); fs.rmSync(dir, { recursive: true });
     put({ 'p.c': fs.readFileSync(source, 'utf8') }, name); assert.equal(await sh(page, `cd ${name}; clang${target} -Wall -Werror p.c ${flags} -o p; echo "built $?"`, 60000), 'built 0'); assert.equal(await sh(page, './p > log 2>&1; cd ..; echo; sync', 60000), ''); assert.equal(fs.readFileSync(disk(`home/user/${name}/log`), 'utf8'), want);
+  });
+  // What the C library calls in URE is none of the program's business: these are names that it had taken once.
+  test('a program has all names for itself that do not belong to C or POSIX', async () => {
+    const functions = 'alarm_computing alarm_real borrow call_ure computed_ms deeper exit_thread interrupt_thread poll_signals start_thread take_signals tell_kernel wait_for wait_for_signal wait_thread wake_thread yield_thread'.split(' ');
+    put({ 'names.c': `#include <pthread.h>\n#include <signal.h>\n#include <stdio.h>\n#include <sys/wait.h>\n#include <unistd.h>\nlong fill = -8, start_size = 3; static int mine;\n${functions.map(f => `int ${f}(void) { return ++mine; }`).join('\n')}\nstatic void *run(void *a) { usleep(1000); return a; }\nstatic void note(int n) { }\nint main(void) { pthread_t t; void *r = 0; int s = 0; signal(SIGALRM, note); alarm(1); pause(); pthread_create(&t, 0, run, &t); pthread_join(t, &r); pid_t p = fork(); if (!p) _exit(7); waitpid(p, &s, 0); printf("%d %d %d %ld\\n", mine, r == &t, WEXITSTATUS(s), fill + start_size); return ${functions.map(f => `${f}()`).join(' + ')} != 153; }\n` }, 'names');
+    assert.equal(await sh(b.page, 'cd ~/names; cc -pthread names.c -o names && ./names; echo "ended $?"; cd', 60000), '0 1 7 -5\nended 0');
   });
   test('pkg-config says what a library needs', async () => {
     put({ 'lib/pkgconfig/pear.pc': 'prefix=/home/user/pc\nName: pear\nDescription: A fruit\nVersion: 2.5\nCflags: -I${prefix}/include -DPEARS=3\nLibs: -L${prefix}/lib -lpear\nLibs.private: -lm\nRequires.private: libffi\n', 'include/pear.h': 'int pear(void);\n', 'pear.c': 'int pear(void) { return 14 * PEARS; }\n',
@@ -240,6 +246,6 @@ int main(void) {
     } finally { await n.close(); fs.rmSync(other, { recursive: true, force: true }); }
   });
   test('removing the package leaves the projects', async () => {
-    assert.match(await sh(b.page, 'pkg remove python make lua clang js browser toybox bash tzdata; pkg list; ls rpn/rpn', 60000), /^Removed python\.\nRemoved make\.\nRemoved lua\.\nRemoved clang\.\nRemoved js\.\nRemoved browser\.\nRemoved toybox\.\nRemoved bash\.\nRemoved tzdata\.\nNo packages are installed\.\nrpn\/rpn$/); await until(() => !fs.existsSync(disk('usr/lib/llvm')), 'the files to be gone from disk', 30000); assert.ok(fs.existsSync(disk('usr/bin')));
+    assert.match(await sh(b.page, 'pkg remove pkgconf python make lua clang js browser toybox bash tzdata; pkg list; ls rpn/rpn', 60000), /^Removed pkgconf\.\nRemoved python\.\nRemoved make\.\nRemoved lua\.\nRemoved clang\.\nRemoved js\.\nRemoved browser\.\nRemoved toybox\.\nRemoved bash\.\nRemoved tzdata\.\nNo packages are installed\.\nrpn\/rpn$/); await until(() => !fs.existsSync(disk('usr/lib/llvm')), 'the files to be gone from disk', 30000); assert.ok(fs.existsSync(disk('usr/bin')));
   });
 });

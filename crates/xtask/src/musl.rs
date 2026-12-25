@@ -1,6 +1,6 @@
 //! The C library of Linux programs (ADR 0032): upstream musl with URE as its processor (sdk/musl), and Linux's headers for programs.
 use crate::{Res, packages::{Files, Sdk, Source, add, download, fetch, linker, only_entry}, root, run, unix::{contents, kept}};
-use std::{fs, os::unix::fs::PermissionsExt, path::{Path, PathBuf}, process::Command, thread::available_parallelism};
+use std::{collections::HashSet, fs, os::unix::fs::PermissionsExt, path::{Path, PathBuf}, process::Command, thread::available_parallelism};
 
 const MUSL: Source = Source { url: "https://musl.libc.org/releases/musl-1.2.6.tar.gz", sha256: "d585fd3b613c66151fc3249e8ed44f77020cb5e6c1e635a616d3f9f82460512a" };
 const LINUX: Source = Source { url: "https://cdn.kernel.org/pub/linux/kernel/v6.x/linux-6.18.70.tar.xz", sha256: "92226180b2aebb92a50e71842f84d94d032ac5bbca38adbb9fd975ddeba4c31c" };
@@ -72,6 +72,11 @@ fn build(name: &str, target: &str) -> Res<PathBuf> {
         let start = ["main_argc_argv.o", "main_void.o"].map(|o| work.join("obj/src/ure").join(o));
         run(Command::new("llvm-ar").arg("rcs").arg(out.join("lib/libstart.a")).args(&start))?;
         run(Command::new("llvm-ar").arg("d").arg(out.join("lib/libc.a")).args(start.iter().filter_map(|p| p.file_name())))?;
+        // A name that is only used here, as that of a call to URE, would be the program's as soon as it has one of its own.
+        let names = |more: &[&str]| -> Res<HashSet<String>> { Ok(String::from_utf8_lossy(&Command::new("llvm-nm").args(["--quiet", "--extern-only", "--format=just-symbols"]).args(more).args(["libc.a", "libstart.a", "crt1.o", "crtn.o"]).current_dir(out.join("lib")).output()?.stdout).lines().map(String::from).collect()) };
+        let defined = names(&["--defined-only"])?;
+        let taken: Vec<String> = names(&["--undefined-only"])?.into_iter().filter(|n| !defined.contains(n) && !n.starts_with('_') && !n.starts_with("ure_") && !n.ends_with(':') && !n.is_empty() && n != "main").collect();
+        if defined.is_empty() || !taken.is_empty() { return Err(format!("the C library takes names that belong to programs: {taken:?}").into()); }
         // Their functions are in libc.a, as everywhere with musl.
         for l in ["m", "rt", "pthread", "crypt", "util", "xnet", "resolv", "dl"] { fs::write(out.join(format!("lib/lib{l}.a")), "!<arch>\n")?; }
         fs::copy(work.join("COPYRIGHT"), out.join("COPYRIGHT"))?;
