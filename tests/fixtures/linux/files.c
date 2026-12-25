@@ -94,7 +94,7 @@ static void memory(void) {
 static void times(void) {
   struct timespec a, b, w = {.tv_nsec = 20000000}; IS(!clock_gettime(CLOCK_MONOTONIC, &a) && !nanosleep(&w, NULL) && !clock_gettime(CLOCK_MONOTONIC, &b)); double ms = (b.tv_sec - a.tv_sec) * 1e3 + (b.tv_nsec - a.tv_nsec) / 1e6; printf("slept %d ", ms >= 20 && ms < 2000);
   IS(!clock_gettime(CLOCK_BOOTTIME, &a) && !clock_gettime(CLOCK_REALTIME, &b) && b.tv_sec > 1700000000); FAILS(clock_gettime(12345, &a), EINVAL); struct tm t; time_t z = 1000000000; char s[64]; IS(gmtime_r(&z, &t) && strftime(s, sizeof s, "%F %T", &t)); printf("%s ", s);
-  unsigned r[2] = {0}; IS(syscall(SYS_getrandom, r, sizeof r, 0) == sizeof r && (r[0] || r[1])); IS(syscall(SYS_getpid) == getpid()); FAILS(syscall(100000), ENOSYS); printf("%.6f %.15Lg %a\n", 1 / 3.0, 1 / 3.0L, 0.1);
+  unsigned r[2] = {0}; IS(syscall(SYS_getrandom, r, sizeof r, 0) == sizeof r && (r[0] || r[1])); IS(syscall(SYS_getpid) == getpid()); FAILS(syscall(100000), ENOSYS); printf("%d\n", BUFSIZ); printf("%.6f %.15Lg %a\n", 1 / 3.0, 1 / 3.0L, 0.1);
 }
 // Two descriptions of one file: what one holds, the other cannot have, until it lets go.
 static void locks(void) {

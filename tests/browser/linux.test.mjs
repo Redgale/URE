@@ -115,6 +115,9 @@ for i in 1 2 3 4 5 6 7 8 9 10; do ./tmux capture-pane -p -t one | grep -q '[$]' 
     assert.match(line('Disk (/)'), / - ure$/);
     assert.equal(fs.readFileSync(disk('home/user/ff/err'), 'utf8'), '');
   });
+  test('grep prints to the terminal, which it does not take for /dev/null', async () => {
+    assert.equal(await sh(b.page, 'echo needle | grep needle; echo needle | grep needle > /dev/null; echo $?'), 'needle\n0');
+  });
   test('says which system this is', async () => {
     put({ 'u.c': '#include <stdio.h>\n#include <sys/utsname.h>\n#include <unistd.h>\nint main(void) { struct utsname u; if (uname(&u)) return 1; printf("%s %s %s %s|%d %d\\n", u.sysname, u.release, u.machine, u.nodename, getuid(), getpid() > 0); }\n' }, 'uname');
     assert.equal(await sh(b.page, `cd ~/uname; ${LINUX} u.c -o u && ./u`, 60000), 'Linux 6.18.0-ure wasm32 ure|1000 1');

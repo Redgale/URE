@@ -2,7 +2,7 @@
 
 Status: accepted, 2026-12-25. Changes ADR 0016 and what followed from it: Toybox and the coreutils in Rust no longer provide these commands.
 
-**Problem.** `grep "a\|b"` found nothing. Toybox takes `\|`, `\+` and `\?` for plain characters, which GNU's grep does not. A script with 250 calls of the kind that build scripts make (`tests/shell/tools.sh`) then showed what else differed from Linux: `sed 's/.*/\U&/'`, `xargs -I`, `-L`, `-d` and its quotation marks, `find -newermt` and several letters of `-printf`, `diff` without `-u`, and an `awk` that stopped with an error. Each could be patched, but nobody knows how many more there are: programs on Linux are written for GNU's tools.
+**Problem.** `grep "a\|b"` found nothing. Toybox takes `\|`, `\+` and `\?` for plain characters, which GNU's grep does not. A script with 250 calls of the kind that build scripts make (`tests/fixtures/tools.sh`) then showed what else differed from Linux: `sed 's/.*/\U&/'`, `xargs -I`, `-L`, `-d` and its quotation marks, `find -newermt` and several letters of `-printf`, `diff` without `-u`, and an `awk` that stopped with an error. Each could be patched, but nobody knows how many more there are: programs on Linux are written for GNU's tools.
 
 **Decision.** GNU coreutils, grep, sed, awk, diffutils, findutils, tar, gzip and patch, with xz and bzip2, are built unchanged for Linux (ADR 0032) and come with URE as the package `gnu`. Toybox keeps the commands that these do not have. The coreutils in Rust stay in `/system/bin`, where they are found until the package is in place, and if it is damaged.
 
@@ -10,7 +10,7 @@ Each command of coreutils is a program of its own, not one program with a hundre
 
 **Why not later as a package to install.** `configure` and `make` need them from the start, and a different `grep` before and after installing something is worse than either.
 
-**What it costs.** PROGRAMS of the HTML file, and their source, which the GPL asks to give along, SOURCE. It is one compressed file in `/usr/src/gnu` with the script that builds it, without tests, manuals and translations. URE builds from that same reduced source, so it is known to be complete.
+**What it costs.** The programs take about 1.9 MB of the HTML file, and their source, which the GPL asks to give along, 4.8 MB. It is one compressed file in `/usr/src/gnu` with the script that builds it, without tests, manuals and translations. URE builds from that same reduced source, so it is known to be complete.
 
 **Measured** in Chrome, multithreaded, beside other work on the computer. Starting takes as long as before (7.5 to 9.5 ms), except for awk (11 ms instead of 8.5).
 
@@ -27,4 +27,4 @@ Each command of coreutils is a program of its own, not one program with a hundre
 
 URE's musl has the `BUFSIZ` of glibc since then, 8192 instead of 1024 bytes. Commands that write much text are two to four times as fast with it, and so are other programs for Linux.
 
-**Tested** by `tests/browser/shell.test.mjs`, which compares what `tests/shell/tools.sh` prints with GNU's tools on Linux.
+**Tested** by `tests/browser/tools.test.mjs`, which compares what `tests/fixtures/tools.sh` prints with GNU's tools on Linux.

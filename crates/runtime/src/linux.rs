@@ -109,7 +109,9 @@ impl Node {
         let mut o = Out::default().u32(0xfff).u32(PAGE).u64(0).u32(self.links).u32(UID).u32(UID).u16(self.mode as u16).u16(0).u64(self.ino).u64(self.size).u64(self.size.div_ceil(512)).u64(0);
         // Read, made, its data or anything else about it changed.
         for ms in [self.atime_ms, self.mtime_ms, self.mtime_ms, self.mtime_ms] { o = o.time(ms); }
-        let mut b = o.u32(self.device.0).u32(self.device.1).u32(0).u32(1).0;
+        // The devices, the terminals and everything else are three file systems, as on Linux. Some of their files have the same `ino`.
+        let on = match self.device.0 { 0 => 1, 136 => 6, _ => 5 };
+        let mut b = o.u32(self.device.0).u32(self.device.1).u32(0).u32(on).0;
         b.resize(256, 0);
         b
     }
@@ -1006,6 +1008,7 @@ mod tests {
         assert_eq!(b.len(), 256);
         assert_eq!((b[28], b[29]), (0xa4, 0x81));
         assert_eq!((b[32], b[40..42].to_vec(), b[48]), (7, vec![1, 4], 3));
+        assert_eq!((b[136], b[140]), (0, 5), "devices are on a file system of their own");
         // The change time: seconds at 112, nanoseconds at 120. The device's numbers follow at 128.
         assert_eq!((b[112], u32::from_le_bytes([b[120], b[121], b[122], b[123]]), b[128], b[132]), (1, 500_000_000, 1, 3));
         assert_eq!(b[64], 2, "when it was read");
