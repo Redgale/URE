@@ -11,8 +11,11 @@ fn files() -> Res<PathBuf> {
         unpack(&LUA, dir)?;
         let source = dir.join("lua-5.5.1");
         let make = |c: &mut Command| quiet(c.arg(format!("INSTALL_TOP={}", dir.join("usr").display())), &source);
-        // Without LUA_USE_DLOPEN: programs for Linux cannot load libraries yet, and `require` says so of those in C.
-        make(Command::new("make").args([format!("-j{}", std::thread::available_parallelism()?), "posix".into(), format!("CC={}", cc.display()), "AR=llvm-ar rcu".into(), "RANLIB=llvm-ranlib".into(), "SYSCFLAGS=-DLUA_USE_POSIX".into(), "MYLDFLAGS=-Wl,--strip-debug".into()]))?;
+        // As its own `make linux`, but for readline: `require` also loads libraries in C, which use Lua's functions.
+        make(Command::new("make").args([format!("-j{}", std::thread::available_parallelism()?), "posix".into(), format!("CC={}", cc.display()), "AR=llvm-ar rcu".into(), "RANLIB=llvm-ranlib".into(), "MYCFLAGS=-DLUA_USE_DLOPEN".into(), "MYLDFLAGS=-Wl,-E -Wl,--strip-debug".into()]))?;
+        // luac loads nothing.
+        std::fs::remove_file(source.join("src/luac"))?;
+        make(Command::new("make").args([format!("-j{}", std::thread::available_parallelism()?), "-C".into(), "src".into(), "luac".into(), format!("CC={}", cc.display()), "AR=llvm-ar rcu".into(), "RANLIB=llvm-ranlib".into(), "MYCFLAGS=-DLUA_USE_DLOPEN".into(), "MYLDFLAGS=-Wl,--strip-debug".into()]))?;
         make(Command::new("make").arg("install"))?;
         // The licence is in a comment at the end of lua.h.
         let h = std::fs::read_to_string(source.join("src/lua.h"))?;
@@ -30,7 +33,7 @@ pub fn lua() -> Res<(Manifest, Files)> {
     f.push(("/usr/share/licenses/lua/LICENSE".into(), std::fs::read(dir.join("LICENSE"))?));
     Ok((Manifest {
         name: "lua".into(), version: "5.5.1".into(), title: "Lua".into(),
-        description: "The Lua language: lua runs programs, luac checks and compiles them. Programs in C built for Linux can have it inside: cc --target=wasm32-linux-musl program.c -llua. Libraries for Lua that are written in C cannot be loaded yet.".into(),
+        description: "The Lua language: lua runs programs, luac checks and compiles them. Programs in C built for Linux can have it inside: cc program.c -llua. `require` also loads libraries in C: cc -shared -fPIC module.c -o module.so.".into(),
         license: "MIT".into(), homepage: "https://www.lua.org".into(), ..Manifest::default()
     }, f))
 }
