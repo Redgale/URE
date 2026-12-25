@@ -21,13 +21,13 @@ fs.writeFileSync(home('one.sh'), `cd ~/tests; export THIS_SH=/usr/bin/bash TMPDI
 unset BASH_ENV ENV COLUMNS LINES
 timeout --foreground 300 bash ./run-$1 > ~/out/$1.diff 2>&1 < /dev/null
 `);
-const all = fs.readdirSync(home('tests')).filter(f => /^run-/.test(f) && !['run-all', 'run-minimal', 'run-gprof'].includes(f)).map(f => f.slice(4)), names = args.length ? args : all, failed = [];
+const all = fs.readdirSync(home('tests')).filter(f => /^run-/.test(f) && !['run-all', 'run-minimal', 'run-gprof'].includes(f)).map(f => f.slice(4)), names = args.length ? args : all, failed = []; let ran = 0;
 await terminal(o.page);
 // The folder does not keep modes, so what the archive says of them is said again.
 const started = fs.readdirSync(home('tests')).filter(f => fs.statSync(path.join(ARCHIVE, 'tests', f), { throwIfNoEntry: false })?.mode & 0o100);
 fs.writeFileSync(home('modes.sh'), `cd ~/tests; chmod +x ${started.join(' ')}\n`); await sh(o.page, 'bash modes.sh');
 for (const n of names) {
-  const start = Date.now();
+  const start = Date.now(); ran++;
   try { await sh(o.page, `bash one.sh ${n}; sync`, 330000); } catch { console.log(`${n} does not end:\n${await screen(o.page)}`); failed.push(n); break; }
   // Each test removes its output when that is as expected.
   const ok = fs.existsSync(home('out', `${n}.diff`)) && !fs.existsSync(home('out', n));
@@ -35,5 +35,5 @@ for (const n of names) {
   console.log(`${ok ? 'ok  ' : 'FAIL'} ${n} (${Date.now() - start} ms)`);
 }
 fs.rmSync(out, { recursive: true, force: true }); fs.cpSync(home('out'), out, { recursive: true });
-console.log(`${names.length - failed.length} of ${names.length} passed${failed.length ? `; failed: ${failed.join(' ')}` : ''}`);
+console.log(`${ran - failed.length} of ${names.length} passed${failed.length ? `; failed: ${failed.join(' ')}` : ''}${ran < names.length ? `; not run: ${names.length - ran}` : ''}`);
 await o.close(); fs.rmSync(folder, { recursive: true, force: true });

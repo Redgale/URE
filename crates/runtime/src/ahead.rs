@@ -110,7 +110,7 @@ impl Ahead {
     pub fn begin(&mut self, begin: &usi::Begin, now: f64) {
         self.masks = Some(Masks { told: begin.signals, held: None, times: 0, waits: begin.waits });
         if !self.off { self.open = (begin.fds.iter().copied().collect(), true); }
-        if let Some((at, stat, since)) = &begin.cwd && !self.off { self.last = (*since, now); self.dirs.extend(at.dir); self.seen.insert(at.clone(), Seen { found: Ok(stat.clone()), since: *since, at: now }); }
+        if let Some((at, stat, since)) = &begin.cwd && !self.off { self.last = (*since, now); self.dirs.extend(at.dir); self.seen.insert(at.clone(), Seen { found: Ok(*stat), since: *since, at: now }); }
     }
     /// What the kernel should hear now, although the program has its answer already.
     pub fn tells(&mut self) -> Option<Req> { std::mem::take(&mut self.urgent).then(|| Req::Told { what: self.leaves() }) }
@@ -199,9 +199,7 @@ impl Ahead {
     pub fn leaves(&mut self) -> Vec<Req> {
         self.settle();
         self.events += 1;
-        if let Some(m) = &mut self.masks {
-            if let Some(b) = m.held.take() { m.told.2 = b; self.untold.push(Req::Signals { set: Some(m.told) }); }
-        }
+        if let Some(m) = &mut self.masks && let Some(b) = m.held.take() { m.told.2 = b; self.untold.push(Req::Signals { set: Some(m.told) }); }
         std::mem::take(&mut self.untold)
     }
     /// An answer came, to whichever thread.
