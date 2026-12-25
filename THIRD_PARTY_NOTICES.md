@@ -29,6 +29,8 @@ The package `bash` contains [GNU Bash](https://www.gnu.org/software/bash/) 5.3.2
 
 The package `browser` contains what loads pages in the Browser (`sdk/browser`), **AGPL-3.0**: parts of WispX Browser and the epoxy client of WispX-Rust, both changed (ADR 0048), and [Scramjet](https://github.com/MercuryWorkshop/scramjet) 2.0.67-alpha.2, unchanged from npm. The source of the first two is in the package itself (`/usr/src/browser`), and that of Scramjet at its [commit c26bfc6](https://github.com/MercuryWorkshop/scramjet/tree/c26bfc6d7f7c7f4dac52ce182a2ceab90e851823). The client's own dependencies and their licences are in `/usr/share/licenses/browser/THIRD_PARTY.txt`; one of them is [hyper-util](https://github.com/r58Playz/hyper-util-wasm) (MIT) as changed for WebAssembly, in `sdk/browser/epoxy/hyper-util`. [esbuild](https://esbuild.github.io) 0.28.2 (MIT) puts the parts together and is not shipped.
 
+The package `gnu` contains [GNU](https://www.gnu.org/software/) coreutils 9.13, grep 3.12, sed 4.10, awk 5.4.2, diffutils 3.12, findutils 4.11.0, tar 1.35, gzip 1.15 and patch 2.8.1 (**GPL-3.0-or-later**), [xz](https://tukaani.org/xz/) 5.8.5 (**0BSD**) and [bzip2](https://sourceware.org/bzip2/) 1.0.8 (**bzip2-1.0.6**), unchanged and linked with musl. Their sources, without manuals, translations and tests, and the script that builds them are in the package itself (`/usr/src/gnu`).
+
 The package `toybox` contains [Toybox](https://landley.net/toybox/) 0.8.15, 0BSD, linked with wasi-libc. URE's patch is in `sdk/toybox`.
 
 The package `lua` contains [Lua](https://www.lua.org) 5.5.1, Copyright (C) 1994-2026 Lua.org, PUC-Rio, MIT, linked with musl. It is not changed. The licence is in `/usr/share/licenses/lua`.

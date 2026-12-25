@@ -23,6 +23,7 @@ mod packages;
 mod perl;
 mod pkgconf;
 mod dotnet;
+mod gnu;
 mod go;
 mod icu;
 mod php;

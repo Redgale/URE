@@ -136,7 +136,7 @@ fn first(path: &str) -> u8 {
 /// The packages that every HTML file contains: their id, and all of them compressed.
 pub fn builtin() -> Res<(String, Vec<u8>)> {
     let sdk = sdk()?;
-    let mut all = vec![crate::browser::browser()?, crate::unix::bash()?, crate::unix::toybox()?, zones()?, crate::terminfo::terminfo()?, make(&sdk)?, js(&sdk)?, clang(&sdk)?, crate::python::python()?, crate::lua::lua()?, crate::pkgconf::pkgconf()?, crate::curl::zlib()?, crate::unzip::unzip()?];
+    let mut all = vec![crate::browser::browser()?, crate::unix::bash()?, crate::unix::toybox()?, crate::gnu::package()?, zones()?, crate::terminfo::terminfo()?, make(&sdk)?, js(&sdk)?, clang(&sdk)?, crate::python::python()?, crate::lua::lua()?, crate::pkgconf::pkgconf()?, crate::curl::zlib()?, crate::unzip::unzip()?];
     let home = std::env::var("HOME").unwrap_or_default();
     for (_, files) in &mut all { nameless(files, &home)?; }
     let stream = kernel::builtin::pack(all, &first)?;

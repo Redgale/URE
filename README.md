@@ -17,7 +17,7 @@ The button next to **URE** on the taskbar turns on full screen. In Chrome and Ed
 Try in the terminal: `help`, `ls /usr/bin /system/bin`, `seq 1 1000 | sort -rn | head`, or copy a `wasm32-wasip1` program into the folder and run it.
 
 ## What to expect
-URE has a desktop with files and shortcuts, a file manager, a text editor, an image viewer, a System Monitor and Settings. Its terminal runs GNU Bash with job control, 74 standard commands (uutils coreutils), about 65 more tools such as `grep`, `sed`, `awk`, `find`, `tar` and `vi` (Toybox), and these languages:
+URE has a desktop with files and shortcuts, a file manager, a text editor, an image viewer, a System Monitor and Settings. Its terminal runs GNU Bash with job control, GNU's own tools (coreutils, `grep`, `sed`, `awk`, `find`, `diff`, `tar`, `gzip`, `patch`), `xz` and `bzip2`, about 45 more such as `ps`, `top` and `vi` (Toybox), and these languages:
 
 | Language | Commands | Try |
 |---|---|---|

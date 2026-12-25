@@ -33,6 +33,8 @@ void __ure_keep_mask(sigjmp_buf, int);
 
 /// Waiting for a thread that nobody may wait for is an error that the program hears of, as with glibc. musl ends the program.
 const JOINING: [(&str, &str); 1] = [("if (state >= DT_DETACHED) a_crash();", "if (state >= DT_DETACHED) { __pthread_setcancelstate(cs, 0); return EINVAL; }")];
+/// As in glibc. With 1 KB, programs that write text call the kernel so often that it takes most of their time.
+const BUFFERS: [(&str, &str); 1] = [("#define BUFSIZ 1024", "#define BUFSIZ 8192")];
 /// A name lookup whose questions nobody could take, because there is no network, fails at once instead of after 5 seconds or more.
 const ASKING: [(&str, &str); 2] = [
     ("\t\t\t/* Query all configured namservers in parallel */\n", "\t\t\tint sent = 0;\n"),
@@ -48,7 +50,7 @@ pub fn musl() -> Res<PathBuf> { build("musl", TARGET) }
 fn build(name: &str, target: &str) -> Res<PathBuf> {
     let (source, port) = (only_entry(&fetch(&MUSL)?)?, root().join("sdk/musl"));
     let version = Command::new("clang").arg("--version").output()?.stdout;
-    kept(name, &[MUSL.sha256.as_bytes(), target.as_bytes(), &version, &contents(&port)?, [&ASKING[..], &JOINING[..]].concat().iter().map(|(a, b)| [*a, *b].concat()).collect::<String>().as_bytes()], |out| {
+    kept(name, &[MUSL.sha256.as_bytes(), target.as_bytes(), &version, &contents(&port)?, [&ASKING[..], &JOINING[..], &BUFFERS[..]].concat().iter().map(|(a, b)| [*a, *b].concat()).collect::<String>().as_bytes()], |out| {
         let work = out.join("source");
         copy(&source, &work)?;
         copy(&port.join("."), &work)?;
@@ -58,7 +60,7 @@ fn build(name: &str, target: &str) -> Res<PathBuf> {
             let end = text.rfind("#ifdef __cplusplus\n}").ok_or_else(|| format!("the end of {name}"))?;
             fs::write(&at, format!("{}{more}{}", &text[..end], &text[end..]))?;
         }
-        for (file, changes) in [("src/network/res_msend.c", &ASKING[..]), ("src/thread/pthread_join.c", &JOINING[..])] {
+        for (file, changes) in [("src/network/res_msend.c", &ASKING[..]), ("src/thread/pthread_join.c", &JOINING[..]), ("include/stdio.h", &BUFFERS[..])] {
             let at = work.join(file);
             let mut text = fs::read_to_string(&at)?;
             for (from, to) in changes { if text.matches(from).count() != 1 { return Err(format!("musl's {file} has changed: {from}").into()); } text = text.replace(from, to); }

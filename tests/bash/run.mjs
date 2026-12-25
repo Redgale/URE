@@ -11,7 +11,7 @@ const ARCHIVE = path.join(ROOT, 'target/downloads/0d5cd86965f869a26cf64f4b71be7b
 const built = fs.readdirSync(path.join(ROOT, 'target/unix')).map(d => path.join(ROOT, 'target/unix', d)).filter(d => /bash-[0-9a-f]{16}$/.test(d) && fs.existsSync(path.join(d, 'tests'))).sort((a, b) => fs.statSync(b).mtimeMs - fs.statSync(a).mtimeMs)[0];
 const out = path.join(ROOT, 'target/bash-suite', build), folder = tempFolder(), at = (...p) => path.join(folder, ...p), home = (...p) => at('home/user', ...p);
 const o = await boot({ build, folder, packages: true, viewport: { width: 1500, height: 900 } });
-await until(() => fs.existsSync(at('var/state/builtin.json')), 'the built-in packages', 60000);
+await until(() => fs.existsSync(at('var/state/builtin.json')), 'the built-in packages', 300000);
 for (const f of ['recho', 'zecho', 'xcase']) execFileSync(path.join(ROOT, 'target/system/ure-cc'), ['-w', '-std=gnu17', path.join(built, 'support', `${f}.c`), '-o', at('usr/bin', f)]);
 fs.cpSync(path.join(built, 'tests'), home('tests'), { recursive: true });
 fs.mkdirSync(home('out'));

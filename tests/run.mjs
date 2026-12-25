@@ -145,8 +145,11 @@ function run(job, again) {
     done(ok);
   }));
 }
+// How much of the processors was free in the last seconds. The load average also counts what waits for the few that a build may use.
+const spent = () => os.cpus().reduce((a, { times: t }) => [a[0] + t.idle, a[1] + t.idle + t.user + t.nice + t.sys + t.irq], [0, 0]);
+let before = spent(), free = 1; setInterval(() => { const now = spent(); if (now[1] > before[1]) free = (now[0] - before[0]) / (now[1] - before[1]); before = now; }, 3000).unref();
 /** Room for one more: tests that wait for a busy computer fail for no reason. */
-const room = n => n < 2 || os.loadavg()[0] < os.cpus().length * 0.9 && +fs.readFileSync('/proc/meminfo', 'utf8').match(/MemAvailable:\s+(\d+)/)[1] > 5 << 20;
+const room = n => n < 2 || free > 0.15 && +fs.readFileSync('/proc/meminfo', 'utf8').match(/MemAvailable:\s+(\d+)/)[1] > 5 << 20;
 const failed = [], waiting = order.filter(j => !ALONE.has(jobs.get(j).f)), running = new Set(); let used = 0;
 while (waiting.length || running.size) {
   const next = waiting.findIndex(j => used + weight(j) <= most);
