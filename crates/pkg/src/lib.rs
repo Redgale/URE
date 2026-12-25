@@ -118,9 +118,13 @@ impl Store {
         let all = self.list()?;
         let (mine, others): (Vec<_>, Vec<_>) = all.into_iter().partition(|i| i.manifest.name == m.name);
         let mine = mine.into_iter().next();
+        // Each question about a file goes through the whole system, and there are thousands.
+        let (mut absent, mut folders) = (BTreeSet::new(), BTreeSet::new());
         for p in m.files.keys() {
             if let Some(o) = others.iter().find(|o| o.owns(p)) { return Err(format!("{p} already belongs to {}", o.manifest.name)); }
-            if !mine.as_ref().is_some_and(|i| i.owns(p)) && self.disk(p).exists() { return Err(format!("{p} already exists and belongs to no package")); }
+            if mine.as_ref().is_some_and(|i| i.owns(p)) { continue; }
+            if self.disk(p).exists() { return Err(format!("{p} already exists and belongs to no package")); }
+            absent.insert(p.clone());
         }
         let previous = mine.map(|i| { let mut f = i.previous; f.extend(i.manifest.files); f }).unwrap_or_default();
         let mut now = Installed { manifest: m, complete: false, previous };
@@ -128,11 +132,12 @@ impl Store {
         let total = now.manifest.files.len();
         for (done, (p, sum)) in now.manifest.files.iter().enumerate() {
             let at = self.disk(p);
-            let current = fs::read(&at).ok().map(|b| hash(&b));
+            let current = if absent.contains(p) { None } else { fs::read(&at).ok().map(|b| hash(&b)) };
             if current.as_ref() != Some(sum) {
                 // The user's own changes are kept next to the new file.
                 if let Some(c) = &current && now.previous.get(p).is_some_and(|was| was != c) { fs::rename(&at, format!("{}.yours", at.display())).map_err(|e| format!("{p}: {e}"))?; }
-                self.write(&at, &match ready.remove(p) { Some(b) => b, None => contents(&mut z, p)? })?;
+                let data = match ready.remove(p) { Some(b) => b, None => contents(&mut z, p)? };
+                if at.parent().is_none_or(|d| folders.insert(d.to_path_buf())) { self.write(&at, &data)?; } else { fs::write(&at, data).map_err(|e| format!("{p}: {e}"))?; }
             }
             progress(done + 1, total);
         }
