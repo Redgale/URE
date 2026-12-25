@@ -99,6 +99,22 @@ function freeze() {
 const began = Date.now(), commit = git('rev-parse', 'HEAD').trim(), clean = !git('status', '--porcelain').trim(), dir = here ? ROOT : freeze();
 if (!here) console.log(`copied in ${Math.round((Date.now() - began) / 1000)} s; work and builds can go on`);
 
+/** A folder in which URE has unpacked its built-in programs. Each test gets a copy (`boot` in helpers.mjs), which takes 2 s instead of 15 to 20. */
+async function prepare() {
+  const { boot, tempFolder } = await import(path.join(dir, 'tests/browser/helpers.mjs')), folder = tempFolder(), ready = path.join(STATE, here ? 'prepared-here' : 'prepared');
+  const b = await boot({ build: 'st', folder, packages: true, fresh: true });
+  try {
+    for (const end = Date.now() + 120000; !fs.existsSync(path.join(folder, 'var/state/builtin.json'));) { if (Date.now() > end) throw new Error('the built-in programs were not unpacked in two minutes'); await new Promise(r => setTimeout(r, 200)); }
+    // What URE itself still saves.
+    await new Promise(r => setTimeout(r, 2000));
+  } finally { await b.close(); }
+  fs.rmSync(ready, { recursive: true, force: true }); fs.cpSync(folder, ready, { recursive: true, preserveTimestamps: true });
+  // Each test says for itself whether it has a network.
+  fs.rmSync(path.join(ready, 'etc/wisp.conf'), { force: true }); fs.rmSync(folder, { recursive: true, force: true });
+  return ready;
+}
+const ready = await prepare(); console.log(`${Math.round((Date.now() - began) / 1000)} s: the built-in programs are unpacked`);
+
 // ---- Running ----
 const out = path.join(STATE, here ? 'out-here' : 'out'); fs.rmSync(out, { recursive: true, force: true }); fs.mkdirSync(out);
 const clock = () => { const s = Math.round((Date.now() - began) / 1000); return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`; };
@@ -108,7 +124,7 @@ for (const sig of ['SIGTERM', 'SIGINT']) process.on(sig, () => { for (const p of
 function run(job, again) {
   const { f, build } = jobs.get(job), file = path.join(out, `${f}-${build}${again ? '-again' : ''}.tap`), start = Date.now(), fd = fs.openSync(file, 'w');
   const pick = build === 'all' ? [] : [`--test-name-pattern=(, |\\()${build}\\b`];
-  const p = spawn('node', ['--test', '--test-concurrency=1', '--test-reporter=tap', ...pick, `tests/browser/${f}.test.mjs`], { cwd: dir, stdio: ['ignore', fd, fd] });
+  const p = spawn('node', ['--test', '--test-concurrency=1', '--test-reporter=tap', ...pick, `tests/browser/${f}.test.mjs`], { cwd: dir, stdio: ['ignore', fd, fd], env: { ...process.env, URE_PREPARED: ready } });
   children.add(p);
   let told = 0;
   const failures = () => {

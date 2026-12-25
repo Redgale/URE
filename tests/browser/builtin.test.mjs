@@ -10,7 +10,7 @@ import { app, boot, file, launch, sh, tempFolder, terminal, until, win } from '.
 const PROJECT = { 'hello.c': '#include <stdio.h>\nint main(void) { puts(WORD); return 0; }\n', Makefile: 'hello: hello.c\n\tcc -DWORD=\'"built here"\' -o $@ $<\n' };
 for (const build of ['st', 'mt']) describe(`built in, ${build}`, { timeout: 300000 }, () => {
   test('a new folder has compilers at once; what is removed stays away until it is asked for', async () => {
-    const folder = tempFolder(), user = (...p) => path.join(folder, 'home/user', ...p), t = Date.now(); let b = await boot({ build, folder, packages: true });
+    const folder = tempFolder(), user = (...p) => path.join(folder, 'home/user', ...p), t = Date.now(); let b = await boot({ build, folder, packages: true, fresh: true });
     try {
       const { page } = b; console.log(`${build}: first start: ${Date.now() - t} ms`); await terminal(page);
       assert.match(await sh(page, 'pkg list', 120000), /^bash +5\.3\.20 .*\nbrowser +0\.1\.0 .*\nclang +22\S* .*\njs +\S+ .*\nlua +5\.5\.1 .*\nmake +4\.4\.1 .*\npkgconf +3\.0\.11 .*\npython +3\.15\.3 .*\nterminfo +6\.5 .*\ntoybox +0\.8\.15 .*\ntzdata +2026f .*$/);
@@ -38,7 +38,7 @@ for (const build of ['st', 'mt']) describe(`built in, ${build}`, { timeout: 3000
       refuse(); const shim = `(${refuse})();\n`, B = Blob;
       globalThis.Blob = function (parts, o) { return new B(/javascript/.test(o?.type ?? '') ? [shim, ...parts] : parts, o); }; globalThis.Blob.prototype = B.prototype;
     };
-    const folder = tempFolder(), at = (...p) => path.join(folder, ...p), b = await boot({ build, folder, packages: true, init });
+    const folder = tempFolder(), at = (...p) => path.join(folder, ...p), b = await boot({ build, folder, packages: true, fresh: true, init });
     try {
       const { page } = b; await terminal(page);
       assert.equal(await page.locator('.toast:has-text("could not be set up")').count(), 0);

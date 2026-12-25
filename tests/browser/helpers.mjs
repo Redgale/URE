@@ -73,6 +73,9 @@ export const screen = page => win(page, 'terminal').locator('.term-screen').inne
 export const app = async (page, name) => { await page.click('.launcher'); await page.click(`.menu button:has-text("${name}")`); };
 /** Opens a build on a folder, up to the desktop. The network is off, so that no test reaches the outside, except with `online: true`. */
 export async function boot(o) {
+  // The runner has unpacked the built-in programs once (tests/run.mjs). `fresh: true` is for tests of just that.
+  const ready = process.env.URE_PREPARED;
+  if (ready && o.packages && !o.fresh && !o.profile && o.folder && !fs.readdirSync(o.folder).length) fs.cpSync(ready, o.folder, { recursive: true, preserveTimestamps: true });
   const b = await launch(o);
   try {
     await b.page.waitForSelector('.boot, .taskbar');
