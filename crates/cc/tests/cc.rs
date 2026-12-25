@@ -26,6 +26,12 @@ Build config: +assertions
     let own = link_line(v("wasm-ld crt1-command.o -z stack-size=65536 -lc")); assert!(own.iter().position(|a| a == "stack-size=8388608") < own.iter().position(|a| a == "stack-size=65536"), "the user's choice comes last and wins");
     let bare = v("wasm-ld --no-entry a.o -o a.wasm"); assert_eq!(link_line(bare.clone()), bare, "without the C library nothing is added");
 }
+/// As GCC and Clang on Linux: pkg-config leaves out what LIBRARY_PATH has, because the compiler looks there.
+#[test] fn library_path_names_more_folders() {
+    let mut l = v("wasm-ld -L/a x.o -lc"); cc::library_path(&mut l, Some("/b::/c d")); assert_eq!(l, ["wasm-ld", "-L/a", "x.o", "-lc", "-L/b", "-L.", "-L/c d"]);
+    for none in [None, Some("")] { let mut l = v("wasm-ld x.o"); cc::library_path(&mut l, none); assert_eq!(l.len(), 2); }
+    let mut other = v("clang -cc1 a.c"); cc::library_path(&mut other, Some("/b")); assert_eq!(other.len(), 3, "only the linker looks for libraries");
+}
 #[test] fn threads_have_their_own_variables() {
     assert!(defaults(&v("-fPIC -c a.c"), None).contains(&"-matomics".into()));
     // Clang would make a program for WASI threads, with shared memory.

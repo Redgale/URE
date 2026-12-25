@@ -149,8 +149,8 @@ for (const build of ['st', 'mt']) describe(`C and C++, ${build}`, { timeout: 400
   test('pkg-config says what a library needs', async () => {
     put({ 'lib/pkgconfig/pear.pc': 'prefix=/home/user/pc\nName: pear\nDescription: A fruit\nVersion: 2.5\nCflags: -I${prefix}/include -DPEARS=3\nLibs: -L${prefix}/lib -lpear\nLibs.private: -lm\nRequires.private: libffi\n', 'include/pear.h': 'int pear(void);\n', 'pear.c': 'int pear(void) { return 14 * PEARS; }\n',
       'main.c': '#include <pear.h>\n#include <stdio.h>\nint main(void) { printf("%d\\n", pear()); }\n',
-      'go.sh': 'export PKG_CONFIG_PATH=~/pc/lib/pkgconfig\npkg-config --modversion pear\npkg-config --exists "pear >= 3" || echo older\npkg-config --exists libffi && echo ffi\npkg-config --exists curious || echo none\npkg-config --libs --static pear\ncc -c pear.c $(pkg-config --cflags pear) && ar rcs lib/libpear.a pear.o && cc main.c $(pkg-config --cflags --libs pear) -o main && ./main\n' }, 'pc');
-    assert.equal(await sh(b.page, 'cd ~/pc; sh go.sh; cd', 60000), '2.5\nolder\nffi\nnone\n-L/home/user/pc/lib -lpear -lm -lffi\n42');
+      'go.sh': 'export PKG_CONFIG_PATH=~/pc/lib/pkgconfig\npkg-config --modversion pear\npkg-config --exists "pear >= 3" || echo older\npkg-config --exists libffi && echo ffi\npkg-config --exists curious || echo none\npkg-config --libs --static pear\ncc -c pear.c $(pkg-config --cflags pear) && ar rcs lib/libpear.a pear.o && cc main.c $(pkg-config --cflags --libs pear) -o main && ./main\nunset PKG_CONFIG_PATH; export LIBRARY_PATH=~/pc/lib; rm main; pkg-config --libs ~/pc/lib/pkgconfig/pear.pc; cc main.c -Iinclude -lpear -o main && ./main\n' }, 'pc');
+    assert.equal(await sh(b.page, 'cd ~/pc; sh go.sh; cd', 60000), '2.5\nolder\nffi\nnone\n-L/home/user/pc/lib -lpear -lm -lffi\n42\n-lpear\n42');
   });
   // Children that go on beside their parent, from wherever `fork` was called.
   for (const optimize of ['', ' -O2']) test(`forks.c does the same as on Linux${optimize}`, async () => {

@@ -134,6 +134,11 @@ fn library_line(mut l: Vec<String>) -> Vec<String> {
     if !l.iter().any(|a| a == "-lunwind") && let Some(at) = l.iter().position(|a| a == "-lc++abi") { l.insert(at + 1, "-lunwind".into()); }
     l
 }
+/// Adds the folders of LIBRARY_PATH to a linker command, after those it names itself. An empty one is the current folder.
+pub fn library_path(l: &mut Vec<String>, folders: Option<&str>) {
+    let Some(folders) = folders.filter(|f| !f.is_empty() && l[0] == "wasm-ld") else { return };
+    l.extend(folders.split(':').map(|f| format!("-L{}", if f.is_empty() { "." } else { f })));
+}
 /// Completes a linker command that links the C library.
 pub fn link_line(mut l: Vec<String>) -> Vec<String> {
     if l[0] != "wasm-ld" { return l; }

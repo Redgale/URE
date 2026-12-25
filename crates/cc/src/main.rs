@@ -72,7 +72,9 @@ fn main() {
     write_all(2, messages(&out).as_bytes()).ok();
     if args.iter().any(|a| a == "-v") { write_all(2, about(&out, linux).as_bytes()).ok(); }
     if planned.code != 0 { exit(planned.code); }
-    let todo = steps(&out).unwrap_or_else(|e| { eprintln!("clang: {e}"); exit(1) });
+    let mut todo = steps(&out).unwrap_or_else(|e| { eprintln!("clang: {e}"); exit(1) });
+    let folders = std::env::var("LIBRARY_PATH").ok();
+    for s in &mut todo { cc::library_path(s, folders.as_deref()); }
 
     // Clang would delete these itself.
     let mut temporary: Vec<String> = todo.iter().filter_map(|s| Some(s[s.iter().position(|a| a == "-o")? + 1..].first()?.clone())).filter(|f| f.starts_with("/tmp/") && !args.contains(f)).collect();
