@@ -33,6 +33,8 @@ pub struct HandleBackend {
     heard: Cell<Changes>,
     /// The folder without a listing where somebody looked last, and how many times in a row.
     misses: RefCell<(String, u32)>,
+    /// The folder where somebody asks about one file after another, and how many times so far.
+    row: RefCell<(String, usize)>,
     /// What folders contained a moment ago.
     lists: RefCell<BTreeMap<String, Known<Vec<(String, NodeKind)>>>>, /** Questions to the browser under way. Whatever changes meanwhile strikes those out whose answer it may make wrong. */ asking: RefCell<Vec<Question>>, /** What we make and take away and the browser has not told yet. It may tell before it answers us. */ made: RefCell<HashSet<String>>, taken: RefCell<HashSet<String>>, asked: Cell<u32>, /** Files that were looked at a moment ago. None: nothing is there. */ stats: RefCell<BTreeMap<String, Known<Option<BackendStat>>>>,
     /** The browser's names for files, which stay good while the file is there. */ handles: RefCell<HashMap<String, FileHandle>>,
@@ -48,6 +50,8 @@ const BEAT_MS: f64 = 700.0;
 /// Files that come and go to hear of it, with a number behind.
 const BEAT: &str = "/.ure/heard-";
 const LISTED_AFTER: u32 = 4;
+/// How many files are asked about together at most, for a program that goes through a folder.
+const TOGETHER: usize = 32;
 /// How much is remembered before what is too old goes.
 const REMEMBERED_MAX: usize = 20_000;
 /// How long a directory that was just seen is believed to still exist. Programs look at the directories above a file
@@ -87,7 +91,7 @@ impl Asked<'_> { /** Whether nothing happened that makes the answer wrong. */ fn
 impl Drop for Asked<'_> { fn drop(&mut self) { self.0.asking.borrow_mut().retain(|q| q.0 != self.1); } }
 impl HandleBackend {
     pub fn new(root: DirHandle) -> Self {
-        HandleBackend { in_place: false, root, dirs: RefCell::default(), seen: RefCell::default(), watched: Cell::default(), proved: Cell::default(), beats: Cell::default(), asked_at: RefCell::default(), me: RefCell::default(), heard: Cell::default(), misses: RefCell::default(), lists: RefCell::default(), asking: RefCell::default(), asked: Cell::default(), made: RefCell::default(), taken: RefCell::default(), stats: RefCell::default(), files: RefCell::default(), handles: RefCell::default(), renewed: Cell::default(), listener: RefCell::default() }
+        HandleBackend { in_place: false, root, dirs: RefCell::default(), seen: RefCell::default(), watched: Cell::default(), proved: Cell::default(), beats: Cell::default(), asked_at: RefCell::default(), me: RefCell::default(), heard: Cell::default(), misses: RefCell::default(), row: RefCell::default(), lists: RefCell::default(), asking: RefCell::default(), asked: Cell::default(), made: RefCell::default(), taken: RefCell::default(), stats: RefCell::default(), files: RefCell::default(), handles: RefCell::default(), renewed: Cell::default(), listener: RefCell::default() }
     }
     /// An entry of a folder may have appeared or gone. To be called after that, so that no listing from before is kept.
     fn count(&self, names: bool) { let mut c = self.heard.get(); if names { c.names = c.names.wrapping_add(1); } c.contents = c.contents.wrapping_add(1); self.heard.set(c); }
@@ -236,8 +240,26 @@ impl HandleBackend {
             r => r.map(|st| (st, true)),
         }
     }
+    async fn peek(&self, path: &str) -> Result<BackendStat> {
+        let asking = self.ask(path);
+        let r = self.stat(path).await;
+        if r.as_ref().is_err_and(|e| e.code == Code::ENOENT) && asking.holds() { self.remember(&self.stats, path, None); }
+        r
+    }
+    fn listed_folder(&self, path: &str) -> bool { self.lists.borrow().get(dirname(path)).is_some_and(|(_, l)| l.iter().any(|(n, k)| n == basename(path) && *k == NodeKind::Dir)) }
+    /// The files that a program will ask about next if it goes through a folder in the order of names, as `find`, `ls -l` and `grep -r` do.
+    /// None for the first ones: most programs want only one or two.
+    fn next_in_row(&self, path: &str) -> Vec<String> {
+        let (dir, name) = (dirname(path), basename(path));
+        let count = { let mut row = self.row.borrow_mut(); if row.0 != dir { *row = (dir.into(), 0); } row.1 += 1; if row.1 < 3 { return vec![]; } (4 << (row.1 - 3).min(3)).min(TOGETHER) };
+        let (lists, stats) = (self.lists.borrow(), self.stats.borrow());
+        let Some((_, l)) = lists.get(dir) else { return vec![] };
+        let mut next: Vec<&str> = l.iter().filter(|(n, k)| *k == NodeKind::File && n.as_str() > name).map(|(n, _)| n.as_str()).collect();
+        if next.len() > count { next.select_nth_unstable(count); next.truncate(count); }
+        next.into_iter().map(|n| vfs::path::join(dir, n)).filter(|p| !stats.get(p).is_some_and(|(t, _)| self.recent(*t))).collect()
+    }
     async fn stat_file(&self, h: &FileHandle, path: &str) -> Result<BackendStat> { Ok(stat_of(&self.contents(h, path).await?)) }
-    async fn entries(&self, path: &str) -> Result<Vec<(String, NodeKind)>> {
+    async fn entries(&self, path: &str) -> Result<Vec<(String, NodeKind, JsValue)>> {
         let it = self.dir(path).await?.entries();
         let mut out = vec![];
         loop {
@@ -248,7 +270,7 @@ impl HandleBackend {
             let name = pair.get(0).as_string().unwrap_or_default();
             // Chrome's own swap files for writes in progress.
             if file && name.ends_with(".crswap") { continue; }
-            out.push((shown(&name), if file { NodeKind::File } else { NodeKind::Dir }));
+            out.push((shown(&name), if file { NodeKind::File } else { NodeKind::Dir }, pair.get(1)));
         }
     }
 }
@@ -266,8 +288,17 @@ impl Backend for HandleBackend {
     }
     async fn list(&self, path: &str) -> Result<Vec<(String, NodeKind)>> {
         let asking = self.ask(path);
-        let mut l = match self.entries(path).await { Err(e) if e.code == Code::ENOENT && path != "/" => { self.dirs.borrow_mut().clear(); self.entries(path).await } r => r }?;
+        let found = match self.entries(path).await { Err(e) if e.code == Code::ENOENT && path != "/" => { self.dirs.borrow_mut().clear(); self.entries(path).await } r => r }?;
         let news = self.asking.borrow().iter().find(|q| q.0 == asking.1).map(|q| q.2.clone());
+        // The browser gives what it would be asked for next: a handle of each.
+        if let Some(news) = &news {
+            for (name, kind, h) in &found {
+                if news.iter().any(|(n, _)| n == name) { continue; }
+                let p = vfs::path::join(path, name);
+                if *kind == NodeKind::File { self.keep(&p, h.unchecked_ref()); } else { self.dirs.borrow_mut().entry(p).or_insert_with(|| h.clone().unchecked_into()); }
+            }
+        }
+        let mut l: Vec<_> = found.into_iter().map(|(name, kind, _)| (name, kind)).collect();
         if let Some(news) = news {
             for (name, kind) in news { l.retain(|(n, _)| *n != name); if let Some(k) = kind { l.push((name, k)); } }
             self.remember(&self.lists, path, l.clone());
@@ -281,16 +312,15 @@ impl Backend for HandleBackend {
         // Programs look for many files that are not there. After a few in one folder it is quicker to know them all.
         match self.in_list(path) {
             Some(false) => return absent(),
+            Some(true) if self.listed_folder(path) => return Ok(DIR),
+            Some(true) => { let next = self.next_in_row(path); if !next.is_empty() { return futures::future::join(self.peek(path), futures::future::join_all(next.iter().map(|p| self.peek(p)))).await.0; } }
             None if self.watched.get() => {
                 let often = { let mut m = self.misses.borrow_mut(); if m.0 != dirname(path) { *m = (dirname(path).into(), 0); } m.1 += 1; if m.1 == LISTED_AFTER { m.1 = 0; true } else { false } };
                 if often && self.list(dirname(path)).await.is_ok() && self.in_list(path) == Some(false) { return absent(); }
             }
             _ => {}
         }
-        let asking = self.ask(path);
-        let r = self.stat(path).await;
-        if r.as_ref().is_err_and(|e| e.code == Code::ENOENT) && asking.holds() { self.remember(&self.stats, path, None); }
-        r
+        self.peek(path).await
     }
     async fn glance_list(&self, path: &str) -> Result<Vec<(String, NodeKind)>> {
         if let Some((t, l)) = self.lists.borrow().get(path) && self.recent(*t) { return Ok(l.clone()); }
