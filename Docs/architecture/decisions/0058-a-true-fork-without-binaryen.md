@@ -32,6 +32,10 @@ Ruby's loops are about 10 % slower and its sorting about 5 %; why is not known y
 
 PHP and Ruby go through Binaryen's ordinary optimizer after linking (`xtask optimize`). That showed that LLD declares `__tls_base` a constant, although the runtime sets it for each thread: the optimizer put in the first thread's address everywhere, and a program with threads hung in `fork`. The compilers now declare it a variable.
 
+## Found on the way
+
+In a child that a thread had made, a further `fork` lost all global variables and much of the heap: the runtime copies the memory without the unused part of the first stack, and took the stack pointer of the child's only thread, whose stack is on the heap, for the end of that part. It happened with Asyncify too. Now the first stack stays as it was when the thread forked (`kept` in `prelude.js`).
+
 ## Limits
 
 - As before: with threads, the child has only the one that called; `mmap` with `MAP_SHARED` and no file is not shared afterwards.

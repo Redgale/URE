@@ -23,12 +23,13 @@ onmessage = async e => {
     Error.stackTraceLimit = most;
     return new Set(calls).size > 1;
   };
+  let kept = Infinity;
   const fork = at => {
     // A function that holds a caught exception cannot be left (crates/casts/src/fork.rs). Those that it calls have their place below its own.
     const held = x.__ure_unforkable?.value >>> 0;
     if (!x.asyncify_start_unwind || !x.__stack_pointer || held && x.__stack_pointer.value >>> 0 <= held || handling || deeper || dl && among()) return linux ? -38 : -52;
     if (x.asyncify_get_state() === 2) { x.asyncify_stop_rewind(); return forked; }
-    new Uint32Array(x.memory.buffer, at, 2).set([at + 8, cut = own?.free() ?? x.__stack_pointer.value]);
+    new Uint32Array(x.memory.buffer, at, 2).set([at + 8, cut = Math.min(own?.free() ?? x.__stack_pointer.value, kept)]);
     x.asyncify_start_unwind(forking = at);
     return 0;
   };
@@ -47,7 +48,8 @@ onmessage = async e => {
     x.memory.grow((length - x.memory.buffer.byteLength) / 65536);
     const rest = loaded && (dl = libraries(x, host, tls, shared_libraries)).again(loaded), all = new Uint8Array(x.memory.buffer);
     all.set(b.subarray(from, from + used)); all.set(b.subarray(from + used), stack);
-    if (thread) { const base = x.ure_thread_enter(thread); if (x.__tls_base) x.__tls_base.value = base; }
+    // The child's only thread has its stack elsewhere. What was on the first one's stays, for whoever has a pointer to it.
+    if (thread) { kept = stack; const base = x.ure_thread_enter(thread); if (x.__tls_base) x.__tls_base.value = base; }
     x.__stack_pointer.value = pointer; rest?.();
     x.asyncify_start_rewind(at);
     return thread;

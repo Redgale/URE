@@ -37,6 +37,8 @@ async function worker() {
     const work = path.join(user, 'perl'); fs.cpSync(path.join(tree, 't'), path.join(work, 't'), { recursive: true }); fs.cpSync(path.join(tree, 'lib'), path.join(work, 'lib'), { recursive: true });
     for (const d of ['usr/share/perl5', 'usr/lib/perl5']) fs.cpSync(path.join(folder, d), path.join(work, 'lib'), { recursive: true });
     for (const f of ['MANIFEST', 'TestInit.pm', 'config_h.SH', 'charclass_invlists.inc', 'regen', 'Porting', 'pod', 'ext/re/t', 'ext/XS-APItest/t', 'perl.h', 'opcode.h', 'feature.h', 'warnings.h', 'keywords.h', 'INTERN.h', 'EXTERN.h']) if (fs.existsSync(path.join(tree, f))) fs.cpSync(path.join(tree, f), path.join(work, f), { recursive: true });
+    // For programs that contain Perl.
+    const core = path.join(folder, 'usr/lib/perl5/CORE'); for (const f of fs.readdirSync(core)) if (!fs.existsSync(path.join(work, f))) fs.cpSync(path.join(core, f), path.join(work, f), { recursive: true });
     fs.copyFileSync(path.join(folder, 'usr/bin/perl'), path.join(work, 't/perl')); fs.copyFileSync(path.join(folder, 'usr/bin/perl'), path.join(work, 'perl')); for (const f of ['t/perl', 'perl']) fs.chmodSync(path.join(work, f), 0o755);
     fs.mkdirSync(path.join(user, 'out')); await o.page.waitForTimeout(1500);
   };
