@@ -31,8 +31,26 @@ fn link(line: Vec<String>) -> ExitStatus {
     write_all(2, &said).ok();
     end
 }
-/// Compiles, and writes the object file at once when it is complete (`cc::piped`).
-fn compile(mut line: Vec<String>) -> ExitStatus {
+/// Compiles, in two halves if there are common variables.
+fn compile(line: Vec<String>) -> ExitStatus {
+    let Some((first, mut rest)) = cc::common(&line) else { return object(line) };
+    let Ok(Val::Fds(r, w)) = sys(Req::Pipe) else { eprintln!("clang: cannot create a pipe"); exit(1) };
+    let pid = start(first, [0, w, 2]);
+    close(w);
+    let ir = read_to_end(r).unwrap_or_default();
+    close(r);
+    let end = wait(pid);
+    if end.code != 0 || end.error.is_some() { return end; }
+    let own = sys(Req::Getpid).and_then(Val::num).unwrap_or_default();
+    let file = format!("/tmp/common-{own}.ll");
+    if let Err(e) = std::fs::write(&file, cc::weak(&String::from_utf8_lossy(&ir))) { eprintln!("clang: {file}: {e}"); exit(1); }
+    rest.push(file.clone());
+    let end = object(rest);
+    std::fs::remove_file(&file).ok();
+    end
+}
+/// Writes the object file at once when it is complete (`cc::piped`).
+fn object(mut line: Vec<String>) -> ExitStatus {
     let Ok(Val::Fds(r, w)) = sys(Req::Pipe) else { return wait(start(line, [0, 1, 2])) };
     let Some(file) = cc::piped(&mut line) else { close(r); close(w); return wait(start(line, [0, 1, 2])) };
     let pid = start(line, [0, w, 2]);

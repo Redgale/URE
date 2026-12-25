@@ -1,4 +1,6 @@
 use cc::{defaults, link_line, steps};
+/// What the linker is told in case that it compiles (`-flto`).
+const COMPILES: &str = " -mllvm -wasm-enable-eh -mllvm -wasm-enable-sjlj -mllvm -exception-model=wasm -mllvm -wasm-use-legacy-eh=false";
 fn v(s: &str) -> Vec<String> { s.split(' ').map(String::from).collect() }
 const HASHES: &str = r#"clang version 22.1.6 (https://example/llvm a8982d3)
 Target: wasm32-unknown-wasip1
@@ -32,6 +34,21 @@ Build config: +assertions
     let mut s = v("clang -cc1as -filetype obj -main-file-name a.s -o a.o a.s"); assert_eq!(cc::piped(&mut s).as_deref(), Some("a.o"));
     for other in ["clang -cc1 -S -o a.s a.c", "clang -cc1 -emit-obj -o - a.c", "clang -cc1 -emit-obj -dependency-file - -o a.o a.c", "clang -cc1 -emit-llvm-bc -o a.bc a.c", "wasm-ld -o a.o a.c", "clang -cc1as -filetype asm -o a.s b.s"] { let mut o = v(other); assert_eq!(cc::piped(&mut o), None, "{other}"); assert_eq!(o, v(other)); }
 }
+/// Variables that several files declare without `extern`: old C, or `__attribute__((common))`. LLVM has none for WebAssembly.
+#[test] fn common_variables_become_weak() {
+    let step = v("clang -cc1 -triple wasm32 -emit-obj -main-file-name a.c -sys-header-deps -MP -dependency-file a.d -MT a.o -fcommon -O2 -o a.o -x c a.c");
+    let (ir, rest) = cc::common(&step).unwrap();
+    assert_eq!(ir, v("clang -cc1 -triple wasm32 -emit-llvm -main-file-name a.c -sys-header-deps -MP -dependency-file a.d -MT a.o -fcommon -O2 -o - -x c a.c"));
+    assert_eq!(rest, v("clang -cc1 -triple wasm32 -emit-obj -main-file-name a.c -O2 -o a.o -disable-llvm-passes -x ir"), "the second half knows nothing of headers");
+    assert!(cc::common(&v("clang -cc1 -emit-llvm-bc -fcommon -o a.o -x c a.c")).is_some(), "with -flto"); assert!(cc::common(&v("clang -cc1 -emit-obj -o a.o -x c a.c")).is_none()); assert!(cc::common(&v("clang -cc1 -S -fcommon -o a.s -x c a.c")).is_none());
+    assert_eq!(cc::weak("@a = common global i32 0, align 4\n@\"b c\" = common local_unnamed_addr global [4 x i32] zeroinitializer\n@s = constant [9 x i8] c\" = common \"\n  x = common\n"),
+        "@a = weak global i32 0, align 4\n@\"b c\" = weak local_unnamed_addr global [4 x i32] zeroinitializer\n@s = constant [9 x i8] c\" = common \"\n  x = common\n");
+}
+/// With -flto the linker compiles, and needs to know what the compiler is told.
+#[test] fn the_linker_can_compile() {
+    for l in [cc::linux_link_line(v("wasm-ld -L/usr/lib crt1-command.o a.o -lc -o a")), cc::linux_link_line(v("wasm-ld -shared crt1-reactor.o a.o -lc -o a.so")), link_line(v("wasm-ld crt1-command.o a.o -lc -o a"))] { assert!(l.windows(2).any(|w| w == ["-mllvm", "-wasm-enable-sjlj"]), "{l:?}"); }
+    let told = cc::linux_link_line(v("wasm-ld -mllvm -wasm-enable-eh crt1-command.o a.o -lc -o a")); assert_eq!(told.iter().filter(|a| *a == "-wasm-enable-eh").count(), 1, "LLVM refuses to be told twice");
+}
 /// As GCC and Clang on Linux: pkg-config leaves out what LIBRARY_PATH has, because the compiler looks there.
 #[test] fn library_path_names_more_folders() {
     let mut l = v("wasm-ld -L/a x.o -lc"); cc::library_path(&mut l, Some("/b::/c d")); assert_eq!(l, ["wasm-ld", "-L/a", "x.o", "-lc", "-L/b", "-L.", "-L/c d"]);
@@ -46,13 +63,13 @@ Build config: +assertions
 }
 #[test] fn symbols_are_visible_as_on_linux() { assert!(defaults(&v("a.c"), None).contains(&"-fvisibility=default".into())); assert!(!defaults(&v("a.c -fvisibility=hidden"), None).contains(&"-fvisibility=default".into())); }
 #[test] fn shared_libraries_leave_the_c_library_to_the_program() {
-    let l = link_line(v("wasm-ld -m wasm32 -L/x crt1-reactor.o --entry _initialize -shared a.o -lfoo -ldl -lm -lc /usr/lib/builtins.a -o a.so")); assert_eq!(l.join(" "), "wasm-ld --experimental-pic --unresolved-symbols=import-dynamic --export-if-defined=__tls_base --extra-features=extended-const -L/usr/lib/wasm32-wasip1/pic -m wasm32 -L/x -shared a.o -lfoo /usr/lib/builtins.a -o a.so");
+    let l = link_line(v("wasm-ld -m wasm32 -L/x crt1-reactor.o --entry _initialize -shared a.o -lfoo -ldl -lm -lc /usr/lib/builtins.a -o a.so")); assert_eq!(l.join(" ").replace(COMPILES, ""), "wasm-ld --experimental-pic --unresolved-symbols=import-dynamic --export-if-defined=__tls_base --extra-features=extended-const -L/usr/lib/wasm32-wasip1/pic -m wasm32 -L/x -shared a.o -lfoo /usr/lib/builtins.a -o a.so");
     // A C++ library has its own C++ runtime, which must be code for libraries: the one for programs cannot be linked into one.
     let l = link_line(v("wasm-ld -shared -L/usr/lib/wasm32-wasip1/eh -L/usr/lib/wasm32-wasip1 a.o -lc++ -lc++abi -lunwind -o a.so"));
     assert!(l.iter().position(|a| a == "-L/usr/lib/wasm32-wasip1/pic") < l.iter().position(|a| a == "-L/usr/lib/wasm32-wasip1/eh"), "{l:?}");
     // Its exceptions need the unwinder too, which Clang names only for programs.
     let l = link_line(v("wasm-ld -shared a.o -lc++ -lc++abi -o a.so"));
-    assert_eq!(l[l.len() - 5..].join(" "), "-lc++ -lc++abi -lunwind -o a.so", "{l:?}");
+    assert!(l.join(" ").replace(COMPILES, "").ends_with(" -lc++ -lc++abi -lunwind -o a.so"), "{l:?}");
     let l = link_line(v("wasm-ld crt1-command.o --export-dynamic a.o -lc b.a -o a")).join(" "); assert!(l.contains("--export-all --export-table --growable-table --export=__stack_pointer") && l.contains("--whole-archive -lure") && l.contains("-lc-all --no-whole-archive"), "libraries can ask for any function: {l}");
 }
 #[test] fn finds_the_library_it_made() { assert_eq!(cc::library(&v("wasm-ld -shared a.o -o a.so")), Some("a.so")); assert_eq!(cc::library(&v("wasm-ld a.o -o a")), None); assert_eq!(cc::library(&v("clang -cc1 -shared -o a.o")), None); }
@@ -74,7 +91,7 @@ Build config: +assertions
 }
 #[test] fn linux_programs_are_linked_with_musl() {
     let l = cc::linux_link_line(steps(HASHES).unwrap().remove(1)).join(" ");
-    assert_eq!(l, "wasm-ld -z stack-size=8388608 --stack-first --export=__stack_pointer --export-if-defined=__tls_base -L/usr/lib/wasm32-linux-musl -m wasm32 /usr/lib/wasm32-linux-musl/crt1.o /tmp/a b-1.o -lsetjmp -lstart -lc -o t /usr/lib/wasm32-linux-musl/crtn.o");
+    assert_eq!(l.replace(COMPILES, ""), "wasm-ld -z stack-size=8388608 --stack-first --export=__stack_pointer --export-if-defined=__tls_base -L/usr/lib/wasm32-linux-musl -m wasm32 /usr/lib/wasm32-linux-musl/crt1.o /tmp/a b-1.o -lsetjmp -lstart -lc -o t /usr/lib/wasm32-linux-musl/crtn.o");
     let bare = v("wasm-ld --no-entry a.o -o a.wasm"); assert_eq!(cc::linux_link_line(bare.clone()), bare);
 }
 
@@ -82,7 +99,7 @@ Build config: +assertions
     let l = cc::linux_link_line(v("wasm-ld -m wasm32 --export-dynamic -L/usr/lib/wasm32-wasip1 /usr/lib/wasm32-wasip1/crt1-command.o a.o -lc -o t")).join(" ");
     assert!(l.contains("--export-all --export-table --growable-table ") && l.contains("--whole-archive -lsetjmp -lc --no-whole-archive -lstart"), "{l}");
     let l = cc::linux_link_line(v("wasm-ld -m wasm32 -shared --entry _initialize -L/usr/lib/wasm32-wasip1 /usr/lib/wasm32-wasip1/crt1-reactor.o a.o -lc++ -lc++abi -lm -lc -o t.so")).join(" ");
-    assert_eq!(l, "wasm-ld -L/usr/lib/wasm32-linux-musl --experimental-pic --unresolved-symbols=import-dynamic --export-if-defined=__tls_base --extra-features=extended-const -m wasm32 -shared a.o -lc++ -lc++abi -lunwind -o t.so");
+    assert_eq!(l.replace(COMPILES, ""), "wasm-ld -L/usr/lib/wasm32-linux-musl --experimental-pic --unresolved-symbols=import-dynamic --export-if-defined=__tls_base --extra-features=extended-const -m wasm32 -shared a.o -lc++ -lc++abi -lunwind -o t.so");
 }
 #[test] fn a_crash_of_the_linker_over_debugging_information_is_recognized() {
     assert!(cc::crashed_over_debugging("wasm-ld: warning: x\nAssertion failed: gotIndex != INVALID_INDEX (lld/wasm/Symbols.h: getGOTIndex: 133)\n")); assert!(!cc::crashed_over_debugging("wasm-ld: error: undefined symbol: f\n"));

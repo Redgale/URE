@@ -90,6 +90,8 @@ fn options(args: &[String], columns: Option<u16>, own: Vec<String>) -> Vec<Strin
     d.extend(own);
     // Every thread has its own thread-local variables (sdk/libc/threads.c).
     d.push("-matomics".into());
+    // LLVM has no common variables for WebAssembly (`common`).
+    d.push("-D__common__=__weak__".into());
     // As on Linux. Clang would hide everything from programs that load a library, and from libraries.
     if !args.iter().any(|a| a.starts_with("-fvisibility=")) { d.push("-fvisibility=default".into()); }
     if let Some(c) = columns { d.extend(["-fcolor-diagnostics".into(), format!("-fmessage-length={c}")]); }
@@ -115,6 +117,32 @@ pub fn piped(l: &mut [String]) -> Option<String> {
     let at = l.iter().position(|a| a == "-o")? + 1;
     if l.get(at)? == "-" { return None; }
     Some(std::mem::replace(&mut l[at], "-".into()))
+}
+/// LLVM cannot write common variables (`-fcommon`) for WebAssembly, of which the linker keeps one. Weak ones come close: only the largest does
+/// not win. So such a file is compiled in two halves: to LLVM's own language, in which `weak` exchanges the word, and from that: the second command still needs the file's name.
+pub fn common(l: &[String]) -> Option<(Vec<String>, Vec<String>)> {
+    if l.get(1)? != "-cc1" || !l.iter().any(|a| a == "-fcommon") { return None; }
+    let made = l.iter().position(|a| a == "-emit-obj" || a == "-emit-llvm-bc")?;
+    let (out, input) = (l.iter().position(|a| a == "-o")? + 1, l.iter().rposition(|a| a == "-x")?);
+    let mut first = l.to_vec();
+    first[made] = "-emit-llvm".into();
+    *first.get_mut(out)? = "-".into();
+    let (mut rest, mut skip) = (vec![], false);
+    for a in &l[..input] {
+        if std::mem::take(&mut skip) { continue; }
+        skip = matches!(a.as_str(), "-dependency-file" | "-MT");
+        if !skip && !matches!(a.as_str(), "-sys-header-deps" | "-MP" | "-fcommon") { rest.push(a.clone()); }
+    }
+    rest.extend(["-disable-llvm-passes", "-x", "ir"].map(String::from));
+    Some((first, rest))
+}
+pub fn weak(ir: &str) -> String {
+    ir.split_inclusive('\n').map(|l| match l.split_once(" = common ") { Some((name, rest)) if (l.starts_with("@\"") && name[2..].find('"') == Some(name.len() - 3)) || (l.starts_with('@') && !name.contains([' ', '"'])) => format!("{name} = weak {rest}"), _ => l.to_string() }).collect()
+}
+/// With `-flto` the linker is what compiles, and needs the options of `options`. LLVM refuses to be told twice.
+fn compiles(l: &mut Vec<String>) {
+    let new: Vec<String> = ["-wasm-enable-eh", "-wasm-enable-sjlj", "-exception-model=wasm", "-wasm-use-legacy-eh=false"].into_iter().filter(|o| !l.iter().any(|a| a.trim_start_matches("-mllvm=").starts_with(o.split('=').next().unwrap_or(o)))).flat_map(|o| ["-mllvm".to_string(), o.to_string()]).collect();
+    l.extend(new);
 }
 /// Leaves out what makes sense only for ELF files, and which `wasm-ld` does not know. Libraries need no groups: it goes back to earlier ones.
 pub fn for_wasm(l: Vec<String>) -> Vec<String> {
@@ -144,6 +172,7 @@ fn library_line(mut l: Vec<String>) -> Vec<String> {
     l.splice(1..1, ["--experimental-pic", "--unresolved-symbols=import-dynamic", "--export-if-defined=__tls_base", "--extra-features=extended-const"].map(String::from));
     // Its exceptions need the unwinder, which Clang names only for programs.
     if !l.iter().any(|a| a == "-lunwind") && let Some(at) = l.iter().position(|a| a == "-lc++abi") { l.insert(at + 1, "-lunwind".into()); }
+    compiles(&mut l);
     l
 }
 /// Adds the folders of LIBRARY_PATH to a linker command, after those it names itself. An empty one is the current folder.
@@ -170,7 +199,7 @@ pub fn link_line(mut l: Vec<String>) -> Vec<String> {
         l.splice(c..c + 1, libraries.into_iter().map(String::from));
         if ffi { l.splice(1..1, ["--export-table", "--growable-table"].map(String::from)); }
     }
-    if let Some(c) = l.iter().position(|a| a.ends_with("crt1-command.o")) { l.insert(c + 1, format!("{LIBRARIES}/ure-start.o")); l.splice(1..1, ["-z", STACK, "--stack-first"].map(String::from)); }
+    if let Some(c) = l.iter().position(|a| a.ends_with("crt1-command.o")) { l.insert(c + 1, format!("{LIBRARIES}/ure-start.o")); l.splice(1..1, ["-z", STACK, "--stack-first"].map(String::from)); compiles(&mut l); }
     l
 }
 /// The same for a Linux program: what Clang gives a program for WASI is exchanged for musl's.
@@ -195,6 +224,7 @@ pub fn linux_link_line(mut l: Vec<String>) -> Vec<String> {
     l.splice(1..1, ["-z", STACK, "--stack-first", "--export=__stack_pointer", "--export-if-defined=__tls_base", &format!("-L{LINUX_LIBRARIES}")].map(String::from));
     // libffi puts the functions it makes in the table.
     if l.iter().any(|a| a == "-lffi") && !l.iter().any(|a| a == "--export-table") { l.splice(1..1, ["--export-table", "--growable-table"].map(String::from)); }
+    compiles(&mut l);
     // It marks the end of the thread-local variables, so it must be the last.
     l.push(format!("{LINUX_LIBRARIES}/crtn.o"));
     l
