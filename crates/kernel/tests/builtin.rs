@@ -126,6 +126,7 @@ async fn waits<F: Future + Unpin>(f: &mut F) -> bool { tokio::time::timeout(Dura
 struct Opened(MemoryBackend, RefCell<Vec<String>>);
 #[async_trait::async_trait(?Send)]
 impl Backend for Opened {
+    async fn may_write(&self, p: &str) -> usi::Result<()> { self.0.may_write(p).await }
     async fn stat(&self, p: &str) -> usi::Result<vfs::BackendStat> { self.0.stat(p).await }
     async fn list(&self, p: &str) -> usi::Result<Vec<(String, NodeKind)>> { self.0.list(p).await }
     async fn open(&self, p: &str) -> usi::Result<(vfs::BackendStat, Rc<dyn vfs::Blob>)> { self.1.borrow_mut().push(p.into()); self.0.open(p).await }

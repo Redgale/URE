@@ -9,6 +9,7 @@ async fn text(b: &dyn Backend, p: &str) -> String { let (s, f) = b.open(p).await
 struct Dying(MemoryBackend, Cell<u32>);
 #[async_trait::async_trait(?Send)]
 impl Backend for Dying {
+    async fn may_write(&self, p: &str) -> Result<()> { self.0.may_write(p).await }
     async fn stat(&self, p: &str) -> Result<BackendStat> { self.0.stat(p).await } async fn list(&self, p: &str) -> Result<Vec<(String, NodeKind)>> { self.0.list(p).await } async fn open(&self, p: &str) -> Result<(BackendStat, Rc<dyn Blob>)> { self.0.open(p).await }
     async fn create_file(&self, p: &str) -> Result<BackendStat> { self.0.create_file(p).await } async fn mkdir(&self, p: &str) -> Result<()> { self.0.mkdir(p).await } async fn remove(&self, p: &str) -> Result<()> { self.0.remove(p).await } async fn move_file(&self, a: &str, b: &str) -> Result<bool> { self.0.move_file(a, b).await }
     async fn write(&self, p: &str, d: &[u8]) -> Result<BackendStat> { if self.1.get() == 0 { return Err(Code::EIO.into()); } self.1.set(self.1.get() - 1); self.0.write(p, d).await }

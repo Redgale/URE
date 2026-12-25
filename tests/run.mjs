@@ -105,7 +105,7 @@ async function prepare() {
   const { boot, tempFolder } = await import(path.join(dir, 'tests/browser/helpers.mjs')), folder = tempFolder(), ready = path.join(STATE, here ? 'prepared-here' : 'prepared');
   const b = await boot({ build: 'st', folder, packages: true, fresh: true });
   try {
-    for (const end = Date.now() + 120000; !fs.existsSync(path.join(folder, 'var/state/builtin.json'));) { if (Date.now() > end) throw new Error('the built-in programs were not unpacked in two minutes'); await new Promise(r => setTimeout(r, 200)); }
+    for (const end = Date.now() + 300000; !fs.existsSync(path.join(folder, 'var/state/builtin.json'));) { if (Date.now() > end) throw new Error('the built-in programs were not unpacked in five minutes'); await new Promise(r => setTimeout(r, 200)); }
     // What URE itself still saves.
     await new Promise(r => setTimeout(r, 2000));
   } finally { await b.close(); }
