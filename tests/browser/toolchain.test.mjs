@@ -146,6 +146,12 @@ for (const build of ['st', 'mt']) describe(`C and C++, ${build}`, { timeout: 400
     const { page } = b, source = path.join(ROOT, `tests/fixtures/${name}.c`), dir = tempFolder(); execFileSync('cc', ['-o', path.join(dir, 'p'), source, ...flags.split(' ').filter(Boolean)]); const want = execFileSync('./p', { cwd: dir, encoding: 'utf8' }); fs.rmSync(dir, { recursive: true });
     put({ 'p.c': fs.readFileSync(source, 'utf8') }, name); assert.equal(await sh(page, `cd ${name}; clang${target} -Wall -Werror p.c ${flags} -o p; echo "built $?"`, 60000), 'built 0'); assert.equal(await sh(page, './p > log 2>&1; cd ..; echo; sync', 60000), ''); assert.equal(fs.readFileSync(disk(`home/user/${name}/log`), 'utf8'), want);
   });
+  test('pkg-config says what a library needs', async () => {
+    put({ 'lib/pkgconfig/pear.pc': 'prefix=/home/user/pc\nName: pear\nDescription: A fruit\nVersion: 2.5\nCflags: -I${prefix}/include -DPEARS=3\nLibs: -L${prefix}/lib -lpear\nLibs.private: -lm\nRequires.private: libffi\n', 'include/pear.h': 'int pear(void);\n', 'pear.c': 'int pear(void) { return 14 * PEARS; }\n',
+      'main.c': '#include <pear.h>\n#include <stdio.h>\nint main(void) { printf("%d\\n", pear()); }\n',
+      'go.sh': 'export PKG_CONFIG_PATH=~/pc/lib/pkgconfig\npkg-config --modversion pear\npkg-config --exists "pear >= 3" || echo older\npkg-config --exists libffi && echo ffi\npkg-config --exists curious || echo none\npkg-config --libs --static pear\ncc -c pear.c $(pkg-config --cflags pear) && ar rcs lib/libpear.a pear.o && cc main.c $(pkg-config --cflags --libs pear) -o main && ./main\n' }, 'pc');
+    assert.equal(await sh(b.page, 'cd ~/pc; sh go.sh; cd', 60000), '2.5\nolder\nffi\nnone\n-L/home/user/pc/lib -lpear -lm -lffi\n42');
+  });
   // Children that go on beside their parent, from wherever `fork` was called.
   for (const optimize of ['', ' -O2']) test(`forks.c does the same as on Linux${optimize}`, async () => {
     const { page } = b, source = path.join(ROOT, 'tests/fixtures/linux/forks.c'), dir = tempFolder(), name = `forks${optimize.trim()}`; execFileSync('cc', ['-w', '-D_GNU_SOURCE', '-o', path.join(dir, 'p'), source]); fs.mkdirSync(path.join(dir, 'work')); const want = execFileSync('../p', { cwd: path.join(dir, 'work'), encoding: 'utf8' }); fs.rmSync(dir, { recursive: true });

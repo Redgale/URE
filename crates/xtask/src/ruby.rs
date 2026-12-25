@@ -33,6 +33,28 @@ pub fn libraries(cc: &Path) -> Res<PathBuf> {
         Ok(fs::remove_dir_all(source)?)
     })
 }
+/// What each of these types is, in the words of the gem `ffi`: the compiler says it, from the C library's headers.
+fn types(cc: &Path, names: &str) -> Res<String> {
+    const KINDS: [(&str, &str); 14] = [("char", "char"), ("signed char", "char"), ("unsigned char", "uchar"), ("short", "short"), ("unsigned short", "ushort"), ("int", "int"), ("unsigned", "uint"), ("long", "long"),
+        ("unsigned long", "ulong"), ("long long", "long_long"), ("unsigned long long", "ulong_long"), ("float", "float"), ("double", "double"), ("void *", "pointer")];
+    let headers: String = ["sys/types.h", "sys/socket.h", "sys/resource.h", "sys/time.h", "netinet/in.h", "stdint.h", "stddef.h", "time.h", "pthread.h", "signal.h"].iter().map(|h| format!("#include <{h}>\n")).collect();
+    let ways: String = KINDS.iter().enumerate().map(|(i, (c, _))| format!("{c}: {}, ", i + 1)).collect();
+    let ask = |text: &str| -> Res<Option<String>> {
+        let at = root().join("target/system/ffi-types.c");
+        fs::write(&at, text)?;
+        let o = Command::new(cc).args(["-w", "-D_GNU_SOURCE", "-S", "-o", "-"]).arg(&at).output()?;
+        Ok(o.status.success().then(|| String::from_utf8_lossy(&o.stdout).into_owned()))
+    };
+    let mut told = String::new();
+    for name in names.lines() {
+        // Names of the GNU C library that musl does not have are left out.
+        let Some(asm) = ask(&format!("{headers}const int is = _Generic(({name}){{0}}, {ways}default: 99);\n"))? else { continue };
+        let kind: usize = asm.split(".int32").nth(1).and_then(|n| n.split_whitespace().next()).and_then(|n| n.parse().ok()).ok_or_else(|| format!("what is {name}?"))?;
+        if let Some((_, k)) = KINDS.get(kind - 1) { told += &format!("rbx.platform.typedef.{name} = {k}\n"); }
+    }
+    if !told.contains("size_t = ulong\n") && !told.contains("size_t = uint\n") { return Err("the types for ffi are missing".into()); }
+    Ok(told)
+}
 fn files() -> Res<PathBuf> {
     let (cc, ours) = (crate::musl::compiler()?, root().join("sdk/ruby"));
     let (libs, host) = (libraries(&cc)?, crate::host::same_ruby(&RUBY)?);
@@ -62,6 +84,10 @@ fn files() -> Res<PathBuf> {
         }
         make(Command::new("make").arg(format!("DESTDIR={}", dir.display())).arg("install"))?;
         let usr = dir.join("usr");
+        let own = usr.join("lib/ruby/4.0.0/rubygems/defaults");
+        fs::create_dir_all(&own)?;
+        fs::copy(ours.join("operating_system.rb"), own.join("operating_system.rb"))?;
+        fs::write(own.join("ffi-types.conf"), types(&cc, &fs::read_to_string(ours.join("ffi-types.txt"))?)?)?;
         names(&build.join("libruby-static.a"), &usr.join("lib/libruby-static.a"), dir)?;
         fs::write(usr.join("bin/ruby"), crate::unix::optimize(&crate::stack::show_frames(&fs::read(build.join("ruby"))?)?)?)?;
         // What Ruby knows of this computer, it shall know of URE instead.
@@ -99,10 +125,12 @@ fn extensions(line: &str) -> Option<String> {
     let value = match name { "CXX" => "c++", "LDFLAGS" => "", "DLDFLAGS" => "-Wl,--pointers-on-stack", _ => return None };
     Some(format!("  CONFIG[\"{name}\"] = \"{value}\""))
 }
-/// The line that says how Ruby was configured, without the options that name folders of this computer.
+/// The line that says how Ruby was configured, without the options that name folders of this computer. Extensions look there for theirs:
+/// the gem `ffi` shall get functions made at run time from libffi. In its own way they would be machine code.
 fn options(line: &str) -> String {
     let Some((before, all)) = line.split_once("CONFIG[\"configure_args\"] = \"") else { return line.into() };
-    let kept: Vec<&str> = all.trim_end_matches('"').split("' '").map(|o| o.trim().trim_matches('\'')).filter(|o| o.starts_with("--") && !o.contains("=/")).collect();
+    let mut kept: Vec<&str> = all.trim_end_matches('"').split("' '").map(|o| o.trim().trim_matches('\'')).filter(|o| o.starts_with("--") && !o.contains("=/")).collect();
+    kept.push("--enable-libffi-alloc");
     format!("{before}CONFIG[\"configure_args\"] = \" '{}'\"", kept.join("' '"))
 }
 pub fn ruby() -> Res<(Manifest, Files)> {
@@ -132,7 +160,7 @@ mod tests {
     #[test]
     fn how_ruby_was_configured_names_no_folders() {
         let line = r#"  CONFIG["configure_args"] = " '--host=wasm32' '--with-baseruby=/home/a/ruby' '--disable-shared' 'LDFLAGS=-Wl,-z' 'CC=/home/a/cc'""#;
-        assert_eq!(super::options(line), r#"  CONFIG["configure_args"] = " '--host=wasm32' '--disable-shared'""#);
+        assert_eq!(super::options(line), r#"  CONFIG["configure_args"] = " '--host=wasm32' '--disable-shared' '--enable-libffi-alloc'""#);
         assert_eq!(super::options("  CONFIG[\"MAJOR\"] = \"4\""), "  CONFIG[\"MAJOR\"] = \"4\"");
     }
 }
