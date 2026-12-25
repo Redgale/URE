@@ -121,3 +121,24 @@ async fn waits<F: Future + Unpin>(f: &mut F) -> bool { tokio::time::timeout(Dura
     builtin::place(&b, &s[..], &|_| false, &|step| if let builtin::Step::Here(p) = step { order.borrow_mut().push(p); }).await.unwrap();
     assert_eq!(order.borrow()[0], "/usr/share/applications/a.desktop");
 }
+
+/// Notes which files are opened.
+struct Opened(MemoryBackend, RefCell<Vec<String>>);
+#[async_trait::async_trait(?Send)]
+impl Backend for Opened {
+    async fn stat(&self, p: &str) -> usi::Result<vfs::BackendStat> { self.0.stat(p).await }
+    async fn list(&self, p: &str) -> usi::Result<Vec<(String, NodeKind)>> { self.0.list(p).await }
+    async fn open(&self, p: &str) -> usi::Result<(vfs::BackendStat, Rc<dyn vfs::Blob>)> { self.1.borrow_mut().push(p.into()); self.0.open(p).await }
+    async fn create_file(&self, p: &str) -> usi::Result<vfs::BackendStat> { self.0.create_file(p).await }
+    async fn write(&self, p: &str, d: &[u8]) -> usi::Result<vfs::BackendStat> { self.0.write(p, d).await }
+    async fn mkdir(&self, p: &str) -> usi::Result<()> { self.0.mkdir(p).await }
+    async fn remove(&self, p: &str) -> usi::Result<()> { self.0.remove(p).await }
+    async fn move_file(&self, a: &str, b: &str) -> usi::Result<bool> { self.0.move_file(a, b).await }
+}
+/// A browser takes a while for each file it is asked about, also for those that are not there.
+#[tokio::test] async fn looks_only_at_files_that_are_there() {
+    let b = Opened(MemoryBackend::default(), RefCell::default()); for d in ["/usr", "/usr/bin"] { b.mkdir(d).await.unwrap(); } b.write("/usr/bin/make", b"my own").await.unwrap();
+    place(&b, &set("1", &[("cc", &[("/usr/bin/cc", "c"), ("/usr/bin/make", "m"), ("/usr/lib/x.h", "x")])])).await;
+    assert_eq!(b.1.borrow().iter().filter(|p| p.starts_with("/usr/")).cloned().collect::<Vec<_>>(), ["/usr/bin/make"]);
+    assert_eq!((text(&b, "/usr/bin/make").await.unwrap(), text(&b, "/usr/bin/make.yours").await.unwrap(), text(&b, "/usr/lib/x.h").await.unwrap()), ("m".into(), "my own".into(), "x".into()));
+}

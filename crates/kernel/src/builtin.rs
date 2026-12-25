@@ -88,8 +88,10 @@ pub async fn place(b: &dyn Backend, stream: impl Read, can_wait: &dyn Fn(&str) -
     coming.sort();
     say(Step::Coming(coming));
     let (done, from) = (Cell::new(0), RefCell::new(from));
+    // What was in the folders before. Asking for each file whether it is there takes as long as a part of writing it.
+    let there = RefCell::new(BTreeSet::new());
     let write = async |p: String, data: Vec<u8>, wanted: bool, record: &Installed| {
-        if wanted { put(b, &p, &data, record).await?; say(Step::Here(p)); }
+        if wanted { if there.borrow().contains(&p) { put(b, &p, &data, record).await?; } else { b.write(&p, &data).await?; } say(Step::Here(p)); }
         done.set(done.get() + data.len() as u64 + PER_FILE);
         say(Step::Progress(done.get(), total));
         Ok::<_, Error>(())
@@ -105,7 +107,7 @@ pub async fn place(b: &dyn Backend, stream: impl Read, can_wait: &dyn Fn(&str) -
     for Work { files, at, wanted, now } in work {
         if wanted {
             save(b, &at, &now).await?;
-            for d in files.iter().map(|f| path::dirname(&f.0)).collect::<BTreeSet<_>>() { mkdirp(b, d).await?; }
+            for d in files.iter().map(|f| path::dirname(&f.0)).collect::<BTreeSet<_>>() { mkdirp(b, d).await?; let l = b.list(d).await?; there.borrow_mut().extend(l.into_iter().map(|(n, _)| path::join(d, &n))); }
             // Only now that the new owner is known.
             for (_, other_at, other) in others.iter().filter(|o| o.0 == at) { save(b, other_at, other).await?; }
         }
