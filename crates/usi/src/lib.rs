@@ -596,15 +596,18 @@ pub struct ProcessInit { /** When the system started, by `Date.now`. */ pub boot
 /// What a process would hear if it asked at once: its descriptors, how its signals are set (`Req::Signals`), and its working directory as
 /// `Req::Look` tells of it.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-pub struct Begin { pub fds: Vec<Fd>, pub signals: (u64, u64, u64), pub cwd: Option<(At, Stat, Changes)> }
+pub struct Begin { pub fds: Vec<Fd>, pub signals: (u64, u64, u64), /** Signals that are held back have come. */ pub waits: bool, pub cwd: Option<(At, Stat, Changes)> }
 
 /// WASI right bits that the kernel acts on when a program gives them up.
 pub const RIGHT_READ: u64 = 1 << 1;
 pub const RIGHT_WRITE: u64 = 1 << 6;
 
-/// Shared-memory replies: an i32 state (0 waiting, 1 chunk ready, 2 this process is over), an i32 total length, an i32 that is 1 while
-/// signals wait for the program, the two numbers of `Changes`, 4 unused bytes, then up to this many bytes.
+/// Shared-memory replies: an i32 state (0 waiting, 1 chunk ready, 2 this process is over), an i32 total length, an i32 that says which
+/// signals wait for the program (`DUE`, `HELD`), the two numbers of `Changes`, 4 unused bytes, then up to this many bytes.
 pub const SHARED_HEADER: u32 = 24;
+/// What an answer says of signals.
+pub const DUE: u32 = 1;
+pub const HELD: u32 = 2;
 pub const SHARED_CHUNK: u32 = (MAX_IO + (64 << 10)) as u32;
 
 pub fn encode<T: Serialize>(v: &T) -> Vec<u8> { postcard::to_stdvec(v).expect("USI types always encode") }

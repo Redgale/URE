@@ -11,6 +11,8 @@ impl Signals {
     /// The program has a handler to run.
     pub fn waiting(&self) -> bool { self.due() != 0 }
     pub fn masks(&self) -> (u64, u64, u64) { (self.handled.get(), self.ignored.get(), self.blocked.get()) }
+    /// Some have come that the program holds back.
+    pub fn held(&self) -> bool { self.pending.get() & self.blocked.get() != 0 }
     pub fn pending(&self) -> u64 { self.pending.get() }
     fn due(&self) -> u64 { self.pending.get() & self.handled.get() & !self.blocked.get() }
     fn set(&self, (handled, ignored, blocked): (u64, u64, u64)) {
@@ -55,8 +57,8 @@ impl Kernel {
     }
     /// A stopped program gets no answers, so it waits at its next system call.
     pub(super) async fn while_stopped(&self, p: &Proc) { if p.stopped.get().is_some() { p.changed.until(|| (p.stopped.get().is_none() || !p.alive()).then_some(())).await; } }
-    /// There are signals for which the program should run its handlers now.
-    pub fn signals_waiting(&self, pid: Pid) -> bool { self.proc(pid).is_some_and(|p| p.alive() && p.signals.waiting()) }
+    /// There are signals for which the program should run its handlers now (`usi::DUE`), or that it holds back (`usi::HELD`).
+    pub fn signals_waiting(&self, pid: Pid) -> u32 { self.proc(pid).filter(|p| p.alive()).map_or(0, |p| p.signals.waiting() as u32 * usi::DUE + p.signals.held() as u32 * usi::HELD) }
 
     pub(super) async fn process_call(&self, p: &Rc<Proc>, req: Req, attached: Option<Box<dyn Any>>) -> Reply {
         let num = |n: u64| Ok(Val::Num(n));

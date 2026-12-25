@@ -96,7 +96,8 @@ const start = async e => {
   }
   try {
     if (missing.length) throw new Error(`this program needs functions URE does not provide: ${missing.join(', ')}`);
-    x = (await WebAssembly.instantiate(program, imports)).exports;
+    // A worker may do this at once; the asynchronous way takes a detour through other threads.
+    x = new WebAssembly.Instance(program, imports).exports;
     size = x.__indirect_function_table?.length ?? 0;
     const thread = proc.thread(), stack = proc.forked();
     proc.set_memory(memory ?? x.memory);

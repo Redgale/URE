@@ -76,7 +76,7 @@ pub(crate) struct Core {
 }
 
 /// The reply, whether signals wait for the program, and what has changed by now.
-type Answer = (Vec<u8>, bool, usi::Changes);
+type Answer = (Vec<u8>, u32, usi::Changes);
 
 impl Core {
     /// `attached` is handed over, not copied: bytes' buffer, or a picture (`ImageBitmap`) itself.
@@ -166,8 +166,8 @@ impl Core {
         let before = self.ahead.borrow_mut().leaves();
         let whole = (!before.is_empty()).then(|| { let mut w = usi::encode(&Req::After { before, req: Box::new(Req::Getpid) }); w.truncate(w.len() - usi::encode(&Req::Getpid).len()); w.extend(req); w });
         let (reply, signals, changes) = self.carry(whole.as_deref().unwrap_or(req), attached).await;
-        self.ahead.borrow_mut().came(changes, wasi::performance_now());
-        (reply, signals)
+        self.ahead.borrow_mut().came(changes, signals & usi::HELD != 0, wasi::performance_now());
+        (reply, signals & usi::DUE != 0)
     }
     async fn carry(&self, req: &[u8], attached: Option<JsValue>) -> Answer {
         #[cfg(feature = "threads")]
@@ -194,7 +194,7 @@ impl Core {
             let total = head.get_index(1) as usize;
             let n = (total - out.len()).min(usi::SHARED_CHUNK as usize);
             out.extend(Uint8Array::new_with_byte_offset_and_length(sab, usi::SHARED_HEADER, n as u32).to_vec());
-            if out.len() >= total { return (out, head.get_index(2) != 0, usi::Changes { names: head.get_index(3) as u32, contents: head.get_index(4) as u32 }); }
+            if out.len() >= total { return (out, head.get_index(2) as u32, usi::Changes { names: head.get_index(3) as u32, contents: head.get_index(4) as u32 }); }
         }
     }
     /// Leaves the program by throwing, so that the browser can free this worker at once. A worker that stays
@@ -243,14 +243,14 @@ impl Process {
         {
             let mut a = core.ahead.borrow_mut();
             a.off = core.init.thread.is_some() || core.init.shared_memory.is_some();
-            a.begin(&core.init.begin, core.init.fork.is_some(), wasi::performance_now());
+            a.begin(&core.init.begin, wasi::performance_now());
             a.gathers = core.init.env.iter().find(|(k, _)| k == "URE_GATHER").and_then(|(_, v)| v.parse().ok());
         }
         let c = core.clone();
         let on_message = Closure::<dyn Fn(MessageEvent)>::new(move |e: MessageEvent| {
             let a: Array = e.data().unchecked_into();
             let id = a.get(0).as_f64().unwrap_or_default() as u32;
-            if let Some(tx) = c.waiting.borrow_mut().remove(&id) { { let n = |i| a.get(i).as_f64().unwrap_or_default() as u32; tx.send((a.get(1).unchecked_into::<Uint8Array>().to_vec(), a.get(2).is_truthy(), usi::Changes { names: n(3), contents: n(4) })).ok(); } }
+            if let Some(tx) = c.waiting.borrow_mut().remove(&id) { { let n = |i| a.get(i).as_f64().unwrap_or_default() as u32; tx.send((a.get(1).unchecked_into::<Uint8Array>().to_vec(), n(2), usi::Changes { names: n(3), contents: n(4) })).ok(); } }
         });
         core.port.set_onmessage(Some(on_message.as_ref().unchecked_ref()));
         Ok(Process { core, _on_message: on_message })

@@ -86,7 +86,7 @@ fn serve(state: &Shared, pid: Pid, port: &MessagePort, shared: JsValue) -> Closu
 fn wake_to_end(sab: &JsValue) { if !sab.is_undefined() { let head = js_sys::Int32Array::new_with_byte_offset_and_length(sab, 0, 2); js_sys::Atomics::store(&head, 0, 2).ok(); js_sys::Atomics::notify(&head, 0).ok(); } }
 /// Writes the next chunk of a reply into shared memory and wakes the worker. `new` starts a reply; None continues it.
 #[cfg(feature = "threads")]
-fn shared_reply(sab: &JsValue, rest: &RefCell<Vec<u8>>, new: Option<(Vec<u8>, bool, usi::Changes)>) {
+fn shared_reply(sab: &JsValue, rest: &RefCell<Vec<u8>>, new: Option<(Vec<u8>, u32, usi::Changes)>) {
     use js_sys::{Atomics, Int32Array};
     let head = Int32Array::new_with_byte_offset_and_length(sab, 0, 5);
     let mut rest = rest.borrow_mut();

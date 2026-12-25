@@ -101,7 +101,7 @@ struct Proc {
     /** The file of its program. */ exe: RefCell<String>, /** The name it gave itself. */ name: RefCell<Option<String>>, work: work::Work,
 }
 impl Proc {
-    fn begin(&self, cwd: Option<(usi::At, usi::Stat, usi::Changes)>) -> usi::Begin { usi::Begin { fds: self.fds.borrow().keys().copied().collect(), signals: self.signals.masks(), cwd } }
+    fn begin(&self, cwd: Option<(usi::At, usi::Stat, usi::Changes)>) -> usi::Begin { usi::Begin { fds: self.fds.borrow().keys().copied().collect(), signals: self.signals.masks(), waits: self.signals.held(), cwd } }
     fn alive(&self) -> bool { self.status.borrow().is_none() }
     fn fd(&self, fd: Fd) -> Result<Rc<Desc>> { self.fds.borrow().get(&fd).cloned().ok_or(Code::EBADF.into()) }
     fn allowed(&self, p: &str, write: bool) -> bool {
