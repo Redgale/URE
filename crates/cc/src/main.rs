@@ -81,8 +81,9 @@ fn ld(args: Vec<String>) -> i32 {
     code
 }
 
+const PLANS_MAX: usize = 200;
 /// Where a plan of Clang's is kept (`cc::Plan`), with all that it depends on.
-struct Kept { plan: cc::Plan, file: String, about: String }
+struct Kept { plan: cc::Plan, dir: String, file: String, about: String }
 impl Kept {
     fn of(args: &[String], name: &str, defaults: &[String]) -> Option<Kept> {
         let plan = cc::Plan::of(args)?;
@@ -93,16 +94,20 @@ impl Kept {
         let mut env: Vec<String> = std::env::vars().filter(|(k, _)| k.contains("PATH") && k != "PATH" || ["CCC_", "CLANG_", "LLVM_", "SOURCE_DATE_EPOCH", "TMP", "TEMP", "CC_", "NO_COLOR", "TERM"].iter().any(|p| k.starts_with(p))).map(|(k, v)| format!("{k}={v}")).collect();
         env.sort();
         let about = format!("{name}\n{}\n{made} {}\n{env:?}\n{defaults:?}\n{}", std::env::current_dir().ok()?.display(), clang.len(), plan.key);
+        let var = |n| std::env::var(n).ok().filter(|d: &String| d.starts_with('/'));
+        let dir = format!("{}/cc-plans", var("XDG_CACHE_HOME").or_else(|| var("HOME").map(|h| format!("{}/.cache", h.trim_end_matches('/'))))?);
         let mut h = std::hash::DefaultHasher::new();
         std::hash::Hash::hash(&about, &mut h);
-        Some(Kept { file: format!("/tmp/.cc-plans/{:016x}", std::hash::Hasher::finish(&h)), about, plan })
+        Some(Kept { file: format!("{dir}/{:016x}", std::hash::Hasher::finish(&h)), dir, about, plan })
     }
     fn read(&self) -> Option<Vec<Vec<String>>> { self.plan.fill(std::fs::read_to_string(&self.file).ok()?.strip_prefix(&self.about)?.strip_prefix("\n\n")?) }
     /// Another `cc` may read or write the same one meanwhile, so it appears as a whole.
     fn write(&self, steps: &[Vec<String>]) {
         let Some(kept) = self.plan.keep(steps) else { return };
         let part = format!("{}.{}", self.file, sys(Req::Getpid).and_then(Val::num).unwrap_or_default());
-        std::fs::create_dir_all("/tmp/.cc-plans").ok();
+        std::fs::create_dir_all(&self.dir).ok();
+        // They are quickly made again.
+        if let Ok(l) = std::fs::read_dir(&self.dir).map(|l| l.flatten().collect::<Vec<_>>()) && l.len() >= PLANS_MAX { for f in l { std::fs::remove_file(f.path()).ok(); } }
         if std::fs::write(&part, format!("{}\n\n{kept}", self.about)).and_then(|()| std::fs::rename(&part, &self.file)).is_err() { std::fs::remove_file(&part).ok(); }
     }
 }

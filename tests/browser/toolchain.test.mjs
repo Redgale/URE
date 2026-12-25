@@ -166,9 +166,9 @@ for (const build of ['st', 'mt']) describe(`C and C++, ${build}`, { timeout: 400
   });
   test('files that are compiled alike share one plan, and what is wrong is still said each time', async () => {
     put({ 'one.c': '#include "n.h"\nint one(void) { return N; }\n', 'sub/two.c': '#include "n.h"\nint two(void) { return N + 1; }\n', 'main.c': '#include <stdio.h>\nint one(void), two(void);\nint main(void) { printf("%d %d\\n", one(), two()); }\n', 'a/n.h': '#define N 1\n', 'b/n.h': '#define N 5\n', 'bad.c': 'int f(void) { return x; }\n',
-      'go.sh': `rm -rf /tmp/.cc-plans
+      'go.sh': `rm -rf ~/.cache/cc-plans
 for i in a b; do cc -I$i -MMD -MF one.d -c one.c -o one.o && cc -I$i -MMD -MF two.d -c sub/two.c -o two.o && cc -c main.c && cc one.o two.o main.o -o p && ./p; cat two.d | tr -d '\\\\\\n' | tr -s ' '; echo; done
-ls /tmp/.cc-plans | wc -l
+ls ~/.cache/cc-plans | wc -l
 cc -Ia -c sub/two.c && ls two.o
 for i in 1 2; do cc -c bad.c 2>&1 | grep -c "bad.c:1:.*undeclared"; cc -c none.c 2>&1 | grep -c "no such file"; cc -Wl,-x -c main.c 2>&1 | grep -c unused; done
 C_INCLUDE_PATH=b cc -c one.c && echo found; cc -c one.c 2>/dev/null || echo missing

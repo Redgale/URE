@@ -22,7 +22,7 @@ Unmodified programs (ncurses, less, nano, SQLite, Redis) were built inside URE w
 
 - **In a new folder, files arrive in the order in which they are needed** (`first` in `crates/xtask/src/packages.rs`): programs, what compiles C for Linux, C++, and last Linux's own headers and WASI's. A browser writes about 500 files in a second, and Clang itself used to come after 2,700 headers: `cc` waited 12 s, now 6 s. The HTML file is 0.5 MB larger, because files of one kind are further apart.
 
-- **Clang's plan is kept** (`cc::Plan`). `cc` asks `clang -###` what to do, which starts the whole compiler once more for each file. Plans for files with the same options differ only in names, so `cc` keeps one in `/tmp/.cc-plans` and fills in the names. It does so only for one C or C++ source with `-c`, a plan of one step and no warning. The plan belongs to the folder, the options, the environment and the compiler's own file. Everything else is planned by Clang as before. A small C file takes 47 ms instead of about 82 ms.
+- **Clang's plan is kept** (`cc::Plan`). `cc` asks `clang -###` what to do, which starts the whole compiler once more for each file. Plans for files with the same options differ only in names, so `cc` keeps one in `~/.cache/cc-plans` (at most 200) and fills in the names. It does so only for one C or C++ source with `-c`, a plan of one step and no warning. The plan belongs to the folder, the options, the environment and the compiler's own file. Everything else is planned by Clang as before. A small C file takes 47 ms instead of about 82 ms.
 
 ## Speed
 
