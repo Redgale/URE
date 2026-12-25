@@ -176,6 +176,7 @@ fn main() {
         }
         let s = if linux { linux_link_line(s) } else { link_line(s) };
         let (made, program) = (library(&s).map(String::from), linux_program(&s).filter(|_| linux).map(String::from));
+        if linux && s[0] == "wasm-ld" && args.iter().any(|a| a == "-v") { write_all(2, cc::told(&s).as_bytes()).ok(); }
         let end = if s[0] == "wasm-ld" { link(s) } else { compile(s) };
         if let Some(e) = end.error { eprintln!("clang: {e}"); }
         if end.code != 0 { code = end.code; break; }

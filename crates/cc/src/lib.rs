@@ -19,8 +19,11 @@ const EMULATED: [(&str, &str); 3] = [("-D_WASI_EMULATED_SIGNAL", "-lwasi-emulate
 /// The lines that `-###` prints before the steps, besides warnings.
 fn is_banner(l: &str) -> bool { ["Target:", "Thread model:", "InstalledDir:", "Build config:", "Configuration file:", " (in-process)"].iter().any(|p| l.starts_with(p)) || l.split_once(" version ").is_some_and(|(a, _)| a.ends_with("clang")) }
 fn is_step(l: &str) -> bool { l.starts_with(" \"") }
-/// What `-v` adds: gems and configure scripts read the target there.
-pub fn about(out: &str, linux: bool) -> String { out.lines().filter(|l| is_banner(l) || is_step(l)).map(|l| if linux && l.starts_with("Target:") { format!("Target: {LINUX}\n") } else { format!("{l}\n") }).collect() }
+const LINKER: &str = "/usr/lib/llvm/bin/wasm-ld";
+/// How `-v` shows the step that links. CMake learns from it where libraries are.
+pub fn told(step: &[String]) -> String { format!(" \"{LINKER}\"{}\n", step.iter().skip(1).map(|a| format!(" \"{}\"", a.replace('\\', "\\\\").replace('"', "\\\""))).collect::<String>()) }
+/// What `-v` adds: gems and configure scripts read the target there. For Linux without the step that links, which is not the one that Clang planned.
+pub fn about(out: &str, linux: bool) -> String { out.lines().filter(|l| is_banner(l) || is_step(l) && !(linux && l.starts_with(&format!(" \"{LINKER}\"")))).map(|l| if linux && l.starts_with("Target:") { format!("Target: {LINUX}\n") } else { format!("{l}\n") }).collect() }
 pub const LINUX: &str = "wasm32-unknown-linux-musl";
 /// Whether the only question is what programs are made for. Clang itself was told WASI (`take_linux`).
 pub fn asks_target(args: &[String]) -> bool { args.iter().any(|a| matches!(a.as_str(), "-dumpmachine" | "--print-target-triple" | "-print-target-triple" | "--print-effective-triple" | "-print-effective-triple")) }

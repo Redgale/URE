@@ -114,6 +114,10 @@ Build config: +assertions
 #[test] fn the_target_is_told_as_it_is() {
     assert!(cc::asks_target(&v("-O2 -dumpmachine"))); assert!(!cc::asks_target(&v("-O2 a.c")));
     assert_eq!(cc::about("clang version 22\nTarget: wasm32-unknown-wasip1\nwarning: x\n", true), "clang version 22\nTarget: wasm32-unknown-linux-musl\n"); assert_eq!(cc::about("Target: x\n", false), "Target: x\n");
+    // Clang plans to link for WASI. What is run instead is told when it is run.
+    let plan = " \"/usr/lib/llvm/bin/clang\" \"clang\" \"-cc1\" \"a.c\"\n \"/usr/lib/llvm/bin/wasm-ld\" \"-L/usr/lib/wasm32-wasip1\" \"-o\" \"a\"\n";
+    assert_eq!(cc::about(plan, true), " \"/usr/lib/llvm/bin/clang\" \"clang\" \"-cc1\" \"a.c\"\n"); assert_eq!(cc::about(plan, false), plan);
+    assert_eq!(cc::told(&["wasm-ld", "-L/x y", "a\"b\\"].map(String::from)), " \"/usr/lib/llvm/bin/wasm-ld\" \"-L/x y\" \"a\\\"b\\\\\"\n");
 }
 #[test] fn libtool_learns_from_ld_what_it_can_do() {
     assert_eq!(cc::ld_says(&v("-v"), "LLD 22.1.6\n"), "LLD 22.1.6 (compatible with GNU linkers)\n");

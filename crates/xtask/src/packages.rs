@@ -55,6 +55,14 @@ fn sdk() -> Res<Sdk> {
     let ours = dir.join("libure.a");
     crate::image::start_object()?;
     let sdk = Sdk { headers, libraries: sysroot.join("lib/wasm32-wasip1"), builtins: builtins.join("wasm32-unknown-wasip1/libclang_rt.builtins.a"), ours };
+    // Others may be reading what is here, or making it: only when something changed, and one at a time.
+    let _alone = crate::unix::alone(&dir.join(".sdk.lock"))?;
+    let mut from = [SYSROOT.sha256, BUILTINS.sha256, UNWIND.sha256].concat().into_bytes();
+    for d in ["sdk/libc", "sdk/c", "sdk/cxx"] { from.extend(crate::unix::contents(&root().join(d))?); }
+    from.extend(Command::new("clang").arg("--version").output()?.stdout); from.extend(include_bytes!("packages.rs"));
+    let (stamp, key) = (dir.join("sdk.stamp"), pkg::hash(&from));
+    if fs::read_to_string(&stamp).is_ok_and(|s| s == key) { return Ok(sdk); }
+    fs::remove_file(&stamp).ok();
     let parts = ["process", "signal", "terminal", "files", "tz", "regcomp", "start", "environment", "dl", "memory", "socket", "poll", "threads", "linux"].map(|n| (root().join(format!("sdk/libc/{n}.c")), dir.join(format!("{n}.o"))));
     for (source, object) in &parts { run(sdk.clang().args(["-Wall", "-Werror", "-D_GNU_SOURCE", "-mllvm", "-wasm-enable-sjlj", "-mexception-handling", "-c"]).args(source.ends_with("threads.c").then_some("-matomics")).arg(source).arg("-o").arg(object))?; }
     fs::remove_file(&sdk.ours).ok();
@@ -79,6 +87,7 @@ fn sdk() -> Res<Sdk> {
     // Nor a second choice of how main is called.
     fs::copy(sdk.libraries.join("libc.a"), dir.join("libc-all.a"))?;
     run(Command::new("llvm-ar").arg("d").arg(dir.join("libc-all.a")).arg("__main_void.c.obj"))?;
+    fs::write(&stamp, key)?;
     Ok(sdk)
 }
 
