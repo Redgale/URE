@@ -4,7 +4,7 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { after, afterEach, before, describe, test } from 'node:test';
-import { ROOT, boot, sh, tempFolder, terminal } from './helpers.mjs';
+import { ROOT, boot, screen, sh, tempFolder, terminal, until } from './helpers.mjs';
 
 const FIXTURES = path.join(ROOT, 'tests/fixtures/linux'), read = n => fs.readFileSync(path.join(FIXTURES, n), 'utf8');
 const LINUX = 'cc --target=wasm32-linux-musl';
@@ -83,6 +83,21 @@ for (const build of ['st', 'mt']) describe(`Linux programs, ${build}`, { timeout
     while (!fs.existsSync(there('ready'))) await pause(100);
     await pause(500); fs.writeFileSync(there('x'), 'one'); await pause(1000); fs.writeFileSync(there('x'), 'another'); await pause(1000); fs.unlinkSync(there('x'));
     assert.equal(await ended, '100 x\n8 x\n8 x\n200 x');
+  });
+  test('tmux, unmodified: a server in the background, terminals inside of the terminal', async () => {
+    const program = execFileSync('cargo', ['xtask', 'fixture', 'tmux'], { cwd: ROOT, encoding: 'utf8' }).trim().split('\n').at(-1), { page } = b;
+    fs.mkdirSync(disk('home/user/tm')); fs.copyFileSync(program, disk('home/user/tm/tmux'));
+    fs.writeFileSync(disk('home/user/tm/go.sh'), `./tmux -V; ./tmux -f /dev/null new-session -d -s one -x 80 -y 24 'exec bash --norc'; echo "new $?"
+for i in 1 2 3 4 5 6 7 8 9 10; do ./tmux capture-pane -p -t one | grep -q '[$]' && break; sleep 0.5; done
+./tmux send-keys -t one 'echo $((6*7)); stty size; ./tmux display -p "in #S"' Enter; for i in {1..30}; do ./tmux capture-pane -p -t one | grep -q '^in one' && break; sleep 0.5; done; ./tmux capture-pane -p -t one | grep -v '[$]' | grep .
+./tmux split-window -h -t one 'sleep 100'; ./tmux list-panes -t one -F '#{pane_index} #{pane_width}x#{pane_height}'
+./tmux kill-server; echo "kill $?"; sleep 1; ./tmux ls; echo "ls $?"\n`);
+    assert.equal(await sh(page, 'cd ~/tm; bash go.sh 2>&1; cd', 60000), 'tmux 3.6\nnew 0\n42\n24 80\nin one\n0 40x24\n1 39x24\nkill 0\nno server running on /tmp/tmux-1000/default\nls 1');
+    // In the window: the status line, then a command, then away from it while it goes on.
+    await page.keyboard.type('clear; cd ~/tm; ./tmux -f /dev/null new -s two "bash --norc"\n'); await until(async () => /\[two\] 0:/.test(await screen(page)), () => screen(page), 30000);
+    await page.keyboard.type('echo $((40+3))\n'); await until(async () => /^43$/m.test(await screen(page)), () => screen(page), 15000);
+    await page.keyboard.press('Control+b'); await page.keyboard.type('d'); await until(async () => /\[detached \(from session two\)\]/.test(await screen(page)), () => screen(page), 15000);
+    assert.match(await sh(page, './tmux ls; ./tmux kill-server; cd', 20000), /^two: 1 windows/);
   });
   test('fastfetch, unmodified, tells the truth about URE', async () => {
     const program = execFileSync('cargo', ['xtask', 'fixture', 'fastfetch'], { cwd: ROOT, encoding: 'utf8' }).trim().split('\n').at(-1);

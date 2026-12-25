@@ -28,7 +28,7 @@ mod python;
 mod r;
 mod stack;
 mod tls;
-mod unix;
+mod terminfo; mod tmux; mod unix;
 mod x11;
 mod serve;
 
@@ -85,6 +85,7 @@ fn main() {
         // Compiles the Go program in a directory for URE.
         Some("linux-go") if args.len() == 3 => fs::canonicalize(&args[1]).map_err(Into::into).and_then(|from| go::program(&from, &std::path::absolute(&args[2])?)),
         Some("fixture") if args.len() == 2 && args[1] == "lua" => lua_tests().map(|p| println!("{}", p.display())),
+        Some("fixture") if args.len() == 2 && args[1] == "tmux" => tmux::tmux().map(|p| println!("{}", p.display())),
         Some("fixture") if args.len() == 2 && args[1] == "fastfetch" => musl::fastfetch().map(|p| println!("{}", p.display())),
         Some("fixture") if args.len() == 2 => FIXTURES.iter().find(|(n, _)| *n == args[1]).ok_or_else(|| format!("no fixture {}", args[1]).into()).and_then(|(_, s)| packages::download(s.url, s.sha256)).map(|p| println!("{}", p.display())),
         _ => Err("usage: cargo xtask build [--testing] | packages rust|python|java|javafx|maven|jedit|bluej|node|x11|sdl|fltk|perl|ruby|php|go|dotnet|r|kotlin|autotools | fixture drjava|jgrasp|fastfetch|lua|perl|ruby|r|php | serve [port]".into()),
