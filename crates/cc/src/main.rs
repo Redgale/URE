@@ -81,6 +81,32 @@ fn ld(args: Vec<String>) -> i32 {
     code
 }
 
+/// Where a plan of Clang's is kept (`cc::Plan`), with all that it depends on.
+struct Kept { plan: cc::Plan, file: String, about: String }
+impl Kept {
+    fn of(args: &[String], name: &str, defaults: &[String]) -> Option<Kept> {
+        let plan = cc::Plan::of(args)?;
+        // Clang says it if the source is missing.
+        if !std::fs::metadata(&plan.source).is_ok_and(|m| m.is_file()) { return None; }
+        let clang = std::fs::metadata(format!("{TOOLS}/clang")).ok()?;
+        let made = clang.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?.as_millis();
+        let mut env: Vec<String> = std::env::vars().filter(|(k, _)| k.contains("PATH") && k != "PATH" || ["CCC_", "CLANG_", "LLVM_", "SOURCE_DATE_EPOCH", "TMP", "TEMP", "CC_", "NO_COLOR", "TERM"].iter().any(|p| k.starts_with(p))).map(|(k, v)| format!("{k}={v}")).collect();
+        env.sort();
+        let about = format!("{name}\n{}\n{made} {}\n{env:?}\n{defaults:?}\n{}", std::env::current_dir().ok()?.display(), clang.len(), plan.key);
+        let mut h = std::hash::DefaultHasher::new();
+        std::hash::Hash::hash(&about, &mut h);
+        Some(Kept { file: format!("/tmp/.cc-plans/{:016x}", std::hash::Hasher::finish(&h)), about, plan })
+    }
+    fn read(&self) -> Option<Vec<Vec<String>>> { self.plan.fill(std::fs::read_to_string(&self.file).ok()?.strip_prefix(&self.about)?.strip_prefix("\n\n")?) }
+    /// Another `cc` may read or write the same one meanwhile, so it appears as a whole.
+    fn write(&self, steps: &[Vec<String>]) {
+        let Some(kept) = self.plan.keep(steps) else { return };
+        let part = format!("{}.{}", self.file, sys(Req::Getpid).and_then(Val::num).unwrap_or_default());
+        std::fs::create_dir_all("/tmp/.cc-plans").ok();
+        if std::fs::write(&part, format!("{}\n\n{kept}", self.about)).and_then(|()| std::fs::rename(&part, &self.file)).is_err() { std::fs::remove_file(&part).ok(); }
+    }
+}
+
 fn main() {
     let mut args: Vec<String> = std::env::args().collect();
     let name = args.first().map_or("clang", |a| a.rsplit('/').next().unwrap_or(a));
@@ -97,17 +123,24 @@ fn main() {
     if linux && asks_target(&args) { println!("{LINUX}"); return; }
     if args.iter().any(|a| matches!(a.as_str(), "-###" | "--version" | "-help" | "--help" | "--help-hidden") || a.starts_with("-print-") || a.starts_with("--print-") || a.starts_with("-dump")) { exit(wait(start(command(&[]), [0, 1, 2])).code); }
 
-    let Ok(Val::Fds(r, w)) = sys(Req::Pipe) else { eprintln!("clang: cannot create a pipe"); exit(1) };
-    // Clang writes its plan byte by byte.
-    let pid = start_with(command(&["-###"]), [0, w, w], gathering(2));
-    close(w);
-    let out = String::from_utf8_lossy(&read_to_end(r).unwrap_or_default()).into_owned();
-    close(r);
-    let planned = wait(pid);
-    write_all(2, messages(&out).as_bytes()).ok();
-    if args.iter().any(|a| a == "-v") { write_all(2, about(&out, linux).as_bytes()).ok(); }
-    if planned.code != 0 { exit(planned.code); }
-    let mut todo = steps(&out).unwrap_or_else(|e| { eprintln!("clang: {e}"); exit(1) });
+    let kept = Kept::of(&args, &name, &if linux { linux_defaults(&args, columns) } else { defaults(&args, columns) });
+    let mut todo = kept.as_ref().and_then(Kept::read).unwrap_or_else(|| {
+        let Ok(Val::Fds(r, w)) = sys(Req::Pipe) else { eprintln!("clang: cannot create a pipe"); exit(1) };
+        // Clang writes its plan byte by byte.
+        let pid = start_with(command(&["-###"]), [0, w, w], gathering(2));
+        close(w);
+        let out = String::from_utf8_lossy(&read_to_end(r).unwrap_or_default()).into_owned();
+        close(r);
+        let planned = wait(pid);
+        let said = messages(&out);
+        write_all(2, said.as_bytes()).ok();
+        if args.iter().any(|a| a == "-v") { write_all(2, about(&out, linux).as_bytes()).ok(); }
+        if planned.code != 0 { exit(planned.code); }
+        let todo = steps(&out).unwrap_or_else(|e| { eprintln!("clang: {e}"); exit(1) });
+        // What it warned about it must say each time.
+        if let Some(k) = &kept && said.is_empty() { k.write(&todo); }
+        todo
+    });
     let folders = std::env::var("LIBRARY_PATH").ok();
     for s in &mut todo { cc::library_path(s, folders.as_deref()); }
 

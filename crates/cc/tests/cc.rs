@@ -135,3 +135,31 @@ Build config: +assertions
     // What has a meaning is refused by the linker, and other tools have options of their own.
     for l in ["wasm-ld --defsym=a=1 a.o", "clang -cc1 --as-needed"] { assert_eq!(cc::for_wasm(v(l)), v(l)); }
 }
+/// A Makefile compiles many files with the same options, and Clang's plans for them differ only in names.
+#[test] fn a_plan_serves_every_file_with_the_same_options() {
+    let (a, b) = (cc::Plan::of(&v("-O2 -g -MD -MF alpha.d -c alpha.c -o alpha.o")).unwrap(), cc::Plan::of(&v("-O2 -g -MD -MF beta.d -c sub/beta.c -o out/beta.o")).unwrap());
+    assert_eq!(a.key, b.key); assert_eq!((a.source.as_str(), b.source.as_str()), ("alpha.c", "sub/beta.c"));
+    let made = vec![v("clang -cc1 -main-file-name alpha.c -dependency-file alpha.d -MT alpha.o -O2 -o alpha.o -x c alpha.c")];
+    let kept = a.keep(&made).unwrap();
+    assert_eq!(b.fill(&kept).unwrap(), [v("clang -cc1 -main-file-name beta.c -dependency-file beta.d -MT out/beta.o -O2 -o out/beta.o -x c sub/beta.c")]);
+    assert_eq!(a.fill(&kept).unwrap(), made);
+}
+#[test] fn without_a_name_the_object_is_named_after_the_source() {
+    let (a, b) = (cc::Plan::of(&v("-c alpha.c")).unwrap(), cc::Plan::of(&v("-c sub/beta.gen.c")).unwrap());
+    let kept = a.keep(&[v("clang -cc1 -main-file-name alpha.c -o alpha.o -x c alpha.c")]).unwrap();
+    assert_eq!(b.fill(&kept).unwrap(), [v("clang -cc1 -main-file-name beta.gen.c -o beta.gen.o -x c sub/beta.gen.c")]);
+    assert_ne!(a.key, cc::Plan::of(&v("-c beta.c -o beta.o")).unwrap().key, "with -MD Clang names the dependency file differently");
+}
+#[test] fn other_options_or_languages_need_another_plan() {
+    let key = |s: &str| cc::Plan::of(&v(s)).unwrap().key;
+    for other in ["-O2 -c a.c -o a.o", "-c a.cc -o a.o", "-DX -c a.c -o a.o", "-c a.c -MF a.d -o a.o"] { assert_ne!(key("-c a.c -o a.o"), key(other), "{other}"); }
+}
+#[test] fn what_is_not_certain_is_planned_by_clang() {
+    for s in ["a.c -o a", "-c a.c b.c", "-c a.o", "-c @args", "-c a.c -v", "-c -", "-c a.c -save-temps", "-c a.c -MD", "-c a.c -o -", "-c a.S -o a.o", "-c -x c++ a.c", "-c a.c --config=x", "-S a.c", "-E a.c", "-c a.c -o", "-c a.c -###"] { assert!(cc::Plan::of(&v(s)).is_none(), "{s}"); }
+    // A name that is also something else cannot be told apart in the plan.
+    assert!(cc::Plan::of(&v("-D a.c -c a.c -o a.o")).is_none()); assert!(cc::Plan::of(&v("-c a.c -o a.c")).is_none());
+    let p = cc::Plan::of(&v("-c a.c -o a.o")).unwrap();
+    assert!(p.keep(&[v("clang -cc1 -o /tmp/a-12.s -x c a.c"), v("clang -cc1as -o a.o /tmp/a-12.s")]).is_none(), "two steps");
+    assert!(p.keep(&[v("clang -cc1 -main-file-name a.c -split-dwarf-file=a.o -o a.o -x c a.c")]).is_none(), "a name inside of a word");
+    assert!(p.fill("something else").is_none());
+}

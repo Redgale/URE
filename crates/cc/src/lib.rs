@@ -229,3 +229,58 @@ pub fn linux_link_line(mut l: Vec<String>) -> Vec<String> {
     l.push(format!("{LINUX_LIBRARIES}/crtn.o"));
     l
 }
+
+/// Clang's plan for one source file, which serves others that are compiled with the same options: only names differ. Asking Clang starts the
+/// whole compiler once more for each file. Whatever is not certain gives `None`, and Clang is asked.
+pub struct Plan { /// The options, without names.
+    pub key: String, pub source: String, names: Vec<(char, String)> }
+/// Stands before the letter of a name, and is in no command.
+const NAME: char = '\u{1}';
+impl Plan {
+    pub fn of(args: &[String]) -> Option<Plan> {
+        let (mut key, mut names, mut source, mut compiles): (Vec<String>, Vec<(char, String)>, Option<String>, bool) = (vec![], vec![], None, false);
+        let mut all = args.iter();
+        while let Some(a) = all.next() {
+            // These ask for more steps or files, bring options from elsewhere, or say what the source is.
+            if a == "-" || a.contains([NAME, '\n']) || ["@", "-save-temps", "--save-temps", "--config", "-x", "-###", "-S", "-E", "-M", "-gsplit-dwarf", "-ftime", "-foffload", "--driver", "-ccc", "-fmodule", "-serialize", "--serialize"].iter().any(|p| a.starts_with(p)) && !matches!(a.as_str(), "-MD" | "-MMD" | "-MP" | "-MF") || matches!(a.as_str(), "-v" | "-fsyntax-only") { return None; }
+            match a.as_str() {
+                "-c" => { compiles = true; key.push(a.clone()); }
+                "-o" | "-MF" => { let (l, n) = (if a == "-o" { 'o' } else { 'd' }, all.next()?); if n == "-" || names.iter().any(|(m, _)| *m == l) { return None; } names.push((l, n.clone())); key.extend([a.clone(), format!("{NAME}{l}")]); }
+                _ if !a.starts_with('-') && [".c", ".cc", ".cpp", ".cxx", ".C"].iter().any(|e| a.ends_with(e)) => { if source.replace(a.clone()).is_some() { return None; } key.push(format!("{NAME}s{}", &a[a.rfind('.')?..])); }
+                _ => key.push(a.clone()),
+            }
+        }
+        let source = source.filter(|_| compiles)?;
+        let has = |l| names.iter().any(|(m, _)| *m == l);
+        // Clang makes up the name of that file.
+        if !has('d') && args.iter().any(|a| a == "-MD" || a == "-MMD") { return None; }
+        let base = source.rsplit('/').next()?.to_string();
+        if !has('o') { names.push(('o', format!("{}.o", &base[..base.rfind('.')?]))); }
+        names.push(('s', source.clone()));
+        if names.iter().enumerate().any(|(i, (_, n))| n.is_empty() || key.contains(n) || names[..i].iter().any(|(_, m)| m == n)) { return None; }
+        // It may be the source's own name.
+        if base != source && (names.iter().any(|(_, n)| *n == base) || key.contains(&base)) { return None; }
+        names.push(('b', base));
+        Some(Plan { key: key.join("\n"), source, names })
+    }
+    /// The plan in a form for `fill`, if it is one step in which every name is a word of its own.
+    pub fn keep(&self, steps: &[Vec<String>]) -> Option<String> {
+        let [step] = steps else { return None };
+        if step.get(1)? != "-cc1" { return None; }
+        let mut out = vec![];
+        for (i, w) in step.iter().enumerate() {
+            if w.contains([NAME, '\n']) { return None; }
+            let own = i.checked_sub(1).and_then(|i| step.get(i)).is_some_and(|b| b == "-main-file-name");
+            match self.names.iter().find(|(l, n)| n == w && own == (*l == 'b')) {
+                Some((l, _)) => out.push(format!("{NAME}{l}")),
+                None if self.names.iter().any(|(_, n)| w.contains(n.as_str())) => return None,
+                None => out.push(w.clone()),
+            }
+        }
+        Some(out.join("\n"))
+    }
+    pub fn fill(&self, kept: &str) -> Option<Vec<Vec<String>>> {
+        let step: Vec<String> = kept.split('\n').map(|w| match w.strip_prefix(NAME) { Some(l) => self.names.iter().find(|(m, _)| l.starts_with(*m)).map(|(_, n)| n.clone()), None => Some(w.into()) }).collect::<Option<_>>()?;
+        (step.get(1)? == "-cc1").then_some(vec![step])
+    }
+}

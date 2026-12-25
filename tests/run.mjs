@@ -4,7 +4,7 @@
 //   node tests/run.mjs quick          a few minutes: does the system start, do shell, files, programs and compilers work
 //   node tests/run.mjs full           everything; before a merge into main
 //   node tests/run.mjs bash java:mt   these files, or one build of them
-//   … --jobs N   at most N at once   … --list   only say what would run   … --here   no copy
+//   … --jobs N   room for N light jobs (a heavy one takes the room of one and a half)   … --list   only say what would run   … --here   no copy
 //
 // What failed last time runs first, then the longest. Failures are printed when they happen. A job that failed runs once more by itself at
 // the end: if it passes then, it is reported as "only alone", and the result is not a complete success.
@@ -16,7 +16,7 @@ import { fileURLToPath } from 'node:url';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..'), STATE = path.join(ROOT, 'target/suite'), COPY = path.join(STATE, 'copy');
 const args = process.argv.slice(2), flag = n => { const i = args.indexOf(`--${n}`); return i >= 0 && !!args.splice(i, 1); };
-const at = args.indexOf('--jobs'), most = at >= 0 ? +args.splice(at, 2)[1] : 7, list = flag('list'), here = flag('here'), wanted = args.length ? args : ['changed'];
+const at = args.indexOf('--jobs'), most = at >= 0 ? +args.splice(at, 2)[1] : 6, list = flag('list'), here = flag('here'), wanted = args.length ? args : ['changed'];
 const files = fs.readdirSync(path.join(ROOT, 'tests/browser')).filter(f => f.endsWith('.test.mjs')).map(f => f.slice(0, -9));
 const json = (f, or) => { try { return JSON.parse(fs.readFileSync(path.join(STATE, f), 'utf8')); } catch { return or; } }, keep = (f, v) => fs.writeFileSync(path.join(STATE, f), JSON.stringify(v, null, 1));
 const git = (...a) => execFileSync('git', a, { cwd: ROOT, encoding: 'utf8', maxBuffer: 1 << 28 });
@@ -65,6 +65,8 @@ for (const n of names) {
   for (const build of splits(f) ? (b ? [b] : ['st', 'mt']) : ['all']) jobs.set(`${f} ${build}`, { f, build });
 }
 const times = json('times.json', {}), failedBefore = new Set(json('failed.json', []));
+// Each of these keeps several cores busy. More than four at once took nearly twice as long each, and ran out of time.
+const HEAVY = new Set([...JAVA, 'dotnet', 'go', 'rust', 'r', 'autotools']), weight = j => HEAVY.has(jobs.get(j).f) ? 1.5 : 1;
 // These measure times, or need the screen for themselves.
 const ALONE = new Set(['desktop', 'jgrasp', 'firefox']);
 const order = [...jobs.keys()].sort((a, b) => failedBefore.has(b) - failedBefore.has(a) || (times[b] ?? 120) - (times[a] ?? 120));
@@ -96,25 +98,37 @@ const began = Date.now(), commit = git('rev-parse', 'HEAD').trim(), clean = !git
 if (!here) console.log(`copied in ${Math.round((Date.now() - began) / 1000)} s; work and builds can go on`);
 
 // ---- Running ----
-const out = path.join(STATE, 'out'); fs.rmSync(out, { recursive: true, force: true }); fs.mkdirSync(out);
+const out = path.join(STATE, here ? 'out-here' : 'out'); fs.rmSync(out, { recursive: true, force: true }); fs.mkdirSync(out);
 const clock = () => { const s = Math.round((Date.now() - began) / 1000); return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`; };
+const children = new Set();
+// The tests close their browsers then.
+for (const sig of ['SIGTERM', 'SIGINT']) process.on(sig, () => { for (const p of children) p.kill('SIGTERM'); setTimeout(() => process.exit(130), 3000); });
 function run(job, again) {
   const { f, build } = jobs.get(job), file = path.join(out, `${f}-${build}${again ? '-again' : ''}.tap`), start = Date.now(), fd = fs.openSync(file, 'w');
   const pick = build === 'all' ? [] : [`--test-name-pattern=(, |\\()${build}\\b`];
   const p = spawn('node', ['--test', '--test-concurrency=1', '--test-reporter=tap', ...pick, `tests/browser/${f}.test.mjs`], { cwd: dir, stdio: ['ignore', fd, fd] });
+  children.add(p);
+  let told = 0;
+  const failures = () => {
+    const all = [...fs.readFileSync(file, 'utf8').matchAll(/^( *)not ok \d+ - (.*)\n\1  ---\n([\s\S]*?)\n\1  \.\.\./gm)].filter(m => !/type: 'suite'|subtestsFailed/.test(m[3]));
+    for (const m of all.slice(told)) console.log(`${clock()} FAIL ${job}: ${m[2]}\n${m[3].split('\n').filter(l => !/duration_ms|type:|location:|failureType|^\s*$/.test(l)).slice(0, 14).map(l => `       ${l.trim().slice(0, 160)}`).join('\n')}`);
+    told = all.length;
+  };
+  const watch = setInterval(failures, 3000);
   return new Promise(done => p.on('close', code => {
-    fs.closeSync(fd); const tap = fs.readFileSync(file, 'utf8'), n = k => +(tap.match(new RegExp(`^# ${k} (\\d+)`, 'm'))?.[1] ?? 0), s = Math.round((Date.now() - start) / 1000);
+    clearInterval(watch); children.delete(p); fs.closeSync(fd); failures();
+    const tap = fs.readFileSync(file, 'utf8'), n = k => +(tap.match(new RegExp(`^# ${k} (\\d+)`, 'm'))?.[1] ?? 0), s = Math.round((Date.now() - start) / 1000);
     const ok = code === 0 && n('pass') + n('skipped') > 0 && !n('fail') && !n('cancelled'); if (ok) times[job] = s;
     console.log(`${clock()} ${ok ? 'ok  ' : 'FAIL'} ${job}, ${s} s, ${n('pass')} passed${n('skipped') ? `, ${n('skipped')} skipped` : ''}`);
-    if (!ok) for (const m of tap.matchAll(/^( *)not ok \d+ - (.*)\n\1  ---\n([\s\S]*?)\n\1  \.\.\./gm)) if (!/type: 'suite'|subtestsFailed/.test(m[3])) console.log(`     ${m[2]}\n${m[3].split('\n').filter(l => !/duration_ms|type:|location:|failureType|^\s*$/.test(l)).slice(0, 14).map(l => `       ${l.trim().slice(0, 160)}`).join('\n')}`);
     done(ok);
   }));
 }
 /** Room for one more: tests that wait for a busy computer fail for no reason. */
 const room = n => n < 2 || os.loadavg()[0] < os.cpus().length * 0.9 && +fs.readFileSync('/proc/meminfo', 'utf8').match(/MemAvailable:\s+(\d+)/)[1] > 5 << 20;
-const failed = [], waiting = order.filter(j => !ALONE.has(jobs.get(j).f)), running = new Set();
+const failed = [], waiting = order.filter(j => !ALONE.has(jobs.get(j).f)), running = new Set(); let used = 0;
 while (waiting.length || running.size) {
-  if (waiting.length && running.size < most && room(running.size)) { const j = waiting.shift(), p = run(j).then(ok => { running.delete(p); if (!ok) failed.push(j); }); running.add(p); await new Promise(r => setTimeout(r, 3000)); }
+  const next = waiting.findIndex(j => used + weight(j) <= most);
+  if (next >= 0 && room(running.size)) { const [j] = waiting.splice(next, 1); used += weight(j); const p = run(j).then(ok => { running.delete(p); used -= weight(j); if (!ok) failed.push(j); }); running.add(p); await new Promise(r => setTimeout(r, 3000)); }
   else await Promise.race([...running, new Promise(r => setTimeout(r, 5000))]);
 }
 for (const j of order.filter(j => ALONE.has(jobs.get(j).f))) if (!await run(j)) failed.push(j);

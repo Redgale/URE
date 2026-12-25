@@ -164,6 +164,17 @@ for (const build of ['st', 'mt']) describe(`C and C++, ${build}`, { timeout: 400
       'go.sh': 'cc -c main.c; cc -c one.c -o f.o; ln f.o kept.o; cc -c two.c -o f.o; cc f.o main.o -o t && ./t; cc kept.o main.o -o t && ./t\ncc -c bad.c -o f.o 2>/dev/null; echo "bad $?"; cc f.o main.o -o t && ./t; cc -c bad.c 2>/dev/null; ls bad.o 2>/dev/null\ncc -c one.c -o /dev/null; echo "null $?"; test -c /dev/null && echo device\ncc -c three.s && cc three.o main.o -o t && ./t\ncc -c -MD -MF - one.c; cc -c one.c -o - | cmp - one.o && echo same; cc -c one.c -o no/one.o 2>/dev/null; echo "folder $?"; ls *.tmp 2>/dev/null; true\n' }, 'objects');
     assert.equal(await sh(b.page, 'cd ~/objects; sh go.sh; cd', 90000), '2\n1\nbad 1\n2\nnull 0\ndevice\n3\none.o: one.c\nsame\nfolder 1');
   });
+  test('files that are compiled alike share one plan, and what is wrong is still said each time', async () => {
+    put({ 'one.c': '#include "n.h"\nint one(void) { return N; }\n', 'sub/two.c': '#include "n.h"\nint two(void) { return N + 1; }\n', 'main.c': '#include <stdio.h>\nint one(void), two(void);\nint main(void) { printf("%d %d\\n", one(), two()); }\n', 'a/n.h': '#define N 1\n', 'b/n.h': '#define N 5\n', 'bad.c': 'int f(void) { return x; }\n',
+      'go.sh': `rm -rf /tmp/.cc-plans
+for i in a b; do cc -I$i -MMD -MF one.d -c one.c -o one.o && cc -I$i -MMD -MF two.d -c sub/two.c -o two.o && cc -c main.c && cc one.o two.o main.o -o p && ./p; cat two.d | tr -d '\\\\\\n' | tr -s ' '; echo; done
+ls /tmp/.cc-plans | wc -l
+cc -Ia -c sub/two.c && ls two.o
+for i in 1 2; do cc -c bad.c 2>&1 | grep -c "bad.c:1:.*undeclared"; cc -c none.c 2>&1 | grep -c "no such file"; cc -Wl,-x -c main.c 2>&1 | grep -c unused; done
+C_INCLUDE_PATH=b cc -c one.c && echo found; cc -c one.c 2>/dev/null || echo missing
+`.trim() + '\n' }, 'plans');
+    assert.equal(await sh(b.page, 'cd ~/plans; bash go.sh; cd', 90000), '1 2\ntwo.o: sub/two.c a/n.h\n5 6\ntwo.o: sub/two.c b/n.h\n3\ntwo.o\n1\n1\n1\n1\n1\n1\nfound\nmissing');
+  });
   // What the C library calls in URE is none of the program's business: these are names that it had taken once.
   test('a program has all names for itself that do not belong to C or POSIX', async () => {
     const functions = 'alarm_computing alarm_real borrow call_ure computed_ms deeper exit_thread interrupt_thread poll_signals start_thread take_signals tell_kernel wait_for wait_for_signal wait_thread wake_thread yield_thread'.split(' ');
