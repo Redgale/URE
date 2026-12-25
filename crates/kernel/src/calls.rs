@@ -985,18 +985,31 @@ impl Kernel {
         }
         Err(Error::new(Code::ENOENT, format!("{name}: command not found")))
     }
+    /// What kind of program this file is. That is remembered as long as its time and size stay the same: the browser takes long to open a file.
+    async fn kind_of(&self, path: &str) -> Result<Program> {
+        let s = self.vfs.look(path).await.ok();
+        if let (Some(s), Some((t, n, kind))) = (&s, self.heads.borrow().get(path)) && (*t, *n) == (s.mtime_ms, s.size) { return Ok(kind.clone()); }
+        let node = match self.vfs.open(path, OpenFlags { read: true, ..OpenFlags::default() }).await { Err(e) if e.code == Code::EISDIR => return Err(Error::new(Code::EACCES, format!("{path}: is a directory"))), r => r? };
+        let head = self.vfs.read(&node, 0, 512).await;
+        self.vfs.release(node);
+        let head = head?;
+        // Neither its contents nor its mode say that it is a program.
+        let looks = exec::looks_like_program(&head);
+        if !looks && self.vfs.stat(path).await?.mode.is_none() { return Err(Error::new(Code::EACCES, path)); }
+        let kind = exec::identify(path, &head)?;
+        if let Some(s) = s.filter(|_| looks) {
+            let mut heads = self.heads.borrow_mut();
+            if heads.len() >= 512 { heads.clear(); }
+            heads.insert(path.into(), (s.mtime_ms, s.size, kind.clone()));
+        }
+        Ok(kind)
+    }
     /// Follows `#!` lines to a WASM file. Returns its path and the final arguments.
     /// `script` is the name a script sees, if not the one it was started by.
     pub(super) async fn resolve_program(&self, p: &Proc, mut path: String, mut argv: Vec<String>, env: &[(String, String)], mut script: Option<String>) -> Result<(String, Vec<String>)> {
         for _ in 0..5 {
             self.check(p, &path, false).await?; self.may(p, &path, 1).await?;
-            let node = match self.vfs.open(&path, OpenFlags { read: true, ..OpenFlags::default() }).await { Err(e) if e.code == Code::EISDIR => return Err(Error::new(Code::EACCES, format!("{path}: is a directory"))), r => r? };
-            let head = self.vfs.read(&node, 0, 512).await;
-            self.vfs.release(node);
-            let head = head?;
-            // Neither its contents nor its mode say that it is a program.
-            if !exec::looks_like_program(&head) && self.vfs.stat(&path).await?.mode.is_none() { return Err(Error::new(Code::EACCES, path)); }
-            match exec::identify(&path, &head)? {
+            match self.kind_of(&path).await? {
                 Program::Wasm => return Ok((path, argv)),
                 Program::Applet(target) => {
                     // A program of many chooses by this name.
@@ -1021,7 +1034,7 @@ impl Kernel {
         Err(Error::new(Code::ELOOP, path))
     }
     pub(super) async fn module(&self, path: &str) -> Result<(Module, Rc<ModuleInfo>)> {
-        let s = self.vfs.stat(path).await?;
+        let s = self.vfs.look(path).await?;
         if let Some((t, n, m, i)) = self.modules.borrow().get(path) && *t == s.mtime_ms && *n == s.size { return Ok((m.clone(), i.clone())); }
         let node = self.vfs.open(path, OpenFlags { read: true, ..OpenFlags::default() }).await?;
         let bytes = self.vfs.read(&node, 0, usize::MAX).await;

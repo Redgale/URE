@@ -18,13 +18,24 @@ The free part of the stack is not kept. Memory cannot shrink, so Bash makes room
 
 A script without `#!` is run by a new Bash instead of the copy.
 
-**Measured** in Chrome, milliseconds, before (after ADR 0039's changes of the same day) and after:
+**Substitutions.** `$(program …)` starts its program the same way, if the text is one plain command. Aliases and traps keep the true fork.
+
+**What else made a start slow**, found with the same measurements:
+- The child asked the kernel about 20 small things, each with a wait. It now has a copy of what the runtime knows of Bash (`Ahead::child`), and what it saw of files goes back to Bash.
+- The runtime knows which descriptors are open and which stay behind at an `exec`, and answers for them.
+- The kernel opened the program's file and read its first bytes at each start, twice for `sed` and others that are names in one large program. The browser answers such questions from another process, in up to 4 ms while it is busy. The kernel now remembers what kind of program a file is while its time and size stay the same.
+- Ready workers are replaced one at a time, not all at once.
+
+**Measured** in Chrome, in milliseconds. Before is the state after the first changes of the same day (four ready workers, ADR 0039):
 
 | | multithreaded | single-threaded |
 |---|---|---|
-| `true` | 12 → 8 | 13.5 → 10 |
-| `cat \| sed` | 20 → 13 | 22 → 16 |
-| `cat \| sed \| grep \| cat` | 40 → 25 | 38 → 28 |
+| `true` | 12 → 6.5 | 13.5 → 7.3 |
+| `cat \| sed` | 20 → 10 | 22 → 12 |
+| `cat \| sed \| grep \| cat` | 40 → 22 | 38 → 19 |
+| `x=$(sed … f)` | 17.5 → 9 | 20 → 12 |
+
+The four-part pipeline takes 22 or 28 ms depending on what the script did before. Why is not known. More ready workers do not change it.
 
 **Tested** by `tests/browser/children.test.mjs`: a script about programs, pipes, redirections and signals prints exactly what GNU Bash 5.3 prints on Linux. Bash's own test suite gives the same 80 of 86 as before, in both builds.
 

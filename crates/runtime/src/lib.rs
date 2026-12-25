@@ -134,7 +134,7 @@ impl Core {
         if let Some((_, asks, asked)) = instead {
             return usi::encode(&usi::decode::<Reply>(&reply).and_then(|r| match asks { Req::Look { at, .. } => ahead.looked(at.clone(), r, now), Req::ReadOn { .. } => ahead.ran(asks, r, *asked, now), _ => ahead.opened(r, *asked, now) }));
         }
-        if plain.is_some_and(ahead::Ahead::opens) && let Ok(Ok(v)) = usi::decode::<Reply>(&reply) { ahead.is_open(&v); }
+        if plain.is_some_and(ahead::Ahead::opens) && let Ok(Ok(v)) = usi::decode::<Reply>(&reply) { ahead.is_open(plain.unwrap(), &v); }
         reply
     }
     /// Whether a child that runs in this memory has its own `ahead`.

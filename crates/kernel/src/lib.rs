@@ -119,11 +119,13 @@ impl Proc {
 }
 
 type Compiled = (f64, u64, Module, Rc<ModuleInfo>);
+/// What the first bytes of a file with this time and size say.
+type Head = (f64, u64, exec::Program);
 pub struct Kernel {
     /// How often somebody may see something else than before.
     regrants: Cell<u32>, /** Terminals by their numbers. */ ttys: RefCell<BTreeMap<u32, Weak<Tty>>>,
     me: Weak<Kernel>, pub vfs: Vfs, host: Rc<dyn Host>, clock: Rc<dyn Clock>, /** When the system started. */ booted_ms: f64,
-    procs: RefCell<BTreeMap<Pid, Rc<Proc>>>, next_pid: Cell<Pid>, modules: RefCell<HashMap<String, Compiled>>,
+    procs: RefCell<BTreeMap<Pid, Rc<Proc>>>, next_pid: Cell<Pid>, modules: RefCell<HashMap<String, Compiled>>, heads: RefCell<HashMap<String, Head>>,
     locks: Rc<lock::Locks>, watchers: Rc<inotify::Watchers>, next_pair: Cell<u64>, /** Those with a name that somebody has open, by their number. */ pipes: RefCell<HashMap<u64, Weak<Pipe>>>, sockets: Rc<socket::Names>, clipboard: Rc<clipboard::Clipboard>, demand: demand::Demand, windows: RefCell<BTreeMap<u32, Weak<Window>>>, next_window: Cell<u32>,
     sounds: RefCell<BTreeMap<u32, Weak<Sound>>>, next_sound: Cell<u32>, /** The number of the request that runs now, if it has one (`Req::Keyed`). */ key: Cell<u32>, load: work::Load, net: Rc<net::Net>, machine: usi::Machine,
 }
@@ -131,7 +133,7 @@ pub struct Kernel {
 impl Kernel {
     pub fn new(vfs: Vfs, host: Rc<dyn Host>, clock: Rc<dyn Clock>) -> Rc<Kernel> {
         let (also, later) = (clock.clone(), clock.clone());
-        let k = Rc::new_cyclic(|me| Kernel { regrants: Cell::new(0), ttys: RefCell::default(), me: me.clone(), vfs, machine: host.machine(), net: net::Net::new(host.clone()), clipboard: clipboard::Clipboard::new(host.clone()), host, load: work::Load::new(clock.steady_ms()), booted_ms: clock.steady_ms(), clock, procs: RefCell::default(), next_pid: Cell::new(1), modules: RefCell::default(), locks: Rc::default(), watchers: inotify::Watchers::new(also), next_pair: Cell::default(), pipes: RefCell::default(), sockets: Rc::default(), demand: demand::Demand::default(), windows: RefCell::default(), next_window: Cell::new(1), key: Cell::default(), sounds: RefCell::default(), next_sound: Cell::new(1) });
+        let k = Rc::new_cyclic(|me| Kernel { heads: RefCell::default(), regrants: Cell::new(0), ttys: RefCell::default(), me: me.clone(), vfs, machine: host.machine(), net: net::Net::new(host.clone()), clipboard: clipboard::Clipboard::new(host.clone()), host, load: work::Load::new(clock.steady_ms()), booted_ms: clock.steady_ms(), clock, procs: RefCell::default(), next_pid: Cell::new(1), modules: RefCell::default(), locks: Rc::default(), watchers: inotify::Watchers::new(also), next_pair: Cell::default(), pipes: RefCell::default(), sockets: Rc::default(), demand: demand::Demand::default(), windows: RefCell::default(), next_window: Cell::new(1), key: Cell::default(), sounds: RefCell::default(), next_sound: Cell::new(1) });
         let me = Rc::downgrade(&k);
         k.vfs.on_outside(Box::new(move |path, what| if let Some(k) = me.upgrade().filter(|k| k.watchers.any()) && k.watchers.report(path, what) { later.after(0.0, async move { while let Some((path, what)) = k.watchers.reported() { k.outside(path, what).await; } }.boxed_local()); }));
         k

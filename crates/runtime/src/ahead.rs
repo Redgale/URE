@@ -46,6 +46,8 @@ pub struct Ahead {
     masks: Option<Masks>,
     /// Descriptors that are surely open, and whether there are no others.
     open: (BTreeSet<Fd>, bool),
+    /// Whether these stay behind when another program takes this one's place.
+    stays: HashMap<Fd, bool>,
     /// The kernel should hear what is untold now.
     urgent: bool,
     /// How often something went to the kernel or came from it.
@@ -75,16 +77,27 @@ impl Ahead {
     }
     /// This descriptor will be something else, or nothing.
     fn no_folder(&mut self, fd: Fd) {
+        self.stays.remove(&fd);
         if self.dirs.contains(&fd) { self.dirs.retain(|d| *d != fd); self.seen.retain(|at, _| at.dir != Some(fd)); self.moved = true; }
     }
     /// Whether the answer to this names descriptors that are open from then on.
-    pub fn opens(req: &Req) -> bool { matches!(req, Req::Pipe | Req::Open { .. } | Req::LinkOpen { .. } | Req::Dup { .. } | Req::DupAbove { .. }) }
-    pub fn is_open(&mut self, val: &Val) { match val { Val::Fds(a, b) => self.open.0.extend([*a, *b]), Val::Num(fd) => { self.open.0.insert(*fd as Fd); } _ => {} } }
+    pub fn opens(req: &Req) -> bool { matches!(req, Req::Pipe | Req::Open { .. } | Req::LinkOpen { .. } | Req::Dup { .. } | Req::DupAbove { .. } | Req::CloseOnExec { .. }) }
+    pub fn is_open(&mut self, req: &Req, val: &Val) {
+        let mut opened = |fd, stays: Option<bool>| { self.open.0.insert(fd); match stays { Some(s) => self.stays.insert(fd, s), None => self.stays.remove(&fd) }; };
+        match (req, val) {
+            (_, Val::Fds(a, b)) => for fd in [*a, *b] { opened(fd, Some(false)); },
+            (Req::CloseOnExec { fd, .. }, Val::Num(n)) => opened(*fd, Some(*n != 0)),
+            (Req::DupAbove { cloexec, .. }, Val::Num(fd)) => opened(*fd as Fd, Some(*cloexec)),
+            (Req::Dup { fd, to }, Val::Num(new)) => if *to != Some(*fd) { opened(*new as Fd, Some(false)) },
+            (_, Val::Num(fd)) => opened(*fd as Fd, None),
+            _ => {}
+        }
+    }
     /// For a child that begins in this memory (`linux::borrow`) when the kernel knows everything: it has what this process has, but no
     /// signals wait for it.
     pub fn child(&mut self) -> Ahead {
         Ahead {
-            seen: std::mem::take(&mut self.seen), dirs: self.dirs.clone(), last: self.last, open: (self.open.0.clone(), false), off: self.off,
+            seen: std::mem::take(&mut self.seen), dirs: self.dirs.clone(), last: self.last, open: (self.open.0.clone(), false), stays: self.stays.clone(), off: self.off,
             masks: self.masks.as_ref().map(|m| Masks { told: m.told, held: None, times: 0, waits: false }), ..Ahead::default()
         }
     }
@@ -100,6 +113,8 @@ impl Ahead {
         let r = match req {
             Req::Close { fd } => open.remove(fd).then_some(Val::Unit),
             Req::Dup { fd, to: Some(to) } if open.contains(fd) && (*to <= 2 || open.contains(to)) => { open.insert(*to); Some(Val::Num(*to as u64)) }
+            Req::CloseOnExec { fd, to: None } if open.contains(fd) => return self.stays.get(fd).map(|s| Val::Num(*s as u64)),
+            Req::CloseOnExec { fd, to: Some(to) } if open.contains(fd) => { self.stays.insert(*fd, *to); Some(Val::Num(*to as u64)) }
             // It is another file then, or none.
             Req::Renumber { from, .. } => { open.remove(from); None }
             _ => None,
@@ -301,7 +316,7 @@ mod tests {
     }
     #[test] fn what_was_opened_is_open_until_it_is_closed() {
         let mut a = Ahead::default(); let close = |fd| Req::Close { fd }; let look = |a: &mut Ahead, fd| { let p = At { dir: Some(fd), path: "x".into() }; a.looked(p.clone(), Ok(Val::Looked { found: file(), since: Some(A) }), 0.0).unwrap(); Req::Stat { at: p } };
-        assert!(Ahead::opens(&Req::Pipe)); a.leaves(); a.came(A, false, 0.0); a.is_open(&Val::Fds(3, 4));
+        assert!(Ahead::opens(&Req::Pipe)); a.leaves(); a.came(A, false, 0.0); a.is_open(&Req::Pipe, &Val::Fds(3, 4));
         assert_eq!(a.answer(&close(3), 0.0), Some(Ok(Val::Unit))); a.tells(); assert_eq!(a.answer(&close(3), 0.0), None);
         // The file that the program is busy with is closed elsewhere.
         let asked = a.events; a.leaves(); a.came(A, false, 0.0); a.opened(Ok(Val::Opened { fd: 7, info: Some(info(5)), data: None }), asked, 0.0).unwrap();
@@ -310,6 +325,16 @@ mod tests {
         a.leaves(); a.came(A, false, 0.0); let (root, five) = (look(&mut a, 1000), look(&mut a, 5));
         a.answer(&Req::Dup { fd: 4, to: Some(1) }, 0.0); a.tells(); a.came(A, false, 0.0); assert!(a.answer(&root, 0.0).is_some() && a.answer(&five, 0.0).is_some());
         a.answer(&Req::Dup { fd: 4, to: Some(5) }, 0.0); a.leaves(); a.came(A, false, 0.0); assert!(a.answer(&root, 0.0).is_some()); assert_eq!(a.answer(&five, 0.0), None);
+    }
+    /// Bash asks this of each descriptor that it saves, several times.
+    #[test] fn whether_a_descriptor_stays_behind_is_known() {
+        let ask = |fd| Req::CloseOnExec { fd, to: None }; let set = |fd, to| Req::CloseOnExec { fd, to: Some(to) }; let is = |b: bool| Some(Ok(Val::Num(b as u64)));
+        let mut a = Ahead::default(); a.begin(&usi::Begin { fds: vec![0, 1, 2], ..usi::Begin::default() }, 0.0);
+        assert_eq!(a.answer(&ask(1), 0.0), None); a.is_open(&ask(1), &Val::Num(0)); assert_eq!(a.answer(&ask(1), 0.0), is(false));
+        a.is_open(&Req::DupAbove { fd: 1, least: 10, cloexec: true }, &Val::Num(10)); assert_eq!(a.answer(&ask(10), 0.0), is(true));
+        assert_eq!(a.answer(&set(10, false), 0.0), is(false)); assert_eq!(a.tells(), Some(Req::Told { what: vec![set(10, false)] })); assert_eq!(a.answer(&ask(10), 0.0), is(false));
+        a.answer(&set(10, true), 0.0); a.tells(); a.answer(&Req::Dup { fd: 1, to: Some(10) }, 0.0); assert_eq!(a.answer(&ask(10), 0.0), None, "it is another one now"); a.tells();
+        a.answer(&Req::Close { fd: 10 }, 0.0); assert_eq!(a.answer(&ask(10), 0.0), None); assert_eq!(a.answer(&set(10, true), 0.0), None, "the kernel says that it is closed");
     }
     /// Bash's children that only start a program run in Bash's memory.
     #[test] fn a_child_in_this_memory_has_its_own_state() {

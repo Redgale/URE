@@ -6,7 +6,7 @@ use std::{any::Any, cell::RefCell, future::Future, rc::Rc, time::Duration};
 use usi::*;
 use vfs::{Clock, MemoryBackend, MemoryJournal, Options, Vfs};
 
-struct TokioClock;
+pub struct TokioClock;
 impl Clock for TokioClock {
     fn now_ms(&self) -> f64 { thread_local!(static START: std::time::Instant = std::time::Instant::now()); 1.7e12 + START.with(|s| s.elapsed().as_secs_f64() * 1000.0) }
     fn after(&self, ms: f64, f: LocalBoxFuture<'static, ()>) { tokio::task::spawn_local(async move { tokio::time::sleep(Duration::from_secs_f64(ms / 1000.0)).await; f.await }); }

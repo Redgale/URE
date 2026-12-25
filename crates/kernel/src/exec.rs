@@ -2,6 +2,7 @@
 use usi::{Code, Error, Result, module::Reader};
 
 #[derive(Debug, PartialEq)]
+#[derive(Clone)]
 pub enum Program { Wasm, /** Multi-call binary; runs under the file's own name. */ Applet(String), /** `#!` line: interpreter and optional argument. */ Script(String, Option<String>) }
 
 fn native(head: &[u8]) -> bool { head.starts_with(b"\x7fELF") || head.starts_with(b"MZ") || [b"\xcf\xfa\xed\xfe", b"\xca\xfe\xba\xbe"].iter().any(|m| head.starts_with(*m)) }
