@@ -1,0 +1,5 @@
+#define VERSION "@PROJECT_VERSION@"
+#define SYSTEM "@CMAKE_SYSTEM_NAME@"
+#cmakedefine HAVE_GETADDRINFO
+#cmakedefine HAVE_NO_SUCH_FUNCTION
+#cmakedefine HAVE_FILESYSTEM

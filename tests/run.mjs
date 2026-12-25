@@ -134,7 +134,8 @@ function run(job, again) {
   };
   const watch = setInterval(failures, 3000);
   // A test that failed may leave something open that keeps it from ending.
-  const most = Math.max(300, 3 * (times[job] ?? 200)), limit = setTimeout(() => { console.log(`${clock()} FAIL ${job}: stopped after ${most} s`); p.kill('SIGTERM'); setTimeout(() => p.kill('SIGKILL'), 10000).unref(); }, most * 1000);
+  // Firefox writes thousands of small files slowly, and its test allows for that.
+  const most = Math.max(job.startsWith('firefox') ? 800 : 300, 3 * (times[job] ?? 200)), limit = setTimeout(() => { console.log(`${clock()} FAIL ${job}: stopped after ${most} s`); p.kill('SIGTERM'); setTimeout(() => p.kill('SIGKILL'), 10000).unref(); }, most * 1000);
   return new Promise(done => p.on('close', code => {
     clearInterval(watch); clearTimeout(limit); children.delete(p); fs.closeSync(fd); failures();
     const tap = fs.readFileSync(file, 'utf8'), n = k => +(tap.match(new RegExp(`^# ${k} (\\d+)`, 'm'))?.[1] ?? 0), s = Math.round((Date.now() - start) / 1000);

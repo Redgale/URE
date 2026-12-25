@@ -3,6 +3,7 @@
 //! package for Rust in dist/, and `cargo xtask packages python` the one for Python that the HTML files contain, and
 //! `cargo xtask packages java` the optional one for Java, `cargo xtask packages maven` Maven, `cargo xtask packages jedit` jEdit, `cargo xtask packages bluej` BlueJ.
 mod autotools;
+mod cmake;
 mod curl;
 mod cxx;
 mod browser;
@@ -90,7 +91,7 @@ fn main() {
         Some("fixture") if args.len() == 2 && args[1] == "tmux" => tmux::tmux().map(|p| println!("{}", p.display())),
         Some("fixture") if args.len() == 2 && args[1] == "fastfetch" => musl::fastfetch().map(|p| println!("{}", p.display())),
         Some("fixture") if args.len() == 2 => FIXTURES.iter().find(|(n, _)| *n == args[1]).ok_or_else(|| format!("no fixture {}", args[1]).into()).and_then(|(_, s)| packages::download(s.url, s.sha256)).map(|p| println!("{}", p.display())),
-        _ => Err("usage: cargo xtask build [--testing] | packages rust|python|java|javafx|maven|jedit|bluej|node|x11|sdl|fltk|perl|ruby|php|go|dotnet|r|kotlin|curl|luarocks|autotools | fixture drjava|jgrasp|fastfetch|lua|perl|ruby|r|php | serve [port]".into()),
+        _ => Err("usage: cargo xtask build [--testing] | packages rust|python|java|javafx|maven|jedit|bluej|node|x11|sdl|fltk|perl|ruby|php|go|dotnet|r|kotlin|curl|luarocks|cmake|autotools | fixture drjava|jgrasp|fastfetch|lua|perl|ruby|r|php | serve [port]".into()),
     };
     if let Err(e) = r { eprintln!("error: {e}"); std::process::exit(1); }
 }
