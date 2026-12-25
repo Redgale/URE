@@ -88,7 +88,7 @@ async fn open(client: &Rc<Client>, image: &JsValue, packages: &JsValue, choice: 
     }
     s.say("Opening…", false);
     let mut opened = client.open_root(image).await.map_err(|e| format!("{name} could not be opened: {e}"))?;
-    opened.no_packages = builtin::ensure(client, &handle, packages).await.err();
+    opened.no_packages = builtin::ensure(client, &handle, packages, opened.programs.as_deref()).await.err();
     if let Root::Folder(h) = &root { idb::save_setting("folder", h).await.ok(); }
     Ok(Some((root, opened)))
 }

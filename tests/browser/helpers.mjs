@@ -65,6 +65,8 @@ export async function dropFolder(page, selector, folder) {
   for (const type of ['dragEnter', 'dragOver', 'drop']) await cdp.send('Input.dispatchDragEvent', { type, x, y, data });
   await cdp.detach();
 }
+/** Names the files of the built-in programs that were removed. There is none until the folder has all programs. */
+export const removedList = folder => { const d = path.join(folder, '.ure/programs'), n = fs.readdirSync(d).find(n => n.endsWith('.removed')); return path.join(d, n ?? 'none.removed'); };
 export const tempFolder = () => fs.mkdtempSync(path.join(os.tmpdir(), 'ure-root-'));
 
 export const until = async (f, what, ms = 10000) => { const end = Date.now() + ms; for (;;) { const v = await f(); if (v) return v; if (Date.now() > end) throw new Error(`timed out waiting for ${typeof what === 'function' ? await what() : what}`); await new Promise(r => setTimeout(r, 40)); } };

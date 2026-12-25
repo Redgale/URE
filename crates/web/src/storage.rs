@@ -20,6 +20,17 @@ impl Blob for FileBlob {
     }
 }
 
+/// A piece of memory that the browser keeps, and may put onto the disk.
+pub struct Piece(pub web_sys::Blob);
+#[async_trait(?Send)]
+impl Blob for Piece {
+    async fn read(&self, start: u64, end: u64) -> Result<Vec<u8>> {
+        if start >= end { return Ok(vec![]); }
+        let part = self.0.slice_with_f64_and_f64(start as f64, end as f64).map_err(js::io_error)?;
+        Ok(Uint8Array::new(&JsFuture::from(part.array_buffer()).await.map_err(js::io_error)?).to_vec())
+    }
+}
+
 pub struct HandleBackend {
     /// Writes files in place instead of replacing them in one step. Only the browser's own storage can do this, only in a worker, and
     /// in Firefox it is many times faster. For files that can simply be written again after an interruption.

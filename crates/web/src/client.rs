@@ -73,7 +73,6 @@ impl Client {
     }
     pub async fn inspect(&self, handle: &JsValue) -> Result<RootState> { match self.request(&ToKernel::Inspect, handle).await? { FromKernel::Inspected { result, .. } => result, _ => Err(Code::EIO.into()) } }
     pub async fn open_root(&self, image: &JsValue) -> Result<Opened> { match self.request(&ToKernel::Open, image).await? { FromKernel::Opened { result, .. } => result, _ => Err(Code::EIO.into()) } }
-    pub async fn place_packages(&self, data: &JsValue) -> Result<()> { match self.request(&ToKernel::Place, data).await? { FromKernel::Reply { reply, .. } => reply.map(|_| ()), _ => Err(Code::EIO.into()) } }
     async fn reply(&self, m: ToKernel) -> Reply { match self.request(&m, &JsValue::UNDEFINED).await? { FromKernel::Reply { reply, .. } => reply, _ => Err(Code::EIO.into()) } }
     pub async fn call(&self, req: Req) -> Reply { self.reply(ToKernel::Call(req)).await }
     pub async fn set_grants(&self, pid: usi::Pid, g: Vec<usi::Grant>) -> Reply { self.reply(ToKernel::SetGrants(pid, g)).await }
@@ -81,7 +80,8 @@ impl Client {
     /// Connects a terminal. `f` must not be called again after `term_close`.
     pub fn term_open(&self, cols: u16, rows: u16, args: usi::SpawnArgs, f: impl Fn(TermEvent) + 'static) -> u32 { let term = self.id(); self.terms.borrow_mut().insert(term, Rc::new(f)); self.tell(ToKernel::TermOpen { term, cols, rows, args }); term }
     pub fn term_close(&self, term: u32) { let f = self.terms.borrow_mut().remove(&term); js::after(0.0, move || drop(f)); self.tell(ToKernel::TermClose { term }); }
-    pub fn tell(&self, m: ToKernel) { self.post(0, &m, &JsValue::UNDEFINED); }
+    pub fn tell(&self, m: ToKernel) { self.tell_with(m, &JsValue::UNDEFINED); }
+    pub fn tell_with(&self, m: ToKernel, attached: &JsValue) { self.post(0, &m, attached); }
 
     pub async fn open(&self, path: &str, flags: OpenFlags) -> Result<Fd> { self.call(Req::Open { at: path.into(), flags }).await?.num().map(|n| n as Fd) }
     pub async fn list(&self, path: &str) -> Result<Vec<DirEntry>> { let fd = self.open(path, OpenFlags { read: true, directory: true, ..OpenFlags::default() }).await?; let r = self.call(Req::Readdir { fd }).await; self.call(Req::Close { fd }).await.ok(); r?.entries() }

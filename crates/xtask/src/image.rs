@@ -116,7 +116,9 @@ pub fn build(version: &str) -> Res<Image> {
     let shortcuts = root().join("crates/web/assets/applications");
     for e in fs::read_dir(&shortcuts)? { let e = e?; files.push((format!("/system/share/applications/{}", e.file_name().to_string_lossy()), fs::read(e.path())?)); }
     files.extend(APPLETS.lines().map(|a| (format!("/system/bin/{a}"), b"#!ure-applet /system/lib/coreutils.wasm\n".to_vec())));
-    Ok(Image { version: version.into(), files })
+    let mut image = Image { id: String::new(), version: version.into(), files };
+    image.id = pkg::hash(&usi::encode(&image));
+    Ok(image)
 }
 
 /// Licence texts of everything compiled into one of our crates.

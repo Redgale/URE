@@ -27,7 +27,7 @@ for (const build of ['st', 'mt']) describe(`Bash (${build})`, () => {
   let o, page, folder;
   const at = async (re, what, ms) => until(async () => re.test(await screen(page)), async () => `${what}:\n${await screen(page)}`, ms);
   const type = s => page.keyboard.type(s), press = k => page.keyboard.press(k), home = f => path.join(folder, 'home/user', f);
-  before(async () => { folder = tempFolder(); o = await boot({ build, folder, packages: true }); page = o.page; await until(() => fs.existsSync(path.join(folder, 'usr/bin/awk')), 'the packages', 180000); await terminal(page); });
+  before(async () => { folder = tempFolder(); o = await boot({ build, folder, packages: true }); page = o.page; await terminal(page); });
   after(() => o?.close());
 
   test('the terminal runs it', async () => assert.equal(await sh(page, 'echo $BASH_VERSION $- $0; type -t shopt'), '5.3.20(1)-release himBHs bash\nbuiltin'));

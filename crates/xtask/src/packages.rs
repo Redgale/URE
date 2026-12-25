@@ -1,4 +1,5 @@
 //! Packages, inside the HTML files and as dist/*.urepkg, made from upstream releases that are pinned by hash.
+use base64::prelude::{BASE64_STANDARD, Engine as _};
 use crate::{Res, image::guest, root, run};
 use pkg::Manifest;
 use std::{fs, io::Write, path::{Path, PathBuf}, process::Command};
@@ -133,28 +134,34 @@ fn first(path: &str) -> u8 {
     2
 }
 
-/// The packages that every HTML file contains: their id, and all of them compressed.
-pub fn builtin() -> Res<(String, Vec<u8>)> {
+/// The contents of the built-in programs are unpacked in pieces of this size, several at the same time.
+const PIECE: usize = 32 << 20;
+/// The programs that every HTML file contains: their id, and a line in base64 that says what there is, before one for each piece.
+pub fn builtin() -> Res<(String, String)> {
     let sdk = sdk()?;
     let mut all = vec![crate::browser::browser()?, crate::unix::bash()?, crate::unix::toybox()?, crate::gnu::package()?, crate::nano::package()?, zones()?, crate::terminfo::terminfo()?, make(&sdk)?, js(&sdk)?, clang(&sdk)?, crate::python::python()?, crate::lua::lua()?, crate::pkgconf::pkgconf()?, crate::curl::zlib()?, crate::unzip::unzip()?];
     let home = std::env::var("HOME").unwrap_or_default();
     for (_, files) in &mut all { nameless(files, &home)?; }
-    let stream = kernel::builtin::pack(all, &first)?;
-    let id = kernel::builtin::id(&stream);
-    // Compressing takes half a minute, so the result is kept.
+    let (index, contents) = kernel::builtin::pack(all, &first)?;
+    // Compressing takes a while, so the result is kept.
     let dir = root().join("target/builtin");
-    let at = dir.join(format!("{id}.xz"));
-    if let Ok(b) = fs::read(&at) { return Ok((id, b)); }
-    println!("compressing the built-in packages ({:.0} MB)", stream.len() as f64 / 1e6);
-    // In blocks of the dictionary's size, which several threads compress: 1.4 % larger and three times as fast as one block.
-    let mut o = lzma_rust2::XzOptions::with_preset(9);
-    o.set_block_size(std::num::NonZeroU64::new(64 << 20));
-    let mut z = lzma_rust2::XzWriterMt::new(vec![], o, 8)?;
-    z.write_all(&stream)?;
-    let b = z.finish()?;
+    let at = dir.join(format!("{}.txt", index.id));
+    if let Ok(b) = fs::read_to_string(&at) { return Ok((index.id, b)); }
+    println!("compressing the built-in programs ({:.0} MB)", contents.len() as f64 / 1e6);
+    let xz = |b: &[u8]| -> std::io::Result<Vec<u8>> {
+        let mut o = lzma_rust2::XzOptions::with_preset(9);
+        // Unpacking takes this much memory for each piece.
+        o.lzma_options.dict_size = PIECE as u32;
+        let mut z = lzma_rust2::XzWriter::new(vec![], o)?;
+        z.write_all(b)?;
+        z.finish()
+    };
+    let pieces = std::thread::scope(|s| contents.chunks(PIECE).map(|c| s.spawn(move || xz(c))).collect::<Vec<_>>().into_iter().map(|t| t.join().expect("no panic")).collect::<Result<Vec<_>, _>>())?;
+    let head = kernel::builtin::Head { pieces: contents.chunks(PIECE).map(|c| c.len() as u64).collect(), index: xz(&usi::encode(&index))? };
+    let text = std::iter::once(usi::encode(&head)).chain(pieces).map(|b| BASE64_STANDARD.encode(b)).collect::<Vec<_>>().join("\n");
     fs::remove_dir_all(&dir).ok(); fs::create_dir_all(&dir)?;
-    fs::write(&at, &b)?;
-    Ok((id, b))
+    fs::write(&at, &text)?;
+    Ok((index.id, text))
 }
 
 /// Rust is only made on request: nobody here has rebuilt its compiler from source (ADR 0012).

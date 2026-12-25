@@ -1,8 +1,8 @@
 //! The kernel worker: connects the kernel crate to workers, storage and the page.
-use crate::{idb::IdbJournal, js::{self, BrowserClock, DirHandle}, proto::{Arrival, FromKernel, Opened, RootState, ToKernel, SoundMsg, UnsavedInfo, WindowMsg}, storage::HandleBackend};
+use crate::{idb::IdbJournal, js::{self, BrowserClock, DirHandle}, proto::{Arrival, FromKernel, Opened, RootState, ToKernel, SoundMsg, UnsavedInfo, WindowMsg}, storage::{HandleBackend, Piece}};
 use async_trait::async_trait;
 use js_sys::{Array, Function, Uint8Array, WebAssembly};
-use kernel::{Host, Kernel, Link, Module, Network, SoundChange, Terminal, WindowChange, Worker, builtin::Arriving, root::{self, Image, Root}};
+use kernel::{Host, Kernel, Link, Module, Network, SoundChange, Terminal, WindowChange, Worker, builtin, packed::{Packed, Pieces, Stored}, root::{self, Image, Root}};
 use std::{cell::{Cell, RefCell}, collections::{HashMap, VecDeque}, rc::Rc};
 use usi::{Code, Error, ExitStatus, Grant, Pid, ProcessInit, Req, Result};
 use vfs::{Backend, JournalStore, MemoryBackend, MemoryJournal, Options, Vfs};
@@ -23,7 +23,7 @@ struct State {
     runtime: JsValue, script: String,
     /// Workers started ahead of time, which have the runtime already: that takes longer than everything else in a launch.
     spare: RefCell<VecDeque<web_sys::Worker>>, /** More of them are on their way. */ filling: Cell<bool>, me: std::rc::Weak<State>,
-    backend: RefCell<Option<(Rc<dyn Backend>, bool)>>, arriving: RefCell<Option<Rc<Arriving>>>, kernel: RefCell<Option<Rc<Kernel>>>, desktop: Cell<Pid>, terms: RefCell<HashMap<u32, Rc<Terminal>>>,
+    backend: RefCell<Option<(Rc<dyn Backend>, bool)>>, packed: RefCell<Option<Rc<Packed>>>, /** The built-in programs that are being unpacked. */ arriving: RefCell<Option<(builtin::Index, Rc<Pieces>)>>, kernel: RefCell<Option<Rc<Kernel>>>, desktop: Cell<Pid>, terms: RefCell<HashMap<u32, Rc<Terminal>>>,
     /// A process table update is already on its way.
     announcing: Cell<bool>,
     /// Programs waiting for the user to choose files.
@@ -259,16 +259,43 @@ async fn lock(id: &str) -> Result<()> {
     request.call3(&locks, &format!("ure-root-{id}").into(), &js::object(&[("ifAvailable", true.into())]), &held).map_err(js::io_error)?;
     if rx.await.unwrap_or(true) { Ok(()) } else { Err(Error::new(Code::EBUSY, "this URE folder is already open in another tab or window")) }
 }
+/// Removed programs are noted this long after the first of them: whoever removes one often removes thousands.
+const SAVED_AFTER_MS: f64 = 250.0;
+async fn save(p: Rc<Packed>) { while p.save().await.is_err() { js::sleep(2000.0).await; } }
+/// News of the workers that unpack the built-in programs.
+async fn arrive(s: &Shared, a: Arrival, attached: JsValue) {
+    let Some(packed) = s.packed.borrow().clone() else { return };
+    match a {
+        Arrival::Show { index, pieces, removed, busy } => {
+            let from = Rc::new(Pieces::new(pieces));
+            packed.show(&index, from.clone(), removed.into_iter().collect()); packed.busy(&busy.into_iter().collect());
+            *s.arriving.borrow_mut() = Some((index, from));
+        }
+        Arrival::Piece(n) => if let Some((_, p)) = &*s.arriving.borrow() { p.put(n as usize, Rc::new(Piece(attached.unchecked_into()))); },
+        Arrival::Here(l) => l.iter().for_each(|p| packed.here(p)),
+        Arrival::Progress(_) => {}
+        Arrival::Settled(whole) => {
+            let Some((index, pieces)) = s.arriving.take() else { return packed.settled(false) };
+            let real = s.backend.borrow().as_ref().map(|b| b.0.clone());
+            if let Some(real) = real && whole {
+                for p in [builtin::STATE, builtin::FOLDER] { real.changed_outside(p); }
+                // The pieces take memory, or room for the browser's own copy.
+                packed.moved(Rc::new(Stored::new(real, &index)));
+            }
+            packed.settled(whole); pieces.over();
+        }
+    }
+}
 async fn open(s: &Shared, image: JsValue) -> Result<Opened> {
     let (backend, durable) = s.backend.borrow().clone().ok_or(Code::EINVAL)?;
     let image: Image = usi::decode(&image.unchecked_into::<Uint8Array>().to_vec())?;
     let (id, upgraded) = match root::inspect(&*backend).await? {
-        Root::Ready { id, version } if version == image.version => { lock(&id).await?; (id, false) }
+        Root::Ready { id, image: has, .. } if has == image.id => { lock(&id).await?; (id, false) }
         r => {
             let known = match &r { Root::Ready { id, .. } | Root::Incomplete { id } => Some(id.clone()), _ => None };
             let id = known.clone().unwrap_or_else(js::random_id);
             lock(&id).await?;
-            (root::install(&*backend, &image, js_sys::Date::now(), &id).await?, matches!(r, Root::Ready { .. }))
+            (root::install(&*backend, &image, js_sys::Date::now(), &id).await?, matches!(&r, Root::Ready { version, .. } if *version != image.version))
         }
     };
     let mut report = Opened { upgraded, ..Opened::default() };
@@ -276,9 +303,13 @@ async fn open(s: &Shared, image: JsValue) -> Result<Opened> {
         match IdbJournal::open(&id, Box::new(|e| send(&FromKernel::Problem(format!("Crash protection stopped working: {e}"))))).await { Ok(j) => j, Err(e) => { report.no_journal = Some(e.to_string()); Rc::new(MemoryJournal::default()) } }
     };
     let on_unsaved = move |u: vfs::Unsaved| if durable { send(&FromKernel::Unsaved(UnsavedInfo { files: u.files, bytes: u.bytes, blocked: u.blocked })) };
-    let backend = Rc::new(Arriving::new(backend));
-    *s.arriving.borrow_mut() = Some(backend.clone());
-    let vfs = Vfs::new(backend, journal, Rc::new(BrowserClock), Options { flush_delay_ms: 250.0, on_unsaved: Some(Box::new(on_unsaved)) });
+    let packed = Rc::new(Packed::new(backend.clone()));
+    let (at, removed) = root::system(&*backend).await?;
+    packed.show_system(image.files, at, removed);
+    if let Some((index, removed)) = builtin::present(&*backend).await? { packed.show(&index, Rc::new(Stored::new(backend.clone(), &index)), removed); report.programs = Some(index.id); }
+    { let p = packed.clone(); packed.on_change(Box::new(move || js::after(SAVED_AFTER_MS, { let p = p.clone(); move || spawn_local(save(p)) }))); }
+    *s.packed.borrow_mut() = Some(packed.clone());
+    let vfs = Vfs::new(packed, journal, Rc::new(BrowserClock), Options { flush_delay_ms: 250.0, on_unsaved: Some(Box::new(on_unsaved)) });
     let r = vfs.recover().await?;
     report.restored = r.restored; report.conflicts = r.conflicts;
     let k = Kernel::new(vfs, Rc::new(BrowserHost(s.clone())), Rc::new(BrowserClock));
@@ -303,8 +334,7 @@ async fn handle(s: Shared, id: u32, m: ToKernel, attached: JsValue) {
     match m {
         ToKernel::Inspect => send(&FromKernel::Inspected { id, result: inspect(&s, attached).await }),
         ToKernel::Open => send(&FromKernel::Opened { id, result: open(&s, attached).await }),
-        ToKernel::Place => { let b = s.backend.borrow().clone(); let reply = match b { Some((b, _)) => crate::builtin::unpack(&*b, &attached.unchecked_into::<Uint8Array>().to_vec(), &|_| {}).await.map(|_| usi::Val::Unit), None => Err(Code::EINVAL.into()) }; send(&FromKernel::Reply { id, reply }); }
-        ToKernel::Arriving(a) => if let Some(b) = &*s.arriving.borrow() { match a { Arrival::Coming(l) => b.coming(l), Arrival::Here(l) => l.iter().for_each(|p| b.here(p)), Arrival::Settled => b.settled(), Arrival::Progress(_) => {} } },
+        ToKernel::Arriving(a) => arrive(&s, a, attached).await,
         ToKernel::Call(req) => { let reply = match s.kernel() { Ok(k) => k.call(s.desktop.get(), req).await, Err(e) => Err(e) }; send(&FromKernel::Reply { id, reply }); }
         ToKernel::SetGrants(pid, g) => { let reply = s.kernel().and_then(|k| k.set_grants(pid, g)).map(|_| usi::Val::Unit); send(&FromKernel::Reply { id, reply }); }
         ToKernel::TermOpen { term, cols, rows, args } => if let Err(e) = term_open(&s, term, (cols, rows), args).await { send(&FromKernel::TermExited { term, status: ExitStatus { code: 127, signal: None, error: Some(e.to_string()) } }); },
@@ -323,7 +353,7 @@ async fn handle(s: Shared, id: u32, m: ToKernel, attached: JsValue) {
 /// Entry point of the kernel worker.
 #[wasm_bindgen]
 pub fn start_kernel(runtime: JsValue, process_script: String) {
-    let s: Shared = Rc::new_cyclic(|me| State { runtime, script: process_script, spare: RefCell::default(), filling: Cell::default(), me: me.clone(), backend: RefCell::default(), arriving: RefCell::default(), kernel: RefCell::default(), desktop: Cell::default(), terms: RefCell::default(), announcing: Cell::default(), choosing: RefCell::default(), next_choice: Cell::default() });
+    let s: Shared = Rc::new_cyclic(|me| State { runtime, script: process_script, spare: RefCell::default(), filling: Cell::default(), me: me.clone(), backend: RefCell::default(), packed: RefCell::default(), arriving: RefCell::default(), kernel: RefCell::default(), desktop: Cell::default(), terms: RefCell::default(), announcing: Cell::default(), choosing: RefCell::default(), next_choice: Cell::default() });
     let on_message = Closure::<dyn Fn(MessageEvent)>::new(move |e: MessageEvent| {
         let a: Array = e.data().unchecked_into();
         let Ok(m) = usi::decode::<ToKernel>(&a.get(1).unchecked_into::<Uint8Array>().to_vec()) else { return };

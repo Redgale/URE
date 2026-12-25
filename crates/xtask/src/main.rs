@@ -114,7 +114,6 @@ fn build(testing: bool) -> Res {
     let image = pack(&usi::encode(&image::build(VERSION)?))?;
     // The conformance suite does without them.
     let (id, packages) = if testing { Default::default() } else { packages::builtin()? };
-    let packages = BASE64_STANDARD.encode(packages);
     let out = root().join(if testing { "target/testing" } else { "dist" });
     fs::create_dir_all(&out)?;
     for (name, threads) in [("ure.html", false), ("ure-mt.html", true)] {

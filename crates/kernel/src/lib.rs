@@ -16,6 +16,7 @@ mod socket;
 mod sound;
 use sound::Sound;
 pub mod builtin;
+pub mod packed;
 pub mod root;
 mod tty;
 mod wait;

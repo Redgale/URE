@@ -127,7 +127,7 @@ dependencies = [
 
 [[package]]
 name = "casts"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "wasm-encoder 0.245.1",
  "wasmparser 0.245.1",
@@ -136,7 +136,7 @@ dependencies = [
 
 [[package]]
 name = "cc"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "casts",
  "ure-sys",
@@ -342,7 +342,7 @@ checksum = "0e9c71c2167ca323c882b99918929403426e2373ea17242ff5653e0d5e1058be"
 
 [[package]]
 name = "embed"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "wasm-encoder 0.245.1",
  "wasmi",
@@ -839,7 +839,7 @@ checksum = "0980fca2cc272465bd60e82397607ba9f33add9e48defd77923301bbd03808f2"
 
 [[package]]
 name = "js"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "base64 0.23.1",
  "getrandom",
@@ -883,7 +883,7 @@ dependencies = [
 
 [[package]]
 name = "kernel"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "async-trait",
  "futures",
@@ -1515,7 +1515,7 @@ checksum = "f120c8d5021b34abd2f2ffd7ee96687cbcd6c54a3e68d86b6169f4a5cd480ffe"
 
 [[package]]
 name = "pkg"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -1640,7 +1640,7 @@ dependencies = [
 
 [[package]]
 name = "runtime"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "futures",
  "js-sys",
@@ -1654,7 +1654,7 @@ dependencies = [
 
 [[package]]
 name = "rust"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "ure-sys",
 ]
@@ -1786,7 +1786,7 @@ dependencies = [
 
 [[package]]
 name = "sh"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "serde",
  "unicode-width",
@@ -1817,7 +1817,7 @@ dependencies = [
 
 [[package]]
 name = "shelf"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "serde",
 ]
@@ -2071,7 +2071,7 @@ checksum = "ca718471876992059f251e33aafc334346ada08042b7661dd1fe313a9bced557"
 
 [[package]]
 name = "ure-sys"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "usi",
 ]
@@ -2090,7 +2090,7 @@ dependencies = [
 
 [[package]]
 name = "usi"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "postcard",
  "serde",
@@ -2132,7 +2132,7 @@ checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
 
 [[package]]
 name = "vfs"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "async-trait",
  "futures",
@@ -2391,7 +2391,7 @@ dependencies = [
 
 [[package]]
 name = "web"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "async-trait",
  "futures",
@@ -2543,7 +2543,7 @@ dependencies = [
 
 [[package]]
 name = "wisp"
-version = "0.2.0"
+version = "0.3.0"
 
 [[package]]
 name = "writeable"
@@ -2553,7 +2553,7 @@ checksum = "3ad82d2a33cdc9674dc7465672f271e096168fcdbe0f799d9e6db8c5892679dc"
 
 [[package]]
 name = "xtask"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "base64 0.22.1",
  "casts",

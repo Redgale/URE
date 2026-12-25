@@ -4,7 +4,7 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { after, afterEach, before, describe, test } from 'node:test';
-import { ROOT, app, boot, file, screen, sh, tempFolder, terminal, until, win } from './helpers.mjs';
+import { removedList, ROOT, app, boot, file, screen, sh, tempFolder, terminal, until, win } from './helpers.mjs';
 
 const C = {
   'stack.h': '#pragma once\n#include <stddef.h>\ntypedef struct { double v[64]; size_t n; } stack;\nint push(stack *, double);\nint pop(stack *, double *);\n',
@@ -275,6 +275,6 @@ int main(void) {
     } finally { await n.close(); fs.rmSync(other, { recursive: true, force: true }); }
   });
   test('removing the package leaves the projects', async () => {
-    assert.match(await sh(b.page, 'pkg remove pkgconf python make lua clang js browser gnu nano toybox bash tzdata terminfo zlib unzip; pkg list; ls rpn/rpn', 60000), /^Removed pkgconf\.\nRemoved python\.\nRemoved make\.\nRemoved lua\.\nRemoved clang\.\nRemoved js\.\nRemoved browser\.\nRemoved gnu\.\nRemoved nano\.\nRemoved toybox\.\nRemoved bash\.\nRemoved tzdata\.\nRemoved terminfo\.\nRemoved zlib\.\nRemoved unzip\.\nNo packages are installed\.\nrpn\/rpn$/); await until(() => !fs.existsSync(disk('usr/lib/llvm')), 'the files to be gone from disk', 30000); assert.ok(fs.existsSync(disk('usr/bin')));
+    assert.match(await sh(b.page, 'pkg remove pkgconf python make lua clang js browser gnu nano toybox bash tzdata terminfo zlib unzip; pkg list; ls rpn/rpn', 60000), /^Removed pkgconf\.\nRemoved python\.\nRemoved make\.\nRemoved lua\.\nRemoved clang\.\nRemoved js\.\nRemoved browser\.\nRemoved gnu\.\nRemoved nano\.\nRemoved toybox\.\nRemoved bash\.\nRemoved tzdata\.\nRemoved terminfo\.\nRemoved zlib\.\nRemoved unzip\.\nNo packages are installed\.\nrpn\/rpn$/); await until(() => /^\/usr\/bin\/cc$/m.test(fs.readFileSync(removedList(disk('')), 'utf8')), 'the note of what is gone', 30000);
   });
 });

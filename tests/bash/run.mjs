@@ -12,6 +12,7 @@ const built = fs.readdirSync(path.join(ROOT, 'target/unix')).map(d => path.join(
 const out = path.join(ROOT, 'target/bash-suite', build), folder = tempFolder(), at = (...p) => path.join(folder, ...p), home = (...p) => at('home/user', ...p);
 const o = await boot({ build, folder, packages: true, viewport: { width: 1500, height: 900 } });
 await until(() => fs.existsSync(at('var/state/builtin.json')), 'the built-in packages', 300000);
+fs.mkdirSync(at('usr/bin'), { recursive: true });
 for (const f of ['recho', 'zecho', 'xcase']) execFileSync(path.join(ROOT, 'target/system/ure-cc'), ['-w', '-std=gnu17', path.join(built, 'support', `${f}.c`), '-o', at('usr/bin', f)]);
 fs.cpSync(path.join(built, 'tests'), home('tests'), { recursive: true });
 fs.mkdirSync(home('out'));
