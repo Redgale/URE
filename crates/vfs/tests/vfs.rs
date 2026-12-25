@@ -180,6 +180,13 @@ t!(a_folder_moves_several_files_at_once, |d, j| { let (v, _) = boot(&d, &j, NEVE
 t!(saving_waits_while_files_are_being_made_but_not_forever, |d, j| { let (v, _) = boot(&d, &j, 40.0).await; let nap = |ms| tokio::time::sleep(Duration::from_millis(ms));
     for n in 0..10 { put(&v, &format!("/{n}"), "x").await; nap(15).await; } assert_eq!(d.writes.get(), 0, "150 ms of work"); nap(200).await; assert_eq!(d.writes.get(), 10);
     for n in 0..60 { put(&v, &format!("/more{n}"), "x").await; nap(15).await; } assert!(d.writes.get() > 20, "900 ms of work: {}", d.writes.get()); });
+// What a program removes right after it made it is never written, and the removal does not wait behind that.
+t!(removing_postpones_saving_as_writing_does, |d, j| { let (v, _) = boot(&d, &j, 40.0).await; let nap = |ms| tokio::time::sleep(Duration::from_millis(ms));
+    for n in 0..12 { put(&v, &format!("/{n}"), "x").await; } for n in 0..11 { v.unlink(&format!("/{n}")).await.unwrap(); nap(15).await; } assert_eq!(d.writes.get(), 0, "165 ms of removing"); nap(200).await; assert_eq!(d.writes.get(), 1); });
+t!(what_is_unsaved_is_told_now_and_then, |d, j| { let told = Rc::new(RefCell::new(vec![])); let t = told.clone();
+    let v = Vfs::new(d.clone(), j.clone(), Rc::new(TokioClock), Options { flush_delay_ms: NEVER, on_unsaved: Some(Box::new(move |u| t.borrow_mut().push(u.files))) }); v.recover().await.unwrap(); told.borrow_mut().clear();
+    for n in 0..500 { put(&v, &format!("/{n}"), "x").await; } tokio::time::sleep(Duration::from_millis(250)).await;
+    let told = told.borrow(); assert_eq!(told.last(), Some(&500), "how it ended"); assert!(told.len() < 60, "told {} times", told.len()); });
 t!(many_small_files_are_saved_at_once_and_few_large_ones, |d, j| { let (v, _) = boot(&d, &j, 20.0).await; d.slow.set(true);
     for n in 0..200 { put(&v, &format!("/{n}"), "small").await; } tokio::time::sleep(Duration::from_millis(30)).await; v.sync().await.unwrap(); assert_eq!(d.writing.replace((0, 0)), (0, 64)); assert_eq!(d.text("/199").await, "small");
     let large = "x".repeat(300 << 10); for n in 0..20 { put(&v, &format!("/{n}"), &large).await; } v.sync().await.unwrap(); assert_eq!(d.writing.get(), (0, 8)); assert_eq!(d.text("/19").await.len(), 300 << 10); });
