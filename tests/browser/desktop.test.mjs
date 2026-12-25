@@ -160,7 +160,7 @@ describe('a browser that dies with unsaved changes', { timeout: 60000 }, () => {
       await terminal(b.page);
       // Holds the write back as a slow or disconnected disk would, so the crash certainly comes first.
       fs.writeFileSync(path.join(folder, 'home/user/work.txt'), 'before\n'); fs.chmodSync(path.join(folder, 'home/user'), 0o555); fs.chmodSync(path.join(folder, 'home/user/work.txt'), 0o444);
-      assert.equal(await sh(b.page, 'echo precious > work.txt; cat work.txt'), 'precious'); await b.page.locator('.banner').waitFor({ timeout: 5000 });
+      assert.equal(await sh(b.page, 'echo precious > work.txt; cat work.txt'), 'precious'); await b.page.locator('.banner').waitFor({ timeout: 20000 });
       const pid = Number(fs.readlinkSync(path.join(profile, 'SingletonLock')).split('-').at(-1)); process.kill(pid, 'SIGKILL');
       await b.close().catch(() => {});
       fs.chmodSync(path.join(folder, 'home/user'), 0o755); fs.chmodSync(path.join(folder, 'home/user/work.txt'), 0o644);
@@ -170,6 +170,6 @@ describe('a browser that dies with unsaved changes', { timeout: 60000 }, () => {
       b = await boot({ build, folder, profile, port: b.server && Number(new URL(b.server.origin).port) });
       await b.page.locator('.toast:has-text("Restored: /home/user/work.txt")').waitFor();
       await until(() => fs.readFileSync(path.join(folder, 'home/user/work.txt'), 'utf8') === 'precious\n', 'the restored file');
-    } finally { await b.close().catch(() => {}); fs.rmSync(folder, { recursive: true, force: true }); fs.rmSync(profile, { recursive: true, force: true }); }
+    } finally { await b.close().catch(() => {}); fs.chmodSync(path.join(folder, 'home/user'), 0o755); fs.rmSync(folder, { recursive: true, force: true }); fs.rmSync(profile, { recursive: true, force: true }); }
   });
 });

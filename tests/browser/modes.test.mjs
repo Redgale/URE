@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { describe, test } from 'node:test';
 import wabt from 'wabt';
-import { ROOT, app, boot, dropFolder, file, launch, sh, tempFolder, terminal, until, win } from './helpers.mjs';
+import { ROOT, app, boot, dropFolder, file, launch, sh, tempFolder, terminal, until, win, wispAt } from './helpers.mjs';
 
 const wat = async (src, features = {}) => Buffer.from((await wabt()).parseWat('t.wat', src, features).toBinary({}).buffer);
 const PRINT = `(func $print (param $at i32) (param $len i32) (i32.store (i32.const 0) (local.get $at)) (i32.store (i32.const 4) (local.get $len)) (drop (call $write (i32.const 1) (i32.const 0) (i32.const 1) (i32.const 8))))`;
@@ -92,6 +92,6 @@ describe('browsers with fewer features', { timeout: 90000 }, () => {
     fs.writeFileSync(path.join(folder, 'home/user/threads.wasm'), await wat(THREADS, { threads: true })); await terminal(tab);
     assert.equal(await sh(tab, './threads.wasm'), 'from a thread\njoined');
     // The Browser's engine runs in a frame of that tab: only it can say that there is no network.
-    fs.writeFileSync(path.join(folder, 'etc/wisp.conf'), 'off\n'); await app(tab, 'Browser'); await tab.getByLabel('Address or search').fill('http://site.test/'); await tab.keyboard.press('Enter'); await tab.getByText('The network is off').waitFor({ timeout: 90000 }); assert.deepEqual(errors, []);
+    wispAt(folder, 'off\n'); await app(tab, 'Browser'); await tab.getByLabel('Address or search').fill('http://site.test/'); await tab.keyboard.press('Enter'); await tab.getByText('The network is off').waitFor({ timeout: 90000 }); assert.deepEqual(errors, []);
   }));
 });

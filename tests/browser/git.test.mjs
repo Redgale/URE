@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import https from 'node:https';
 import path from 'node:path';
 import { after, afterEach, before, describe, test } from 'node:test';
-import { ROOT, boot, screen, sh, tempFolder, terminal, until } from './helpers.mjs';
+import { ROOT, boot, screen, sh, tempFolder, terminal, until, wispAt } from './helpers.mjs';
 import { certificate, wisp } from './wisp.mjs';
 
 const WHO = 'export GIT_AUTHOR_NAME=Ada GIT_AUTHOR_EMAIL=ada@ure.test GIT_COMMITTER_NAME=Ada GIT_COMMITTER_EMAIL=ada@ure.test GIT_AUTHOR_DATE="2026-01-02T03:04:05Z" GIT_COMMITTER_DATE="2026-01-02T03:04:05Z" GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=~/gitconfig\ngit config --global init.defaultBranch main\n';
@@ -30,7 +30,7 @@ for (const build of ['st', 'mt']) describe(`git, ${build}`, { timeout: 300000 },
     web.on('tlsClientError', () => {}); await new Promise(ok => web.listen(0, '127.0.0.1', ok));
     server = await wisp({ tcp: { '192.0.2.3:443': web.address().port }, names: { 'git.test': '192.0.2.3' } });
     folder = tempFolder(); b = await boot({ build, folder, packages: true, online: true, viewport: { width: 1200, height: 800 } });
-    fs.writeFileSync(path.join(folder, 'etc/wisp.conf'), `${server.url}\n`); fs.writeFileSync(user('ca.pem'), ca); fs.copyFileSync(path.join(ROOT, 'dist/git.urepkg'), user('git.urepkg'));
+    wispAt(folder, `${server.url}\n`); fs.writeFileSync(user('ca.pem'), ca); fs.copyFileSync(path.join(ROOT, 'dist/git.urepkg'), user('git.urepkg'));
     await terminal(b.page); assert.match(await sh(b.page, 'pkg install git.urepkg', 60000), /Installed git 2\.56\.1/);
   });
   after(async () => { await b?.close(); server?.close(); web?.close(); for (const f of [folder, origin]) fs.rmSync(f, { recursive: true, force: true }); });

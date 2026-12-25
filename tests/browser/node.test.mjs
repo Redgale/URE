@@ -8,7 +8,7 @@ import https from 'node:https';
 import os from 'node:os';
 import path from 'node:path';
 import { after, afterEach, before, describe, test } from 'node:test';
-import { BUILDS, ROOT, boot, screen, sh, tempFolder, terminal, until } from './helpers.mjs';
+import { BUILDS, ROOT, boot, screen, sh, tempFolder, terminal, until, wispAt } from './helpers.mjs';
 import { certificate, wisp } from './wisp.mjs';
 
 const PACKAGE = path.join(ROOT, 'dist/node.urepkg'), PROGRAM = path.join(ROOT, 'tests/fixtures/node/program.mjs');
@@ -40,7 +40,7 @@ for (const build of Object.keys(BUILDS)) describe(`Node, ${build}`, { timeout: 6
     reg = registry(); await new Promise(ok => reg.web.listen(0, '127.0.0.1', ok));
     server = await wisp({ tcp: { '192.0.2.3:443': reg.web.address().port }, names: { 'registry.test': '192.0.2.3' } });
     folder = tempFolder();
-    b = await boot({ build, folder, packages: true, online: true, viewport: { width: 1200, height: 800 } }); fs.writeFileSync(path.join(folder, 'etc/wisp.conf'), `${server.url}\n`); await terminal(b.page);
+    b = await boot({ build, folder, packages: true, online: true, viewport: { width: 1200, height: 800 } }); wispAt(folder, `${server.url}\n`); await terminal(b.page);
     fs.copyFileSync(PACKAGE, user('node.urepkg')); assert.match(await sh(b.page, 'pkg install node.urepkg', 120000), /^Installed node /m);
     fs.writeFileSync(user('ca.pem'), reg.ca); fs.writeFileSync(user('.npmrc'), 'registry=https://registry.test/\ncafile=/home/user/ca.pem\nupdate-notifier=false\nfund=false\naudit=false\n');
   });

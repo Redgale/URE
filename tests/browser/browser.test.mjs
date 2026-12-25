@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
 import { after, afterEach, before, describe, test } from 'node:test';
-import { app, boot, icon, tempFolder, until, win } from './helpers.mjs';
+import { app, boot, icon, tempFolder, until, win, wispAt } from './helpers.mjs';
 import { wisp } from './wisp.mjs';
 
 const PAGES = {
@@ -43,7 +43,7 @@ for (const build of ['st', 'mt']) describe(`Browser, ${build}`, { timeout: 30000
   /** The frame that shows a page with this text: pages are in frames inside the engine's. */
   const shows = (text, ms = 20000) => until(async () => { for (const f of b.page.frames().slice(1)) { const t = await f.evaluate(() => document.body?.innerText ?? '').catch(() => ''); if (t.includes(text)) return f; } }, `a page with “${text}”`, ms);
   const go = async to => { await bar().fill(to); await bar().press('Enter'); };
-  const start = async o => { b = await boot({ build, folder, packages: true, online: true, viewport: { width: 1300, height: 850 }, ...o }); fs.mkdirSync(path.join(folder, 'etc'), { recursive: true }); fs.writeFileSync(path.join(folder, 'etc/wisp.conf'), `${server.url}\n`); };
+  const start = async o => { b = await boot({ build, folder, packages: true, online: true, viewport: { width: 1300, height: 850 }, ...o }); fs.mkdirSync(path.join(folder, 'etc'), { recursive: true }); wispAt(folder, `${server.url}\n`); };
   before(async () => {
     web = http.createServer((q, r) => {
       asked.push([q.url, q.headers.cookie ?? '']); const page = PAGES[q.url];
@@ -146,6 +146,6 @@ for (const build of ['st', 'mt']) describe(`Browser, ${build}`, { timeout: 30000
     await until(() => fs.existsSync(user('.config/ure/browser/storage.json')) && /kept/.test(fs.readFileSync(user('.config/ure/browser/storage.json'), 'utf8')), 'the site data'); await b.page.waitForTimeout(1500); await b.close(); asked = [];
     await start(); await app(b.page, 'Browser'); await w().getByPlaceholder(/Search with Bing/).first().waitFor(); await w().locator('.marks button', { hasText: 'First page' }).click(); const f = await shows('module 42');
     assert.deepEqual(asked.find(a => a[0] === '/'), ['/', 'seen=yes']); assert.ok(+await f.evaluate(() => localStorage.getItem('kept')) > 1);
-    fs.writeFileSync(path.join(folder, 'etc/wisp.conf'), 'off\n'); await b.page.waitForTimeout(3500); await go('http://site.test/second'); await w().getByText('The network is off').waitFor();
+    wispAt(folder, 'off\n'); await b.page.waitForTimeout(3500); await go('http://site.test/second'); await w().getByText('The network is off').waitFor();
   });
 });
