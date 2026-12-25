@@ -67,7 +67,7 @@ pub(crate) struct Core {
     /// that big (gl.js).
     pub sizes: RefCell<HashMap<Fd, (u32, u32)>>,
     /// What is known without asking the kernel.
-    ahead: RefCell<ahead::Ahead>,
+    ahead: RefCell<ahead::Ahead>, /** Whether signals that this process holds back had come when the kernel answered last. */ held: Cell<bool>,
     port: MessagePort,
     #[cfg(feature = "threads")]
     shared: RefCell<Option<js_sys::SharedArrayBuffer>>,
@@ -93,22 +93,20 @@ impl Core {
     pub async fn raw(&self, req: &[u8]) -> Vec<u8> { self.raw_with(req, None).await }
     pub async fn raw_with(&self, req: &[u8], mut attached: Option<JsValue>) -> Vec<u8> {
         let child = self.child();
-        let plain = child.is_empty().then(|| self.known(req)).flatten();
+        // Such a child may have its own state of what is known.
+        let plain = (child.is_empty() || self.apart()).then(|| self.known(req)).flatten();
         if let Some(Req::Exit { .. } | Req::Exec { .. }) = plain { self.flush(matches!(plain, Some(Req::Exit { .. }))).await; }
         let instead = if let Some(r) = &plain {
             let mut ahead = self.ahead.borrow_mut();
-            if let Some(v) = ahead.answer(r, wasi::performance_now()) { self.spurious.set(false); if let Some(t) = ahead.tells() { self.post(0, Some(&usi::encode(&t)), None); } return usi::encode(&v); }
+            if let Some(v) = ahead.answer(r, wasi::performance_now()) { self.spurious.set(false); if let Some(t) = ahead.tells() { self.post(0, Some(&[child, usi::encode(&t)].concat()), None); } return usi::encode(&v); }
             ahead.instead(r).map(|(r, asked)| (usi::encode(&r), r, asked))
         } else { None };
         // What this process's handlers are for waits until it speaks for itself again.
-        if !child.is_empty() { return self.exchange(&[&child[..], req].concat(), attached).await.0; }
+        if !child.is_empty() { let r = self.exchange(instead.as_ref().map_or(req, |i| &i.0), attached).await.0; return self.learnt(plain.as_ref(), &instead, r); }
         loop {
             let thread = self.thread.get();
             let (mut reply, signals) = self.exchange_for(thread, instead.as_ref().map_or(req, |i| &i.0), attached.take()).await;
-            if let Some((_, asks, asked)) = &instead {
-                let (mut ahead, now) = (self.ahead.borrow_mut(), wasi::performance_now());
-                reply = usi::encode(&usi::decode::<Reply>(&reply).and_then(|r| match asks { Req::Look { at, .. } => ahead.looked(at.clone(), r, now), Req::ReadOn { .. } => ahead.ran(asks, r, *asked, now), _ => ahead.opened(r, *asked, now) }));
-            }
+            reply = self.learnt(plain.as_ref(), &instead, reply);
             self.last_call.set(wasi::performance_now());
             self.spurious.set(false);
             let nudged = self.nudged.borrow_mut().remove(&thread);
@@ -130,6 +128,17 @@ impl Core {
             if !(go_on && waits) { return reply; }
         }
     }
+    /// The answer as the program expects it. `ahead` hears of it.
+    fn learnt(&self, plain: Option<&Req>, instead: &Option<(Vec<u8>, Req, u64)>, reply: Vec<u8>) -> Vec<u8> {
+        let (mut ahead, now) = (self.ahead.borrow_mut(), wasi::performance_now());
+        if let Some((_, asks, asked)) = instead {
+            return usi::encode(&usi::decode::<Reply>(&reply).and_then(|r| match asks { Req::Look { at, .. } => ahead.looked(at.clone(), r, now), Req::ReadOn { .. } => ahead.ran(asks, r, *asked, now), _ => ahead.opened(r, *asked, now) }));
+        }
+        if plain.is_some_and(ahead::Ahead::opens) && let Ok(Ok(v)) = usi::decode::<Reply>(&reply) { ahead.is_open(&v); }
+        reply
+    }
+    /// Whether a child that runs in this memory has its own `ahead`.
+    fn apart(&self) -> bool { self.borrowed.borrow().get(&self.thread.get()).and_then(|v| v.last()).is_some_and(|b| b.ahead.is_some()) }
     /// The request, if it may be one that `ahead` answers or changes. Large writes are not looked at.
     fn known(&self, req: &[u8]) -> Option<Req> {
         let write = usi::encode(&Req::Write { fd: 0, data: vec![], at: None })[0];
@@ -164,9 +173,13 @@ impl Core {
     /// One request and its answer, and whether signals wait for the program.
     async fn exchange(&self, req: &[u8], attached: Option<JsValue>) -> (Vec<u8>, bool) {
         let before = self.ahead.borrow_mut().leaves();
-        let whole = (!before.is_empty()).then(|| { let mut w = usi::encode(&Req::After { before, req: Box::new(Req::Getpid) }); w.truncate(w.len() - usi::encode(&Req::Getpid).len()); w.extend(req); w });
+        let (child, apart) = (self.child(), self.apart());
+        let after = if before.is_empty() { vec![] } else { let mut w = usi::encode(&Req::After { before, req: Box::new(Req::Getpid) }); w.truncate(w.len() - usi::encode(&Req::Getpid).len()); w };
+        // What is untold is the child's own, or that of the process it runs in.
+        let whole = (!child.is_empty() || !after.is_empty()).then(|| if apart { [&child, &after, req].concat() } else { [&after, &child, req].concat() });
         let (reply, signals, changes) = self.carry(whole.as_deref().unwrap_or(req), attached).await;
-        self.ahead.borrow_mut().came(changes, signals & usi::HELD != 0, wasi::performance_now());
+        self.held.set(signals & usi::HELD != 0);
+        self.ahead.borrow_mut().came(changes, !apart && signals & usi::HELD != 0, wasi::performance_now());
         (reply, signals & usi::DUE != 0)
     }
     async fn carry(&self, req: &[u8], attached: Option<JsValue>) -> Answer {
@@ -238,7 +251,7 @@ impl Process {
     pub fn new(init: &[u8], port: MessagePort, shared: JsValue) -> Result<Process, JsError> {
         #[cfg(not(feature = "threads"))]
         let _ = shared;
-        let core = Rc::new(Core { wide: Cell::default(), keeps_rights: Cell::default(), signals_wait: Cell::default(), ahead: RefCell::default(), init: usi::decode(init).map_err(|e| JsError::new(&e.to_string()))?, memory: Memory::default(), reply: RefCell::default(), listings: RefCell::default(), synced: RefCell::default(), places: RefCell::default(), borrowed: RefCell::default(), last_thread: Cell::default(), names: RefCell::default(), arguments: Cell::default(), linux: Cell::default(), active: RefCell::default(), next_key: Cell::new(1), nudged: RefCell::default(), spurious: Cell::default(), options: RefCell::default(), next_mode: Cell::new(None), ended: Cell::default(), handlers: RefCell::default(), thrown: RefCell::default(), thread: Cell::default(), last_call: Cell::default(), sizes: RefCell::default(), port,
+        let core = Rc::new(Core { wide: Cell::default(), keeps_rights: Cell::default(), signals_wait: Cell::default(), ahead: RefCell::default(), held: Cell::default(), init: usi::decode(init).map_err(|e| JsError::new(&e.to_string()))?, memory: Memory::default(), reply: RefCell::default(), listings: RefCell::default(), synced: RefCell::default(), places: RefCell::default(), borrowed: RefCell::default(), last_thread: Cell::default(), names: RefCell::default(), arguments: Cell::default(), linux: Cell::default(), active: RefCell::default(), next_key: Cell::new(1), nudged: RefCell::default(), spurious: Cell::default(), options: RefCell::default(), next_mode: Cell::new(None), ended: Cell::default(), handlers: RefCell::default(), thrown: RefCell::default(), thread: Cell::default(), last_call: Cell::default(), sizes: RefCell::default(), port,
             #[cfg(feature = "threads")] shared: RefCell::new(shared.dyn_into().ok()), next_id: Cell::new(1), waiting: RefCell::default() });
         {
             let mut a = core.ahead.borrow_mut();

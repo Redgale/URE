@@ -195,7 +195,7 @@ async fn process(c: &Core, id: u32, a: &[i64]) -> Result<i32> {
             Ok(pid as i32)
         }
         68 => kill(c, u(a, 0) as i32, u(a, 1)).await,
-        69 if crate::linux::as_child(c) => number(c, Req::Getpid).await,
+        69 if crate::linux::as_child(c) => Ok(c.borrowed.borrow()[&c.thread.get()].last().map_or(0, |b| b.child as i32)),
         69 => Ok(c.init.pid as i32),
         73 => { let req = Req::Exec { path: c.memory.text(u(a, 0), u(a, 1))?, argv: list(2)?, env: env(4)?, cwd: c.memory.text(u(a, 6), u(a, 7))? }; c.sys(req).await?; if crate::linux::as_child(c) { Ok(0) } else { Err(Code::EIO.into()) } }
         74 => {

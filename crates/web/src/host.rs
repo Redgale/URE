@@ -39,11 +39,14 @@ impl State {
         // The one that was started first is the likeliest to be ready.
         let w = match ready { Some(w) => w, None => self.new_worker()? };
         // The program comes first.
-        if !self.filling.replace(true) {
-            let me = self.me.clone();
-            js::after(0.0, move || if let Some(s) = me.upgrade() { s.filling.set(false); while s.spare.borrow().len() < SPARE { let Ok(w) = s.new_worker() else { break }; s.spare.borrow_mut().push_back(w); } });
-        }
+        self.fill();
         Ok(w)
+    }
+    /// One worker at a time, as each takes most of a millisecond during which nobody gets an answer.
+    fn fill(&self) {
+        if self.spare.borrow().len() >= SPARE || self.filling.replace(true) { return; }
+        let me = self.me.clone();
+        js::after(0.0, move || if let Some(s) = me.upgrade() { s.filling.set(false); if let Ok(w) = s.new_worker() { s.spare.borrow_mut().push_back(w); s.fill(); } });
     }
     fn kernel(&self) -> Result<Rc<Kernel>> { self.kernel.borrow().clone().ok_or(Error::new(Code::EBUSY, "no folder is open yet")) }
 }
@@ -65,7 +68,7 @@ fn serve(state: &Shared, pid: Pid, port: &MessagePort, shared: JsValue) -> Closu
         let _ = &shared;
         let attached = Some(a.get(3)).filter(|v| !v.is_undefined()).map(|v| Box::new(v) as Box<dyn std::any::Any>);
         spawn_local(async move {
-            let told = matches!(req, Ok(Req::Told { .. }));
+            let told = req.as_ref().is_ok_and(|r| matches!(r, Req::Told { .. }) || matches!(r, Req::As { req, .. } if matches!(**req, Req::Told { .. })));
             // A program never continues after exiting or giving way to another, so those calls get no answer.
             let exiting = matches!(req, Ok(Req::Exit { .. }));
             let replacing = matches!(req, Ok(Req::Exec { .. }));

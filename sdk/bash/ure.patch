@@ -110,7 +110,7 @@
    if (exec_argv0)
 --- a/execute_cmd.c
 +++ b/execute_cmd.c
-@@ -94,6 +94,161 @@
+@@ -94,6 +94,211 @@
  
  #include "input.h"
  
@@ -126,7 +126,7 @@
 +__attribute__ ((import_module ("wasi_snapshot_preview1"), import_name ("proc_exit"))) _Noreturn void ure_proc_exit (int);
 +extern int fail_glob_expansion;
 +static enum { NOWHERE, WANTED, CHILD, PARENT } ure_place;
-+static jmp_buf ure_begin;
++jmp_buf ure_begin;
 +static uintptr_t ure_stack;
 +static pid_t ure_child;
 +static sigset_t ure_mask;
@@ -236,12 +236,12 @@
 +
 +/* Whether a part of a pipeline, or a command in the background, does nothing but start a program that is there. */
 +static int
-+ure_starts_program (SIMPLE_COM *c)
++ure_starts_program (SIMPLE_COM *c, int waits)
 +{
 +  WORD_LIST *l;
 +  char *name, *s;
 +
-+  if (c->words == 0 || echo_command_at_execute || fail_glob_expansion || ure_plain_redirects (c->redirects, 0) == 0)
++  if (c->words == 0 || echo_command_at_execute || fail_glob_expansion || ure_plain_redirects (c->redirects, waits) == 0)
 +    return 0;
 +  name = c->words->word->word;
 +  for (s = name; *s; s++)
@@ -256,8 +256,50 @@
 +  return 1;
 +}
 +
++/* The same for the text of a command substitution. Only what has the look of one simple command is parsed for this. */
++int
++ure_substitutes_program (char *string)
++{
++  COMMAND *c;
++  char *s, *end, quote = 0, was;
++  int r;
++
++  if (expand_aliases || job_control || interactive_shell || ure_place != NOWHERE || any_signals_trapped () >= 0)
++    return 0;
++  for (s = string; *s == ' ' || *s == '\t'; s++)
++    ;
++  for (end = s; *end && *end != ' ' && *end != '\t'; end++)
++    ;
++  was = *end;
++  *end = 0;
++  r = find_reserved_word (s);
++  *end = was;
++  if (r >= 0)
++    return 0;
++  for (; *s; s++)
++    {
++      if (quote == '\'')
++	quote = *s == '\'' ? 0 : quote;
++      else if (*s == '`' || (*s == '$' && s[1] == '('))
++	return 0;
++      else if (*s == '\\' && s[1])
++	s++;
++      else if (quote)
++	quote = *s == '"' ? 0 : quote;
++      else if (*s == '\'' || *s == '"')
++	quote = *s;
++      else if (strchr ("|;()#\n", *s) || (*s == '&' && s[-1] != '>' && s[-1] != '<') || (*s == '<' && s[1] == '<'))
++	return 0;
++    }
++  if (quote || (c = parse_string_to_command (string, SX_NOLONGJMP|SX_NOERROR)) == 0)
++    return 0;
++  r = c->type == cm_simple && c->redirects == 0 && (c->flags & (CMD_TIME_PIPELINE|CMD_INVERT_RETURN)) == 0 && ure_starts_program (c->value.Simple, 1);
++  dispose_command (c);
++  return r;
++}
++
 +/* What make_child does first. The child must find it done, as it cannot be undone. */
-+static int
++int
 +ure_may_begin (int async)
 +{
 +  if (job_control || interactive_shell || ure_place != NOWHERE)
@@ -267,24 +309,31 @@
 +  sigprocmask (SIG_BLOCK, (sigset_t *)NULL, &ure_mask);
 +  return 1;
 +}
++
++/* The next make_child begins one. What is below STACK is free where setjmp was called. */
++void
++ure_want (uintptr_t stack)
++{
++  ure_stack = stack;
++  ure_place = WANTED;
++}
 +#endif
 +
  #if defined (ALIAS)
  #  include "alias.h"
  #endif
-@@ -4547,6 +4702,19 @@
+@@ -4547,6 +4752,18 @@
  	 the process/job associated with this child. */
        fork_flags = async ? FORK_ASYNC : 0;
        xc = the_printed_command_except_trap;
 +#if defined (__wasi__)
-+      if (ure_starts_program (simple_command) && ure_may_begin (async))
++      if (ure_starts_program (simple_command, 0) && ure_may_begin (async))
 +	{
 +	  /* The child changes the variables. */
 +	  const int in = pipe_in, out = pipe_out, was = result;
 +
-+	  ure_stack = (uintptr_t)__builtin_frame_address (0);
 +	  if (setjmp (ure_begin) == 0)
-+	    ure_place = WANTED;
++	    ure_want ((uintptr_t)__builtin_frame_address (0));
 +	  else
 +	    pipe_in = in, pipe_out = out, result = was;
 +	}
@@ -292,22 +341,31 @@
        if (make_child (p = xc ? savestring (xc) : savestring (""), fork_flags) == 0)
  	{
  	  already_forked = 1;
-@@ -5831,6 +5999,14 @@
+@@ -5826,11 +6043,23 @@
+      of COMMAND, since we want the error messages to be redirected. */
+   /* If we can get away without forking and there are no pipes to deal with,
+      don't bother to fork, just directly exec the command. */
++#if defined (__wasi__)
++  /* It is a child already, and has nothing to do afterwards. */
++  if (ure_place == CHILD)
++    nofork = 1;
++#endif
+   if (nofork && pipe_in == NO_PIPE && pipe_out == NO_PIPE)
+     pid = 0;
    else
      {
        fork_flags = async ? FORK_ASYNC : 0;
 +#if defined (__wasi__)
 +      if (command && ure_plain_redirects (redirects, async == 0 && pipe_in == NO_PIPE && pipe_out == NO_PIPE) && ure_may_begin (async))
 +	{
-+	  ure_stack = (uintptr_t)__builtin_frame_address (0);
 +	  if (setjmp (ure_begin) == 0)
-+	    ure_place = WANTED;
++	    ure_want ((uintptr_t)__builtin_frame_address (0));
 +	}
 +#endif
        pid = make_child (p = savestring (command_line), fork_flags);
      }
  
-@@ -6130,7 +6306,11 @@
+@@ -6130,7 +6359,11 @@
    size_t larray;
  
    SETOSTYPE (0);		/* Some systems use for USG/POSIX semantics */
@@ -320,7 +378,7 @@
    i = errno;			/* error from execve() */
    CHECK_TERMSIG;
    SETOSTYPE (1);
-@@ -6233,6 +6413,23 @@
+@@ -6233,6 +6466,23 @@
  	}
      }
  
@@ -370,3 +428,24 @@
    while ((pid = fork ()) < 0 && errno == EAGAIN && forksleep < FORKSLEEP_MAX)
      {
        /* bash-4.2 */
+--- a/subst.c
++++ b/subst.c
+@@ -7248,6 +7248,18 @@
+ 
+   old_async_pid = last_asynchronous_pid;
+   fork_flags = (subshell_environment&SUBSHELL_ASYNC) ? FORK_ASYNC : 0;
++#if defined (__wasi__)
++  {
++    /* execute_cmd.c */
++    extern jmp_buf ure_begin;
++    extern int ure_substitutes_program (char *), ure_may_begin (int);
++    extern void ure_want (unsigned long);
++
++    if (ure_substitutes_program (string) && ure_may_begin (fork_flags))
++      if (setjmp (ure_begin) == 0)
++	ure_want ((unsigned long)__builtin_frame_address (0));
++  }
++#endif
+   pid = make_child ((char *)NULL, fork_flags|FORK_NOTERM|FORK_COMSUB);
+   last_asynchronous_pid = old_async_pid;
+ 

@@ -50,6 +50,17 @@ trap 'say int' INT; sh -c 'kill -INT $$'; say "int $?"; trap - INT
 command_not_found_handle() { say "handle $1"; return 9; }; nothing-here a; say "handled $?"; unset -f command_not_found_handle
 (/bin/sleep 3; say "outlived it") & p=$!; /bin/sleep 0.5; kill $p; wait $p 2>/dev/null; say "a waiting shell is killed $?"
 (/bin/sleep 3 | /bin/cat; say "outlived it") & p=$!; /bin/sleep 0.5; kill $p; wait $p 2>/dev/null; say "with a pipeline too $?"
+# Substitutions
+x=$(/bin/echo one two); say "$x $?"; x=$(/bin/false); say "false $?"; x=$(no-such-program 2>/dev/null); say "missing $?"; x=$(./s sub); say "$x $?"
+say "$(cat <none 2>/dev/null || echo or)" "$(/bin/echo a; /bin/echo b)" "$(/bin/echo x 2>&1 >/dev/null)" "$(cat < out)" "$(/bin/echo "$(/bin/echo deep)")"
+v=val; say "$(expr "X$v" : 'X\(.*\)')" "`/bin/echo "$v" '$v' \$v`" "$(/bin/echo $((n+=1)) ${v#v})" "$(/bin/echo ${#v})"; say "n $n"
+w=abc; x=$(/bin/echo $w ${w} * | wc -w | tr -d ' '); [ "$x" -gt 3 ] && say "pattern"; say "$(sh -c 'exit 3')$?"; say "$(seq 1 30000 | tail -1) $(seq 1 30000 | wc -c | tr -d ' ')"
+x=$(seq 1 30000); say ${#x}; say "$(sh -c 'echo $SHLVL')" $((SHLVL)) "$(sh -c 'echo $SHLVL' 2>/dev/null)"
+true() { echo "a function"; }; say "$(true)"; unset -f true; f() { local r=$(/bin/echo in $1); say "$r"; return 5; }; f here; say "f $?"
+x=$(sh -c 'kill -TERM $$' 2>/dev/null); say "killed $?"; x=$(/bin/echo "a  b
+c"); say "$x" $x; for i in $(seq 3); do printf "$i "; done; say; case $(uname) in *) say "case";; esac
+trap 'say trapped' USR1; x=$(sh -c 'kill -USR1 $PPID; echo sent'); say "$x"; trap - USR1; (/bin/sleep 3 & x=$(/bin/sleep 3); say "outlived it") & p=$!; /bin/sleep 0.5; kill $p; wait $p 2>/dev/null; say "substituting shell is killed $?"
+x=$(set -e; /bin/false; echo no); say "$x $?"; set -u; x=$(/bin/echo ${undefined-none}); say "$x"; set +u; exec 7< s; x=$(cat <&7); say "$x"; exec 7<&-
 # Limits, masks and the folder
 (umask 077; /bin/true; umask); umask 022; (cd /; pwd -P; sh -c pwd); (ulimit -n 50; sh -c 'ulimit -n')
 mkfifo pipe; cat pipe & /bin/echo through > pipe; wait

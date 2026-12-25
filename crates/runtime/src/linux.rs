@@ -6,7 +6,7 @@ use usi::{Signal, At, TtyAsk, Change, Code, DspAsk, DspState, Error, Fd, FdInfo,
 
 /// A child that runs in this process's memory until it starts a program or ends (sdk/musl/src/ure/borrow.c), and what this process
 /// gets back then.
-pub struct Borrowed { pub child: Pid, memory: Option<(u32, js_sys::Uint8Array)>, listings: HashMap<Fd, Rc<Vec<Dirent>>>, places: HashMap<Fd, u64>, synced: HashMap<Fd, u8> }
+pub struct Borrowed { pub child: Pid, memory: Option<(u32, js_sys::Uint8Array)>, listings: HashMap<Fd, Rc<Vec<Dirent>>>, places: HashMap<Fd, u64>, synced: HashMap<Fd, u8>, /** What this process knew ahead, while the child has its own (addresses only). */ pub ahead: Option<crate::ahead::Ahead> }
 /// 0 ends the innermost one of this thread, and -1 - N makes it exit with the code N before that; 1 begins one; 2 as well, and its end
 /// brings the memory back; an address does the same, but what is below it (the free part of the stack) is not kept. Returns the child.
 pub async fn borrow(c: &Rc<Core>, kind: u32) -> i32 {
@@ -15,13 +15,14 @@ pub async fn borrow(c: &Rc<Core>, kind: u32) -> i32 {
         if kind != 0 { c.sys(Req::Exit { code: !kind as i32, error: None }).await.ok(); }
         let Some(b) = c.borrowed.borrow_mut().get_mut(&thread).and_then(Vec::pop) else { return -errno(Code::EINVAL) };
         if let Some((from, m)) = b.memory { c.memory.restore(from, &m).ok(); }
+        if let Some(a) = b.ahead { let child = c.ahead.replace(a); c.ahead.borrow_mut().child_left(child, c.held.get()); }
         (*c.listings.borrow_mut(), *c.places.borrow_mut(), *c.synced.borrow_mut()) = (b.listings, b.places, b.synced);
         return b.child as i32;
     }
     let begin = async {
         let child = number(c, Req::Borrow).await? as Pid;
         let memory = match kind { 1 => None, 2 => Some((0, c.memory.from(0)?)), from => Some((from, c.memory.from(from)?)) };
-        c.borrowed.borrow_mut().entry(thread).or_default().push(Borrowed { child, memory, listings: c.listings.borrow().clone(), places: c.places.borrow().clone(), synced: c.synced.borrow().clone() });
+        c.borrowed.borrow_mut().entry(thread).or_default().push(Borrowed { child, memory, ahead: if kind > 2 { let own = c.ahead.borrow_mut().child(); Some(c.ahead.replace(own)) } else { None }, listings: c.listings.borrow().clone(), places: c.places.borrow().clone(), synced: c.synced.borrow().clone() });
         Ok(child as i32)
     };
     begin.await.unwrap_or_else(|e: Error| -errno(e.code))

@@ -34,8 +34,8 @@ struct Seen { found: usi::Result<usi::Stat>, since: Changes, at: f64 }
 #[derive(Default)]
 pub struct Ahead {
     seen: HashMap<At, Seen>,
-    /// The folders' descriptors in there.
-    dirs: Vec<Fd>,
+    /// The folders' descriptors in there, and whether one of them has become something else.
+    dirs: Vec<Fd>, moved: bool,
     /// What the kernel said last of changes, and when.
     last: (Changes, f64),
     near: Option<Near>,
@@ -63,13 +63,35 @@ impl Ahead {
             Req::Stat { at } | Req::LinkStat { at } => return Some(self.saw(at, now)?.clone().map(Val::Stat)),
             Req::LinkRead { at } => return Some(Err(self.saw(at, now)?.clone().err().unwrap_or_else(|| Error::new(Code::EINVAL, &at.path)))),
             Req::Open { at, flags } | Req::LinkOpen { at, flags } if !flags.create => return self.saw(at, now)?.clone().err().map(Err),
-            Req::Chdir { .. } | Req::Renumber { .. } | Req::Dup { to: Some(_), .. } => { self.seen.clear(); self.dirs.clear(); }
-            Req::Close { fd } if self.dirs.contains(fd) => { self.dirs.retain(|d| d != fd); self.seen.retain(|at, _| at.dir != Some(*fd)); }
+            Req::Chdir { .. } => { self.seen.clear(); self.dirs.clear(); self.moved = true; }
+            Req::Renumber { from, to } => { self.no_folder(*from); self.no_folder(*to); }
+            Req::Close { fd: to } | Req::Dup { to: Some(to), .. } => self.no_folder(*to),
             Req::FdInfo { fd } if self.open.1 && !self.open.0.contains(fd) => return Some(Err(Code::EBADF.into())),
             Req::Signals { set: Some(set) } => return self.holds(*set).map(Ok),
             _ => {}
         }
-        self.near_answer(req, now).or_else(|| self.known_open(req)).map(Ok)
+        if let Some(v) = self.near_answer(req, now) { if let Req::Close { fd } = req { self.open.0.remove(fd); } return Some(Ok(v)); }
+        self.known_open(req).map(Ok)
+    }
+    /// This descriptor will be something else, or nothing.
+    fn no_folder(&mut self, fd: Fd) {
+        if self.dirs.contains(&fd) { self.dirs.retain(|d| *d != fd); self.seen.retain(|at, _| at.dir != Some(fd)); self.moved = true; }
+    }
+    /// Whether the answer to this names descriptors that are open from then on.
+    pub fn opens(req: &Req) -> bool { matches!(req, Req::Pipe | Req::Open { .. } | Req::LinkOpen { .. } | Req::Dup { .. } | Req::DupAbove { .. }) }
+    pub fn is_open(&mut self, val: &Val) { match val { Val::Fds(a, b) => self.open.0.extend([*a, *b]), Val::Num(fd) => { self.open.0.insert(*fd as Fd); } _ => {} } }
+    /// For a child that begins in this memory (`linux::borrow`) when the kernel knows everything: it has what this process has, but no
+    /// signals wait for it.
+    pub fn child(&mut self) -> Ahead {
+        Ahead {
+            seen: std::mem::take(&mut self.seen), dirs: self.dirs.clone(), last: self.last, open: (self.open.0.clone(), false), off: self.off,
+            masks: self.masks.as_ref().map(|m| Masks { told: m.told, held: None, times: 0, waits: false }), ..Ahead::default()
+        }
+    }
+    /// The child is gone. What it saw holds for this process too, unless its folders were others. `waits` as for `came`.
+    pub fn child_left(&mut self, child: Ahead, waits: bool) {
+        if child.moved || child.dirs != self.dirs { self.dirs.clear(); } else { self.seen = child.seen; }
+        self.came(child.last.0, waits, child.last.1);
     }
     /// Nothing can go wrong with these where the descriptor is open, but others may wait for a pipe to be closed.
     fn known_open(&mut self, req: &Req) -> Option<Val> {
@@ -168,6 +190,7 @@ impl Ahead {
     /// The answer to that, as the program expects it. It counts only if nothing else went or came meanwhile.
     pub fn opened(&mut self, reply: Reply, asked: u64, now: f64) -> Reply {
         let Val::Opened { fd, info, data } = reply? else { return Err(usi::Code::EIO.into()) };
+        self.open.0.insert(fd);
         if let Some(info) = info && self.events == asked + 2 && !self.off { self.near = Some(Near { fd, info: Some(info), data, from: 0, whole: true, pos: 0, told: 0, cloexec: false, until: now + BELIEVED_MS }); }
         Ok(Val::Num(fd as u64))
     }
@@ -275,6 +298,31 @@ mod tests {
         a.leaves(); a.came(A, false, 0.0); assert_eq!(a.answer(&close(6), 0.0), Some(Ok(Val::Unit)), "it is still open"); a.tells();
         a.answer(&Req::Renumber { from: 2, to: 1 }, 0.0); assert_eq!(a.answer(&close(2), 0.0), None);
         let mut a = Ahead { off: true, ..Ahead::default() }; a.begin(&begin, 0.0); assert_eq!(a.answer(&close(255), 0.0), None);
+    }
+    #[test] fn what_was_opened_is_open_until_it_is_closed() {
+        let mut a = Ahead::default(); let close = |fd| Req::Close { fd }; let look = |a: &mut Ahead, fd| { let p = At { dir: Some(fd), path: "x".into() }; a.looked(p.clone(), Ok(Val::Looked { found: file(), since: Some(A) }), 0.0).unwrap(); Req::Stat { at: p } };
+        assert!(Ahead::opens(&Req::Pipe)); a.leaves(); a.came(A, false, 0.0); a.is_open(&Val::Fds(3, 4));
+        assert_eq!(a.answer(&close(3), 0.0), Some(Ok(Val::Unit))); a.tells(); assert_eq!(a.answer(&close(3), 0.0), None);
+        // The file that the program is busy with is closed elsewhere.
+        let asked = a.events; a.leaves(); a.came(A, false, 0.0); a.opened(Ok(Val::Opened { fd: 7, info: Some(info(5)), data: None }), asked, 0.0).unwrap();
+        assert_eq!(a.answer(&close(7), 0.0), Some(Ok(Val::Unit))); assert_eq!(a.answer(&close(7), 0.0), None, "only once");
+        // Lookups below other folders stay.
+        a.leaves(); a.came(A, false, 0.0); let (root, five) = (look(&mut a, 1000), look(&mut a, 5));
+        a.answer(&Req::Dup { fd: 4, to: Some(1) }, 0.0); a.tells(); a.came(A, false, 0.0); assert!(a.answer(&root, 0.0).is_some() && a.answer(&five, 0.0).is_some());
+        a.answer(&Req::Dup { fd: 4, to: Some(5) }, 0.0); a.leaves(); a.came(A, false, 0.0); assert!(a.answer(&root, 0.0).is_some()); assert_eq!(a.answer(&five, 0.0), None);
+    }
+    /// Bash's children that only start a program run in Bash's memory.
+    #[test] fn a_child_in_this_memory_has_its_own_state() {
+        let begin = usi::Begin { fds: vec![0, 1, 2, 255], signals: (0, 1, 2), ..usi::Begin::default() }; let mut a = Ahead::default(); a.begin(&begin, 0.0); a.leaves(); a.came(A, true, 0.0);
+        let at = |d, p: &str| At { dir: Some(d), path: p.into() }; let saw = || Ok(Val::Looked { found: file(), since: Some(A) }); a.looked(at(1000, "bin"), saw(), 0.0).unwrap();
+        let mut c = a.child(); assert!(c.answer(&Req::Stat { at: at(1000, "bin") }, 0.0).is_some());
+        assert_eq!(c.answer(&Req::Close { fd: 255 }, 0.0), Some(Ok(Val::Unit))); assert_eq!(c.answer(&Req::Signals { set: Some((0, 0, 0)) }, 0.0), Some(Ok(Val::Num(0))), "nothing waits for it");
+        assert_eq!(c.tells(), Some(Req::Told { what: vec![Req::Close { fd: 255 }, Req::Signals { set: Some((0, 0, 0)) }] })); c.looked(at(1000, "etc"), saw(), 1.0).unwrap();
+        a.child_left(c, true);
+        assert!(a.answer(&Req::Stat { at: at(1000, "bin") }, 1.0).is_some() && a.answer(&Req::Stat { at: at(1000, "etc") }, 1.0).is_some(), "what it saw");
+        assert_eq!(a.answer(&Req::Close { fd: 255 }, 1.0), Some(Ok(Val::Unit)), "this one is open still"); a.leaves(); a.came(A, true, 1.0);
+        assert_eq!(a.answer(&Req::Signals { set: Some((0, 1, 0)) }, 1.0), None, "one that is held back has come");
+        let mut c = a.child(); c.looked(at(9, "x"), saw(), 1.0).unwrap(); a.child_left(c, false); assert_eq!(a.answer(&Req::Stat { at: at(9, "x") }, 1.0), None, "a folder of the child's own");
     }
     #[test] fn only_plain_reading_is_opened_ahead() {
         let mut a = Ahead::default(); let mut o = |flags| a.instead(&Req::Open { at: "f".into(), flags }).map(|r| r.0);
