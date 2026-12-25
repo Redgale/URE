@@ -1,0 +1,312 @@
+--- a/Modules/CMakeDetermineCompilerId.cmake
++++ b/Modules/CMakeDetermineCompilerId.cmake
+@@ -1322,6 +1322,11 @@
+       set(CMAKE_EXECUTABLE_FORMAT "MACHO" CACHE INTERNAL "Executable file format")
+     endif()
+ 
++    # WebAssembly modules start with 0x00"asm".
++    if("${CMAKE_EXECUTABLE_MAGIC}" STREQUAL "0061736d")
++      set(CMAKE_EXECUTABLE_FORMAT "WASM" CACHE INTERNAL "Executable file format")
++    endif()
++
+     # XCOFF files start with 0x01 followed by 0xDF (32-bit) or 0xF7 (64-bit).
+     if("${CMAKE_EXECUTABLE_MAGIC}" MATCHES "^01(df|f7)")
+       set(CMAKE_EXECUTABLE_FORMAT "XCOFF" CACHE INTERNAL "Executable file format")
+--- a/Source/cmGeneratorTarget.cxx
++++ b/Source/cmGeneratorTarget.cxx
+@@ -1554,7 +1554,7 @@
+       // CMAKE_EXECUTABLE_FORMAT.
+       if (cmValue fmt =
+             this->Makefile->GetDefinition("CMAKE_EXECUTABLE_FORMAT")) {
+-        if (*fmt == "ELF") {
++        if (*fmt == "ELF" || *fmt == "WASM") {
+           return true;
+         }
+ #if defined(CMake_USE_XCOFF_PARSER)
+--- a/Source/cmSystemTools.cxx
++++ b/Source/cmSystemTools.cxx
+@@ -3926,6 +3926,238 @@
+   return cm::nullopt; // Not implemented.
+ }
+ 
++// URE's programs and libraries are WebAssembly modules. A program has the
++// folders in which its libraries are searched in the section "ure.needed",
++// after the names of the libraries; a library has them in part 5 of the
++// section "dylink.0" (WASM_DYLINK_RUNTIME_PATH). Both are a number and as many
++// strings.
++class WasmRPath
++{
++public:
++  explicit WasmRPath(std::string const& file)
++    : File(file)
++  {
++    cmsys::ifstream in(file.c_str(), std::ios::in | std::ios::binary);
++    this->Bytes.assign(std::istreambuf_iterator<char>(in),
++                       std::istreambuf_iterator<char>());
++    if (this->Bytes.compare(0, 8, std::string("\0asm\1\0\0\0", 8)) != 0) {
++      return;
++    }
++    this->Valid = true;
++    for (std::size_t at = 8; at < this->Bytes.size();) {
++      bool const custom = this->Bytes[at] == 0;
++      std::size_t body = at + 1;
++      std::size_t const size = this->Number(body);
++      std::size_t const end = body + size;
++      if (end < body || end > this->Bytes.size()) {
++        return;
++      }
++      if (custom && !this->Found) {
++        std::string const name = this->Text(body);
++        if (name == "ure.needed") {
++          for (std::size_t n = this->Number(body); n && body < end; --n) {
++            this->Text(body);
++          }
++          this->Read(at, end, body, end, 0);
++        } else if (name == "dylink.0") {
++          while (body < end) {
++            std::size_t const part = body++;
++            std::size_t const length = this->Number(body);
++            std::size_t const next = body + length;
++            if (this->Bytes[part] == 5) {
++              this->Read(at, end, body, next, part);
++              break;
++            }
++            body = next;
++          }
++        }
++      }
++      at = end;
++    }
++  }
++  explicit operator bool() const { return this->Valid; }
++  // Without folders: none were asked for, or no library is searched.
++  std::string const& Value() const { return this->Folders; }
++  bool Replace(std::string const& value, std::string* emsg) const
++  {
++    std::string list;
++    std::size_t count = 0;
++    for (std::string const& folder : cmTokenize(value, ":")) {
++      if (!folder.empty()) {
++        list += cmStrCat(Leb(folder.size()), folder);
++        ++count;
++      }
++    }
++    list = cmStrCat(Leb(count), list);
++    std::string const& b = this->Bytes;
++    std::size_t start = this->Section + 1;
++    this->Number(start);
++    std::string body;
++    if (this->Part) {
++      body = cmStrCat(b.substr(start, this->Part - start), '\5',
++                      Leb(list.size()), list);
++    } else {
++      body = cmStrCat(b.substr(start, this->Begin - start), list);
++    }
++    body += b.substr(this->End, this->SectionEnd - this->End);
++    std::string const all =
++      cmStrCat(b.substr(0, this->Section), std::string(1, '\0'),
++               Leb(body.size()), body, b.substr(this->SectionEnd));
++    FileModeGuard guard(this->File, emsg);
++    if (guard.HasErrors()) {
++      return false;
++    }
++    {
++      cmsys::ofstream out(this->File.c_str(),
++                          std::ios::out | std::ios::binary | std::ios::trunc);
++      out.write(all.data(), static_cast<std::streamsize>(all.size()));
++      if (!out) {
++        if (emsg) {
++          *emsg = "Error writing the new runtime path to the file.";
++        }
++        return false;
++      }
++    }
++    return guard.Restore(emsg);
++  }
++
++private:
++  std::size_t Number(std::size_t& at) const
++  {
++    std::size_t value = 0;
++    for (unsigned int shift = 0; at < this->Bytes.size() && shift < 32;
++         shift += 7) {
++      unsigned char const c = static_cast<unsigned char>(this->Bytes[at++]);
++      value |= static_cast<std::size_t>(c & 127) << shift;
++      if (!(c & 128)) {
++        break;
++      }
++    }
++    return value;
++  }
++  std::string Text(std::size_t& at) const
++  {
++    std::size_t const size = this->Number(at);
++    if (at > this->Bytes.size()) {
++      return std::string();
++    }
++    std::string text = this->Bytes.substr(at, size);
++    at += size;
++    return text;
++  }
++  static std::string Leb(std::size_t value)
++  {
++    std::string out;
++    do {
++      out += static_cast<char>((value & 127) | (value > 127 ? 128 : 0));
++      value >>= 7;
++    } while (value);
++    return out;
++  }
++  void Read(std::size_t section, std::size_t sectionEnd, std::size_t begin,
++            std::size_t end, std::size_t part)
++  {
++    this->Section = section;
++    this->SectionEnd = sectionEnd;
++    this->Begin = begin;
++    this->End = end;
++    this->Part = part;
++    this->Found = true;
++    std::vector<std::string> folders;
++    for (std::size_t n = this->Number(begin); n && begin < end; --n) {
++      folders.push_back(this->Text(begin));
++    }
++    this->Folders = cmJoin(folders, ":");
++  }
++
++  std::string File;
++  std::string Bytes;
++  std::string Folders;
++  std::size_t Section = 0;
++  std::size_t SectionEnd = 0;
++  std::size_t Begin = 0;
++  std::size_t End = 0;
++  std::size_t Part = 0;
++  bool Valid = false;
++  bool Found = false;
++};
++
++// CMake fills up what it gives to the linker with colons, which URE's drops.
++static std::string WasmWithoutFilling(std::string const& rpath)
++{
++  std::size_t const last = rpath.find_last_not_of(':');
++  return last == std::string::npos ? std::string() : rpath.substr(0, last + 1);
++}
++
++static cm::optional<bool> ChangeRPathWasm(std::string const& file,
++                                          std::string const& oldRPath,
++                                          std::string const& newRPath,
++                                          bool removeEnvironmentRPath,
++                                          std::string* emsg, bool* changed)
++{
++  if (changed) {
++    *changed = false;
++  }
++  WasmRPath const wasm(file);
++  if (!wasm) {
++    return cm::nullopt;
++  }
++  std::string const& have = wasm.Value();
++  if (have.empty()) {
++    return true; // It names no libraries, so nothing is searched.
++  }
++  std::string const old = WasmWithoutFilling(oldRPath);
++  std::string::size_type const pos = cmSystemToolsFindRPath(have, old);
++  if (pos == std::string::npos) {
++    if (cmSystemToolsFindRPath(have, newRPath) != std::string::npos) {
++      return true;
++    }
++    if (emsg) {
++      *emsg = cmStrCat("The current runtime path is:\n  ", have,
++                       "\nwhich does not contain:\n  ", old,
++                       "\nas was expected.");
++    }
++    return false;
++  }
++  std::string const before =
++    removeEnvironmentRPath ? std::string() : have.substr(0, pos);
++  std::string const wanted =
++    cmStrCat(before, newRPath, have.substr(pos + old.size()));
++  if (wanted == have) {
++    return true;
++  }
++  if (!wasm.Replace(wanted, emsg)) {
++    return false;
++  }
++  if (changed) {
++    *changed = true;
++  }
++  return true;
++}
++
++static cm::optional<bool> SetRPathWasm(std::string const& file,
++                                       std::string const& newRPath,
++                                       std::string* emsg, bool* changed)
++{
++  if (changed) {
++    *changed = false;
++  }
++  WasmRPath const wasm(file);
++  if (!wasm) {
++    return cm::nullopt;
++  }
++  if (wasm.Value().empty() || wasm.Value() == newRPath) {
++    return true;
++  }
++  if (!wasm.Replace(newRPath, emsg)) {
++    return false;
++  }
++  if (changed) {
++    *changed = true;
++  }
++  return true;
++}
++
+ bool cmSystemTools::ChangeRPath(std::string const& file,
+                                 std::string const& oldRPath,
+                                 std::string const& newRPath,
+@@ -3940,6 +4172,10 @@
+         file, oldRPath, newRPath, removeEnvironmentRPath, emsg, changed)) {
+     return result.value();
+   }
++  if (cm::optional<bool> result = ChangeRPathWasm(
++        file, oldRPath, newRPath, removeEnvironmentRPath, emsg, changed)) {
++    return result.value();
++  }
+   // The file format is not recognized.  Assume it has no RPATH.
+   if (newRPath.empty()) {
+     // The caller wanted no RPATH anyway.
+@@ -3962,6 +4198,10 @@
+         SetRPathXCOFF(file, newRPath, emsg, changed)) {
+     return result.value();
+   }
++  if (cm::optional<bool> result =
++        SetRPathWasm(file, newRPath, emsg, changed)) {
++    return result.value();
++  }
+   // The file format is not recognized.  Assume it has no RPATH.
+   if (newRPath.empty()) {
+     // The caller wanted no RPATH anyway.
+@@ -4347,6 +4587,10 @@
+   if (cm::optional<bool> result = RemoveRPathXCOFF(file, emsg, removed)) {
+     return result.value();
+   }
++  if (cm::optional<bool> result =
++        SetRPathWasm(file, std::string(), emsg, removed)) {
++    return result.value();
++  }
+   // The file format is not recognized.  Assume it has no RPATH.
+   return true;
+ }
+@@ -4388,6 +4632,12 @@
+     return false;
+   }
+ #endif
++  WasmRPath const wasm(file);
++  if (wasm) {
++    return wasm.Value().empty() ||
++      (!newRPath.empty() &&
++       cmSystemToolsFindRPath(wasm.Value(), newRPath) != std::string::npos);
++  }
+   // The file format is not recognized.  Assume it has no RPATH.
+   // Therefore we succeed if the new rpath is empty anyway.
+   return newRPath.empty();

@@ -35,10 +35,11 @@ for (const build of ['st', 'mt']) describe(`desktop, ${build}`, { timeout: 18000
     await page.keyboard.type('clear\n'); await page.keyboard.type('yes flood\n');
     await until(async () => (await screen(page)).includes('flood\nflood'), 'output');
     const t = Date.now(); await app(page, 'Settings'); await win(page, 'settings').locator('.close').click(); const took = Date.now() - t;
-    assert.ok(took < 1500, `opening and closing a window took ${took} ms`);
     await win(page, 'terminal').locator('.term').click(); await page.keyboard.press('Control+c');
     await until(async () => /\$\s*$/.test((await screen(page)).trimEnd()), 'the prompt');
     assert.equal(await sh(page, 'echo alive'), 'alive');
+    // Only now: the output has to end before the next test in any case.
+    assert.ok(took < 1500, `opening and closing a window took ${took} ms`);
   });
   test('the system monitor shows running programs and stops them', async () => {
     const { page } = b;

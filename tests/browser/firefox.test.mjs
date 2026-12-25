@@ -32,7 +32,7 @@ test(`multithreaded build in ${version ?? 'Firefox'}: browser storage and progra
   try {
     await until(() => f.run(`document.querySelector('.boot button')?.textContent ?? ''`), 'the start screen', 60000); const t = Date.now(); await f.run(click('Use this browser’s storage'));
     await until(() => f.run(`!!document.querySelector('.taskbar')`), async () => `the desktop: ${await f.run('document.body.innerText')}`, 240000); console.log(`first start: ${Date.now() - t} ms`); await f.run(click('URE')); await until(() => f.run(`!!document.querySelector('.menu [data-app]')`), 'the programs'); await f.run(click('Terminal'));
-    const screen = () => f.run(`document.querySelector('.term-screen')?.innerText ?? ''`); await until(async () => (await screen()).includes('$'), 'a prompt');
+    const screen = () => f.run(`document.querySelector('.term-screen')?.innerText ?? ''`); await until(async () => (await screen()).includes('$'), 'a prompt', 60000); // The programs are still being stored: 5 s on a quiet computer.
     await f.type('seq 3 | sort -r > x; cat x\n'); await until(async () => (await screen()).includes('3\n2\n1'), screen);
     await f.type('yes\n'); await until(async () => (await screen()).includes('y\ny\ny'), screen); assert.equal(await f.run('1 + 1'), 2); await f.type('\x03');
     // Python is among what is still being put in place. Firefox's storage takes some 20 ms for each of thousands of files.

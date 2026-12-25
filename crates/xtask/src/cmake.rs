@@ -1,5 +1,5 @@
-//! CMake with ctest, and Ninja: with them most projects in C and C++ are built. Both unchanged, for Linux (ADR 0032).
-use crate::{Res, packages::{Files, Source, add, only_entry}, python::quiet, unix::{contents, kept, unpack}};
+//! CMake with ctest, and Ninja: with them most projects in C and C++ are built. Both for Linux (ADR 0032) and unchanged, but that CMake can also replace the runtime paths of WebAssembly programs when it installs them, as it does those of ELF (`sdk/cmake/ure.patch`).
+use crate::{Res, packages::{Files, Source, add, only_entry}, python::quiet, unix::{contents, kept, patch, unpack}};
 use pkg::Manifest;
 use std::{fs, path::PathBuf, process::Command, thread::available_parallelism};
 
@@ -25,10 +25,12 @@ fn ninja() -> Res<PathBuf> {
 }
 fn cmake() -> Res<PathBuf> {
     let (cc, cxx, libc) = (crate::musl::compiler()?, crate::musl::compiler_cxx()?, crate::musl::musl()?);
-    kept("cmake", &[CMAKE.sha256.as_bytes(), &contents(&libc)?, &fs::read(&cxx)?, include_bytes!("cmake.rs"), crate::musl::LAST_STEPS.as_bytes()], |dir| {
+    let ours = crate::root().join("sdk/cmake/ure.patch");
+    kept("cmake", &[CMAKE.sha256.as_bytes(), &fs::read(&ours)?, &contents(&libc)?, &fs::read(&cxx)?, include_bytes!("cmake.rs"), crate::musl::LAST_STEPS.as_bytes()], |dir| {
         unpack(&CMAKE, dir)?;
         let (source, build) = (dir.join("cmake-4.5.2"), dir.join("build"));
         fs::create_dir(&build)?;
+        patch(&source, "-p1", &ours)?;
         let mut c = Command::new("cmake");
         c.args(["-G", "Ninja", "-DCMAKE_SYSTEM_NAME=Linux", "-DCMAKE_SYSTEM_PROCESSOR=wasm32", "-DCMAKE_AR=/usr/bin/llvm-ar", "-DCMAKE_RANLIB=/usr/bin/llvm-ranlib", "-DCMAKE_BUILD_TYPE=MinSizeRel", "-DCMAKE_INSTALL_PREFIX=/usr", "-DCMAKE_EXE_LINKER_FLAGS=-Wl,--strip-all"])
             .arg(format!("-DCMAKE_C_COMPILER={}", cc.display())).arg(format!("-DCMAKE_CXX_COMPILER={}", cxx.display()))
