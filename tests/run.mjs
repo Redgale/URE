@@ -80,11 +80,12 @@ function freeze() {
   const lock = path.join(STATE, 'running'); try { process.kill(+fs.readFileSync(lock, 'utf8'), 0); console.error('another run is using the copy'); process.exit(2); } catch (e) { if (e.code === 'EPERM') throw e; }
   fs.writeFileSync(lock, String(process.pid)); process.on('exit', () => fs.rmSync(lock, { force: true }));
   fs.mkdirSync(path.join(COPY, 'target'), { recursive: true });
-  const l = git('ls-files', '-z', '--cached', '--others', '--exclude-standard').split('\0').filter(f => f && fs.existsSync(path.join(ROOT, f)) && !f.startsWith('Docs/')).join('\0');
-  const sync = (a, input) => execFileSync('rsync', a, { cwd: ROOT, input, stdio: ['pipe', 'inherit', 'inherit'] });
-  for (const d of ['crates', 'sdk', 'tests']) fs.rmSync(path.join(COPY, d), { recursive: true, force: true });
-  sync(['-a', '--from0', '--files-from=-', './', `${COPY}/`], l);
-  sync(['-a', '--delete', '--exclude=/stable', '--exclude=*.zip', 'dist/', `${COPY}/dist/`]); sync(['-a', '--delete', 'target/system/', `${COPY}/target/system/`]);
+  for (const d of ['crates', 'sdk', 'tests', 'dist', 'target/system']) fs.rmSync(path.join(COPY, d), { recursive: true, force: true });
+  // With their times, so that cargo builds only what is new.
+  const l = git('ls-files', '-z', '--cached', '--others', '--exclude-standard').split('\0').filter(f => f && !f.startsWith('Docs/') && fs.lstatSync(path.join(ROOT, f), { throwIfNoEntry: false })).join('\0');
+  execFileSync('xargs', ['-0', 'cp', '--parents', '-Pp', '-t', COPY], { cwd: ROOT, input: l, stdio: ['pipe', 'inherit', 'inherit'] });
+  fs.mkdirSync(path.join(COPY, 'dist')); for (const n of fs.readdirSync(path.join(ROOT, 'dist'))) if (n.endsWith('.html') || n.endsWith('.urepkg')) fs.copyFileSync(path.join(ROOT, 'dist', n), path.join(COPY, 'dist', n));
+  execFileSync('cp', ['-a', 'target/system', path.join(COPY, 'target/')], { cwd: ROOT, stdio: 'inherit' });
   // The compilers are scripts that say where they are.
   for (const n of fs.readdirSync(path.join(COPY, 'target/system'))) { const f = path.join(COPY, 'target/system', n), st = fs.lstatSync(f); if (!st.isFile() || st.size > 65536) continue; const t = fs.readFileSync(f, 'utf8'); if (t.startsWith('#!')) fs.writeFileSync(f, t.replaceAll(`${ROOT}/target/system`, `${COPY}/target/system`).replaceAll(`${ROOT}/target/debug`, `${COPY}/target/debug`).replaceAll(`${ROOT}/sdk`, `${COPY}/sdk`)); }
   for (const s of ['node_modules', 'reference', 'target/downloads', 'target/unix', 'target/fixtures', 'target/go', 'target/make']) if (fs.existsSync(path.join(ROOT, s)) && !fs.existsSync(path.join(COPY, s))) fs.symlinkSync(path.join(ROOT, s), path.join(COPY, s));
