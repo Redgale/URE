@@ -94,7 +94,7 @@ static struct library *load(const char *asked, const char *path, int flags) {
   if (linked.construct) linked.construct();
   return l;
 }
-void *dlopen(const char *path, int flags) { return !path ? &program : strchr(path, '/') ? load(path, path, flags) : search(path, NULL, flags); }
+void *dlopen(const char *path, int flags) { return !path || (!strchr(path, '/') && in_program(path)) ? &program : strchr(path, '/') ? load(path, path, flags) : search(path, NULL, flags); }
 void *dlsym(void *restrict handle, const char *restrict name) {
   struct library *l = handle;
   intptr_t a = ure_dl_sym(l ? l->number : 0, name, strlen(name));
