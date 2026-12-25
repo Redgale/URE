@@ -138,7 +138,7 @@ pub fn builtin() -> Res<(String, Vec<u8>)> {
     let sdk = sdk()?;
     let mut all = vec![crate::browser::browser()?, crate::unix::bash()?, crate::unix::toybox()?, zones()?, crate::terminfo::terminfo()?, make(&sdk)?, js(&sdk)?, clang(&sdk)?, crate::python::python()?, crate::lua::lua()?, crate::pkgconf::pkgconf()?, crate::curl::zlib()?, crate::unzip::unzip()?];
     let home = std::env::var("HOME").unwrap_or_default();
-    for (_, files) in &mut all { nameless(files, &home); }
+    for (_, files) in &mut all { nameless(files, &home)?; }
     let stream = kernel::builtin::pack(all, &first)?;
     let id = kernel::builtin::id(&stream);
     // Compressing takes half a minute, so the result is kept.
@@ -160,18 +160,66 @@ pub fn builtin() -> Res<(String, Vec<u8>)> {
 /// Rust is only made on request: nobody here has rebuilt its compiler from source (ADR 0012).
 pub fn build(name: Option<&str>) -> Res { match name { Some("rust") => save(rust()?), Some("kotlin") => save(crate::kotlin::kotlin()?), Some("r") => save(crate::r::package()?), Some("go") => save(crate::go::package()?), Some("dotnet") => save(crate::dotnet::package()?), Some("python") => save(crate::python::python()?), Some("java") => save(crate::java::java()?), Some("javafx") => save(crate::javafx::javafx()?), Some("maven") => save(crate::maven::maven()?), Some("jedit") => save(crate::jedit::jedit()?), Some("bluej") => save(crate::bluej::bluej()?), Some("node") => save(crate::node::node()?), Some("x11") => save(crate::x11::x11()?), Some("sdl") => save(crate::x11::sdl()?), Some("fltk") => save(crate::x11::fltk()?), Some("perl") => save(crate::perl::perl()?), Some("ruby") => save(crate::ruby::ruby()?), Some("php") => save(crate::php::php()?), Some("autotools") => save(crate::autotools::package()?), Some("cmake") => save(crate::cmake::package()?), Some("luarocks") => save(crate::lua::luarocks()?), Some("curl") => save(crate::curl::package()?), Some("browser") => save(crate::browser::browser()?), _ => Err("which package: rust, python, java, javafx, maven, jedit, bluej, node, x11, sdl, fltk, perl, ruby, php, go, dotnet, r, kotlin, curl, luarocks, cmake or autotools?".into()) } }
 /// Compilers write into programs where their sources lay, and so the name of who builds URE. That becomes a folder of the same length, as lengths are written there too.
-fn nameless(files: &mut Files, home: &str) {
-    if home.len() < 2 { return; }
+fn nameless(files: &mut Files, home: &str) -> Res {
+    if home.len() < 2 { return Ok(()); }
     let home = home.as_bytes();
     let other: Vec<u8> = b"/usr/src/ure".iter().copied().chain(std::iter::repeat(b'_')).take(home.len()).collect();
     let find = memchr::memmem::Finder::new(home);
-    for (_, b) in files {
-        let at: Vec<usize> = find.find_iter(b).collect();
-        for i in at { b[i..i + home.len()].copy_from_slice(&other); }
+    for (name, b) in files {
+        if name.ends_with(".rdb") { databases(b, &find, &other).map_err(|e| format!("{name}: {e}"))?; }
+        if let Some(new) = renamed(b, &find, &other) { *b = new; }
     }
+    Ok(())
+}
+/// These bytes with the other folder, if they contain the one to find, also in what is compressed in them. Archives that cannot be read are data that only begins like one.
+fn renamed(b: &[u8], find: &memchr::memmem::Finder, other: &[u8]) -> Option<Vec<u8>> {
+    use std::io::{Cursor, Read};
+    if b.starts_with(&[0x1f, 0x8b]) {
+        let mut plain = vec![]; flate2::read::MultiGzDecoder::new(b).read_to_end(&mut plain).ok()?;
+        let new = renamed(&plain, find, other)?;
+        let mut z = flate2::write::GzEncoder::new(vec![], flate2::Compression::best()); z.write_all(&new).ok()?;
+        return z.finish().ok();
+    }
+    if b.starts_with(b"PK\x03\x04") {
+        let mut from = zip::ZipArchive::new(Cursor::new(b)).ok()?;
+        let (mut to, mut changed) = (zip::ZipWriter::new(Cursor::new(vec![])), false);
+        for i in 0..from.len() {
+            let mut e = from.by_index(i).ok()?; let mut plain = vec![]; e.read_to_end(&mut plain).ok()?;
+            let Some(new) = renamed(&plain, find, other) else { drop(e); to.raw_copy_file(from.by_index_raw(i).ok()?).ok()?; continue };
+            let mut how = zip::write::SimpleFileOptions::default().compression_method(e.compression());
+            if let Some(t) = e.last_modified() { how = how.last_modified_time(t); }
+            if let Some(m) = e.unix_mode() { how = how.unix_permissions(m); }
+            to.start_file(e.name().ok()?, how).ok()?; to.write_all(&new).ok()?; changed = true;
+        }
+        return if changed { Some(to.finish().ok()?.into_inner()) } else { None };
+    }
+    let at: Vec<usize> = find.find_iter(b).collect();
+    if at.is_empty() { return None; }
+    let mut b = b.to_vec();
+    for i in at { b[i..i + other.len()].copy_from_slice(other); }
+    Some(b)
+}
+/// R's databases of functions and help: blocks of a length and what zlib made of so many bytes. Another file knows where each begins, so none may become longer; what follows a shorter one's end is not read.
+fn databases(b: &mut [u8], find: &memchr::memmem::Finder, other: &[u8]) -> Res {
+    use flate2::{Compress, Compression, Decompress, FlushCompress, FlushDecompress, Status};
+    let mut at = 0;
+    while at + 6 < b.len() {
+        let size = u32::from_be_bytes([b[at], b[at + 1], b[at + 2], b[at + 3]]) as usize;
+        if b[at + 4] != 0x78 || size > 1 << 28 { at += 1; continue; }
+        let (mut z, mut plain) = (Decompress::new(true), Vec::with_capacity(size + 1));
+        if !matches!(z.decompress_vec(&b[at + 4..], &mut plain, FlushDecompress::Finish), Ok(Status::StreamEnd)) || plain.len() != size { at += 1; continue; }
+        let long = z.total_in() as usize;
+        if let Some(new) = renamed(&plain, find, other) {
+            let (mut z, mut packed) = (Compress::new(Compression::best(), true), Vec::with_capacity(long));
+            if !matches!(z.compress_vec(&new, &mut packed, FlushCompress::Finish), Ok(Status::StreamEnd)) { return Err(format!("the block at {at} becomes longer").into()); }
+            b[at + 4..at + 4 + packed.len()].copy_from_slice(&packed); b[at + 4 + packed.len()..at + 4 + long].fill(0);
+        }
+        at += 4 + long;
+    }
+    Ok(())
 }
 fn save((m, mut files): (Manifest, Files)) -> Res {
-    nameless(&mut files, &std::env::var("HOME").unwrap_or_default());
+    nameless(&mut files, &std::env::var("HOME").unwrap_or_default())?;
     let out = root().join("dist").join(format!("{}.urepkg", m.name));
     let b = pkg::pack(m, files)?;
     fs::create_dir_all(root().join("dist"))?;
@@ -310,12 +358,43 @@ fn clang(sdk: &Sdk) -> Res<(Manifest, Files)> {
 mod tests {
     #[test]
     fn packages_do_not_tell_who_built_them() {
-        let text = |t: &[u8]| { let mut f = vec![("/a".to_string(), t.to_vec())]; super::nameless(&mut f, "/home/somebody"); f.remove(0).1 };
+        let text = |t: &[u8]| { let mut f = vec![("/a".to_string(), t.to_vec())]; super::nameless(&mut f, "/home/somebody").unwrap(); f.remove(0).1 };
         assert_eq!(text(b"\0\x13/home/somebody/x.c\0/home/somebody"), b"\0\x13/usr/src/ure__/x.c\0/usr/src/ure__");
         assert_eq!(text(b"/home/somebod/home/som"), b"/home/somebod/home/som");
         let mut f = vec![("/a".to_string(), b"/root/x /".to_vec())];
-        super::nameless(&mut f, "/root"); assert_eq!(f[0].1, b"/usr//x /");
-        super::nameless(&mut f, "/"); super::nameless(&mut f, ""); assert_eq!(f[0].1, b"/usr//x /");
+        super::nameless(&mut f, "/root").unwrap(); assert_eq!(f[0].1, b"/usr//x /");
+        super::nameless(&mut f, "/").unwrap(); super::nameless(&mut f, "").unwrap(); assert_eq!(f[0].1, b"/usr//x /");
+    }
+    #[test]
+    fn packages_do_not_tell_it_in_compressed_files_either() {
+        use std::io::{Read, Write};
+        let gz = |b: &[u8]| { let mut z = flate2::write::GzEncoder::new(vec![], flate2::Compression::best()); z.write_all(b).unwrap(); z.finish().unwrap() };
+        let jar = |b: &[u8]| {
+            let mut z = zip::ZipWriter::new(std::io::Cursor::new(vec![])); let how = zip::write::SimpleFileOptions::default();
+            z.start_file("META-INF/first", how).unwrap(); z.write_all(b"nothing").unwrap();
+            z.start_file("b", how.compression_method(zip::CompressionMethod::Stored)).unwrap(); z.write_all(b).unwrap(); z.finish().unwrap().into_inner()
+        };
+        let plain = jar(b"plain");
+        let mut f: Vec<(String, Vec<u8>)> = vec![("/a.rds".into(), gz(b"x/home/somebody/y")), ("/a.jar".into(), jar(&gz(b"/home/somebody"))), ("/b.jar".into(), plain.clone()), ("/broken".into(), b"PK\x03\x04 and \x1f\x8b".to_vec())];
+        super::nameless(&mut f, "/home/somebody").unwrap();
+        let un = |b: &[u8]| { let mut o = vec![]; flate2::read::MultiGzDecoder::new(b).read_to_end(&mut o).unwrap(); o };
+        assert_eq!(un(&f[0].1), b"x/usr/src/ure__/y");
+        let mut z = zip::ZipArchive::new(std::io::Cursor::new(&f[1].1)).unwrap();
+        assert_eq!(z.file_names().map(Result::unwrap).collect::<Vec<_>>(), ["META-INF/first", "b"]);
+        let mut e = z.by_name("b").unwrap(); assert_eq!(e.compression(), zip::CompressionMethod::Stored);
+        let mut b = vec![]; e.read_to_end(&mut b).unwrap(); assert_eq!(un(&b), b"/usr/src/ure__");
+        assert_eq!((&f[2].1, &f[3].1[..]), (&plain, &b"PK\x03\x04 and \x1f\x8b"[..]));
+    }
+    #[test]
+    fn packages_do_not_tell_it_in_r_databases() {
+        use std::io::{Read, Write};
+        let block = |b: &[u8]| { let mut z = flate2::write::ZlibEncoder::new(vec![], flate2::Compression::fast()); z.write_all(b).unwrap(); [&(b.len() as u32).to_be_bytes()[..], &z.finish().unwrap()].concat() };
+        let text = |h: &str| (0..99).map(|i| format!("{i} {h}/file{} ", i % 7)).collect::<String>();
+        let (one, two, three) = (block(b"first"), block(text("/home/somebody").as_bytes()), block(b"last"));
+        let mut f = vec![("/x.rdb".to_string(), [&one[..], &two, &three].concat())];
+        super::nameless(&mut f, "/home/somebody").unwrap();
+        let read = |at: usize| { let mut o = String::new(); flate2::read::ZlibDecoder::new(&f[0].1[at + 4..]).read_to_string(&mut o).unwrap(); o };
+        assert_eq!((read(0), read(one.len()), read(one.len() + two.len())), ("first".into(), text("/usr/src/ure__"), "last".into()));
     }
 }
 

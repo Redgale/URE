@@ -20,6 +20,7 @@ wasm-encoder = { version = "0.245", features = ["wasmparser"] }
 wasmparser = "0.245"
 jiff-tzdb = "=0.1.10"
 memchr = "2"
+zip.workspace = true
 
 [dev-dependencies]
 wasmi = "2"

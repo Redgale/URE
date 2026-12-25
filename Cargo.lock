@@ -2570,6 +2570,7 @@ dependencies = [
  "wasmi",
  "wasmparser 0.245.1",
  "wat",
+ "zip",
 ]
 
 [[package]]
