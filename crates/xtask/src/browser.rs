@@ -5,7 +5,7 @@ use pkg::Manifest;
 use std::{fs, path::{Path, PathBuf}, process::Command};
 
 /// The same file as in WispX Browser's vendor/. Its source: https://github.com/MercuryWorkshop/scramjet
-const SCRAMJET: Source = Source { url: "https://registry.npmjs.org/@mercuryworkshop/scramjet/-/scramjet-2.0.67-alpha.2.tgz", sha256: "ad99a2bb6fcd35b146b7d23a53273d31a53a85089b1b8e8291053a8847be8c51" };
+const SCRAMJET: Source = Source { url: "https://registry.npmjs.org/@mercuryworkshop/scramjet/-/scramjet-2.1.0.tgz", sha256: "8cb184b33815a4c6d8e7435d461307898af746def7d6453dca76db65ad19bac2" };
 /// Only builds: MIT.
 const ESBUILD: Source = Source { url: "https://registry.npmjs.org/@esbuild/linux-x64/-/linux-x64-0.28.2.tgz", sha256: "9573bb2233aab0f9ea7647d5cca9726113cc1768de61d66b17267f4db84488f6" };
 
@@ -60,12 +60,12 @@ pub fn browser() -> Res<(Manifest, Files)> {
         ("/usr/share/applications/browser.desktop".into(), b"[Desktop Entry]\nType=Application\nName=Browser\nComment=Visits pages of the web through your wisp server\nExec=ure-app:browser\nIcon=browser\nCategories=Network;WebBrowser;\nKeywords=internet;web;www;search;\n".to_vec()),
         ("/usr/share/licenses/browser/LICENSE".into(), fs::read(ours.join("LICENSE"))?),
         ("/usr/share/licenses/browser/THIRD_PARTY.txt".into(), crate::image::licences_in(&ours.join("epoxy/Cargo.toml"), "wasm32-unknown-unknown", "epoxy-client")?.into_bytes()),
-        ("/usr/share/licenses/browser/scramjet.txt".into(), b"Scramjet 2.0.67-alpha.2, AGPL-3.0-only, is in engine.html as its authors publish it on npm (@mercuryworkshop/scramjet).\nIts source: https://github.com/MercuryWorkshop/scramjet/tree/c26bfc6d7f7c7f4dac52ce182a2ceab90e851823\n".to_vec()),
+        ("/usr/share/licenses/browser/scramjet.txt".into(), b"Scramjet 2.1.0, AGPL-3.0-only, is in engine.html as its authors publish it on npm (@mercuryworkshop/scramjet).\nIts source: https://github.com/MercuryWorkshop/scramjet/tree/2b2adc6e649446b55c37f8fc910556386ab50a81\n".to_vec()),
     ];
     f.extend(source.into_iter().map(|(n, b)| (format!("/usr/src/browser/{n}"), b)));
     Ok((Manifest {
-        name: "browser".into(), version: "0.1.0".into(), title: "Browser".into(),
-        description: "Visits pages of the web through your wisp server: WispX Browser's way to load pages, with Scramjet 2.0.67-alpha.2 and the epoxy client. Pages run apart from URE and cannot reach your files. Includes its source code in /usr/src/browser, as its licence asks.".into(),
+        name: "browser".into(), version: "0.2.0".into(), title: "Browser".into(),
+        description: "Visits pages of the web through your wisp server: WispX Browser's way to load pages, with Scramjet 2.1.0 and the epoxy client. Pages run apart from URE and cannot reach your files. Includes its source code in /usr/src/browser, as its licence asks.".into(),
         license: "AGPL-3.0-only".into(), homepage: "https://github.com/MercuryWorkshop/scramjet".into(), ..Manifest::default()
     }, f))
 }
