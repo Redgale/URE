@@ -76,6 +76,7 @@ Chrome tests use a real folder and the released files. The native folder *picker
 
 ## Known limits
 - About 60 programs at once (Chrome's address space); URE stops at 56.
+- Building and running a .NET program for the first time hung once in `ure.html` on a busy computer (2026-12-25). The cause is not known: 30 more first runs in new folders and over 200 repeated runs all finished.
 - On a very busy computer, BlueJ once asked whether to load a file again that only it had written (2026-12-25). It could not be brought about again; Cancel keeps what was typed.
 - Files being changed are held in memory, so editing files of several gigabytes will fail.
 - Programs may see what other software changes in the folder up to a second late. Files renamed right after they were written reach the folder a moment later, protected by the journal until then.
