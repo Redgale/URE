@@ -44,6 +44,20 @@ for (const build of ['st', 'mt']) describe(`git, ${build}`, { timeout: 300000 },
       assert.equal(await script(LOCAL), want);
     } finally { fs.rmSync(dir, { recursive: true, force: true }); }
   });
+  // Counted, because times depend on what else the computer does.
+  test('many files are added with few questions to the browser', async () => {
+    const wrap = () => { if (!self.FileSystemDirectoryHandle || self.asked) return; self.asked = {};
+      for (const [P, names] of [[FileSystemDirectoryHandle, ['getFileHandle', 'getDirectoryHandle', 'removeEntry', 'entries']], [FileSystemFileHandle, ['getFile', 'createWritable', 'move']]]) for (const n of names) {
+        const f = P.prototype[n]; P.prototype[n] = function (...a) { self.asked[n] = (self.asked[n] ?? 0) + 1; return f.apply(this, a); }; } };
+    // Workers of programs may sleep and never answer. The kernel's always does.
+    const ask = f => Promise.all(b.page.workers().map(w => Promise.race([w.evaluate(f).catch(() => null), new Promise(ok => setTimeout(ok, 3000, null))])));
+    const counts = async () => { const all = {}; for (const c of await ask(() => { const a = self.asked; if (a) self.asked = {}; return a ?? null; })) for (const [k, v] of Object.entries(c ?? {})) all[k] = (all[k] ?? 0) + v; return all; };
+    await script(`${WHO}git init -q many; cd many; mkdir src; for i in $(seq 200); do echo "many $i" > src/f$i; done`);
+    await ask(wrap);
+    await counts(); assert.equal(await script('cd many; git add . && git ls-files | wc -l'), '200\n');
+    const all = await counts(), each = Object.values(all).reduce((x, y) => x + y, 0) / 200;
+    assert.ok(all.createWritable >= 200, `the objects were written: ${JSON.stringify(all)}`); assert.ok(each < 14, `${each} questions for each file: ${JSON.stringify(all)}`);
+  });
   test('clone, push, fetch and pull with a server', async () => {
     assert.equal(await script(`${WHO}export GIT_SSL_CAINFO=~/ca.pem
 git clone -q https://git.test/p.git p 2>&1 | grep -v empty; cd p; mkdir src; for i in $(seq 200); do echo "file $i" > src/f$i; done; git add .; git commit -qm many; git push -q origin main; echo "pushed $?"

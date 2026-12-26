@@ -134,6 +134,20 @@ undefined symbol: first
     assert.equal(await sh(page, 'sh zero.sh', 60000), 'first again');
   });
   // Each C++ library contains its own copy of the C++ runtime, made for libraries.
+  if (target === 'Linux') test('functions are called through pointers of another type, within a library and between it and the program', async () => {
+    write('kinds.c', `#include <stdio.h>
+typedef void (*Each)(void *item, void *data);
+static void one(void *a) { printf("one %s\\n", (char *)a); } static void none(void) { puts("none"); }
+void each(void **l, Each f, void *data) { for (; *l; l++) f(*l, data); }
+void own(void **l) { each(l, (Each)one, l); each(l, (Each)none, l); }
+int (*give(void))(int, int) { return (int (*)(int, int))none; }\n`);
+    write('calls.c', `#include <stdio.h>
+void each(void **, void (*)(void *, void *), void *); void own(void **); int (*give(void))(int, int);
+static int count; static int mine(char *s) { printf("mine %s\\n", s); return ++count; }
+int main(void) { void *l[] = {"a", "b", 0}; own(l); each(l, (void (*)(void *, void *))mine, l); printf("%d %d\\n", count, give()(1, 2)); }\n`);
+    write('calls.sh', 'cc -shared -fPIC kinds.c -o libkinds.so && cc -w calls.c -L. -Wl,-rpath,. -lkinds -o calls && ./calls\n');
+    assert.equal(await sh(page, 'sh calls.sh', 60000), 'one a\none b\nnone\nnone\nmine a\nmine b\nnone\n2 0');
+  });
   test('a C++ library: strings, and exceptions it throws and catches itself', async () => {
     write('cxx.cc', '#include <stdexcept>\n#include <string>\nextern "C" int parse(const char *s) { try { return std::stoi(s); } catch (const std::invalid_argument &e) { return -1; } }\nextern "C" const char *name(void) { static std::string n = std::string("lib") + "cxx"; return n.c_str(); }\n');
     write('cxxmain.c', '#include <dlfcn.h>\n#include <stdio.h>\nint main(void) { void *h = dlopen("./libcxx.so", 2); if (!h) { printf("%s\\n", dlerror()); return 1; } int (*parse)(const char *) = dlsym(h, "parse"); const char *(*name)(void) = dlsym(h, "name"); printf("%s %d %d\\n", name(), parse("42"), parse("x")); }\n');

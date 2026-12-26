@@ -184,10 +184,12 @@ fn main() {
             let before = b.clone();
             ure_sys::module::own_variables(&mut b);
             if pointers { match casts::spill(&b) { Ok(new) => b = new, Err(e) => { eprintln!("clang: {f}: {e}"); code = 1; break; } } }
+            // As for programs below. Who will load it, and with what, nobody knows yet.
+            if linux { match casts::library(&b) { Ok(new) => b = new, Err(e) => { eprintln!("clang: {f}: {e}"); code = 1; break; } } }
             if b != before && let Err(e) = std::fs::write(&f, b) { eprintln!("clang: {f}: {e}"); code = 1; break; }
         }
         // Calls through function pointers of another type work on Linux (ADR 0044).
-        if let Some(f) = program && let Err(e) = std::fs::read(&f).map_err(casts::Error::from).and_then(|old| { let mut own = casts::forkable(&old).unwrap_or_else(|e| { eprintln!("clang: warning: {f}: `fork` lets a child borrow the memory: {e}"); old.clone() }); usi::module::own_variables(&mut own); let new = casts::program(&own)?; let new = if named.is_empty() { new } else { named.finish(&new)? }; if new != old { std::fs::write(&f, new)?; } Ok(()) }) { eprintln!("clang: {f}: {e}"); code = 1; break; }
+        if let Some(f) = program && let Err(e) = std::fs::read(&f).map_err(casts::Error::from).and_then(|old| { let mut own = casts::forkable(&old).unwrap_or_else(|e| { eprintln!("clang: warning: {f}: `fork` lets a child borrow the memory: {e}"); old.clone() }); usi::module::own_variables(&mut own); let new = if named.is_empty() { casts::program(&own)? } else { named.finish(&casts::library(&own)?)? }; if new != old { std::fs::write(&f, new)?; } Ok(()) }) { eprintln!("clang: {f}: {e}"); code = 1; break; }
     }
     for f in temporary { std::fs::remove_file(f).ok(); }
     exit(code);

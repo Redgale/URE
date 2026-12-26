@@ -32,8 +32,10 @@ impl Backend for Disk {
         let (n, most) = self.writing.get(); self.writing.set((n + 1, most.max(n + 1)));
         if self.slow.get() { tokio::time::sleep(Duration::from_millis(10)).await; }
         let (n, most) = self.writing.get(); self.writing.set((n - 1, most));
-        self.writes.set(self.writes.get() + 1); let r = self.mem.write(p, d).await; wait(self.late.get().2).await; r
+        // The notes about times are stored along with the files.
+        if p != "/.ure/times" { self.writes.set(self.writes.get() + 1); } let r = self.mem.write(p, d).await; wait(self.late.get().2).await; r
     }
+    fn changes(&self) -> Option<usi::Changes> { self.mem.changes() }
     async fn may_write(&self, p: &str) -> Result<()> { self.mem.may_write(p).await }
     async fn mkdir(&self, p: &str) -> Result<()> { self.check()?; self.mem.mkdir(p).await }
     async fn remove(&self, p: &str) -> Result<()> { self.check()?; self.asked.set(self.asked.get() + 1); self.mem.remove(p).await?; if self.slow.get() { tokio::time::sleep(Duration::from_millis(5)).await; } Ok(()) }
@@ -107,7 +109,7 @@ t!(write_during_commit_is_kept, |d, j| { let (v, _) = boot(&d, &j, NEVER).await;
     let (a, b) = futures::join!(v.sync(), async { tokio::time::sleep(Duration::from_millis(3)).await; v.write(&f, None, b"2").await }); a.unwrap(); b.unwrap(); assert_eq!(v.unsaved().files, 1); v.sync().await.unwrap(); assert_eq!(d.text("/a").await, "12"); });
 t!(flush_racing_with_unlink_or_rename_does_not_resurrect, |d, j| { let _ = &d; for op in ["unlink", "rename"] { let d = Rc::new(Disk::default()); d.slow.set(true); let (v, _) = boot(&d, &j, NEVER).await; put(&v, "/a", "x").await;
     let (a, b) = futures::join!(async { if op == "unlink" { v.unlink("/a").await } else { v.rename("/a", "/b").await } }, async { tokio::time::sleep(Duration::from_millis(2)).await; v.sync().await }); a.unwrap(); b.unwrap(); v.sync().await.unwrap();
-    let l: Vec<_> = d.list("/").await.unwrap().into_iter().map(|e| e.0).collect(); assert_eq!(l, if op == "unlink" { vec![] } else { vec!["b".to_string()] }, "{op}"); } });
+    let l: Vec<_> = d.list("/").await.unwrap().into_iter().map(|e| e.0).filter(|n| n != ".ure").collect(); assert_eq!(l, if op == "unlink" { vec![] } else { vec!["b".to_string()] }, "{op}"); } });
 t!(saving_later_does_not_make_a_file_newer, |d, j| { let (v, _) = boot(&d, &j, NEVER).await; put(&v, "/a.o", "x").await; let was = v.stat("/a.o").await.unwrap().mtime_ms; tokio::time::sleep(Duration::from_millis(20)).await; v.sync().await.unwrap(); assert_eq!(v.stat("/a.o").await.unwrap().mtime_ms, was); });
 // An editor that asks for its file's time while the file is being saved would take a later one for a change by somebody else.
 t!(a_file_saved_while_someone_asks_for_its_time_is_not_newer, |d, j| { for late in [(20, 0, 60), (0, 60, 0)] { let (v, _) = boot(&d, &j, NEVER).await; put(&v, "/a", "x").await; v.sync().await.unwrap(); let old = v.stat("/a").await.unwrap().mtime_ms;
@@ -131,6 +133,10 @@ t!(large_files_are_read_in_windows, |d, j| { let big: Vec<u8> = (0..9usize << 20
     for at in [0usize, 10, (1 << 20) - 5, 5 << 20, (9 << 20) - 3] { assert_eq!(v.read(&f, at as u64, 100).await.unwrap(), big[at..(at + 100).min(big.len())]); } });
 t!(opening_asks_storage_once, |d, j| { d.mem.write("/a", b"hi").await.unwrap(); let (v, _) = boot(&d, &j, NEVER).await; d.asked.set(0);
     let f = v.open("/a", R).await.unwrap(); assert_eq!(v.stat_open(&f).size, 2); assert_eq!(read(&v, &f).await, b"hi"); assert_eq!(d.asked.get(), 1); });
+// Programs believe what they saw while these numbers stay. The browser is late now and then, and must not take its share away meanwhile.
+t!(numbers_of_changes_never_go_back, |d, j| { let (v, _) = boot(&d, &j, NEVER).await; put(&v, "/a", "x").await; d.mem.others.set(usi::Changes { names: 3, contents: 5 });
+    let before = v.changes(); assert_eq!(v.lasting(), Some(before)); d.mem.unwatched.set(true); assert_eq!((v.changes(), v.lasting()), (before, None)); for _ in 0..12 { put(&v, "/a", "y").await; assert_ne!(v.changes().contents, before.contents); }
+    d.mem.unwatched.set(false); assert!(v.changes().contents > before.contents); });
 t!(an_open_file_reports_the_time_a_program_set, |d, j| { let (v, _) = boot(&d, &j, NEVER).await; put(&v, "/a", "x").await; v.sync().await.unwrap(); let f = v.open("/a", R).await.unwrap();
     v.set_times("/a", Some(5000.0), None).await.unwrap(); assert_eq!(v.stat_open(&f).mtime_ms, 5000.0); assert_eq!(v.stat_open(&f), v.stat("/a").await.unwrap()); });
 // Browsers do not say when a folder changed. ZIP files, for one, cannot hold the year 1970.
@@ -275,5 +281,12 @@ t!(times_that_programs_set_are_kept, |d, j| {
     v.rename("/d", "/e").await.unwrap(); v.sync().await.unwrap(); let (v, _) = boot(&d, &j, NEVER).await; assert_eq!((times(&v, "/e/b").await, times(&v, "/e").await), ((1e9, b), (2e9, d1))); v.unlink("/a").await.unwrap(); put(&v, "/a", "z").await; assert!(times(&v, "/a").await.0 > 7000.0);
 });
 
+// Ninja remembers the time of each file that it built, and builds again what has another one.
+t!(a_file_is_as_old_as_before_after_a_restart, |d, j| {
+    let (v, _) = boot(&d, &j, NEVER).await; put(&v, "/a", "x").await; let was = v.stat("/a").await.unwrap().mtime_ms; v.sync().await.unwrap(); assert_eq!(v.stat("/a").await.unwrap().mtime_ms, was); v.sync().await.unwrap(); v.sync().await.unwrap();
+    assert!(!d.text("/.ure/times").await.contains("/.ure"), "only of the user's files"); let (v, _) = boot(&d, &j, NEVER).await; assert_eq!(v.stat("/a").await.unwrap().mtime_ms, was);
+    v.rename("/a", "/b").await.unwrap(); v.sync().await.unwrap(); let (v, _) = boot(&d, &j, NEVER).await; assert_eq!(v.stat("/b").await.unwrap().mtime_ms, was); v.rename("/b", "/a").await.unwrap();
+    d.mem.write("/a", b"by another program").await.unwrap(); assert_ne!(v.stat("/a").await.unwrap().mtime_ms, was);
+});
 t!(helpers_below_libexec_are_programs, |d, j| { let (v, _) = boot(&d, &j, NEVER).await; v.mkdirp("/usr/libexec/git-core").await.unwrap(); v.mkdirp("/usr/lib/x").await.unwrap();
     for (p, mode) in [("/usr/libexec/git-core/git-submodule", Some(0o755)), ("/usr/lib/x/script", Some(0o644))] { let f = v.open(p, OpenFlags { mode: Some(0o644), ..W }).await.unwrap(); v.write(&f, None, b"#!/bin/sh\n").await.unwrap(); v.release(f); assert_eq!(v.stat(p).await.unwrap().mode, mode, "{p}"); } });

@@ -96,7 +96,7 @@ async fn window(c: &Core, id: u32, a: &[i64]) -> Result<i32> {
         }
         101 => {
             let (x, y) = (u(a, 2) as i32, u(a, 3) as i32);
-            let change = match u(a, 1) { 1 => WindowSetting::Position { x, y }, 2 => WindowSetting::Size { width: x.max(0) as u32, height: y.max(0) as u32 }, 3 => WindowSetting::Resizable(x != 0), 4 => WindowSetting::Grab(x != 0), _ => return Err(Code::EINVAL.into()) };
+            let change = match u(a, 1) { 1 => WindowSetting::Position { x, y }, 2 => WindowSetting::Size { width: x.max(0) as u32, height: y.max(0) as u32 }, 3 => WindowSetting::Resizable(x != 0), 4 => WindowSetting::Grab(x != 0), 5 => WindowSetting::Bare(x != 0), 6 => WindowSetting::Drag { x, y }, 7 => WindowSetting::Maximized(x != 0), 8 => WindowSetting::Minimize, _ => return Err(Code::EINVAL.into()) };
             c.sys(Req::WindowSet { fd, change }).await.map(|_| 0)
         }
         102 => { let name = c.memory.text(u(a, 1), u(a, 2))?; c.sys(Req::WindowSet { fd, change: WindowSetting::Cursor(name) }).await.map(|_| 0) }

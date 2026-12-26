@@ -227,6 +227,12 @@ impl Host for BrowserHost {
         send(&FromKernel::Choose { choice, pid, ask, owner });
         rx.await.ok().flatten()
     }
+    async fn terminal(&self, _: Pid, ask: usi::Terminal) {
+        let (choice, (tx, rx)) = (self.0.next_choice.replace(self.0.next_choice.get() + 1), futures::channel::oneshot::channel());
+        self.0.choosing.borrow_mut().insert(choice, tx);
+        send(&FromKernel::Terminal { choice, ask });
+        rx.await.ok();
+    }
     fn changed(&self) {
         if self.0.announcing.replace(true) { return; }
         let s = self.0.clone();

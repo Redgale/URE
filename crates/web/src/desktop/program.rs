@@ -1,5 +1,5 @@
 //! Windows that belong to programs: shows their pictures and sends them what the user does.
-use super::{Desktop, wm::{Win, Wm}};
+use super::{Desktop, wm::{Mode, Win, Wm}};
 use crate::{client::Client, dom::{self, Build, Scope, el, set_class, style}, js, proto::{ToKernel, WindowMsg}};
 use js_sys::{Uint8Array, Uint8ClampedArray};
 use std::{cell::{Cell, RefCell}, collections::HashMap, rc::{Rc, Weak}};
@@ -56,6 +56,10 @@ pub fn listen(desk: &Rc<Desktop>) {
         while let Some(q) = p.clone() && q.frame.is_none() { p = q.owner.as_ref().and_then(Weak::upgrade); }
         let frame = p.and_then(|p| p.frame.clone());
         spawn_local(async move { let paths = super::files::choose(&d, ask, frame).await; d.client.tell(ToKernel::Chosen { choice, paths }); });
+    }); }
+    { let d = Rc::downgrade(desk); desk.client.on_terminal(move |choice, ask| if let Some(d) = d.upgrade() {
+        let client = d.client.clone();
+        super::term::open_for(&d, ask, move || client.tell(ToKernel::Chosen { choice, paths: None }));
     }); }
     // A press anywhere but a grabbing window's inside and its popups ends the grab.
     desk.scope.on_capture(&dom::window(), "pointerdown", move |e: PointerEvent| {
@@ -153,6 +157,11 @@ impl Program {
             (WindowSetting::Size { width, height }, None) => { style(&self.inside, "width", &format!("{width}px")); style(&self.inside, "height", &format!("{height}px")); }
             (WindowSetting::Resizable(on), Some(f)) => f.set_resizable(on),
             (WindowSetting::Resizable(_), None) => {}
+            (WindowSetting::Bare(on), Some(f)) => f.set_bare(on),
+            (WindowSetting::Drag { x, y }, Some(f)) => f.drag((x as i8, y as i8)),
+            (WindowSetting::Maximized(on), Some(f)) => f.set_mode(if on { Mode::Maximized } else { Mode::Normal }),
+            (WindowSetting::Minimize, Some(f)) => f.minimize(),
+            (WindowSetting::Bare(_) | WindowSetting::Drag { .. } | WindowSetting::Maximized(_) | WindowSetting::Minimize, None) => {}
             (WindowSetting::Grab(on), _) => self.grab.set(on),
             (WindowSetting::Cursor(c), _) => style(&self.canvas, "cursor", &c),
             (WindowSetting::Pointer { width, height, x, y, pixels }, _) => if let Some(url) = picture(width, height, &pixels) { style(&self.canvas, "cursor", &format!("url({url}) {x} {y}, default")) },

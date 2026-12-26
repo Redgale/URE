@@ -11,7 +11,7 @@ pub const CURL: Source = Source { url: "https://github.com/curl/curl/releases/do
 const LIBZIP: Source = Source { url: "https://github.com/nih-at/libzip/releases/download/v1.12.1/libzip-1.12.1.tar.xz", sha256: "c40062022a1963c80573d48f6070792297cecd7c6bffe3aefcac0d8b9bee8913" };
 const ONIGURUMA: Source = Source { url: "https://github.com/kkos/oniguruma/releases/download/v6.9.10/onig-6.9.10.tar.gz", sha256: "2a5cfc5ae259e4e97f86b68dfffc152cdaffe94e2060b770cb827238d769fc05" };
 /// From GNOME, which gives this SHA-256.
-const LIBXML: Source = Source { url: "https://download.gnome.org/sources/libxml2/2.15/libxml2-2.15.4.tar.xz", sha256: "98087fd181d9070724f3fbc65c7377db03038eb92bd882374daff44940138821" };
+pub const LIBXML: Source = Source { url: "https://download.gnome.org/sources/libxml2/2.15/libxml2-2.15.4.tar.xz", sha256: "98087fd181d9070724f3fbc65c7377db03038eb92bd882374daff44940138821" };
 /// What configure would find out by running programs.
 const KNOWN: [(&str, &str); 9] = [("ac_cv_func_getcontext", "yes"), ("php_cv_func_clock_get_time", "yes"), ("php_cv_func_ptrace", "no"), ("ac_cv_c_bigendian_php", "no"), ("php_cv_type_cookie_off64_t", "no"),
     ("php_cv_func_pwrite", "yes"), ("php_cv_func_pread", "yes"), ("php_cv_have_stack_limit", "yes"), ("ac_cv_func_fnmatch_works", "yes")];

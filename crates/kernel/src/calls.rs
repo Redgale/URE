@@ -544,6 +544,14 @@ impl Kernel {
                 let paths = self.interruptible(p, self.host.choose(p.pid, ask, owner)).await?;
                 Ok(Val::Text(paths.unwrap_or_default().iter().map(|p| format!("{p}\0")).collect()))
             }
+            Req::Terminal(mut ask) => {
+                if ask.args.argv.is_empty() { return Err(Code::EINVAL.into()); }
+                let a = &mut ask.args;
+                (a.stdio, a.preopens, a.grants) = (None, None, Some(p.grants.borrow().clone()));
+                a.cwd.get_or_insert_with(|| p.cwd.borrow().clone()); a.env.get_or_insert_with(|| p.env.borrow().clone());
+                self.interruptible(p, self.host.terminal(p.pid, ask)).await?;
+                Ok(Val::Unit)
+            }
             Req::WindowPresent { fd, width, height } => { let w = window(p, fd)?; let pixels = attached.ok_or(Code::EINVAL)?; self.interruptible(p, w.present((width, height), pixels)).await?.map(|_| Val::Unit) }
             Req::WindowEvent { fd } => Ok(Val::WindowEvent(window(p, fd)?.next())),
             Req::SoundOpen { rate, channels, format } => {
@@ -1073,7 +1081,9 @@ impl Kernel {
             None if info.enters_cwd => vec![("/".into(), "/".into())],
             // wasi-libc drops the leading "/" from paths, so for unaware programs each top-level directory is passed
             // separately. A relative path starting with such a name is still taken as absolute (ADR 0001).
-            None => self.vfs.readdir("/").await?.into_iter().filter(|e| matches!(e.kind, NodeKind::Dir | NodeKind::Link) && !e.name.starts_with('.')).map(|e| format!("/{}", e.name)).map(|p| (p.clone(), p)).chain([(".".into(), cwd.to_string())]).collect(),
+            None => self.vfs.readdir("/").await?.into_iter().filter(|e| matches!(e.kind, NodeKind::Dir | NodeKind::Link) && !e.name.starts_with('.')).map(|e| format!("/{}", e.name))
+                // These are nowhere on the disk.
+                .chain(["/dev", "/proc", "/sys"].map(String::from)).map(|p| (p.clone(), p)).chain([(".".into(), cwd.to_string())]).collect(),
         };
         let first = if info.high_preopens { usi::PREOPENS } else { 3 };
         list.into_iter().zip(first..).map(|((name, p), fd)| Ok((fd, self.desc(File::Dir { path: RefCell::new(self.vfs.follow(&p, true, |p| p)?), preopen: Some(name) }, FdFlags { read: true, ..FdFlags::default() }, (0, 0))))).collect()

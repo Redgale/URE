@@ -15,6 +15,7 @@ Status: accepted, 2026-12-22.
 - **A named pipe** is an entry in the list of links with a mode in place of a target. Its data is in the kernel only while somebody has it open. Opening waits for the other side, as on Linux. The name of a socket is kept in the same way.
 - **Hard links** are entries in the same list. One name has the file in the folder; the others point to it, and every operation on them reaches that file. Programs see one inode number and a count of names. When the name that has the file is removed, the file moves to the next name.
 - **Times that a program sets** are in `/.ure/times`, with the time that the browser gave the file. If that differs later, somebody has changed the file, and the kept time no longer counts.
+- **When a file was written** is kept there as well (since 2026-12-25). The browser dates a file by when it stored it, up to seconds after a program wrote it. Until then the right time was known only until URE closed, and in the next session Ninja built everything again. This makes a line of about 80 bytes for each file that programs write, except in `/.ure`.
 - **Reading does not change the access time**, as on a Linux file system mounted with `noatime`, which `/proc/mounts` says. A program can set it.
 
 **Tested.** `tests/fixtures/linux/modes.c`, `tests/fixtures/linux/fifo.c`, `tests/fixtures/linux/hardlinks.c`, `tests/fixtures/modes.sh` and `tests/fixtures/hardlinks.sh` print the same as on Linux, in both builds.

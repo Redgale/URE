@@ -53,6 +53,16 @@ for (const build of ['st', 'mt']) describe(`desktop, ${build}`, { timeout: 18000
     await win(page, 'monitor').locator('.close').click();
     await until(async () => /\$\s*$/.test((await screen(page)).trimEnd()), 'the prompt');
   });
+  test('programs open terminals with xterm, which ends when the window is closed', async () => {
+    const { page } = b, at = f => disk('home/user', f), seen = async (f, what) => { await until(() => fs.existsSync(at(f)) && fs.readFileSync(at(f), 'utf8') === what, () => `${f} with ${what}`); }, all = page.locator('.window[data-app=terminal]'), before = await all.count();
+    fs.writeFileSync(at('x.sh'), 'xterm -T Asks -e "read a; echo \\$a \\$TERM > ~/x1"; echo "over $?" > ~/x2\nx-terminal-emulator -hold -title Held -e false; echo "over $?" > ~/x3\n');
+    // Not through `sh`, which looks at the terminal in front.
+    await page.keyboard.type('cd; sh x.sh &\n'); const w = page.locator('.window[aria-label="Asks"]'); await w.locator('.term-input').waitFor({ state: 'attached' }); assert.equal(fs.existsSync(at('x2')), false, 'it waits');
+    await w.locator('.term-input').focus(); await page.keyboard.type('yes\n'); await seen('x2', 'over 0\n'); await seen('x1', 'yes xterm-256color\n');
+    const h = page.locator('.window[aria-label="Held"]'); await h.getByText('ended with code 1').waitFor(); await h.locator('.term-input').focus(); await page.keyboard.press('Enter'); await seen('x3', 'over 0\n'); assert.equal(await all.count(), before, 'the windows are closed');
+    // The shell tells at a prompt that the script is over. Not in the middle of what comes next.
+    await until(async () => { if (/done +sh x\.sh/.test(await screen(page))) return true; await page.keyboard.press('Enter'); await page.waitForTimeout(300); return false; }, 'the shell to say so');
+  });
   test('programs cannot change the system or reach outside their grants', async () => {
     assert.match(await sh(b.page, 'echo x > /system/bin/ls'), /[Pp]ermission denied/);
     assert.match(await sh(b.page, 'rm /.ure/install.json'), /[Pp]ermission denied/);

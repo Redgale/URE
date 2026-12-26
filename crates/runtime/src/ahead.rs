@@ -58,6 +58,8 @@ pub struct Ahead {
     pub off: bool,
     /// The descriptor on which a program writes many small pieces that may arrive together (`URE_GATHER`).
     pub gathers: Option<Fd>,
+    /// The files that such a program has begun to write. The same goes for them.
+    begun: BTreeSet<Fd>,
 }
 
 impl Ahead {
@@ -79,13 +81,14 @@ impl Ahead {
     }
     /// This descriptor will be something else, or nothing.
     fn no_folder(&mut self, fd: Fd) {
-        self.stays.remove(&fd);
+        self.stays.remove(&fd); self.begun.remove(&fd);
         if self.dirs.contains(&fd) { self.dirs.retain(|d| *d != fd); self.seen.retain(|at, _| at.dir != Some(fd)); self.moved = true; }
     }
     /// Whether the answer to this names descriptors that are open from then on.
     pub fn opens(req: &Req) -> bool { matches!(req, Req::Pipe | Req::Open { .. } | Req::LinkOpen { .. } | Req::Dup { .. } | Req::DupAbove { .. } | Req::CloseOnExec { .. } | Req::Umask { .. }) }
     pub fn is_open(&mut self, req: &Req, val: &Val) {
         let mut opened = |fd, stays: Option<bool>| { self.open.0.insert(fd); match stays { Some(s) => self.stays.insert(fd, s), None => self.stays.remove(&fd) }; };
+        if let (Req::Open { flags, .. } | Req::LinkOpen { flags, .. }, Val::Num(fd)) = (req, val) && self.gathers.is_some() && !self.off && flags.create && flags.truncate { self.begun.insert(*fd as Fd); }
         match (req, val) {
             (Req::Umask { to }, Val::Num(was)) => self.umask = Some(to.map_or(*was as u16, |m| m & 0o777)),
             (_, Val::Fds(a, b)) => for fd in [*a, *b] { opened(fd, Some(false)); },
@@ -163,7 +166,7 @@ impl Ahead {
         (holds && now < self.last.1 + BELIEVED_MS && now < s.at + SEEN_MS).then_some(&s.found)
     }
     fn near_answer(&mut self, req: &Req, now: f64) -> Option<Val> {
-        if let Req::Write { fd, data, at: None } = req && self.gathers == Some(*fd) {
+        if let Req::Write { fd, data, at: None } = req && (self.gathers == Some(*fd) || self.begun.contains(fd)) {
             self.settle();
             let had = match self.untold.last_mut() { Some(Req::Write { fd: f, data: d, .. }) if f == fd => { d.extend(data); d.len() } _ => { self.untold.push(req.clone()); data.len() } };
             // The last piece goes by itself, and takes the others along.
@@ -473,5 +476,15 @@ mod tests {
         assert_eq!(a.leaves(), [w(b"abc")]);
         a.answer(&w(b"x"), 0.0); assert_eq!(a.answer(&w(&[b'y'; GATHERED_MAX]), 0.0), None, "a large one goes itself"); assert_eq!(a.leaves(), [w(b"x")]);
         a.answer(&w(b"last"), 0.0); a.untold.push(Req::Close { fd: 9 }); assert_eq!(a.ends(), [w(b"last")]);
+    }
+    /// Clang writes its list of headers (`-MF`) word by word.
+    #[test] fn small_pieces_for_a_file_of_its_own_are_gathered_too() {
+        let w = |fd, b: &[u8]| Req::Write { fd, data: b.to_vec(), at: None }; let new = Req::Open { at: "x.d".into(), flags: OpenFlags { read: false, write: true, create: true, truncate: true, ..READ } };
+        let made = |gathers| { let mut a = Ahead { gathers, ..Ahead::default() }; a.leaves(); a.came(A, false, 0.0); a.is_open(&new, &Val::Num(7)); a };
+        let mut a = made(None); assert_eq!(a.answer(&w(7, b"a"), 0.0), None, "only where asked");
+        let mut a = made(Some(1)); for b in [b"a", b"b"] { assert_eq!(a.answer(&w(7, b), 0.0), Some(Ok(Val::Num(1)))); }
+        assert_eq!(a.answer(&w(8, b"a"), 0.0), None, "this one was there before");
+        assert_eq!(a.answer(&Req::Close { fd: 7 }, 0.0), Some(Ok(Val::Unit))); assert_eq!(a.tells(), Some(Req::Told { what: vec![w(7, b"ab"), Req::Close { fd: 7 }] }));
+        assert_eq!(a.answer(&w(7, b"a"), 0.0), None, "it is closed");
     }
 }

@@ -47,7 +47,8 @@ typedef struct Frame {
     /* What URE knows: the size and place of the picture, which includes X's border. */
     int x, y, w, h;
     int left, top;           /* its frame */
-    Bool popup, asked, grabs, watched;
+    Bool popup, asked, grabs, watched, bare, full, maximized;
+    int before[4];           /* its place and size before it filled the screen */
     uint8_t *rgba;           /* the last picture shown */
     int pw, ph;
     struct Frame *owner;
@@ -72,12 +73,15 @@ static CreateScreenResourcesProcPtr create_resources;
 enum { UTF8_STRING, WM_PROTOCOLS, WM_DELETE_WINDOW, WM_TAKE_FOCUS, WM_STATE, NET_WM_NAME, NET_SUPPORTED, NET_SUPPORTING_WM_CHECK,
        NET_ACTIVE_WINDOW, NET_CLOSE_WINDOW, NET_WM_STATE, NET_WM_STATE_FULLSCREEN, NET_WM_STATE_FOCUSED, NET_FRAME_EXTENTS,
        NET_REQUEST_FRAME_EXTENTS, NET_WM_WINDOW_TYPE, NET_CLIENT_LIST, NET_WORKAREA, NET_NUMBER_OF_DESKTOPS, NET_CURRENT_DESKTOP,
-       NET_DESKTOP_GEOMETRY, CLIPBOARD, URE_CLIPBOARD, INCR, TARGETS, TIMESTAMP, TEXT, PLAIN, PLAIN_UTF8, ATOMS };
+       NET_DESKTOP_GEOMETRY, NET_WM_STATE_MAXIMIZED_VERT, NET_WM_STATE_MAXIMIZED_HORZ, NET_WM_MOVERESIZE,
+       CLIPBOARD, URE_CLIPBOARD, INCR, TARGETS, TIMESTAMP, TEXT, PLAIN, PLAIN_UTF8, MOTIF_HINTS, WM_CHANGE_STATE, ATOMS };
 static const char *const names[ATOMS] = { "UTF8_STRING", "WM_PROTOCOLS", "WM_DELETE_WINDOW", "WM_TAKE_FOCUS", "WM_STATE", "_NET_WM_NAME",
     "_NET_SUPPORTED", "_NET_SUPPORTING_WM_CHECK", "_NET_ACTIVE_WINDOW", "_NET_CLOSE_WINDOW", "_NET_WM_STATE", "_NET_WM_STATE_FULLSCREEN",
     "_NET_WM_STATE_FOCUSED", "_NET_FRAME_EXTENTS", "_NET_REQUEST_FRAME_EXTENTS", "_NET_WM_WINDOW_TYPE", "_NET_CLIENT_LIST",
     "_NET_WORKAREA", "_NET_NUMBER_OF_DESKTOPS", "_NET_CURRENT_DESKTOP", "_NET_DESKTOP_GEOMETRY",
-    "CLIPBOARD", "_URE_CLIPBOARD", "INCR", "TARGETS", "TIMESTAMP", "TEXT", "text/plain", "text/plain;charset=utf-8" };
+    "_NET_WM_STATE_MAXIMIZED_VERT", "_NET_WM_STATE_MAXIMIZED_HORZ", "_NET_WM_MOVERESIZE",
+    "CLIPBOARD", "_URE_CLIPBOARD", "INCR", "TARGETS", "TIMESTAMP", "TEXT", "text/plain", "text/plain;charset=utf-8",
+    "_MOTIF_WM_HINTS", "WM_CHANGE_STATE" };
 static Atom atoms[ATOMS];
 
 static void hear(int fd, int ready, void *data);
@@ -141,6 +145,29 @@ static void hints(Frame *f)
     Bool fixed = p && p->size >= 9 && (v[0] & (PMinSize | PMaxSize)) == (PMinSize | PMaxSize) && v[5] == v[7] && v[6] == v[8];
     ure_window_set(f->fd, URE_SET_RESIZABLE, !fixed, 0);
 }
+/* Whether the program draws its own title bar. */
+static void decorations(Frame *f)
+{
+    PropertyPtr p = property(f->win, atoms[MOTIF_HINTS], 32);
+    CARD32 *v = p ? p->data : NULL;
+    Bool bare = p && p->size >= 3 && v[0] & 2 && !v[2];
+    if (bare != f->bare) ure_window_set(f->fd, URE_SET_BARE, f->bare = bare, 0);
+}
+static void state(Frame *f)
+{
+    CARD32 all[3], n = 0;
+    if (f->full) all[n++] = atoms[NET_WM_STATE_FULLSCREEN];
+    if (f->maximized) all[n++] = atoms[NET_WM_STATE_MAXIMIZED_VERT], all[n++] = atoms[NET_WM_STATE_MAXIMIZED_HORZ];
+    set32(f->win, NET_WM_STATE, XA_ATOM, n, all);
+}
+/* The user can fill the desktop with a window too. URE tells only its size. */
+static void look_at_size(Frame *f)
+{
+    Bool most = !f->popup && f->w >= width - 2 * f->left && f->h >= height - f->top - 2 * f->left;
+    if (most == f->maximized) return;
+    f->maximized = most;
+    state(f);
+}
 static Bool placed(WindowPtr w)
 {
     PropertyPtr p = property(w, XA_WM_NORMAL_HINTS, 32);
@@ -198,6 +225,7 @@ static void open_frame(WindowPtr w)
     if (!f->popup) {
         title(f);
         hints(f);
+        decorations(f);
         set32(w, WM_STATE, atoms[WM_STATE], 2, (CARD32[]) { NormalState, None });
         list();
     }
@@ -655,6 +683,7 @@ static void event(Frame *f, const ure_event *e)
         /* The first says that the window is there; its size may have changed since it was asked for. */
         if (f->asked || !f->popup) configure(f, f->x, f->y, e->width, e->height);
         f->asked = TRUE;
+        look_at_size(f);
         break;
     case URE_MOVE:
         desktop(e->width, e->height);
@@ -663,6 +692,7 @@ static void event(Frame *f, const ure_event *e)
             f->left = e->dx, f->top = e->dy;
             set32(f->win, NET_FRAME_EXTENTS, XA_CARDINAL, 4, (CARD32[]) { f->left, f->left, f->top, f->left });
         }
+        look_at_size(f);
         break;
     case URE_FOCUS:
         active = f;
@@ -738,6 +768,7 @@ static void property_changed(CallbackListPtr *list, void *closure, void *data)
         if (f->win != r->win || f->popup) continue;
         if (r->prop->propertyName == atoms[NET_WM_NAME] || r->prop->propertyName == XA_WM_NAME) title(f);
         if (r->prop->propertyName == XA_WM_NORMAL_HINTS) hints(f);
+        if (r->prop->propertyName == atoms[MOTIF_HINTS]) decorations(f);
     }
 }
 static int (*send_event)(ClientPtr);
@@ -754,20 +785,30 @@ static int from_program(ClientPtr client)
         Frame *f = w->parent ? frame_of(w) : NULL;
         if (type == atoms[NET_CLOSE_WINDOW] && f) event(f, &(ure_event) { .type = URE_CLOSE });
         else if (type == atoms[NET_REQUEST_FRAME_EXTENTS]) set32(w, NET_FRAME_EXTENTS, XA_CARDINAL, 4, (CARD32[]) { 0, 0, 0, 0 });
-        else if (type == atoms[NET_WM_STATE] && f && (e->u.clientMessage.u.l.longs1 == atoms[NET_WM_STATE_FULLSCREEN] || e->u.clientMessage.u.l.longs2 == atoms[NET_WM_STATE_FULLSCREEN])) {
-            /* As large as the desktop allows; the frame stays. */
-            PropertyPtr p = property(w, atoms[NET_WM_STATE], 32);
-            Bool full = p && p->size, on = e->u.clientMessage.u.l.longs0 == 1 || (e->u.clientMessage.u.l.longs0 == 2 && !full);
-            static int before[4];
-            if (on && !full) {
-                before[0] = f->x, before[1] = f->y, before[2] = f->w, before[3] = f->h;
-                set32(w, NET_WM_STATE, XA_ATOM, 1, (CARD32[]) { atoms[NET_WM_STATE_FULLSCREEN] });
-                ConfigureWindow(w, CWX | CWY | CWWidth | CWHeight, (XID[]) { f->left, f->top, width - 2 * f->left, height - f->top - f->left }, client);
-            } else if (!on && full) {
-                set32(w, NET_WM_STATE, XA_ATOM, 0, NULL);
-                ConfigureWindow(w, CWX | CWY | CWWidth | CWHeight, (XID[]) { before[0], before[1], before[2], before[3] }, client);
+        else if (type == atoms[NET_WM_STATE] && f) {
+            CARD32 how = e->u.clientMessage.u.l.longs0, which[] = { e->u.clientMessage.u.l.longs1, e->u.clientMessage.u.l.longs2 };
+            for (int i = 0; i < 2; i++) {
+                if (which[i] == atoms[NET_WM_STATE_FULLSCREEN]) {
+                    /* As large as the desktop allows; the frame stays. */
+                    Bool on = how == 1 || (how == 2 && !f->full);
+                    if (on == f->full) continue;
+                    f->full = on;
+                    if (on) memcpy(f->before, (int[]) { f->x, f->y, f->w, f->h }, sizeof f->before);
+                    state(f);
+                    XID full[] = { f->left, f->top, width - 2 * f->left, height - f->top - f->left }, old[] = { f->before[0], f->before[1], f->before[2], f->before[3] };
+                    ConfigureWindow(w, CWX | CWY | CWWidth | CWHeight, on ? full : old, client);
+                }
+                /* Programs name both directions; URE has only both. */
+                if (which[i] == atoms[NET_WM_STATE_MAXIMIZED_VERT]) ure_window_set(f->fd, URE_SET_MAXIMIZED, how == 1 || (how == 2 && !f->maximized), 0);
             }
         }
+        else if (type == atoms[NET_WM_MOVERESIZE] && f && !f->popup) {
+            /* The sides from the top left, clockwise, then all of it. */
+            static const int8_t sides[9][2] = { { -1, -1 }, { 0, -1 }, { 1, -1 }, { 1, 0 }, { 1, 1 }, { 0, 1 }, { -1, 1 }, { -1, 0 }, { 0, 0 } };
+            CARD32 side = e->u.clientMessage.u.l.longs2;
+            if (side < 9) ure_window_set(f->fd, URE_SET_DRAG, sides[side][0], sides[side][1]);
+        }
+        else if (type == atoms[WM_CHANGE_STATE] && f && !f->popup && e->u.clientMessage.u.l.longs0 == 3) ure_window_set(f->fd, URE_SET_MINIMIZED, 1, 0);
     }
     return send_event(client);
 }

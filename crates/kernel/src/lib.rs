@@ -61,6 +61,8 @@ pub trait Host {
     fn copied(&self, text: String);
     /// Asks the user for files (ADR 0024). `owner` is a window's id. None when the user cancels.
     async fn choose(&self, pid: Pid, ask: Choosing, owner: Option<u32>) -> Option<Vec<String>>;
+    /// Opens a terminal's window, and returns when it is closed.
+    async fn terminal(&self, pid: Pid, ask: usi::Terminal);
 }
 /// What the desktop has to do to a window.
 pub enum WindowChange { /** `owner` is a window's id. */ Open { pid: Pid, title: String, width: u32, height: u32, owner: Option<u32>, popup: bool, transparent: bool, at: Option<(i32, i32)> }, Title(String), Set(WindowSetting), /** Pixels in whatever form the host uses. */ Frame { width: u32, height: u32, pixels: Box<dyn Any> }, Close }

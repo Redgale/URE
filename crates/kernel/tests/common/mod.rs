@@ -37,11 +37,15 @@ impl Host for FakeHost {
         if self.waits.get() { futures::future::pending::<()>().await; }
         self.chosen.borrow().clone()
     }
+    async fn terminal(&self, pid: Pid, a: usi::Terminal) {
+        self.asked.borrow_mut().push((pid, format!("{:?} in {} with {:?}, {:?}, {:?}, hold {}", a.args.argv, a.args.cwd.unwrap(), a.args.env.unwrap(), a.args.grants.unwrap(), a.title, a.hold)));
+        if self.waits.get() { futures::future::pending::<()>().await; }
+    }
     fn sound(&self, id: u32, c: SoundChange) { if let SoundChange::Play { pcm, .. } = &c { *self.pcm.borrow_mut() = pcm.clone(); } self.sounds.borrow_mut().push((id, match c {
         SoundChange::Open { pid, rate, channels, format } => format!("open {pid} {rate}x{channels} {format:?}"), SoundChange::Play { generation, pcm } => format!("play {generation}, {} bytes", pcm.len()),
         SoundChange::Pause(p) => format!("pause {p}"), SoundChange::Drop { generation } => format!("drop {generation}"), SoundChange::Close => "close".into() })); }
     fn window(&self, id: u32, c: WindowChange) { self.windows.borrow_mut().push((id, match c { WindowChange::Open { pid, title, width, height, owner, popup, transparent, at } => format!("open {pid} {title} {width}x{height}{}{}{}{}", if popup { " popup" } else { "" }, if transparent { " transparent" } else { "" }, owner.map_or(String::new(), |o| format!(" of {o}")), at.map_or(String::new(), |(x, y)| format!(" at {x},{y}"))), WindowChange::Title(t) => format!("title {t}"),
-        WindowChange::Set(s) => match s { WindowSetting::Position { x, y } => format!("position {x},{y}"), WindowSetting::Size { width, height } => format!("size {width}x{height}"), WindowSetting::Resizable(r) => format!("resizable {r}"), WindowSetting::Grab(g) => format!("grab {g}"), WindowSetting::Cursor(c) => format!("cursor {c}"), WindowSetting::Pointer { width, height, x, y, pixels } => format!("pointer {width}x{height} at {x},{y}, {} bytes", pixels.len()) }, WindowChange::Frame { width, height, pixels } => format!("frame {width}x{height} {}", pixels.downcast_ref::<&str>().unwrap()), WindowChange::Close => "close".into() })); }
+        WindowChange::Set(s) => match s { WindowSetting::Position { x, y } => format!("position {x},{y}"), WindowSetting::Size { width, height } => format!("size {width}x{height}"), WindowSetting::Resizable(r) => format!("resizable {r}"), WindowSetting::Grab(g) => format!("grab {g}"), WindowSetting::Cursor(c) => format!("cursor {c}"), WindowSetting::Bare(b) => format!("bare {b}"), WindowSetting::Drag { x, y } => format!("drag {x},{y}"), WindowSetting::Maximized(m) => format!("maximized {m}"), WindowSetting::Minimize => "minimize".into(), WindowSetting::Pointer { width, height, x, y, pixels } => format!("pointer {width}x{height} at {x},{y}, {} bytes", pixels.len()) }, WindowChange::Frame { width, height, pixels } => format!("frame {width}x{height} {}", pixels.downcast_ref::<&str>().unwrap()), WindowChange::Close => "close".into() })); }
 }
 pub struct T { pub b: Rc<MemoryBackend>, pub k: Rc<Kernel>, pub h: Rc<FakeHost>, pub d: Pid }
 impl T {

@@ -12,15 +12,21 @@ Phases follow the master guide (sections 60 onwards).
 | 6½ | Threads for C, C++ and Python | [Done 2026-12-17](plans/2026-12-17-threads.md); they take turns |
 | 7 | JVM: OpenJDK 25, AWT and Swing in URE windows, Maven | [Done 2026-12-19](plans/2026-12-19-java.md) ([windows and Maven](plans/2026-12-19-java-windows.md)); interpreted, so slow at first; no JNI libraries of one's own yet |
 | 8 | A real Java desktop application: jEdit, then JavaFX for BlueJ | [jEdit done 2026-12-19](plans/2026-12-19-jedit.md); [JavaFX and BlueJ](plans/2026-12-19-javafx.md) done as well |
-| 9 | [Linux programs](plans/2026-12-21-linux.md) from unmodified source, with musl and Linux's system calls ([ADR 0032](architecture/decisions/0032-linux-programs.md)) | Steps 1 and 2 of 7 done 2026-12-21: files, terminals, time, identity; processes, signals, threads, sockets, event loops |
-| 10-12 | More ecosystems, `.urepkg`, hardening | Planned |
+| 9 | [Linux programs](plans/2026-12-21-linux.md) from unmodified source, with musl and Linux's system calls ([ADR 0032](architecture/decisions/0032-linux-programs.md)) | Done 2026-12-25: also `fork`, X11, SDL, FLTK and GTK 3 |
+| 10 | More languages and tools as packages: Node.js, Perl, Ruby, PHP, Go, .NET, R, Kotlin, CMake, Autotools, Git | Done 2026-12-25 |
+| 11 | Network, and a browser for pages of the web | Done 2026-12-23 |
+| 12 | A desktop program from its repository to its window, inside URE ([ADR 0064](architecture/decisions/0064-a-program-from-its-repository.md)) | Done 2026-12-25 with Geany. This is URE 1.0 |
 
-## Gaps to close first
-1. **`/dev/shm` and System V IPC.** Modes, named pipes, hard links and times are done ([ADR 0041](architecture/decisions/0041-what-the-browser-does-not-store.md)).
-2. **A sample project for each language** in the folder, so that a new user has something to run.
-3. **Packages are not signed.** The hash inside a package shows damage, not who made it.
-4. **Permission loss in a real browser** has no automated test, because Chrome offers no way to revoke folder access from a test.
-5. **Windows and macOS** have not been tried: case-insensitive names, Safari.
+URE 1.0 is the end of this plan. Nothing further is under way.
+
+## Known gaps
+What somebody who goes on would find first. Limits for users are in the [README](../README.md#known-limits).
+
+1. **System V IPC** is missing.
+2. **Packages are not signed.** The hash inside a package shows damage, not who made it.
+3. **Permission loss in a real browser** has no automated test, because Chrome offers no way to revoke folder access from a test.
+4. **Windows and macOS** are not tested by the project, and Safari has not been tried.
+5. **Qt, GTK 4, Wayland, SSH, cargo** and R's windows were left out on purpose.
 
 ## Highest risks
 1. **JVM speed**: methods that run often become WebAssembly ([ADR 0034](architecture/decisions/0034-java-to-webassembly.md)), but starting a large program still takes seconds, most of it spent loading classes.

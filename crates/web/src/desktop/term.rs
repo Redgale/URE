@@ -58,32 +58,50 @@ struct Term {
     desk: Rc<Desktop>, win: Rc<Win>, parser: RefCell<Parser<Events>>, id: Cell<u32>, ended: Cell<bool>,
     screen: HtmlElement, input: HtmlTextAreaElement, probe: HtmlElement, rows: RefCell<Vec<(HtmlElement, String)>>, cursor: HtmlElement,
     cell: Cell<(f64, f64)>, painting: Cell<bool>, size: Cell<(u16, u16)>,
-    /// Shows the result of a single program instead of closing with it.
-    keep_open: bool,
+    after: After,
     /// Typed before the program was started.
     early: RefCell<Vec<u8>>,
 }
 
+/// Whether the window closes with its program: only if that went well, never, so that one sees the result, or always.
+#[derive(Clone, Copy, PartialEq)]
+enum After { Close, Stay, CloseAlways }
+
 /// Opens a terminal running the shell, or the given program.
 pub fn open(desk: &Rc<Desktop>, cwd: &str, program: Option<Vec<String>>) {
-    let keep_open = program.is_some();
-    let win = desk.wm.open("terminal", "Terminal", (740.0, 440.0));
+    let after = if program.is_some() { After::Stay } else { After::Close };
+    let args = SpawnArgs { argv: program.unwrap_or_default(), env: Some(super::shell_env()), cwd: Some(cwd.into()), grants: Some(super::shell_grants()), ..SpawnArgs::default() };
+    start(desk, "Terminal", args, after);
+}
+/// For a program (`xterm -e`). `closed` is called with the window's end.
+pub fn open_for(desk: &Rc<Desktop>, ask: usi::Terminal, closed: impl FnOnce() + 'static) {
+    let mut args = ask.args;
+    // Programs that begin without a terminal have no name for one.
+    let env = args.env.get_or_insert_default();
+    env.retain(|(k, _)| k != "TERM");
+    env.push(("TERM".into(), "xterm-256color".into()));
+    let win = start(desk, ask.title.as_deref().unwrap_or("Terminal"), args, if ask.hold { After::Stay } else { After::CloseAlways });
+    win.on_close(closed);
+}
+/// `args` without a command: the shell.
+fn start(desk: &Rc<Desktop>, title: &str, args: SpawnArgs, after: After) -> Rc<Win> {
+    let win = desk.wm.open("terminal", title, (740.0, 440.0));
     let input: HtmlTextAreaElement = el("textarea", "term-input").attr("aria-label", "Terminal input").attr("autocapitalize", "off").attr("autocomplete", "off").attr("autocorrect", "off").attr("spellcheck", "false").unchecked_into();
     let probe = el("span", "term-probe").text(&"W".repeat(50));
     let (screen, cursor) = (el("div", "term-screen").attr("role", "log"), el("div", "term-cursor"));
     win.body.class_list().add_1("term").ok();
     win.body.clone().with(&[&screen, &cursor, &input, &probe]);
-    let t = Rc::new(Term { desk: desk.clone(), win: win.clone(), parser: RefCell::new(Parser::new_with_callbacks(nz(24), nz(80), SCROLLBACK, Events::default())), id: Cell::new(0), ended: Cell::default(), screen, input, probe, rows: RefCell::default(), cursor, cell: Cell::new((8.0, 17.0)), painting: Cell::default(), size: Cell::new((80, 24)), keep_open, early: RefCell::default() });
+    let t = Rc::new(Term { desk: desk.clone(), win: win.clone(), parser: RefCell::new(Parser::new_with_callbacks(nz(24), nz(80), SCROLLBACK, Events::default())), id: Cell::new(0), ended: Cell::default(), screen, input, probe, rows: RefCell::default(), cursor, cell: Cell::new((8.0, 17.0)), painting: Cell::default(), size: Cell::new((80, 24)), after, early: RefCell::default() });
     t.measure();
     t.listen();
     win.focus_on(&t.input);
-    let (cwd, starting) = (cwd.to_string(), t.clone());
+    let starting = t.clone();
     spawn_local(async move {
         let t = starting;
         // Until the built-in packages are in place there is only the small shell.
-        let argv = match program { Some(p) => p, None if ops::exists(&t.desk, "/usr/bin/bash").await => vec!["bash".into()], None => vec!["/system/bin/sh".into()] };
+        let argv = if !args.argv.is_empty() { args.argv } else if ops::exists(&t.desk, "/usr/bin/bash").await { vec!["bash".into()] } else { vec!["/system/bin/sh".into()] };
         if !t.win.is_open() { return; }
-        let args = SpawnArgs { argv, env: Some(super::shell_env()), cwd: Some(cwd), grants: Some(super::shell_grants()), ..SpawnArgs::default() };
+        let args = SpawnArgs { argv, ..args };
         let (cols, rows) = t.size.get();
         let weak = Rc::downgrade(&t);
         t.id.set(t.desk.client.term_open(cols, rows, args, move |e| if let Some(t) = weak.upgrade() { t.event(e) }));
@@ -92,6 +110,7 @@ pub fn open(desk: &Rc<Desktop>, cwd: &str, program: Option<Vec<String>>) {
     });
     let keep = t.clone();
     win.on_close(move || { keep.desk.client.term_close(keep.id.get()); });
+    win
 }
 
 impl Term {
@@ -179,7 +198,7 @@ impl Term {
             }
             TermEvent::Exited(s) => {
                 self.ended.set(true);
-                if s.code == 0 && s.error.is_none() && !self.keep_open { self.win.close_now(); return; }
+                if s.error.is_none() && match self.after { After::Close => s.code == 0, After::Stay => false, After::CloseAlways => true } { self.win.close_now(); return; }
                 let why = s.error.map(|e| format!(": {e}")).or(s.signal.map(|s| format!(" (signal {})", s.name()))).unwrap_or_default();
                 self.parser.borrow_mut().process(format!("\r\n\x1b[0;2m[The program ended with code {}{why}. Press Enter to close.]\x1b[0m", s.code).as_bytes());
             }

@@ -92,6 +92,9 @@ pub fn build(version: &str) -> Res<Image> {
     let mut files = vec![
         ("/system/bin/sh".into(), guest("sh")?),
         ("/system/bin/pkg".into(), guest("pkg")?),
+        // Programs open a terminal by one of these names.
+        ("/system/bin/xterm".into(), guest("xterm")?),
+        ("/system/bin/x-terminal-emulator".into(), b"#!ure-applet /system/bin/xterm\n".to_vec()),
         ("/system/bin/confine".into(), b"#!ure-applet /system/bin/sh\n".to_vec()),
         ("/system/lib/coreutils.wasm".into(), fs::read(coreutils)?),
         ("/etc/passwd".into(), b"root:x:0:0:root:/:/bin/bash\nuser:x:1000:1000:user:/home/user:/bin/bash\nnobody:x:65534:65534:nobody:/:/usr/bin/nologin\n".to_vec()),

@@ -31,7 +31,8 @@ t!(spawn_passes_arguments_environment_and_streams, |t| { t.file("/home/a/f", b""
     assert_eq!(t.k.call(p, Req::Getcwd).await, Ok(Val::Text("/home/a".into()))); assert_eq!(t.k.call(p, Req::Stat { at: "f".into() }).await.unwrap().stat().unwrap().kind, NodeKind::File);
     err!(t.spawn(&["nope"], |_| ()), ENOENT); err!(t.spawn(&["/bin"], |_| ()), EACCES); err!(t.spawn(&[], |_| ()), EINVAL); });
 t!(working_directory_preopens, |t| { t.spawn(&["/bin/cat"], |s| s.cwd = Some("/home".into())).await.unwrap(); let p = t.h.started.borrow()[0].pid; let names = async |pid| { let mut v = vec![]; for fd in 3.. { match t.k.call(pid, Req::FdInfo { fd }).await { Ok(i) => v.push(i.fd_info().unwrap().preopen.unwrap()), Err(_) => break } } v };
-    assert_eq!(names(p).await, ["/home", "/tmp", "/usr", "."], "unaware programs: last entry wins for relative paths"); let mut aware = WASM.to_vec(); aware.extend([0, 9, 7]); aware.extend(b"ure.cwd1"); t.file("/bin/aware", &aware).await; t.spawn(&["/bin/aware"], |_| ()).await.unwrap(); let p = t.h.started.borrow()[1].pid; assert_eq!(names(p).await, ["/"]); });
+    assert_eq!(names(p).await, ["/home", "/tmp", "/usr", "/dev", "/proc", "/sys", "."], "unaware programs: last entry wins for relative paths");
+    let null = usi::OpenFlags { write: true, create: true, truncate: true, ..usi::OpenFlags::default() }; assert!(t.k.call(p, Req::Open { at: At { dir: Some(6), path: "null".into() }, flags: null }).await.is_ok(), "clang -MF /dev/null"); let mut aware = WASM.to_vec(); aware.extend([0, 9, 7]); aware.extend(b"ure.cwd1"); t.file("/bin/aware", &aware).await; t.spawn(&["/bin/aware"], |_| ()).await.unwrap(); let p = t.h.started.borrow()[1].pid; assert_eq!(names(p).await, ["/"]); });
 // Programs for Linux (sdk/musl) import from the module `linux`; their paths start at the root, so no directory is open when they start.
 t!(linux_programs_start_with_only_their_streams, |t| { let mut linux = WASM.to_vec(); linux.extend([2, 17, 1, 5]); linux.extend(b"linux"); linux.push(7); linux.extend(b"syscall"); linux.extend([0, 0]); t.file("/bin/linux", &linux).await;
     let p = t.spawn(&["/bin/linux"], |_| ()).await.unwrap(); err!(t.k.call(p, Req::FdInfo { fd: 3 }), EBADF); assert_eq!(t.fd(p, "/bin", R).await, Ok(3)); });
@@ -55,7 +56,7 @@ t!(descriptors, |t| { t.file("/f", b"abcdef").await; let a = t.fd(t.d, "/f", Ope
     t.c(Req::Renumber { from: fd, to: a }).await.unwrap(); assert_eq!(t.read(a, 1, Some(0)).await.unwrap(), b"a"); err!(t.read(fd, 1, None), EBADF); let (r, _) = t.pipe().await; err!(t.c(Req::Seek { fd: r, offset: 0, whence: Whence::Set }), ESPIPE);
     let n = t.fd(t.d, "/dev/null", OpenFlags { write: true, ..R }).await.unwrap(); assert_eq!(t.read(n, 9, None).await.unwrap(), b""); t.c(Req::Write { fd: n, data: vec![1], at: None }).await.unwrap(); err!(t.fd(t.d, "/f/", R), ENOTDIR); });
 t!(directory_capabilities_cannot_be_escaped, |t| { t.file("/tmp/x", b"1").await; let dir = t.fd(t.d, "/tmp", OpenFlags { directory: true, ..R }).await.unwrap(); let at = |p: &str| At { dir: Some(dir), path: p.into() }; assert!(t.c(Req::Stat { at: at("x") }).await.is_ok()); for p in ["../home", "/tmp/x", "a/../../home"] { err!(t.c(Req::Stat { at: at(p) }), ENOTCAPABLE); }
-    let p = t.spawn(&["/bin/cat"], |s| s.cwd = Some("/home".into())).await.unwrap(); let mut left = false; for fd in 3..9 { if t.k.call(p, Req::FdInfo { fd }).await.is_ok_and(|i| i.fd_info().unwrap().preopen.as_deref() == Some(".")) { t.k.call(p, Req::Stat { at: At { dir: Some(fd), path: "../tmp/x".into() } }).await.expect("the working folder is no border"); left = true; } } assert!(left);
+    let p = t.spawn(&["/bin/cat"], |s| s.cwd = Some("/home".into())).await.unwrap(); let mut left = false; for fd in 3..12 { if t.k.call(p, Req::FdInfo { fd }).await.is_ok_and(|i| i.fd_info().unwrap().preopen.as_deref() == Some(".")) { t.k.call(p, Req::Stat { at: At { dir: Some(fd), path: "../tmp/x".into() } }).await.expect("the working folder is no border"); left = true; } } assert!(left);
     assert_eq!(t.c(Req::Readdir { fd: dir }).await.unwrap().entries().unwrap()[0].name, "x"); err!(t.read(dir, 1, None), EISDIR); err!(t.fd(t.d, "/tmp/x", OpenFlags { directory: true, ..R }), ENOTDIR); });
 t!(poll, |t| { let (r, w) = t.pipe().await; assert_eq!(t.c(Req::Poll { subs: vec![(r, Want::Read)], timeout_ms: Some(2.0) }).await, Ok(Val::Ready(vec![]))); let (a, b) = futures::join!(t.c(Req::Poll { subs: vec![(r, Want::Read)], timeout_ms: None }), t.c(Req::Write { fd: w, data: vec![1], at: None })); b.unwrap(); assert_eq!(a, Ok(Val::Ready(vec![0]))); });
 
@@ -120,9 +121,19 @@ t!(owned_windows_popups_and_settings_reach_the_desktop, |t| {
     for c in [WindowSetting::Position { x: 10, y: -20 }, WindowSetting::Size { width: 50, height: 40 }, WindowSetting::Resizable(false), WindowSetting::Grab(true), WindowSetting::Cursor("ew-resize".into())] { set(c).await.unwrap(); }
     let pid = seen[0].0; assert_eq!(t.seen(), [(pid, "position 10,-20".into()), (pid, "size 50x40".into()), (pid, "resizable false".into()), (pid, "grab true".into()), (pid, "cursor ew-resize".into())]);
     err!(set(WindowSetting::Size { width: 0, height: 4 }), EINVAL); err!(set(WindowSetting::Cursor("url(x.png)".into())), EINVAL); err!(t.k.call(a, Req::WindowSet { fd: 0, change: WindowSetting::Grab(true) }), EINVAL);
+    for c in [WindowSetting::Bare(true), WindowSetting::Drag { x: 0, y: 0 }, WindowSetting::Drag { x: -1, y: 1 }, WindowSetting::Maximized(true), WindowSetting::Minimize] { set(c).await.unwrap(); }
+    assert_eq!(t.seen().into_iter().map(|s| s.1).collect::<Vec<_>>(), ["bare true", "drag 0,0", "drag -1,1", "maximized true", "minimize"]); err!(set(WindowSetting::Drag { x: 2, y: 0 }), EINVAL);
     // Where the window is: only the latest position counts.
     for x in [1, 2] { t.k.window_event(pid, WindowEvent::Move { x, y: 0, desktop_width: 900, desktop_height: 700, left: 1, top: 35 }); } t.k.window_event(pid, WindowEvent::Outside);
     assert_eq!(t.event(a, fd).await, Some(WindowEvent::Move { x: 2, y: 0, desktop_width: 900, desktop_height: 700, left: 1, top: 35 })); assert_eq!(t.event(a, fd).await, Some(WindowEvent::Outside));
+});
+// `xterm -e`: what runs in it may do what the program that asks may do, and no more.
+t!(programs_open_terminals, |t| {
+    let p = t.spawn(&["/bin/cat"], |s| { s.grants = Some(vec![Grant::rw("/home/a"), Grant::ro("/bin")]); s.cwd = Some("/home/a".into()); s.env = Some(vec![("A".into(), "1".into())]); }).await.unwrap();
+    let ask = |argv: &[&str]| Req::Terminal(usi::Terminal { args: SpawnArgs { argv: strs(argv), grants: Some(vec![Grant::rw("/")]), stdio: Some([0, 1, 2]), ..Default::default() }, title: Some("T".into()), hold: true });
+    assert_eq!(t.k.call(p, ask(&["ls", "-l"])).await, Ok(Val::Unit)); let (by, what) = t.h.asked.borrow_mut().pop().unwrap(); assert_eq!(by, p);
+    assert!(what.starts_with(r#"["ls", "-l"] in /home/a with [("A", "1")"#) && what.contains(r#"[Grant { path: "/home/a", access: ReadWrite }, Grant { path: "/usr/bin", access: ReadOnly }], Some("T"), hold true"#), "{what}");
+    err!(t.k.call(p, ask(&[])), EINVAL);
 });
 t!(programs_ask_the_desktop_to_choose_files, |t| {
     let a = t.spawn(&["/bin/cat"], |_| {}).await.unwrap(); let main = t.window(a).await.unwrap(); let id = t.seen()[0].0;

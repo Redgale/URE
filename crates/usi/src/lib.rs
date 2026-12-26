@@ -161,6 +161,11 @@ pub struct SpawnArgs {
     pub preopens: Option<Vec<(String, String)>>,
 }
 
+/// What runs in the terminal has the working directory and the environment of the program that asks, if `args` has none, and in any case
+/// its grants.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Terminal { pub args: SpawnArgs, pub title: Option<String>, /** The window stays open when the program has ended. */ pub hold: bool }
+
 /// A path is relative to `dir` when given (and may not leave it), otherwise to the working directory.
 /// An empty path with `dir` means that descriptor itself.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -410,6 +415,8 @@ pub enum Req {
     Policy { /** 0: the caller. */ pid: Pid, to: Option<(u32, u32)> },
     /// What the kernel should hear at once, though nobody waits for an answer. It gives none.
     Told { what: Vec<Req> },
+    /// A program runs in a terminal's window. The answer comes when the window is closed.
+    Terminal(Terminal),
 }
 impl Req {
     /// The paths that it names.
@@ -495,6 +502,13 @@ pub enum WindowSetting {
     Cursor(String),
     /// A pointer of the program's own: straight RGBA, at most `POINTER_MOST` wide and high. `x` and `y` say which dot of it points.
     Pointer { width: u32, height: u32, x: u32, y: u32, #[serde(with = "serde_bytes")] pixels: Vec<u8> },
+    /// Without URE's title bar, for programs that draw their own.
+    Bare(bool),
+    /// The user has pressed the pointer in the program's own title bar or at its edge: until the release, the window moves, or
+    /// changes its size by the side that -1 (left, top) and 1 (right, bottom) name.
+    Drag { x: i32, y: i32 },
+    Maximized(bool),
+    Minimize,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ChooseKind { Open, OpenMany, Save, Folder }

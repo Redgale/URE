@@ -7,7 +7,7 @@ use std::{fs, path::{Path, PathBuf}, process::Command};
 pub const R: Source = Source { url: "https://cran.r-project.org/src/base/R-4/R-4.6.2.tar.gz", sha256: "c297040f6392b1dac6e5c0eb398422cfdaedf540ae2205edb9ad0d10cb10ee00" };
 /// From GitHub, as the next: the SHA-256 that it gives. Only for its Fortran compiler.
 const LLVM: Source = Source { url: "https://github.com/llvm/llvm-project/releases/download/llvmorg-23.1.5/LLVM-23.1.5-Linux-X64.tar.zst", sha256: "c3107384835f788768f614db610e87fba7077f125ca950eb02a78bab0a308065" };
-const PCRE: Source = Source { url: "https://github.com/PCRE2Project/pcre2/releases/download/pcre2-10.50/pcre2-10.50.tar.bz2", sha256: "7fab184d17d8f24f52deb4eb3782af7484541913cbc75295c5d292b1cf9e1a1d" };
+pub const PCRE: Source = Source { url: "https://github.com/PCRE2Project/pcre2/releases/download/pcre2-10.50/pcre2-10.50.tar.bz2", sha256: "7fab184d17d8f24f52deb4eb3782af7484541913cbc75295c5d292b1cf9e1a1d" };
 const HOME: &str = "/usr/lib/R";
 const HOST: &str = "--host=wasm32-unknown-linux-musl";
 

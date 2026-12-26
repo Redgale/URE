@@ -17,6 +17,7 @@ pub struct Client {
     listeners: RefCell<Vec<(u32, Listener)>>, on_problem: RefCell<Option<Box<dyn Fn(String)>>>, on_window: RefCell<Option<OnWindow>>, on_message: RefCell<Option<Closure<dyn Fn(MessageEvent)>>>,
     on_copied: RefCell<Option<Box<dyn Fn(String)>>>,
     on_choose: RefCell<Option<Box<dyn Fn(u32, usi::Choosing, Option<u32>)>>>,
+    on_terminal: RefCell<Option<Box<dyn Fn(u32, usi::Terminal)>>>,
     on_sound: RefCell<Option<Box<dyn Fn(u32, SoundMsg, JsValue)>>>,
 }
 /// Stops the notifications when dropped.
@@ -25,7 +26,7 @@ impl Drop for Subscription { fn drop(&mut self) { self.0.listeners.borrow_mut().
 
 impl Client {
     pub fn new(worker: Worker) -> Rc<Client> {
-        let c = Rc::new(Client { worker, next: Cell::new(1), waiting: RefCell::default(), terms: RefCell::default(), processes: RefCell::default(), unsaved: RefCell::default(), setting_up: Cell::default(), listeners: RefCell::default(), on_problem: RefCell::default(), on_window: RefCell::default(), on_copied: RefCell::default(), on_message: RefCell::default(), on_choose: RefCell::default(), on_sound: RefCell::default() });
+        let c = Rc::new(Client { worker, next: Cell::new(1), waiting: RefCell::default(), terms: RefCell::default(), processes: RefCell::default(), unsaved: RefCell::default(), setting_up: Cell::default(), listeners: RefCell::default(), on_problem: RefCell::default(), on_window: RefCell::default(), on_copied: RefCell::default(), on_message: RefCell::default(), on_choose: RefCell::default(), on_terminal: RefCell::default(), on_sound: RefCell::default() });
         let me = c.clone();
         let f = Closure::<dyn Fn(MessageEvent)>::new(move |e: MessageEvent| {
             let (bytes, attached) = match e.data().dyn_into::<Array>() { Ok(a) => (a.get(0), a.get(1)), Err(b) => (b, JsValue::UNDEFINED) };
@@ -38,6 +39,7 @@ impl Client {
     pub fn on_problem(&self, f: impl Fn(String) + 'static) { *self.on_problem.borrow_mut() = Some(Box::new(f)); }
     /// Programs asking for files: the choice's number, what they ask and the window it belongs to. Answer with `ToKernel::Chosen`.
     pub fn on_sound(&self, f: impl Fn(u32, SoundMsg, JsValue) + 'static) { *self.on_sound.borrow_mut() = Some(Box::new(f)); }
+    pub fn on_terminal(&self, f: impl Fn(u32, usi::Terminal) + 'static) { *self.on_terminal.borrow_mut() = Some(Box::new(f)); }
     pub fn on_choose(&self, f: impl Fn(u32, usi::Choosing, Option<u32>) + 'static) { *self.on_choose.borrow_mut() = Some(Box::new(f)); }
     /// Programs copying text.
     pub fn on_copied(&self, f: impl Fn(String) + 'static) { *self.on_copied.borrow_mut() = Some(Box::new(f)); }
@@ -53,6 +55,7 @@ impl Client {
             FromKernel::Sound { sound, change } => if let Some(f) = &*self.on_sound.borrow() { f(sound, change, attached) },
             FromKernel::Copied(t) => if let Some(f) = &*self.on_copied.borrow() { f(t) },
             FromKernel::Problem(p) => if let Some(f) = &*self.on_problem.borrow() { f(p) },
+            FromKernel::Terminal { choice, ask } => if let Some(f) = &*self.on_terminal.borrow() { f(choice, ask) },
             FromKernel::Choose { choice, ask, owner, .. } => if let Some(f) = &*self.on_choose.borrow() { f(choice, ask, owner) },
         }
     }

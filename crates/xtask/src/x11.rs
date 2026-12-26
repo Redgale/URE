@@ -38,7 +38,8 @@ const PARTS: [(&str, &str, &str, &[&str]); 39] = [
     ("https://github.com/pnggroup/libpng/archive/refs/tags/v1.6.59.tar.gz", "libpng-1.6.59", "2540302a1844ad2b2b501977abecfa850f265f97b78f065a712ab4074a89f5b5", &["--disable-tools", "--disable-tests"]),
     ("https://download.savannah.gnu.org/releases/freetype/freetype-2.15.0.tar.xz", "freetype-2.15.0", "93cd47eb719c325107f2d3cf087d06299e944c3b48a40b55537302304dea1dd5", &["--with-zlib=yes", "--with-png=yes", "--with-bzip2=no", "--with-brotli=no", "--with-harfbuzz=no"]),
     // Packages cannot write in /etc.
-    ("https://www.freedesktop.org/software/fontconfig/release/fontconfig-2.16.0.tar.xz", "fontconfig-2.16.0", "6a33dc555cc9ba8b10caf7695878ef134eeb36d0af366041f639b1da9b6ed220", &["--with-baseconfigdir=/usr/share/fontconfig", "--localstatedir=/var", "--with-default-fonts=/usr/share/fonts", "--with-add-fonts=/home/user/.fonts", "--disable-cache-build", "--with-cache-dir=/var/cache/fontconfig"]),
+    ("https://gitlab.freedesktop.org/api/v4/projects/890/packages/generic/fontconfig/2.18.4/fontconfig-2.18.4.tar.xz", "fontconfig-2.18.4", "95013637eff5f81d4871dd16cd098c273264c16d0f9f0b27cc43b81b2794bee3",
+        &["-Ddoc=disabled", "-Dtests=disabled", "-Dcache-build=disabled", "-Dnls=disabled", "-Dxml-backend=expat", "-Dbaseconfig-dir=/usr/share/fontconfig", "-Dcache-dir=/var/cache/fontconfig", "-Ddefault-fonts-dirs=/usr/share/fonts", "-Dadditional-fonts-dirs=/home/user/.fonts"]),
     ("lib", "libXft-2.3.9", "60a25b78945ed6932635b3bb1899a517d31df7456e69867ffba27f89ff3976f5", &[]),
     ("app", "xkbcomp-1.5.0", "2ac31f26600776db6d9cd79b3fcd272263faebac7eb85fb2f33c7141b8486060", &[]),
     ("app", "xeyes-1.3.1", "5608d76b7b1aac5ed7f22f1b6b5ad74ef98c8693220f32b4b87dccee4a956eaa", &[]),
@@ -60,62 +61,73 @@ const DEJAVU: Source = Source { url: "https://github.com/dejavu-fonts/dejavu-fon
 const SDL: Source = Source { url: "https://github.com/libsdl-org/SDL/releases/download/release-3.4.22/SDL3-3.4.22.tar.gz", sha256: "60311d7eb782ba4db8dcf29c01c25e04071973a464a31dd96016dcdbe3ec9427" };
 const FLTK: Source = Source { url: "https://github.com/fltk/fltk/archive/refs/tags/release-1.4.5.tar.gz", sha256: "7715e69ce081fa9ce6da48bb0dd3b07a4cf2cf937813814c04272f36fff593ea" };
 const SITE: &str = "https://www.x.org/releases/individual";
-const INCLUDE: &str = "/usr/include/wasm32-linux-musl";
-const LIB: &str = "/usr/lib/wasm32-linux-musl";
+pub(crate) const INCLUDE: &str = "/usr/include/wasm32-linux-musl";
+pub(crate) const LIB: &str = "/usr/lib/wasm32-linux-musl";
 /// The keyboard with which the server starts. It learns the user's own from what the browser says of the keys.
 const KEYBOARD: &str = "xkb_keymap { xkb_keycodes { include \"evdev+aliases(qwerty)\" }; xkb_types { include \"complete\" }; xkb_compat { include \"complete\" }; xkb_symbols { include \"pc+us+inet(evdev)\" }; };";
 
-fn unpack(url: &str, sha256: &str, to: &Path) -> Res<PathBuf> {
+pub(crate) fn unpack(url: &str, sha256: &str, to: &Path) -> Res<PathBuf> {
     fs::create_dir_all(to)?;
     run(Command::new("tar").arg("xf").arg(download(url, sha256)?).args(["--strip-components=1", "-C"]).arg(to))?;
     Ok(to.into())
 }
 /// Some have a file for each protocol.
 fn licence(from: &Path, to: &Path) -> Res {
-    let mut files: Vec<_> = fs::read_dir(from)?.collect::<Result<Vec<_>, _>>()?.into_iter().map(|f| f.path()).filter(|f| f.is_file() && f.file_name().is_some_and(|n| ["COPYING", "LICENSE"].iter().any(|l| n.to_string_lossy().starts_with(l)))).collect();
+    let mut files: Vec<_> = fs::read_dir(from)?.collect::<Result<Vec<_>, _>>()?.into_iter().map(|f| f.path()).filter(|f| f.is_file() && f.file_name().is_some_and(|n| ["COPYING", "LICENSE", "LICENCE", "Copyright"].iter().any(|l| n.to_string_lossy().starts_with(l)))).collect();
     if files.is_empty() { return Err(format!("{} has no licence", from.display()).into()); }
     files.sort();
     Ok(fs::write(to, files.iter().map(fs::read).collect::<Result<Vec<_>, _>>()?.join(&b"\n"[..]))?)
 }
+/// Meson, whose program is one file of Python in there.
+pub(crate) fn meson(to: &Path) -> Res<PathBuf> { Ok(unpack(MESON.url, MESON.sha256, to)?.join("meson.py")) }
 /// Compiles parts of X.Org for Linux programs, and collects them below `out` as they lie in URE.
-struct Builder { cc: PathBuf, dir: PathBuf, out: PathBuf }
+pub(crate) struct Builder { pub cc: PathBuf, pub dir: PathBuf, pub out: PathBuf, /** The package that it is for. */ package: String }
 impl Builder {
-    fn new(dir: &Path) -> Res<Builder> {
-        let b = Builder { cc: crate::musl::compiler()?, dir: dir.into(), out: dir.join("out") };
-        for d in [INCLUDE, LIB, "/usr/share/licenses/x11"] { fs::create_dir_all(b.at(d))?; }
-        unpack(MESON.url, MESON.sha256, &b.src("meson"))?;
-        fs::write(dir.join("cross.ini"), format!("[binaries]\nc = '{}'\nar = 'llvm-ar'\nranlib = 'llvm-ranlib'\nnm = 'llvm-nm'\nstrip = 'llvm-strip'\npkg-config = 'pkg-config'\n[properties]\npkg_config_libdir = '{}'\nsys_root = '{}'\nneeds_exe_wrapper = true\n\
-            [built-in options]\nc_args = ['-I{}']\nc_link_args = ['-L{}']\n[host_machine]\nsystem = 'linux'\ncpu_family = 'wasm32'\ncpu = 'wasm32'\nendian = 'little'\n", b.cc.display(), b.modules(), b.out.display(), b.at(INCLUDE).display(), b.at(LIB).display()))?;
+    pub fn new(dir: &Path, package: &str) -> Res<Builder> {
+        let b = Builder { cc: crate::musl::compiler()?, dir: dir.into(), out: dir.join("out"), package: package.into() };
+        for d in [INCLUDE, LIB, &format!("/usr/share/licenses/{package}")] { fs::create_dir_all(b.at(d))?; }
+        meson(&b.src("meson"))?;
+        fs::write(dir.join("cross.ini"), format!("[binaries]\nc = '{}'\ncpp = '{}'\nar = 'llvm-ar'\nranlib = 'llvm-ranlib'\nnm = 'llvm-nm'\nstrip = 'llvm-strip'\npkg-config = 'pkg-config'\n[properties]\npkg_config_libdir = '{}'\nsys_root = '{}'\nneeds_exe_wrapper = true\n\
+            [built-in options]\nc_args = ['-I{include}']\ncpp_args = ['-I{include}']\nc_link_args = ['-L{lib}']\ncpp_link_args = ['-L{lib}']\n[host_machine]\nsystem = 'linux'\ncpu_family = 'wasm32'\ncpu = 'wasm32'\nendian = 'little'\n", b.cc.display(), crate::musl::compiler_cxx()?.display(), b.modules(), b.out.display(), include = b.at(INCLUDE).display(), lib = b.at(LIB).display()))?;
         Ok(b)
     }
-    fn at(&self, p: &str) -> PathBuf { self.out.join(p.trim_start_matches('/')) }
-    fn src(&self, name: &str) -> PathBuf { self.dir.join("src").join(name) }
+    pub fn at(&self, p: &str) -> PathBuf { self.out.join(p.trim_start_matches('/')) }
+    pub fn src(&self, name: &str) -> PathBuf { self.dir.join("src").join(name) }
     fn modules(&self) -> String { format!("{}:{}", self.at(LIB).join("pkgconfig").display(), self.at("/usr/share/pkgconfig").display()) }
-    fn licence(&self, name: &str, from: &Path) -> Res { licence(from, &self.at(&format!("/usr/share/licenses/x11/{name}.txt"))) }
+    fn licence(&self, name: &str, from: &Path) -> Res { licence(from, &self.at(&format!("/usr/share/licenses/{}/{name}.txt", self.package))) }
     /// Without targets, all of it is built and collected.
     fn meson(&self, from: &Path, options: &[&str], targets: &[&str]) -> Res<PathBuf> {
         let (build, meson) = (from.join("building"), self.src("meson").join("meson.py"));
+        // fontconfig needs gperf.
+        let path = format!("{}:{}", crate::host::gperf()?.display(), std::env::var("PATH")?);
+        // Programs for this computer that the build runs.
+        let own = Some(self.dir.join("native.ini")).filter(|f| f.exists()).map(|f| format!("--native-file={}", f.display()));
         quiet(Command::new("python3").arg(&meson).args(["setup", "--prefix=/usr", "--buildtype=release", "--wrap-mode=nodownload", "-Ddefault_library=static", "-Dprefer_static=true"]).args([format!("--libdir={LIB}"), format!("--includedir={INCLUDE}")])
-            .arg("--cross-file").arg(self.dir.join("cross.ini")).args(options).arg(&build).arg(from), from)?;
-        quiet(Command::new("ninja").arg("-C").arg(&build).args(targets), from)?;
+            .arg("--cross-file").arg(self.dir.join("cross.ini")).args(own).args(options).env("PATH", &path).arg(&build).arg(from), from)?;
+        quiet(Command::new("ninja").arg("-C").arg(&build).args(targets).env("PATH", &path), from)?;
         if targets.is_empty() { quiet(Command::new("python3").arg(&meson).args(["install", "-C"]).arg(&build).env("DESTDIR", &self.out), from)?; }
         Ok(build)
     }
     fn part(&self, (folder, name, sha256, options): &(&str, &str, &str, &[&str])) -> Res {
         let from = unpack(&if folder.starts_with("https:") { folder.to_string() } else { format!("{SITE}/{folder}/{name}.tar.xz") }, sha256, &self.src(name))?;
-        self.licence(name, &from)?;
-        if !from.join("configure").exists() { self.meson(&from, options, &[])?; return Ok(()); }
+        self.build(name, &from, options)
+    }
+    /// Builds a part in the way that it has. Some have two: the options tell which is meant.
+    pub fn build(&self, name: &str, from: &Path, options: &[&str]) -> Res {
+        self.licence(name, from)?;
+        if !from.join("configure").exists() && !from.join("meson.build").exists() { return self.cmake(from, options, &self.out); }
+        if !from.join("configure").exists() || options.iter().any(|o| o.starts_with("-D")) { self.meson(from, options, &[])?; return Ok(()); }
         let build = from.join("building");
         fs::create_dir(&build)?;
-        // fontconfig needs gperf.
-        let path = format!("{}:{}", crate::host::gperf()?.display(), std::env::var("PATH")?);
+        let path = std::env::var("PATH")?;
         let keysyms = self.at(INCLUDE).join("X11").display().to_string();
         quiet(Command::new(from.join("configure")).args(["--host=wasm32-unknown-linux-musl", "--build=x86_64-pc-linux-gnu", "--prefix=/usr", "--enable-static", "--disable-shared", "--disable-specs", "--disable-docs", "--disable-devel-docs", "--disable-unit-tests", "--without-xmlto", "--without-fop", "--disable-malloc0returnsnull"])
             .args([format!("--libdir={LIB}"), format!("--includedir={INCLUDE}")]).args(options.iter().map(|o| o.replace("KEYSYMS", &keysyms)))
             .env("CC", &self.cc).env("AR", "llvm-ar").env("RANLIB", "llvm-ranlib").env("NM", "llvm-nm").env("STRIP", "llvm-strip").env("CC_FOR_BUILD", "gcc")
             .env("PKG_CONFIG", "pkg-config --static").env("PKG_CONFIG_LIBDIR", self.modules()).env("PKG_CONFIG_SYSROOT_DIR", &self.out).env_remove("PKG_CONFIG_PATH")
             .env("PATH", &path)
-            .env("CFLAGS", format!("-O2 -I{}", self.at(INCLUDE).display())).env("CPPFLAGS", format!("-I{}", self.at(INCLUDE).display())).env("LDFLAGS", format!("-L{}", self.at(LIB).display())), &build)?;
+            // Shared libraries contain these too.
+            .env("CFLAGS", format!("-O2 -fPIC -I{}", self.at(INCLUDE).display())).env("CPPFLAGS", format!("-I{}", self.at(INCLUDE).display())).env("LDFLAGS", format!("-L{}", self.at(LIB).display())), &build)?;
         quiet(Command::new("make").arg(format!("-j{}", std::thread::available_parallelism()?)).env("PATH", &path), &build)?;
         quiet(Command::new("make").args(["install", &format!("DESTDIR={}", self.out.display())]).env("PATH", &path), &build)?;
         // Libtool's notes name folders of this computer.
@@ -136,20 +148,20 @@ impl Builder {
         fs::write(&tools, format!("set(CMAKE_SYSTEM_NAME Linux)\nset(CMAKE_SYSTEM_PROCESSOR wasm32)\nset(CMAKE_C_COMPILER {})\nset(CMAKE_CXX_COMPILER {})\nset(CMAKE_LIBRARY_ARCHITECTURE wasm32-linux-musl)\nset(CMAKE_FIND_ROOT_PATH {})\nset(CMAKE_FIND_ROOT_PATH_MODE_PROGRAM NEVER)\n\
             set(CMAKE_FIND_ROOT_PATH_MODE_LIBRARY ONLY)\nset(CMAKE_FIND_ROOT_PATH_MODE_INCLUDE ONLY)\nset(CMAKE_FIND_ROOT_PATH_MODE_PACKAGE ONLY)\nset(CMAKE_C_FLAGS_INIT -I{})\nset(CMAKE_CXX_FLAGS_INIT -I{})\nset(CMAKE_EXE_LINKER_FLAGS_INIT -L{})\n\
             find_program(CMAKE_AR llvm-ar)\nfind_program(CMAKE_RANLIB llvm-ranlib)\n", self.cc.display(), crate::musl::compiler_cxx()?.display(), root.display(), include.display(), include.display(), lib.display()))?;
-        quiet(Command::new("cmake").args(["-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release", "-DCMAKE_INSTALL_PREFIX=/usr"]).args([format!("-DCMAKE_TOOLCHAIN_FILE={}", tools.display()), format!("-DCMAKE_INSTALL_LIBDIR={LIB}"), format!("-DCMAKE_INSTALL_INCLUDEDIR={INCLUDE}")]).args(options)
+        quiet(Command::new("cmake").args(["-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release", "-DCMAKE_POSITION_INDEPENDENT_CODE=ON", "-DCMAKE_INSTALL_PREFIX=/usr"]).args([format!("-DCMAKE_TOOLCHAIN_FILE={}", tools.display()), format!("-DCMAKE_INSTALL_LIBDIR={LIB}"), format!("-DCMAKE_INSTALL_INCLUDEDIR={INCLUDE}")]).args(options)
             .env("PKG_CONFIG_LIBDIR", self.modules()).env("PKG_CONFIG_SYSROOT_DIR", &self.out).env_remove("PKG_CONFIG_PATH").arg("-S").arg(from).arg("-B").arg(&build), from)?;
         quiet(Command::new("ninja").arg("-C").arg(&build), from)?;
         quiet(Command::new("ninja").arg("-C").arg(&build).arg("install").env("DESTDIR", to), from)
     }
 }
 /// The libraries. Building takes about four minutes.
-fn libraries() -> Res<PathBuf> {
+pub(crate) fn libraries() -> Res<PathBuf> {
     let parts: String = PARTS.iter().filter(|p| p.0 != "app").map(|p| format!("{p:?}")).collect();
-    kept("x11-libraries", &[parts.as_bytes(), format!("{NEEDS:?} 2").as_bytes(), &fs::read(crate::musl::compiler()?)?], |dir| {
-        let b = Builder::new(dir)?;
+    kept("x11-libraries", &[parts.as_bytes(), format!("{NEEDS:?} 3").as_bytes(), &fs::read(crate::musl::compiler()?)?], |dir| {
+        let b = Builder::new(dir, "x11")?;
         // For compressed fonts.
         let zlib = unpack(crate::python::ZLIB.url, crate::python::ZLIB.sha256, &b.src("zlib"))?;
-        quiet(Command::new(zlib.join("configure")).env("CC", &b.cc).env("CHOST", "wasm32").env("AR", "llvm-ar").env("RANLIB", "llvm-ranlib").args(["--static", "--prefix=/usr", &format!("--libdir={LIB}"), &format!("--includedir={INCLUDE}")]), &zlib)?;
+        quiet(Command::new(zlib.join("configure")).env("CC", &b.cc).env("CFLAGS", "-O3 -fPIC").env("CHOST", "wasm32").env("AR", "llvm-ar").env("RANLIB", "llvm-ranlib").args(["--static", "--prefix=/usr", &format!("--libdir={LIB}"), &format!("--includedir={INCLUDE}")]), &zlib)?;
         quiet(Command::new("make").arg("libz.a"), &zlib)?;
         quiet(Command::new("make").args(["install", &format!("DESTDIR={}", b.out.display())]), &zlib)?;
         b.licence("zlib", &zlib)?;
@@ -168,7 +180,7 @@ fn built() -> Res<PathBuf> {
     let (libraries, sdk, window) = (libraries()?, root().join("sdk/x11"), root().join("sdk/c/ure.h"));
     kept("x11", &[libraries.as_os_str().as_encoded_bytes(), &contents(&sdk)?, &fs::read(&window)?, format!("{SERVER:?}{KEYBOARDS:?}{KEYBOARD}{MESON} 1", MESON = MESON.sha256).as_bytes(), PARTS.iter().filter(|p| p.0 == "app").map(|p| format!("{p:?}")).collect::<String>().as_bytes()], |dir| {
         run(Command::new("cp").arg("-r").arg(libraries.join("out")).arg(dir))?;
-        let b = Builder::new(dir)?;
+        let b = Builder::new(dir, "x11")?;
         for p in PARTS.iter().filter(|p| p.0 == "app") { b.part(p)?; }
 
         // The server knows glyphs by their SHA-1.
@@ -267,7 +279,7 @@ pub fn x11() -> Res<(Manifest, Files)> {
 fn toolkit(name: &str, source: &Source, options: &[&str], whole: &str, needs: &str) -> Res<PathBuf> {
     let libraries = libraries()?;
     let made = kept(name, &[libraries.as_os_str().as_encoded_bytes(), format!("{}{options:?}{whole}{needs} 1", source.sha256).as_bytes(), &fs::read(crate::musl::compiler_cxx()?)?], |dir| {
-        let b = Builder { cc: crate::musl::compiler()?, dir: dir.into(), out: libraries.join("out") };
+        let b = Builder { cc: crate::musl::compiler()?, dir: dir.into(), out: libraries.join("out"), package: name.into() };
         let (from, to) = (unpack(source.url, source.sha256, &b.src(name))?, dir.join("out"));
         b.cmake(&from, options, &to)?;
         let library = to.join(LIB.trim_start_matches('/')).join(format!("lib{whole}.a"));
