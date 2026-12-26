@@ -1,7 +1,7 @@
 //! Settings: where files are, what this browser can do, appearance, licences.
 use super::{Desktop, Root, Theme, editor};
 use crate::{archive, dom::{self, Build, button, el}, js};
-use std::rc::Rc;
+use std::{cell::RefCell, rc::Rc};
 use usi::Req;
 use wasm_bindgen::JsCast;
 use wasm_bindgen_futures::{JsFuture, spawn_local};
@@ -32,8 +32,9 @@ pub fn open(d: &Rc<Desktop>) {
     let licences = button("", "Show licences");
     let online: HtmlInputElement = el("input", "").attr("type", "checkbox").unchecked_into();
     let server: HtmlInputElement = el("input", "").attr("type", "text").attr("spellcheck", "false").unchecked_into();
+    let secret: HtmlInputElement = el("input", "").attr("type", "password").attr("autocomplete", "off").attr("spellcheck", "false").unchecked_into();
     let complaint = el("p", "complaint").attr("role", "status");
-    network(d, &win.scope, &online, &server, &complaint);
+    network(d, &win.scope, [&online, &server, &secret], &complaint);
     let build = if cfg!(feature = "threads") { "multithreaded" } else { "single-threaded" };
     let back = button("", "Put back at the next start");
     let keys = el("ul", "").with(&[("Alt+Shift+← / →", "fill the left or right half"), ("Alt+Shift+↑", "maximize or restore"), ("Alt+Shift+↓", "minimize"), ("Alt+Shift+N / P", "next or previous window"), ("Alt+Shift+W", "close"), ("Hold Esc", "leave full screen, where every other key belongs to URE")].map(|(k, t)| el("li", "").with(&[&el("kbd", "").text(k), &el("span", "").text(&format!(" {t}"))])).each_ref().map(|e| e as &HtmlElement));
@@ -43,7 +44,7 @@ pub fn open(d: &Rc<Desktop>) {
         &section("Built-in programs", &[&el("p", "").text("C, C++, make and JavaScript come with URE, and the terminal’s pkg command can remove them. URE can put them back as they were."), &el("div", "toolbar").with(&[&back])]),
         &section("Network", &[
             &el("p", "").text("Programs reach the internet through a wisp server, which sees where they connect, but not what is inside encrypted connections. URE connects to it when a program first needs the network."),
-            &el("label", "field").with(&[&el("span", "").text("Let programs use the network"), &online]), &el("label", "field").with(&[&el("span", "").text("Wisp server"), &server]), &complaint,
+            &el("label", "field").with(&[&el("span", "").text("Let programs use the network"), &online]), &el("label", "field").with(&[&el("span", "").text("Wisp server"), &server]), &el("label", "field").with(&[&el("span", "").text("Secret, if the server asks for one"), &secret]), &complaint,
         ]),
         &section("Appearance", &[&el("label", "field").with(&[&el("span", "").text("Theme"), &theme])]),
         &section("Shortcuts", &[&keys]),
@@ -70,31 +71,35 @@ pub fn open(d: &Rc<Desktop>) {
         i.click();
     }); }
 }
-/// The part about the wisp server. `/etc/wisp.conf` holds the choice; while the network is off, a comment remembers the server.
-fn network(d: &Rc<Desktop>, scope: &dom::Scope, online: &HtmlInputElement, server: &HtmlInputElement, complaint: &HtmlElement) {
+/// The part about the wisp server: whether, which, and its secret, as `/etc/wisp.conf` keeps them.
+fn network(d: &Rc<Desktop>, scope: &dom::Scope, inputs: [&HtmlInputElement; 3], complaint: &HtmlElement) {
+    let [online, server, secret] = inputs.map(Clone::clone);
     server.set_value(kernel::SERVER);
     online.set_checked(true);
     // Until the choice is known: what somebody clicked before would be lost.
-    for i in [online, server] { i.set_disabled(true); }
-    { let (d, online, server) = (d.clone(), online.clone(), server.clone()); spawn_local(async move {
-        let read = d.client.read_file(kernel::CHOICE).await;
-        for i in [&online, &server] { i.set_disabled(false); }
-        let Ok(b) = read else { return };
-        let text = String::from_utf8_lossy(&b).into_owned();
-        online.set_checked(!text.lines().any(|l| l.trim() == "off"));
-        if let Some(l) = text.lines().map(|l| l.trim_start_matches(['#', ' ']).trim()).find(|l| is_server(l)) { server.set_value(l); }
+    for i in inputs { i.set_disabled(true); }
+    // The host that the secret is for.
+    let whose = Rc::new(RefCell::new(String::new()));
+    { let (d, online, server, secret, whose) = (d.clone(), online.clone(), server.clone(), secret.clone(), whose.clone()); spawn_local(async move {
+        let c = kernel::Choice::read(&String::from_utf8_lossy(&d.client.read_file(kernel::CHOICE).await.unwrap_or_default()));
+        for i in [&online, &server, &secret] { i.set_disabled(false); }
+        online.set_checked(c.on); server.set_value(&c.server); secret.set_value(&c.secret);
+        *whose.borrow_mut() = host(&c.server);
     }); }
-    for input in [online, server] {
-        let (d, online, server, complaint) = (d.clone(), online.clone(), server.clone(), complaint.clone());
+    for input in inputs {
+        let (d, online, server, secret, complaint, whose) = (d.clone(), online.clone(), server.clone(), secret.clone(), complaint.clone(), whose.clone());
         scope.on(input, "change", move |_: Event| {
             let url = server.value().trim().to_string();
             if !is_server(&url) { complaint.set_text_content(Some("The address of a wisp server starts with wss:// or ws:// (ws:// only on this computer).")); return; }
             complaint.set_text_content(None);
-            let text = if online.checked() { format!("{url}\n") } else { format!("off\n# {url}\n") };
+            // Another server must not hear it.
+            if whose.replace(host(&url)) != host(&url) { secret.set_value(""); }
+            let text = kernel::Choice { on: online.checked(), server: url, secret: secret.value().trim().into() }.text();
             let d = d.clone();
             spawn_local(async move { if let Err(e) = d.client.write_file(kernel::CHOICE, text.as_bytes()).await { d.notify(&format!("The choice could not be kept: {e}"), true); } });
         });
     }
 }
+fn host(url: &str) -> String { url.split("://").nth(1).unwrap_or(url).split(['/', '?', '#']).next().unwrap_or_default().to_lowercase() }
 /// Whether the page may connect to it, by its content security policy.
 fn is_server(url: &str) -> bool { url.strip_prefix("wss://").or_else(|| url.strip_prefix("ws://").filter(|h| ["localhost", "127.0.0.1"].iter().any(|l| h.strip_prefix(l).is_some_and(|r| r.is_empty() || r.starts_with([':', '/']))))).is_some_and(|h| !h.is_empty() && !h.contains(char::is_whitespace)) }

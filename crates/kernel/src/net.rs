@@ -12,8 +12,35 @@ pub trait Link { fn send(&self, message: &[u8]); }
 
 /// Used until the user chooses another, by the choice of URE's user.
 pub const SERVER: &str = "wss://anura.pro/";
-/// The user's choice: an address, or `off`.
+/// The user's choice, as `Choice` reads it.
 pub const CHOICE: &str = "/etc/wisp.conf";
+/// Which server, and whether at all. In the file: the address or `off`, and a line `secret …` where the server wants one. While the network is off, comments remember both.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Choice { pub on: bool, pub server: String, /** The last part of the path, which lets in who knows it. Often empty. */ pub secret: String }
+impl Choice {
+    pub fn read(text: &str) -> Choice {
+        let secret = |l: &str| l.strip_prefix("secret").filter(|r| r.starts_with(char::is_whitespace)).map(|r| r.trim().to_string());
+        let (notes, said): (Vec<&str>, Vec<&str>) = text.lines().map(str::trim).filter(|l| !l.is_empty()).partition(|l| l.starts_with('#'));
+        let notes: Vec<&str> = notes.iter().map(|l| l.trim_start_matches(['#', ' '])).collect();
+        let first = said.iter().find(|l| secret(l).is_none());
+        let on = first != Some(&"off");
+        let server = if on { first } else { notes.iter().find(|l| l.starts_with("wss://") || l.starts_with("ws://")) };
+        let word = said.iter().chain(notes.iter().filter(|_| !on)).find_map(|l| secret(l));
+        Choice { on, server: server.map_or(SERVER, |s| s).into(), secret: word.unwrap_or_default() }
+    }
+    pub fn text(&self) -> String {
+        let (off, note) = if self.on { ("", "") } else { ("off\n", "# ") };
+        let secret = if self.secret.is_empty() { String::new() } else { format!("{note}secret {}\n", self.secret) };
+        format!("{off}{note}{}\n{secret}", self.server)
+    }
+    /// Where to connect, unless the network is off.
+    pub fn url(&self) -> Option<String> {
+        let secret = self.secret.trim_matches('/').replace('?', "%3F").replace('#', "%23");
+        if !self.on || secret.is_empty() { return self.on.then(|| self.server.clone()); }
+        let (path, rest) = self.server.split_at(self.server.find(['?', '#']).unwrap_or(self.server.len()));
+        Some(format!("{}/{secret}/{rest}", path.trim_end_matches('/')))
+    }
+}
 /// This computer's address in the network that the server gives it.
 pub const ADDRESS: Ipv4Addr = Ipv4Addr::new(10, 0, 2, 15);
 /// How much a program may write ahead of what the server allows.
@@ -211,9 +238,7 @@ impl Kernel {
         if !p.allowed("/", false) { return Err(Error::new(Code::EACCES, to)); }
         let text = match self.vfs.open(CHOICE, OpenFlags { read: true, ..OpenFlags::default() }).await { Ok(n) => { let b = self.vfs.read(&n, 0, 4096).await; self.vfs.release(n); b? } Err(_) => vec![] };
         let text = String::from_utf8_lossy(&text).into_owned();
-        let chosen = text.lines().map(str::trim).find(|l| !l.is_empty() && !l.starts_with('#')).unwrap_or(SERVER);
-        if chosen == "off" { return Err(Error::new(Code::ENETUNREACH, format!("the network is off ({CHOICE})"))); }
-        Ok(chosen.into())
+        Choice::read(&text).url().ok_or_else(|| Error::new(Code::ENETUNREACH, format!("the network is off ({CHOICE})")))
     }
     pub(super) async fn connect(&self, p: &Proc, s: &Rc<Socket>, name: &str, wait: bool) -> Result<()> {
         if let Some(r) = s.asked(wait).await { return r; }

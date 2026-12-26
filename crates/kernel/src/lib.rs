@@ -26,7 +26,7 @@ mod work;
 mod window;
 
 pub use exec::{ModuleInfo, inspect};
-pub use net::{CHOICE, Link, Network, SERVER};
+pub use net::{CHOICE, Choice, Link, Network, SERVER};
 pub use pipe::Pipe;
 pub use tty::Tty;
 
