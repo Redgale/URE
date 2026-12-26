@@ -34,7 +34,7 @@ pub fn why(message: &str) -> &'static str {
         (&["ServerStreamUnreachable", "ServerStreamInvalidInfo"], "The site was not found. Its address may be wrong, or the wisp server cannot reach it."),
         (&["TimedOut"], "The site did not answer in time."),
         (&["BlockedAddress"], "The wisp server does not allow this address."),
-        (&["failed to connect", "websocket closed", "WsImpl"], "The wisp server cannot be reached. Settings has its address."),
+        (&["failed to connect", "websocket closed", "WsImpl"], "The wisp server cannot be reached. Settings has its address, and its secret if it wants one."),
     ];
     KNOWN.iter().find(|k| k.0.iter().any(|w| message.contains(w))).map_or("Something went wrong on the way.", |k| k.1)
 }
@@ -60,7 +60,7 @@ mod tests {
             ("Hyper client: hyper_util::client::legacy::Error(Connect, WispCloseReason(ServerStreamConnectionRefused, Custom { kind: UnexpectedEof, error: \"tls handshake eof\" }))", "The site refused the connection, or there is none at this address."),
             ("x(ServerStreamUnreachable, …)", "The site was not found. Its address may be wrong, or the wisp server cannot reach it."), ("(ServerStreamInvalidInfo)", "The site was not found. Its address may be wrong, or the wisp server cannot reach it."),
             ("ServerStreamConnectionTimedOut", "The site did not answer in time."), ("ServerStreamBlockedAddress", "The wisp server does not allow this address."),
-            ("Rustls: invalid peer certificate: UnknownIssuer", "The site’s certificate is not trusted, so it may not be the site it says it is."), ("Wisp WebSocket failed to connect: x", "The wisp server cannot be reached. Settings has its address."), ("odd", "Something went wrong on the way."),
+            ("Rustls: invalid peer certificate: UnknownIssuer", "The site’s certificate is not trusted, so it may not be the site it says it is."), ("Wisp WebSocket failed to connect: x", "The wisp server cannot be reached. Settings has its address, and its secret if it wants one."), ("odd", "Something went wrong on the way."),
         ] { assert_eq!(why(m), why_, "{m}"); }
     }
     #[test]

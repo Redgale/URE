@@ -29,11 +29,13 @@ function dns(question, names) {
 /**
  * An answer to a datagram leaves only once the next message has come, which wss://anura.pro does too.
  * `tcp`: where 'address:port' really is on this computer. `names`: what 1.1.1.1 and 8.8.8.8 answer. Offers are refused, as wss://anura.pro does.
+ * `secret`: the last part of the path, without which nobody comes in. `refused` is every other path that was tried.
  * `seen` is every address asked for, `server.connections` how many WebSockets were accepted.
  */
-export async function wisp({ tcp = {}, names = {} }) {
-  const seen = [], open = new Set(), server = http.createServer((q, r) => r.writeHead(426).end()), out = { seen, connections: 0 };
+export async function wisp({ tcp = {}, names = {}, secret }) {
+  const seen = [], open = new Set(), server = http.createServer((q, r) => r.writeHead(426).end()), out = { seen, connections: 0, refused: [] };
   server.on('upgrade', (q, socket) => {
+    if (secret && q.url !== `/${secret}/`) { out.refused.push(q.url); return socket.end('HTTP/1.1 404 Not Found\r\n\r\n'); }
     if (q.headers['sec-websocket-protocol']) return socket.end('HTTP/1.1 400 Bad Request\r\n\r\n');
     const accept = crypto.createHash('sha1').update(q.headers['sec-websocket-key'] + '258EAFA5-E914-47DA-95CA-C5AB0DC85B11').digest('base64');
     socket.write(`HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${accept}\r\n\r\n`);

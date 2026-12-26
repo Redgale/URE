@@ -50,7 +50,7 @@ for (const build of ['st', 'mt']) describe(`Browser, ${build}`, { timeout: 30000
   /** The frame that shows a page with this text: pages are in frames inside the engine's. */
   const shows = (text, ms = 20000) => until(async () => { for (const f of b.page.frames().slice(1)) { const t = await f.evaluate(() => document.body?.innerText ?? '').catch(() => ''); if (t.includes(text)) return f; } }, `a page with “${text}”`, ms);
   const go = async to => { await bar().fill(to); await bar().press('Enter'); };
-  const start = async o => { b = await boot({ build, folder, packages: true, online: true, viewport: { width: 1300, height: 850 }, ...o }); fs.mkdirSync(path.join(folder, 'etc'), { recursive: true }); wispAt(folder, `${server.url}\n`); };
+  const start = async o => { b = await boot({ build, folder, packages: true, online: true, viewport: { width: 1300, height: 850 }, ...o }); fs.mkdirSync(path.join(folder, 'etc'), { recursive: true }); wispAt(folder, `${server.url}\nsecret a word\n`); };
   before(async () => {
     web = http.createServer((q, r) => {
       asked.push([q.url, q.headers.cookie ?? '']); const page = PAGES[q.url];
@@ -68,7 +68,7 @@ for (const build of ['st', 'mt']) describe(`Browser, ${build}`, { timeout: 30000
       if (q.url.startsWith('/said')) return r.writeHead(200, { 'content-type': 'text/html' }).end(`<title>Said</title>You said ${new URL(q.url, 'http://x').searchParams.get('q')}`);
       r.writeHead(404, { 'content-type': 'text/html' }).end('<title>Nothing</title>nothing here');
     });
-    await new Promise(ok => web.listen(0, '127.0.0.1', ok)); server = await wisp({ tcp: { 'site.test:80': web.address().port, 'localhost:80': web.address().port } });
+    await new Promise(ok => web.listen(0, '127.0.0.1', ok)); server = await wisp({ tcp: { 'site.test:80': web.address().port, 'localhost:80': web.address().port }, secret: 'a%20word' });
     folder = tempFolder(); await start();
   });
   after(async () => { await b?.close(); server?.close(); web?.close(); fs.rmSync(folder, { recursive: true, force: true }); });

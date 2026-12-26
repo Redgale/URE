@@ -39,7 +39,7 @@ for (const build of ['st', 'mt']) describe(`network, ${build}`, { timeout: 30000
     web = http.createServer((q, r) => { const d = q.url === '/large' ? body : Buffer.from('hello\n'); r.socket.end(Buffer.concat([Buffer.from(head(d.length)), d])); });
     await new Promise(ok => web.listen(0, '127.0.0.1', ok));
     packages = index(); await new Promise(ok => packages.web.listen(0, '127.0.0.1', ok));
-    server = await wisp({ tcp: { '192.0.2.1:80': web.address().port, '192.0.2.2:443': packages.web.address().port }, names: { 'test.example': '192.0.2.1', 'packages.test': '192.0.2.2' } });
+    server = await wisp({ tcp: { '192.0.2.1:80': web.address().port, '192.0.2.2:443': packages.web.address().port }, names: { 'test.example': '192.0.2.1', 'packages.test': '192.0.2.2' }, secret: 'a%20word' });
     folder = tempFolder(); b = await boot({ build, folder, packages: true, online: true, viewport: { width: 1500, height: 900 } });
   });
   after(async () => { await b?.close(); server?.close(); web?.close(); packages?.web.close(); fs.rmSync(folder, { recursive: true, force: true }); });
@@ -51,6 +51,11 @@ for (const build of ['st', 'mt']) describe(`network, ${build}`, { timeout: 30000
     await field.fill('http://nowhere'); await field.press('Enter'); await until(async () => (await w.innerText()).includes('starts with wss:// or ws://'), 'a word about the address');
     await field.fill(server.url); await field.press('Enter');
     await until(() => fs.existsSync(path.join(folder, 'etc/wisp.conf')) && fs.readFileSync(path.join(folder, 'etc/wisp.conf'), 'utf8') === `${server.url}\n`, 'the choice is kept');
+    const conf = () => fs.readFileSync(path.join(folder, 'etc/wisp.conf'), 'utf8'), secret = w.getByLabel('Secret'); assert.equal(await secret.getAttribute('type'), 'password');
+    await secret.fill('for another'); await secret.press('Enter'); await until(() => conf() === `${server.url}\nsecret for another\n`, 'the secret is kept');
+    // It is for one server only.
+    await field.fill('ws://localhost:1/'); await field.press('Enter'); await until(() => conf() === 'ws://localhost:1/\n', 'the secret to go with its server'); assert.equal(await secret.inputValue(), '');
+    await field.fill(server.url); await field.press('Enter'); await secret.fill('/a word/'); await secret.press('Enter'); await until(() => conf() === `${server.url}\nsecret /a word/\n`, 'both are kept');
     await w.locator('.close').click(); assert.equal(server.connections, 0, 'nothing connects before a program asks');
   });
   test('a Linux program finds names, downloads, and hears what fails', async () => {
@@ -72,9 +77,10 @@ for (const build of ['st', 'mt']) describe(`network, ${build}`, { timeout: 30000
   });
   test('the network can be turned off', async () => {
     const { page } = b, seen = server.seen.length; await app(page, 'Settings'); const w = win(page, 'settings'), on = w.getByLabel('Let programs use the network');
-    await on.uncheck(); await until(() => fs.readFileSync(path.join(folder, 'etc/wisp.conf'), 'utf8') === `off\n# ${server.url}\n`, 'off is kept'); await w.locator('.close').click();
+    await on.uncheck(); await until(() => fs.readFileSync(path.join(folder, 'etc/wisp.conf'), 'utf8') === `off\n# ${server.url}\n# secret /a word/\n`, 'off is kept'); await w.locator('.close').click();
     await win(page, 'terminal').click(); assert.match(await sh(page, 'cd ~/net; ./net | tail -3', 60000), /^connect: Network unreachable$/m); assert.equal(server.seen.length, seen);
     const t = Date.now(); assert.match(await sh(page, './lookup test.example', 60000), /^test\.example: Try again$/m); assert.ok(Date.now() - t < 4000, `a lookup says so at once, not after ${Date.now() - t} ms`);
-    await app(page, 'Settings'); await until(async () => !(await on.isChecked()), 'the choice to be shown'); await on.check(); await until(() => fs.readFileSync(path.join(folder, 'etc/wisp.conf'), 'utf8') === `${server.url}\n`, 'the server is remembered');
+    await app(page, 'Settings'); await until(async () => !(await on.isChecked()), 'the choice to be shown'); await on.check(); await until(() => fs.readFileSync(path.join(folder, 'etc/wisp.conf'), 'utf8') === `${server.url}\nsecret /a word/\n`, 'the server and its secret are remembered');
+    assert.deepEqual(server.refused, [], 'nothing came without the secret');
   });
 });

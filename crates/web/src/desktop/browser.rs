@@ -66,12 +66,10 @@ fn face(title: &str, url: &str, icon: Option<&str>) -> HtmlElement {
     style(&e, "--hue", &hue.to_string());
     e
 }
-/// The user's wisp server, unless the network is off.
+/// The user's wisp server with its secret, unless the network is off.
 async fn server(d: &Desktop) -> Option<String> {
-    let Ok(b) = d.client.read_file(kernel::CHOICE).await else { return Some(kernel::SERVER.into()) };
-    let text = String::from_utf8_lossy(&b).into_owned();
-    let l = text.lines().map(str::trim).find(|l| !l.is_empty() && !l.starts_with('#')).unwrap_or(kernel::SERVER);
-    (l != "off").then(|| l.into())
+    let b = d.client.read_file(kernel::CHOICE).await.unwrap_or_default();
+    kernel::Choice::read(&String::from_utf8_lossy(&b)).url()
 }
 
 /// Opens the Browser, or a tab in the one that is open.
