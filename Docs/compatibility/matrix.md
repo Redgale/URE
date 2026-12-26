@@ -1,6 +1,6 @@
 # Compatibility matrix
 
-Version 1.0.2, 2026-12-26. Levels are those of the master guide, 7.8: 0 unsupported, 1 experimental, 2 adapted, 3 source compatible, 4 artifact compatible, 5 high-fidelity parity. Both builds were tested and behave the same unless noted.
+Version 1.0.3, 2026-12-26. Levels are those of the master guide, 7.8: 0 unsupported, 1 experimental, 2 adapted, 3 source compatible, 4 artifact compatible, 5 high-fidelity parity. Both builds were tested and behave the same unless noted.
 
 ## Programs
 | What | Level | Tested with | Limits |
