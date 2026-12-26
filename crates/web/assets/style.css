@@ -64,6 +64,7 @@ input, select { padding: 5px 8px; border: 1px solid var(--line); border-radius: 
 
 .window { position: absolute; display: flex; flex-direction: column; background: var(--panel); border: 1px solid var(--line); border-radius: 9px; box-shadow: 0 3px 10px #0002; overflow: hidden }
 .window.active { box-shadow: 0 10px 34px #0005; border-color: light-dark(#9fadaa, #4b5a60) } .window.filled { border-radius: 0 } .window.minimized { display: none }
+.window.bare > .titlebar { display: none }
 .titlebar { display: flex; align-items: center; gap: 4px; height: 34px; flex: none; padding: 0 4px 0 10px; background: var(--bar); color: var(--soft); user-select: none; touch-action: none } .active > .titlebar { color: var(--ink) }
 .title { flex: 1; margin-left: 4px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 550 }
 .control { display: inline-grid; place-items: center; width: 28px; height: 26px; padding: 0; border-color: transparent; background: none } .control svg { width: 15px; height: 15px } .control:hover:not(:disabled) { background: var(--sunken) } .control.close:hover:not(:disabled) { background: var(--bad); color: var(--panel) }

@@ -13,6 +13,10 @@ const SNAP: f64 = 14.0;
 pub struct Rect { pub x: f64, pub y: f64, pub w: f64, pub h: f64 }
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Mode { Normal, Maximized, Left, Right }
+/// A side of a window: -1 for left and top, 1 for right and bottom. (0, 0) is all of it.
+pub type Edge = (i8, i8);
+/// Where a drag began, and where the window was.
+type Start = (f64, f64, Rect);
 pub type Positions = BTreeMap<String, Rect>;
 
 pub struct Win {
@@ -243,50 +247,74 @@ impl Win {
         match wm.active() { Some(next) => next.raise(), None => wm.refresh() }
     }
 
+    /// Without the title bar. The inside keeps its size.
+    pub fn set_bare(&self, on: bool) {
+        let (w, h) = (self.body.client_width() as f64, self.body.client_height() as f64);
+        set_class(&self.root, "bare", on);
+        if self.mode.get() == Mode::Normal { self.fit(w, h) } else { self.place() }
+    }
     /// Moves the window (edge (0,0)) or resizes it by the given edge while a pointer drags `handle`.
-    fn draggable(self: &Rc<Self>, handle: &HtmlElement, edge: (i8, i8)) {
-        let start: Rc<Cell<Option<(f64, f64, Rect)>>> = Rc::default();
+    fn draggable(self: &Rc<Self>, handle: &HtmlElement, edge: Edge) {
+        let start: Rc<Cell<Option<Start>>> = Rc::default();
         let (w, s, h) = (Rc::downgrade(self), start.clone(), handle.clone());
         self.scope.on(handle, "pointerdown", move |e: PointerEvent| {
             let Some(w) = w.upgrade() else { return };
-            if e.button() != 0 || e.target().is_some_and(|t| wasm_bindgen::JsCast::dyn_ref::<web_sys::Element>(&t).is_some_and(|t| t.closest("button").ok().flatten().is_some())) { return; }
-            if edge != (0, 0) && (w.mode.get() != Mode::Normal || !w.resizable.get()) { return; }
+            if e.button() != 0 || e.target().is_some_and(|t| wasm_bindgen::JsCast::dyn_ref::<web_sys::Element>(&t).is_some_and(|t| t.closest("button").ok().flatten().is_some())) || !w.can_drag(edge) { return; }
             h.set_pointer_capture(e.pointer_id()).ok();
             s.set(Some((e.client_x() as f64, e.client_y() as f64, w.rect.get())));
         });
         let (w, s) = (Rc::downgrade(self), start.clone());
-        self.scope.on(handle, "pointermove", move |e: PointerEvent| {
-            let (Some(w), Some((x, y, r))) = (w.upgrade(), s.get()) else { return };
-            let (dx, dy) = (e.client_x() as f64 - x, e.client_y() as f64 - y);
-            if edge == (0, 0) {
-                if w.mode.get() != Mode::Normal {
-                    if dx.abs() + dy.abs() < 6.0 { return; }
-                    // Dragging a filled window detaches it, keeping the pointer over its title bar.
-                    let r = Rect { x: e.client_x() as f64 - r.w / 2.0, y: 0.0, ..r };
-                    w.rect.set(r); w.set_mode(Mode::Normal);
-                    s.set(Some((e.client_x() as f64, e.client_y() as f64, r)));
-                    return;
-                }
-                w.rect.set(Rect { x: r.x + dx, y: (r.y + dy).max(0.0), ..r });
-            } else {
-                let mut n = r;
-                if edge.0 > 0 { n.w = (r.w + dx).max(MIN_W); } else if edge.0 < 0 { n.w = (r.w - dx).max(MIN_W); n.x = r.x + r.w - n.w; }
-                if edge.1 > 0 { n.h = (r.h + dy).max(MIN_H); } else if edge.1 < 0 { n.h = (r.h - dy).clamp(MIN_H, r.y + r.h); n.y = r.y + r.h - n.h; }
-                w.rect.set(n);
-            }
-            w.place();
-        });
+        self.scope.on(handle, "pointermove", move |e: PointerEvent| if let Some(w) = w.upgrade() { w.dragged(edge, &s, &e); });
         let (w, s) = (Rc::downgrade(self), start);
-        self.scope.on(handle, "lostpointercapture", move |e: PointerEvent| {
-            let (Some(w), Some((x, y, _))) = (w.upgrade(), s.take()) else { return };
-            let Some(wm) = w.wm.upgrade() else { return };
-            let moved = (e.client_x() as f64 - x).abs() + (e.client_y() as f64 - y).abs() > 2.0;
-            if edge == (0, 0) && moved {
-                let (bw, _) = wm.bounds();
-                let (px, py) = (e.client_x() as f64, e.client_y() as f64);
-                if py < SNAP / 2.0 { w.set_mode(Mode::Maximized) } else if px < SNAP { w.set_mode(Mode::Left) } else if px > bw - SNAP { w.set_mode(Mode::Right) }
-            }
-            if moved && w.mode.get() == Mode::Normal { wm.positions.borrow_mut().insert(w.app.clone(), w.rect.get()); if let Some(f) = &*wm.on_moved.borrow() { f() } }
+        self.scope.on(handle, "lostpointercapture", move |e: PointerEvent| if let Some(w) = w.upgrade() { w.dropped(edge, &s, &e); });
+    }
+    /// The same for a pointer that is pressed already, somewhere inside, until its release.
+    pub fn drag(self: &Rc<Self>, edge: Edge) {
+        if !self.can_drag(edge) { return; }
+        let (start, scope): (Rc<Cell<Option<Start>>>, _) = (Rc::default(), Rc::new(Scope::default()));
+        // The listeners hold the scope that holds them, until one of them ends it.
+        let end = { let scope = scope.clone(); move || { let scope = scope.clone(); crate::js::after(0.0, move || scope.clear()); } };
+        let (w, s, done) = (Rc::downgrade(self), start.clone(), end.clone());
+        scope.on(&dom::window(), "pointermove", move |e: PointerEvent| {
+            let Some(w) = w.upgrade().filter(|w| e.buttons() != 0 && w.is_open()) else { return done() };
+            if s.get().is_none() { s.set(Some((e.client_x() as f64, e.client_y() as f64, w.rect.get()))); }
+            w.dragged(edge, &s, &e);
         });
+        for name in ["pointerup", "pointercancel"] {
+            let (w, s, done) = (Rc::downgrade(self), start.clone(), end.clone());
+            scope.on(&dom::window(), name, move |e: PointerEvent| { if let Some(w) = w.upgrade() { w.dropped(edge, &s, &e); } done(); });
+        }
+    }
+    fn can_drag(&self, edge: Edge) -> bool { edge == (0, 0) || self.mode.get() == Mode::Normal && self.resizable.get() }
+    fn dragged(&self, edge: Edge, start: &Cell<Option<Start>>, e: &PointerEvent) {
+        let Some((x, y, r)) = start.get() else { return };
+        let (dx, dy) = (e.client_x() as f64 - x, e.client_y() as f64 - y);
+        if edge == (0, 0) {
+            if self.mode.get() != Mode::Normal {
+                if dx.abs() + dy.abs() < 6.0 { return; }
+                // Dragging a filled window detaches it, keeping the pointer over its title bar.
+                let r = Rect { x: e.client_x() as f64 - r.w / 2.0, y: 0.0, ..r };
+                self.rect.set(r); self.set_mode(Mode::Normal);
+                start.set(Some((e.client_x() as f64, e.client_y() as f64, r)));
+                return;
+            }
+            self.rect.set(Rect { x: r.x + dx, y: (r.y + dy).max(0.0), ..r });
+        } else {
+            let mut n = r;
+            if edge.0 > 0 { n.w = (r.w + dx).max(MIN_W); } else if edge.0 < 0 { n.w = (r.w - dx).max(MIN_W); n.x = r.x + r.w - n.w; }
+            if edge.1 > 0 { n.h = (r.h + dy).max(MIN_H); } else if edge.1 < 0 { n.h = (r.h - dy).clamp(MIN_H, r.y + r.h); n.y = r.y + r.h - n.h; }
+            self.rect.set(n);
+        }
+        self.place();
+    }
+    fn dropped(&self, edge: Edge, start: &Cell<Option<Start>>, e: &PointerEvent) {
+        let (Some((x, y, _)), Some(wm)) = (start.take(), self.wm.upgrade()) else { return };
+        let moved = (e.client_x() as f64 - x).abs() + (e.client_y() as f64 - y).abs() > 2.0;
+        if edge == (0, 0) && moved {
+            let (bw, _) = wm.bounds();
+            let (px, py) = (e.client_x() as f64, e.client_y() as f64);
+            if py < SNAP / 2.0 { self.set_mode(Mode::Maximized) } else if px < SNAP { self.set_mode(Mode::Left) } else if px > bw - SNAP { self.set_mode(Mode::Right) }
+        }
+        if moved && self.mode.get() == Mode::Normal { wm.positions.borrow_mut().insert(self.app.clone(), self.rect.get()); if let Some(f) = &*wm.on_moved.borrow() { f() } }
     }
 }

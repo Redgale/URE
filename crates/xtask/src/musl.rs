@@ -173,6 +173,14 @@ fn ffi() -> Res<PathBuf> {
         run(Command::new("llvm-ar").arg("rcs").arg(out.join("libffi.a")).arg(out.join("ffi.o")))
     })
 }
+/// Puts libffi where a build finds it. In URE it comes with the compiler.
+pub fn own_ffi(include: &std::path::Path, lib: &std::path::Path) -> Res {
+    let ffi = ffi()?;
+    fs::copy(ffi.join("ffi.h"), include.join("ffi.h"))?;
+    fs::copy(ffi.join("libffi.a"), lib.join("libffi.a"))?;
+    Ok(fs::write(lib.join("pkgconfig/libffi.pc"), FFI_PC)?)
+}
+const FFI_PC: &str = "Name: libffi\nDescription: Library supporting Foreign Function Interfaces\nVersion: 3.4.6\nLibs: -lffi\nCflags:\n";
 pub fn files(setjmp: &Path) -> Res<Files> {
     let (musl, linux, mut f) = (musl()?, linux_headers()?, Files::new());
     add(&mut f, &linux.join("include"), "/usr/include/wasm32-linux-musl", &|_| true)?;
@@ -187,7 +195,7 @@ pub fn files(setjmp: &Path) -> Res<Files> {
     let ffi = ffi()?;
     f.push(("/usr/lib/wasm32-linux-musl/libffi.a".into(), fs::read(ffi.join("libffi.a"))?));
     f.push(("/usr/include/wasm32-linux-musl/ffi.h".into(), fs::read(ffi.join("ffi.h"))?));
-    f.push(("/usr/lib/pkgconfig/libffi.pc".into(), b"Name: libffi\nDescription: Library supporting Foreign Function Interfaces\nVersion: 3.4.6\nLibs: -lffi\nCflags:\n".to_vec()));
+    f.push(("/usr/lib/pkgconfig/libffi.pc".into(), FFI_PC.into()));
     f.push(("/usr/share/licenses/clang/musl.txt".into(), fs::read(musl.join("COPYRIGHT"))?));
     f.push(("/usr/share/licenses/clang/linux-headers.txt".into(), [fs::read(linux.join("COPYING"))?, fs::read(linux.join("Linux-syscall-note"))?].concat()));
     Ok(f)

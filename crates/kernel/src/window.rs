@@ -17,6 +17,7 @@ impl Window {
     pub fn set(&self, change: WindowSetting) -> Result<()> {
         match &change {
             WindowSetting::Size { width, height } => check((*width, *height))?,
+            WindowSetting::Drag { x, y } if !(-1..=1).contains(x) || !(-1..=1).contains(y) => return Err(Error::new(Code::EINVAL, format!("a window has no side {x},{y}"))),
             WindowSetting::Cursor(c) if !usi::CURSORS.contains(&c.as_str()) => return Err(Error::new(Code::EINVAL, format!("{c} is not a pointer shape"))),
             WindowSetting::Pointer { width: w, height: h, x, y, pixels } if !(1..=usi::POINTER_MOST).contains(w) || !(1..=usi::POINTER_MOST).contains(h) || x >= w || y >= h || pixels.len() != (w * h * 4) as usize => return Err(Error::new(Code::EINVAL, "not a picture for a pointer")),
             _ => {}

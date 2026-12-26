@@ -1,5 +1,5 @@
 //! Windows that belong to programs: shows their pictures and sends them what the user does.
-use super::{Desktop, wm::{Win, Wm}};
+use super::{Desktop, wm::{Mode, Win, Wm}};
 use crate::{client::Client, dom::{self, Build, Scope, el, set_class, style}, js, proto::{ToKernel, WindowMsg}};
 use js_sys::{Uint8Array, Uint8ClampedArray};
 use std::{cell::{Cell, RefCell}, collections::HashMap, rc::{Rc, Weak}};
@@ -153,6 +153,11 @@ impl Program {
             (WindowSetting::Size { width, height }, None) => { style(&self.inside, "width", &format!("{width}px")); style(&self.inside, "height", &format!("{height}px")); }
             (WindowSetting::Resizable(on), Some(f)) => f.set_resizable(on),
             (WindowSetting::Resizable(_), None) => {}
+            (WindowSetting::Bare(on), Some(f)) => f.set_bare(on),
+            (WindowSetting::Drag { x, y }, Some(f)) => f.drag((x as i8, y as i8)),
+            (WindowSetting::Maximized(on), Some(f)) => f.set_mode(if on { Mode::Maximized } else { Mode::Normal }),
+            (WindowSetting::Minimize, Some(f)) => f.minimize(),
+            (WindowSetting::Bare(_) | WindowSetting::Drag { .. } | WindowSetting::Maximized(_) | WindowSetting::Minimize, None) => {}
             (WindowSetting::Grab(on), _) => self.grab.set(on),
             (WindowSetting::Cursor(c), _) => style(&self.canvas, "cursor", &c),
             (WindowSetting::Pointer { width, height, x, y, pixels }, _) => if let Some(url) = picture(width, height, &pixels) { style(&self.canvas, "cursor", &format!("url({url}) {x} {y}, default")) },

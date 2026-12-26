@@ -495,6 +495,13 @@ pub enum WindowSetting {
     Cursor(String),
     /// A pointer of the program's own: straight RGBA, at most `POINTER_MOST` wide and high. `x` and `y` say which dot of it points.
     Pointer { width: u32, height: u32, x: u32, y: u32, #[serde(with = "serde_bytes")] pixels: Vec<u8> },
+    /// Without URE's title bar, for programs that draw their own.
+    Bare(bool),
+    /// The user has pressed the pointer in the program's own title bar or at its edge: until the release, the window moves, or
+    /// changes its size by the side that -1 (left, top) and 1 (right, bottom) name.
+    Drag { x: i32, y: i32 },
+    Maximized(bool),
+    Minimize,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ChooseKind { Open, OpenMany, Save, Folder }

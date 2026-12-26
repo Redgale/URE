@@ -1,0 +1,77 @@
+--- a/glib/gbacktrace.c
++++ b/glib/gbacktrace.c
+@@ -274,7 +274,7 @@
+   args[2] = buf;
+ #endif
+ 
+-  pid = fork ();
++  pid = vfork ();
+   if (pid == 0)
+     {
+       stack_trace (args);
+@@ -407,7 +407,7 @@
+       _exit (0);
+     }
+ 
+-  pid = fork ();
++  pid = vfork ();
+   if (pid == 0)
+     {
+       /* Save stderr for printing failure below */
+--- a/glib/gspawn-posix.c
++++ b/glib/gspawn-posix.c
+@@ -1477,7 +1477,8 @@
+         goto cleanup_and_fail;
+     }
+   
+-  pid = fork ();
++  /* URE: the child borrows this memory until it starts the program, so it leaves these variables as they are. */
++  pid = vfork ();
+ 
+   if (pid < 0)
+     {
+@@ -1512,13 +1513,14 @@
+        * not needed in the close_descriptors case,
+        * though
+        */
+-      g_unix_pipe_close (&child_err_report_pipe, G_UNIX_PIPE_END_READ, NULL);
+-      g_unix_pipe_close (&child_pid_report_pipe, G_UNIX_PIPE_END_READ, NULL);
++      close (g_unix_pipe_get (&child_err_report_pipe, G_UNIX_PIPE_END_READ));
++      if (intermediate_child)
++        close (g_unix_pipe_get (&child_pid_report_pipe, G_UNIX_PIPE_END_READ));
+       if (child_close_fds[0] != -1)
+         {
+            int i = -1;
+            while (child_close_fds[++i] != -1)
+-             g_clear_fd (&child_close_fds[i], NULL);
++             close (child_close_fds[i]);
+         }
+       
+       if (intermediate_child)
+@@ -1530,7 +1532,7 @@
+            */
+           GPid grandchild_pid;
+ 
+-          grandchild_pid = fork ();
++          grandchild_pid = vfork ();
+ 
+           if (grandchild_pid < 0)
+             {
+@@ -1543,7 +1545,7 @@
+             }
+           else if (grandchild_pid == 0)
+             {
+-              g_unix_pipe_close (&child_pid_report_pipe, G_UNIX_PIPE_END_WRITE, NULL);
++              close (g_unix_pipe_get (&child_pid_report_pipe, G_UNIX_PIPE_END_WRITE));
+               do_exec (g_unix_pipe_get (&child_err_report_pipe, G_UNIX_PIPE_END_WRITE),
+                        stdin_fd,
+                        stdout_fd,
+@@ -1571,7 +1573,7 @@
+             {
+               write_all (g_unix_pipe_get (&child_pid_report_pipe, G_UNIX_PIPE_END_WRITE),
+                          &grandchild_pid, sizeof(grandchild_pid));
+-              g_unix_pipe_close (&child_pid_report_pipe, G_UNIX_PIPE_END_WRITE, NULL);
++              close (g_unix_pipe_get (&child_pid_report_pipe, G_UNIX_PIPE_END_WRITE));
+               
+               _exit (0);
+             }

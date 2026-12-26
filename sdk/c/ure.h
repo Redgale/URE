@@ -44,7 +44,11 @@ int ure_window_create_n(const char *title, uint32_t title_length, uint32_t width
 enum { URE_SET_POSITION = 1, /* a, b: x, y */
        URE_SET_SIZE,         /* a, b: width, height of the inside */
        URE_SET_RESIZABLE,    /* a: whether the user can change the size */
-       URE_SET_GRAB };       /* a: 1 until the user presses a pointer button outside the window and its popups, then URE_OUTSIDE */
+       URE_SET_GRAB,         /* a: 1 until the user presses a pointer button outside the window and its popups, then URE_OUTSIDE */
+       URE_SET_BARE,         /* a: 1 without URE's title bar, for programs that draw their own */
+       URE_SET_DRAG,         /* until the user releases the pointer, it moves the window (0, 0) or a side of it: a: -1 left, 1 right; b: -1 top, 1 bottom */
+       URE_SET_MAXIMIZED,    /* a: 1 or 0 */
+       URE_SET_MINIMIZED };
 int ure_window_set(int window, uint32_t what, int32_t a, int32_t b) URE_IMPORT(window_set);
 /* The pointer's shape over the window, as a CSS keyword: "default", "text", "pointer", "crosshair", "wait", "ew-resize", "none"... */
 int ure_window_cursor_n(int window, const char *name, uint32_t name_length) URE_IMPORT(window_cursor);

@@ -120,6 +120,8 @@ t!(owned_windows_popups_and_settings_reach_the_desktop, |t| {
     for c in [WindowSetting::Position { x: 10, y: -20 }, WindowSetting::Size { width: 50, height: 40 }, WindowSetting::Resizable(false), WindowSetting::Grab(true), WindowSetting::Cursor("ew-resize".into())] { set(c).await.unwrap(); }
     let pid = seen[0].0; assert_eq!(t.seen(), [(pid, "position 10,-20".into()), (pid, "size 50x40".into()), (pid, "resizable false".into()), (pid, "grab true".into()), (pid, "cursor ew-resize".into())]);
     err!(set(WindowSetting::Size { width: 0, height: 4 }), EINVAL); err!(set(WindowSetting::Cursor("url(x.png)".into())), EINVAL); err!(t.k.call(a, Req::WindowSet { fd: 0, change: WindowSetting::Grab(true) }), EINVAL);
+    for c in [WindowSetting::Bare(true), WindowSetting::Drag { x: 0, y: 0 }, WindowSetting::Drag { x: -1, y: 1 }, WindowSetting::Maximized(true), WindowSetting::Minimize] { set(c).await.unwrap(); }
+    assert_eq!(t.seen().into_iter().map(|s| s.1).collect::<Vec<_>>(), ["bare true", "drag 0,0", "drag -1,1", "maximized true", "minimize"]); err!(set(WindowSetting::Drag { x: 2, y: 0 }), EINVAL);
     // Where the window is: only the latest position counts.
     for x in [1, 2] { t.k.window_event(pid, WindowEvent::Move { x, y: 0, desktop_width: 900, desktop_height: 700, left: 1, top: 35 }); } t.k.window_event(pid, WindowEvent::Outside);
     assert_eq!(t.event(a, fd).await, Some(WindowEvent::Move { x: 2, y: 0, desktop_width: 900, desktop_height: 700, left: 1, top: 35 })); assert_eq!(t.event(a, fd).await, Some(WindowEvent::Outside));
