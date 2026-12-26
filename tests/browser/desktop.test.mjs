@@ -60,6 +60,8 @@ for (const build of ['st', 'mt']) describe(`desktop, ${build}`, { timeout: 18000
     await page.keyboard.type('cd; sh x.sh &\n'); const w = page.locator('.window[aria-label="Asks"]'); await w.locator('.term-input').waitFor({ state: 'attached' }); assert.equal(fs.existsSync(at('x2')), false, 'it waits');
     await w.locator('.term-input').focus(); await page.keyboard.type('yes\n'); await seen('x2', 'over 0\n'); await seen('x1', 'yes xterm-256color\n');
     const h = page.locator('.window[aria-label="Held"]'); await h.getByText('ended with code 1').waitFor(); await h.locator('.term-input').focus(); await page.keyboard.press('Enter'); await seen('x3', 'over 0\n'); assert.equal(await all.count(), before, 'the windows are closed');
+    // The shell tells at a prompt that the script is over. Not in the middle of what comes next.
+    await until(async () => { if (/done +sh x\.sh/.test(await screen(page))) return true; await page.keyboard.press('Enter'); await page.waitForTimeout(300); return false; }, 'the shell to say so');
   });
   test('programs cannot change the system or reach outside their grants', async () => {
     assert.match(await sh(b.page, 'echo x > /system/bin/ls'), /[Pp]ermission denied/);

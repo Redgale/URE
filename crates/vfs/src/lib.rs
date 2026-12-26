@@ -95,7 +95,7 @@ pub struct Inner {
     me: Weak<Inner>,
     backend: Rc<dyn Backend>, journal: Rc<dyn JournalStore>, clock: Rc<dyn Clock>, options: Options,
     nodes: RefCell<HashMap<String, NodeRef>>,
-    inos: RefCell<HashMap<String, u64>>, next_ino: Cell<u64>, next_journal: Cell<u64>, /** Bytes in the journal. */ logged: Cell<u64>, part_uses: Cell<u64>, own: Cell<Changes>, changing: Cell<u32>, /** At least how many bytes of closed, unchanged files are in memory. */ spare: Cell<usize>,
+    inos: RefCell<HashMap<String, u64>>, next_ino: Cell<u64>, next_journal: Cell<u64>, /** Bytes in the journal. */ logged: Cell<u64>, part_uses: Cell<u64>, own: Cell<Changes>, /** What storage told of last. It does not tell while the browser is late, and the sum must not go back then. */ others: Cell<Changes>, changing: Cell<u32>, /** At least how many bytes of closed, unchanged files are in memory. */ spare: Cell<usize>,
     /// How URE left files lately, or how it was told that others did.
     known: RefCell<HashMap<String, Base>>,
     /// Serialises changes to the namespace and node table.
@@ -110,7 +110,7 @@ fn err<T>(code: Code, path: &str) -> Result<T> { Err(Error::new(code, path)) }
 
 impl Vfs {
     pub fn new(backend: Rc<dyn Backend>, journal: Rc<dyn JournalStore>, clock: Rc<dyn Clock>, options: Options) -> Vfs {
-        Vfs(Rc::new_cyclic(|me| Inner { me: me.clone(), backend, journal, clock, options, nodes: Default::default(), inos: Default::default(), next_ino: Cell::new(2), next_journal: Cell::new(1), logged: Cell::default(), part_uses: Cell::new(0), own: Default::default(), changing: Default::default(), spare: Cell::new(0),
+        Vfs(Rc::new_cyclic(|me| Inner { me: me.clone(), backend, journal, clock, options, nodes: Default::default(), inos: Default::default(), next_ino: Cell::new(2), next_journal: Cell::new(1), logged: Cell::default(), part_uses: Cell::new(0), own: Default::default(), others: Default::default(), changing: Default::default(), spare: Cell::new(0),
             known: Default::default(), names: Mutex::new(()), syncing: Mutex::new(()), links: Default::default(), modes: Default::default(), times: Default::default(), told: Default::default(), telling: Default::default(), timer: Cell::new((0, f64::INFINITY)), last_change: Cell::new(0.0), waiting: Cell::new(None), blocked: RefCell::new(None) }))
     }
 }
@@ -127,7 +127,7 @@ impl Inner {
     /// Whether whoever opens this file would wait until it has arrived.
     pub fn on_its_way(&self, path: &str) -> bool { self.backend.on_its_way(path) }
     /// How often anything has changed.
-    pub fn changes(&self) -> Changes { let (a, b) = (self.own.get(), self.backend.changes().unwrap_or_default()); Changes { names: a.names.wrapping_add(b.names), contents: a.contents.wrapping_add(b.contents) } }
+    pub fn changes(&self) -> Changes { let (a, b) = (self.own.get(), self.backend.changes().unwrap_or(self.others.get())); self.others.set(b); Changes { names: a.names.wrapping_add(b.names), contents: a.contents.wrapping_add(b.contents) } }
     /// The same, if what is seen now will be true for as long as this number stays.
     pub fn lasting(&self) -> Option<Changes> { (self.changing.get() == 0 && self.backend.changes().is_some()).then(|| self.changes()) }
     /// The number that `stat` gives for a path.

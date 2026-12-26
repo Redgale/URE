@@ -1,6 +1,6 @@
 # Compatibility matrix
 
-Version 0.12.0, 2026-12-24. Levels are those of the master guide, 7.8: 0 unsupported, 1 experimental, 2 adapted, 3 source compatible, 4 artifact compatible, 5 high-fidelity parity. Both builds were tested and behave the same unless noted.
+Version 1.0.0, 2026-12-25. Levels are those of the master guide, 7.8: 0 unsupported, 1 experimental, 2 adapted, 3 source compatible, 4 artifact compatible, 5 high-fidelity parity. Both builds were tested and behave the same unless noted.
 
 ## Programs
 | What | Level | Tested with | Limits |
@@ -67,7 +67,7 @@ Programs not built by URE also treat a relative path that starts with the name o
 ## Browsers
 | Browser | Files in | `ure.html` from disk | `ure-mt.html` from a server |
 |---|---|---|---|
-| Chrome 158, Linux | Folder you choose | Works | Works, also from a `blob:` URL that an isolated page opens |
+| Chrome 159, Linux | Folder you choose | Works | Works, also from a `blob:` URL that an isolated page opens |
 | Firefox 161, Linux | Browser storage or memory | Works, memory only | Works, browser storage. The first start takes one to two minutes, as Firefox stores 2,400 files slowly |
 | Edge, Opera, Brave, Chrome on Windows and macOS | Folder expected | Not tested | Not tested. Names that Chrome on Windows refuses beyond those URE knows, such as `mypy.ini`, are stored in a second form: tested by refusing them in Chrome on Linux (`builtin.test.mjs`) |
 | Safari, mobile browsers | No folder access | Not tested | Not tested |
@@ -76,6 +76,7 @@ Chrome tests use a real folder and the released files. The native folder *picker
 
 ## Known limits
 - About 60 programs at once (Chrome's address space); URE stops at 56.
+- On a very busy computer, BlueJ once asked whether to load a file again that only it had written (2026-12-25). It could not be brought about again; Cancel keeps what was typed.
 - Files being changed are held in memory, so editing files of several gigabytes will fail.
 - Programs may see what other software changes in the folder up to a second late. Files renamed right after they were written reach the folder a moment later, protected by the journal until then.
 - Modification times that programs set or see are kept in `.ure/times`. Other software sees the time at which the browser stored the file.

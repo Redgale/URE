@@ -35,6 +35,7 @@ impl Backend for Disk {
         // The notes about times are stored along with the files.
         if p != "/.ure/times" { self.writes.set(self.writes.get() + 1); } let r = self.mem.write(p, d).await; wait(self.late.get().2).await; r
     }
+    fn changes(&self) -> Option<usi::Changes> { self.mem.changes() }
     async fn may_write(&self, p: &str) -> Result<()> { self.mem.may_write(p).await }
     async fn mkdir(&self, p: &str) -> Result<()> { self.check()?; self.mem.mkdir(p).await }
     async fn remove(&self, p: &str) -> Result<()> { self.check()?; self.asked.set(self.asked.get() + 1); self.mem.remove(p).await?; if self.slow.get() { tokio::time::sleep(Duration::from_millis(5)).await; } Ok(()) }
@@ -132,6 +133,10 @@ t!(large_files_are_read_in_windows, |d, j| { let big: Vec<u8> = (0..9usize << 20
     for at in [0usize, 10, (1 << 20) - 5, 5 << 20, (9 << 20) - 3] { assert_eq!(v.read(&f, at as u64, 100).await.unwrap(), big[at..(at + 100).min(big.len())]); } });
 t!(opening_asks_storage_once, |d, j| { d.mem.write("/a", b"hi").await.unwrap(); let (v, _) = boot(&d, &j, NEVER).await; d.asked.set(0);
     let f = v.open("/a", R).await.unwrap(); assert_eq!(v.stat_open(&f).size, 2); assert_eq!(read(&v, &f).await, b"hi"); assert_eq!(d.asked.get(), 1); });
+// Programs believe what they saw while these numbers stay. The browser is late now and then, and must not take its share away meanwhile.
+t!(numbers_of_changes_never_go_back, |d, j| { let (v, _) = boot(&d, &j, NEVER).await; put(&v, "/a", "x").await; d.mem.others.set(usi::Changes { names: 3, contents: 5 });
+    let before = v.changes(); assert_eq!(v.lasting(), Some(before)); d.mem.unwatched.set(true); assert_eq!((v.changes(), v.lasting()), (before, None)); for _ in 0..12 { put(&v, "/a", "y").await; assert_ne!(v.changes().contents, before.contents); }
+    d.mem.unwatched.set(false); assert!(v.changes().contents > before.contents); });
 t!(an_open_file_reports_the_time_a_program_set, |d, j| { let (v, _) = boot(&d, &j, NEVER).await; put(&v, "/a", "x").await; v.sync().await.unwrap(); let f = v.open("/a", R).await.unwrap();
     v.set_times("/a", Some(5000.0), None).await.unwrap(); assert_eq!(v.stat_open(&f).mtime_ms, 5000.0); assert_eq!(v.stat_open(&f), v.stat("/a").await.unwrap()); });
 // Browsers do not say when a folder changed. ZIP files, for one, cannot hold the year 1970.

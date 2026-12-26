@@ -51,7 +51,7 @@ pub trait Backend {
 enum Entry { File(Rc<Vec<u8>>, f64), Dir }
 /// Ephemeral storage: tests, and trying URE without choosing a folder.
 #[derive(Default)]
-pub struct MemoryBackend { files: RefCell<BTreeMap<String, Entry>>, ticks: Cell<u32>, /** As if others could change it unnoticed. */ pub unwatched: Cell<bool>, heard: RefCell<Option<Heard>> }
+pub struct MemoryBackend { files: RefCell<BTreeMap<String, Entry>>, ticks: Cell<u32>, /** As if others could change it unnoticed. */ pub unwatched: Cell<bool>, /** As if others had changed so much. */ pub others: Cell<Changes>, heard: RefCell<Option<Heard>> }
 struct MemoryBlob(Rc<Vec<u8>>);
 #[async_trait(?Send)]
 impl Blob for MemoryBlob { async fn read(&self, s: u64, e: u64) -> Result<Vec<u8>> { let n = self.0.len() as u64; Ok(self.0[s.min(n) as usize..e.min(n) as usize].to_vec()) } }
@@ -75,7 +75,7 @@ impl MemoryBackend {
 impl Backend for MemoryBackend {
     async fn may_write(&self, _: &str) -> Result<()> { Ok(()) }
     fn on_outside(&self, heard: Heard) { *self.heard.borrow_mut() = Some(heard); }
-    fn changes(&self) -> Option<Changes> { (!self.unwatched.get()).then(Changes::default) }
+    fn changes(&self) -> Option<Changes> { (!self.unwatched.get()).then(|| self.others.get()) }
     async fn stat(&self, path: &str) -> Result<BackendStat> {
         let kind = self.kind(path)?;
         Ok(match self.files.borrow().get(path) { Some(Entry::File(d, t)) => BackendStat { kind, size: d.len() as u64, mtime_ms: *t }, _ => BackendStat { kind, size: 0, mtime_ms: 0.0 } })

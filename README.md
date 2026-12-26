@@ -1,6 +1,6 @@
 # URE — Universal Runtime Environment
 
-A desktop environment in one HTML file. It runs WebAssembly programs as real processes, with a shell, a window manager and a file system, and keeps everything in a folder you choose. Nothing is sent to a server.
+A desktop environment in one HTML file. It runs WebAssembly programs as real processes, with a shell, a window manager and a file system, and keeps everything in a folder you choose. Everything runs in the browser. Only the network connections that programs make leave the computer, through a server that you can change or turn off.
 
 ## Use it
 Open **`dist/ure.html`** in Chrome or Edge (double-click works) and choose an empty folder. URE installs itself there, and opening the file again continues where you were.
