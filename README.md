@@ -38,6 +38,14 @@ URE has a desktop with files and shortcuts, a file manager, a text editor, an im
 | Rust, experimental. Not inside the HTML file: copy `rust.urepkg` (59 MB) into the folder and double-click it. Needs `ure-mt.html` | `rustc` | `rustc -O main.rs && ./main` |
 | Git 2.56. Not inside the HTML file: copy `git.urepkg` into the folder and double-click it. Without SSH | `git` | `git clone https://…` |
 
+**Linux programs with windows** can be built from their own source: X11 (`x11.urepkg`), GTK 3 (`gtk.urepkg` as well), SDL 3 and FLTK. For example the editor Geany, with the packages `x11`, `gtk`, `gettext`, `git` and `cmake` installed:
+
+```sh
+git clone https://github.com/geany/geany.git && cd geany && pip install meson
+meson setup building -Dvte=false -Dc_std=gnu11 -Dcpp_args=-DPTRDIFF_DOESNT_ALIAS_INT
+ninja -C building && meson install -C building && geany   # tested with commit 36d963d
+```
+
 At the first start in a new folder, URE unpacks the compilers, Python and other programs there (221 MB, in `.ure/programs`). They can be used after a few seconds, while the rest is still being stored.
 
 **Browser**, in the programs menu, opens pages of the web through the same server, with tabs, bookmarks, history and an AI chat in the sidebar (Gemini, ChatGPT, Duck.ai or Claude, on their own sites). It rewrites pages instead of being a whole browser, so some sites do not work, and sites are less separate from each other than in the browser around it: do not use it for your bank. See [ADR 0048](Docs/architecture/decisions/0048-browser.md).
