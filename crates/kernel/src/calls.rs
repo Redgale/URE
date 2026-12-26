@@ -1073,7 +1073,9 @@ impl Kernel {
             None if info.enters_cwd => vec![("/".into(), "/".into())],
             // wasi-libc drops the leading "/" from paths, so for unaware programs each top-level directory is passed
             // separately. A relative path starting with such a name is still taken as absolute (ADR 0001).
-            None => self.vfs.readdir("/").await?.into_iter().filter(|e| matches!(e.kind, NodeKind::Dir | NodeKind::Link) && !e.name.starts_with('.')).map(|e| format!("/{}", e.name)).map(|p| (p.clone(), p)).chain([(".".into(), cwd.to_string())]).collect(),
+            None => self.vfs.readdir("/").await?.into_iter().filter(|e| matches!(e.kind, NodeKind::Dir | NodeKind::Link) && !e.name.starts_with('.')).map(|e| format!("/{}", e.name))
+                // These are nowhere on the disk.
+                .chain(["/dev", "/proc", "/sys"].map(String::from)).map(|p| (p.clone(), p)).chain([(".".into(), cwd.to_string())]).collect(),
         };
         let first = if info.high_preopens { usi::PREOPENS } else { 3 };
         list.into_iter().zip(first..).map(|((name, p), fd)| Ok((fd, self.desc(File::Dir { path: RefCell::new(self.vfs.follow(&p, true, |p| p)?), preopen: Some(name) }, FdFlags { read: true, ..FdFlags::default() }, (0, 0))))).collect()

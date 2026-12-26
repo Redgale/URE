@@ -659,7 +659,7 @@ impl Inner {
                 if let Err(e) = self.sync_node(&n).await { failed.borrow_mut().get_or_insert(e); }
             } }).await;
         }
-        let failed = failed.into_inner().or(links.err()).or(self.save_times().await.err());
+        let failed = failed.into_inner().or(links.err()).or(self.store_times().await.err());
         *self.blocked.borrow_mut() = failed.as_ref().map(|e| e.to_string());
         self.shorten();
         self.evict(); self.notify();

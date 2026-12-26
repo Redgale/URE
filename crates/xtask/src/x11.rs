@@ -126,7 +126,8 @@ impl Builder {
             .env("CC", &self.cc).env("AR", "llvm-ar").env("RANLIB", "llvm-ranlib").env("NM", "llvm-nm").env("STRIP", "llvm-strip").env("CC_FOR_BUILD", "gcc")
             .env("PKG_CONFIG", "pkg-config --static").env("PKG_CONFIG_LIBDIR", self.modules()).env("PKG_CONFIG_SYSROOT_DIR", &self.out).env_remove("PKG_CONFIG_PATH")
             .env("PATH", &path)
-            .env("CFLAGS", format!("-O2 -I{}", self.at(INCLUDE).display())).env("CPPFLAGS", format!("-I{}", self.at(INCLUDE).display())).env("LDFLAGS", format!("-L{}", self.at(LIB).display())), &build)?;
+            // Shared libraries contain these too.
+            .env("CFLAGS", format!("-O2 -fPIC -I{}", self.at(INCLUDE).display())).env("CPPFLAGS", format!("-I{}", self.at(INCLUDE).display())).env("LDFLAGS", format!("-L{}", self.at(LIB).display())), &build)?;
         quiet(Command::new("make").arg(format!("-j{}", std::thread::available_parallelism()?)).env("PATH", &path), &build)?;
         quiet(Command::new("make").args(["install", &format!("DESTDIR={}", self.out.display())]).env("PATH", &path), &build)?;
         // Libtool's notes name folders of this computer.
@@ -147,7 +148,7 @@ impl Builder {
         fs::write(&tools, format!("set(CMAKE_SYSTEM_NAME Linux)\nset(CMAKE_SYSTEM_PROCESSOR wasm32)\nset(CMAKE_C_COMPILER {})\nset(CMAKE_CXX_COMPILER {})\nset(CMAKE_LIBRARY_ARCHITECTURE wasm32-linux-musl)\nset(CMAKE_FIND_ROOT_PATH {})\nset(CMAKE_FIND_ROOT_PATH_MODE_PROGRAM NEVER)\n\
             set(CMAKE_FIND_ROOT_PATH_MODE_LIBRARY ONLY)\nset(CMAKE_FIND_ROOT_PATH_MODE_INCLUDE ONLY)\nset(CMAKE_FIND_ROOT_PATH_MODE_PACKAGE ONLY)\nset(CMAKE_C_FLAGS_INIT -I{})\nset(CMAKE_CXX_FLAGS_INIT -I{})\nset(CMAKE_EXE_LINKER_FLAGS_INIT -L{})\n\
             find_program(CMAKE_AR llvm-ar)\nfind_program(CMAKE_RANLIB llvm-ranlib)\n", self.cc.display(), crate::musl::compiler_cxx()?.display(), root.display(), include.display(), include.display(), lib.display()))?;
-        quiet(Command::new("cmake").args(["-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release", "-DCMAKE_INSTALL_PREFIX=/usr"]).args([format!("-DCMAKE_TOOLCHAIN_FILE={}", tools.display()), format!("-DCMAKE_INSTALL_LIBDIR={LIB}"), format!("-DCMAKE_INSTALL_INCLUDEDIR={INCLUDE}")]).args(options)
+        quiet(Command::new("cmake").args(["-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release", "-DCMAKE_POSITION_INDEPENDENT_CODE=ON", "-DCMAKE_INSTALL_PREFIX=/usr"]).args([format!("-DCMAKE_TOOLCHAIN_FILE={}", tools.display()), format!("-DCMAKE_INSTALL_LIBDIR={LIB}"), format!("-DCMAKE_INSTALL_INCLUDEDIR={INCLUDE}")]).args(options)
             .env("PKG_CONFIG_LIBDIR", self.modules()).env("PKG_CONFIG_SYSROOT_DIR", &self.out).env_remove("PKG_CONFIG_PATH").arg("-S").arg(from).arg("-B").arg(&build), from)?;
         quiet(Command::new("ninja").arg("-C").arg(&build), from)?;
         quiet(Command::new("ninja").arg("-C").arg(&build).arg("install").env("DESTDIR", to), from)
@@ -156,11 +157,11 @@ impl Builder {
 /// The libraries. Building takes about four minutes.
 pub(crate) fn libraries() -> Res<PathBuf> {
     let parts: String = PARTS.iter().filter(|p| p.0 != "app").map(|p| format!("{p:?}")).collect();
-    kept("x11-libraries", &[parts.as_bytes(), format!("{NEEDS:?} 2").as_bytes(), &fs::read(crate::musl::compiler()?)?], |dir| {
+    kept("x11-libraries", &[parts.as_bytes(), format!("{NEEDS:?} 3").as_bytes(), &fs::read(crate::musl::compiler()?)?], |dir| {
         let b = Builder::new(dir, "x11")?;
         // For compressed fonts.
         let zlib = unpack(crate::python::ZLIB.url, crate::python::ZLIB.sha256, &b.src("zlib"))?;
-        quiet(Command::new(zlib.join("configure")).env("CC", &b.cc).env("CHOST", "wasm32").env("AR", "llvm-ar").env("RANLIB", "llvm-ranlib").args(["--static", "--prefix=/usr", &format!("--libdir={LIB}"), &format!("--includedir={INCLUDE}")]), &zlib)?;
+        quiet(Command::new(zlib.join("configure")).env("CC", &b.cc).env("CFLAGS", "-O3 -fPIC").env("CHOST", "wasm32").env("AR", "llvm-ar").env("RANLIB", "llvm-ranlib").args(["--static", "--prefix=/usr", &format!("--libdir={LIB}"), &format!("--includedir={INCLUDE}")]), &zlib)?;
         quiet(Command::new("make").arg("libz.a"), &zlib)?;
         quiet(Command::new("make").args(["install", &format!("DESTDIR={}", b.out.display())]), &zlib)?;
         b.licence("zlib", &zlib)?;
