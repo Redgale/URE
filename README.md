@@ -3,6 +3,8 @@
 A desktop environment in one HTML file. It runs WebAssembly programs as real processes, with a shell, a window manager and a file system, and keeps everything in a folder you choose. Everything runs in the browser. Only the network connections that programs make leave the computer, through a server that you can change or turn off.
 
 ## Use it
+[`deploy/ure-mt.html`](deploy/ure-mt.html) is the built multithreaded version, for a web server. [Building](#build-and-test) makes both versions, in `dist`.
+
 Open **`dist/ure.html`** in Chrome or Edge (double-click works) and choose an empty folder. URE installs itself there, and opening the file again continues where you were.
 
 | | `ure.html` | `ure-mt.html` |
@@ -17,6 +19,8 @@ The button next to **URE** on the taskbar turns on full screen. In Chrome and Ed
 Try in the terminal: `help`, `ls /usr/bin /system/bin`, `seq 1 1000 | sort -rn | head`, or copy a `wasm32-wasip1` program into the folder and run it.
 
 ## What to expect
+The packages named below that are not inside the HTML file (`….urepkg`) are not in this repository either: `cargo xtask packages <name>` builds them.
+
 URE has a desktop with files and shortcuts, a file manager, a text editor, an image viewer, a System Monitor and Settings. Its terminal runs GNU Bash with job control, GNU's own tools (coreutils, `grep`, `sed`, `awk`, `find`, `diff`, `tar`, `gzip`, `patch`), `xz` and `bzip2`, the editor `nano` and the pager `less`, about 45 more such as `ps`, `top` and `vi` (Toybox), and these languages:
 
 | Language | Commands | Try |
@@ -77,6 +81,9 @@ npm ci
 cargo xtask build --testing    # extra build for the WASI conformance suite
 npm run test:browser           # Chrome (set CHROME to its path) and Firefox, if installed
 ```
+
+## Put it on the web
+`deploy` is a finished static site: the multithreaded build, and a `vercel.json` with the two headers that shared memory needs (`Cross-Origin-Opener-Policy: same-origin`, `Cross-Origin-Embedder-Policy: require-corp`). On [Vercel](https://vercel.com), import the repository and choose `deploy` as the Root Directory. Any other server works if it sends the same headers over HTTPS. Every first visit downloads about 70 MB. After a new build, copy it there: `cp dist/ure-mt.html deploy/`.
 
 ## Find your way
 [Architecture](Docs/architecture/overview.md) · [Decisions](Docs/architecture/decisions/) · [Roadmap](Docs/roadmap.md) · [Third-party software](THIRD_PARTY_NOTICES.md) · [Master guide](Docs/URE_CLAUDE_MASTER_GUIDE.md)
