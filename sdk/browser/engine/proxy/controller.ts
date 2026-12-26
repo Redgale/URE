@@ -245,8 +245,8 @@ export class Controller {
 			context: this.makeContext(false),
 			transport: this.transport,
 			sendSetCookie: async () => this.persistCookies(),
-			fetchBlobUrl: async (url: string) => sj.BareResponse.fromNativeResponse(await fetch(url)),
-			fetchDataUrl: async (url: string) => sj.BareResponse.fromNativeResponse(await fetch(url)),
+			fetchBlobUrl: (url: string) => fetch(url),
+			fetchDataUrl: (url: string) => fetch(url),
 		});
 
 		// srcdoc documents and the like bootstrap themselves by calling back up here

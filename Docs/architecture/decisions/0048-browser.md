@@ -11,7 +11,7 @@ Status: accepted, 2026-12-23. Adds to ADR 0033.
 
 **Two parts.**
 - *The interface* is Rust in `crates/web/src/desktop/browser.rs`: tabs, address, bookmarks, history, sidebar, the page for new tabs. The rules for what is typed are in `crates/shelf/src/web.rs`.
-- *The engine* is `sdk/browser`, one HTML file: how WispX Browser loads documents, scripts, styles and workers, with [Scramjet](https://github.com/MercuryWorkshop/scramjet) 2.0.67-alpha.2 and the epoxy client of WispX-Rust, which does TLS and HTTP itself. The wisp server therefore sees which hosts are visited, and not what is sent to them over HTTPS. Its licence is AGPL-3.0, so it is a separate program: the built-in package `browser`, with its source in `/usr/src/browser`. The two only exchange messages.
+- *The engine* is `sdk/browser`, one HTML file: how WispX Browser loads documents, scripts, styles and workers, with [Scramjet](https://github.com/MercuryWorkshop/scramjet) 2.1.0 and the epoxy client of WispX-Rust, which does TLS and HTTP itself. The wisp server therefore sees which hosts are visited, and not what is sent to them over HTTPS. Its licence is AGPL-3.0, so it is a separate program: the built-in package `browser`, with its source in `/usr/src/browser`. The two only exchange messages.
 
 **Pages do not reach URE.** The engine runs in a frame that starts from a `data:` address, so its origin is not URE's: neither the engine nor a page in it can read URE's page, the folder or the kernel. The frame's sandbox forbids to move the page around it. It inherits URE's Content Security Policy, under which nothing can connect past the wisp server; a page that tries is refused. URE takes every message from the frame as one that a hostile page may have written: the worst it can do is to open tabs, to put files into Downloads, and to spoil the Browser's own cookies.
 
@@ -31,3 +31,5 @@ Status: accepted, 2026-12-23. Adds to ADR 0033.
 - Text nodes put into a `<style>` are rewritten; `CSSStyleSheet.replaceSync` with a picture no longer goes on without end, which froze the tab.
 
 **Tested.** `tests/browser/browser.test.mjs`, in both builds, with sites and a wisp server of its own.
+
+**2026-12-26.** Scramjet 2.0.67-alpha.2 became 2.1.0. It no longer exports `BareResponse`, and turns the answers for `blob:` and `data:` addresses into one itself, so the engine hands them over as they are. The three changes above are now in WispX Browser and WispX-Rust too.

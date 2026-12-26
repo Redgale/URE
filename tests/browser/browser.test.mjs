@@ -37,6 +37,13 @@ const PICTURES = {
 };
 const GALLERY = '<!doctype html><title>Gallery</title><body>gallery' + Object.values(PICTURES).map((js, n) => `<div id=§ style="height: 9px"></div><script>{ const box = document.getElementById('§'); ${js} }</script>`.replaceAll('§', `n${n}`)).join('');
 
+// Addresses that stay in the page, and what a page can see of the rewriting.
+const LOCAL = `<!doctype html><title>Local</title><a id=a href=/second?y=1>x</a><p id=said></p><script type=module>const out = {}, blob = (s, type) => URL.createObjectURL(new Blob([s], { type })), soon = p => Promise.race([Promise.resolve(p).catch(e => 'failed: ' + e.message), new Promise(r => setTimeout(() => r('never'), 5000))]);
+  const framed = src => soon(new Promise(ok => { const f = document.createElement('iframe'); f.src = src; document.body.append(f); const i = setInterval(() => { const t = f.contentDocument?.body?.innerText.trim(); if (t) { clearInterval(i); ok(t); } }, 50); }));
+  out.fetch = [await soon(fetch(blob('a blob')).then(r => r.text())), await soon(fetch('data:text/plain,some%20data').then(r => r.text()))]; out.frames = [await framed(blob('<p>blob page</p>', 'text/html')), await framed('data:text/html,<p>data%20page</p>')];
+  out.worker = await soon(new Promise(ok => { new Worker(blob('postMessage("blob worker")', 'text/javascript')).onmessage = e => ok(e.data); })); out.modules = [await soon(import(blob('export default 8', 'text/javascript')).then(m => m.default)), await soon(import('data:text/javascript,export default 7').then(m => m.default))];
+  out.link = String(document.getElementById('a')); out.eval = window.eval === window.eval; document.getElementById('said').textContent = 'local ' + JSON.stringify(out);</script>`;
+
 for (const build of ['st', 'mt']) describe(`Browser, ${build}`, { timeout: 300000 }, () => {
   let b, folder, web, server, asked = [];
   const user = (...p) => path.join(folder, 'home/user', ...p), w = () => win(b.page, 'browser'), bar = () => w().getByLabel('Address or search'), tabs = () => w().locator('.tab');
@@ -53,6 +60,7 @@ for (const build of ['st', 'mt']) describe(`Browser, ${build}`, { timeout: 30000
       if (q.url === '/deep') return r.writeHead(200, { 'content-type': 'text/html' }).end('<!doctype html><title>Deep</title><base href="/some/where/"><p id=at></p><script>at.textContent = "base " + document.baseURI; new Image().src = "by-base.png"; fetch("by-fetch")</script>');
       if (q.url === '/secrets') return r.writeHead(200, { 'content-type': 'text/html' }).end(`<!doctype html><title>Secrets</title><p id=page></p><p id=worker></p><button id=copy>copy</button><script type=module>${SECRETS} page.textContent = JSON.stringify(out); new Worker('/secrets.js').onmessage = m => worker.textContent = m.data; copy.onclick = () => navigator.clipboard.writeText('from a page').then(() => copy.textContent = 'copied', e => copy.textContent = String(e));</script>`);
       if (q.url === '/secrets.js') return r.writeHead(200, { 'content-type': 'text/javascript' }).end(`(async () => { ${SECRETS} postMessage(JSON.stringify(out)); })().catch(e => postMessage(String(e)));`);
+      if (q.url === '/local') return r.writeHead(200, { 'content-type': 'text/html' }).end(LOCAL);
       if (q.url === '/gallery') return r.writeHead(200, { 'content-type': 'text/html' }).end(GALLERY);
       if (q.url.startsWith('/sheet-')) return r.writeHead(200, { 'content-type': 'text/css' }).end(`#${q.url.slice(7, -4)} { background-image: url(p/${q.url.slice(7, -4)}.png) }`);
       if (q.url === '/icon.png' || q.url.startsWith('/p/')) return r.writeHead(200, { 'content-type': 'image/png' }).end(PNG);
@@ -120,6 +128,10 @@ for (const build of ['st', 'mt']) describe(`Browser, ${build}`, { timeout: 30000
   test('pictures arrive in every way that scripts and styles can ask for them', async () => {
     asked = []; await go('http://site.test/gallery'); await shows('gallery'); const missing = () => Object.keys(PICTURES).filter((_, n) => !asked.some(a => a[0] === `/p/n${n}.png`));
     await until(() => !missing().length, () => `these pictures: ${missing().join('; ')}`);
+  });
+  test('blob: and data: addresses work as pages, workers, modules and requests, and links look like the site\'s', async () => {
+    await go('http://site.test/local'); const f = await shows('local {', 40000);
+    assert.deepEqual(JSON.parse((await f.locator('#said').innerText()).slice(6)), { fetch: ['a blob', 'some data'], frames: ['blob page', 'data page'], worker: 'blob worker', modules: [8, 7], link: 'http://site.test/second?y=1', eval: true });
   });
   test('a page can move the base of its addresses', async () => {
     await go('http://site.test/deep'); await shows('base http://site.test/some/where/'); await until(() => ['png', 'fetch'].every(k => asked.some(a => a[0] === `/some/where/by-${k === 'png' ? 'base.png' : k}`)), 'requests below the base');
