@@ -1,0 +1,13 @@
+[package]
+name = "xterm"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "The command xterm, by which programs open a terminal: it opens URE's own"
+
+[dependencies]
+ure-sys.workspace = true
+
+[lints]
+workspace = true

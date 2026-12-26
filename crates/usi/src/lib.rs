@@ -161,6 +161,11 @@ pub struct SpawnArgs {
     pub preopens: Option<Vec<(String, String)>>,
 }
 
+/// What runs in the terminal has the working directory and the environment of the program that asks, if `args` has none, and in any case
+/// its grants.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Terminal { pub args: SpawnArgs, pub title: Option<String>, /** The window stays open when the program has ended. */ pub hold: bool }
+
 /// A path is relative to `dir` when given (and may not leave it), otherwise to the working directory.
 /// An empty path with `dir` means that descriptor itself.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -410,6 +415,8 @@ pub enum Req {
     Policy { /** 0: the caller. */ pid: Pid, to: Option<(u32, u32)> },
     /// What the kernel should hear at once, though nobody waits for an answer. It gives none.
     Told { what: Vec<Req> },
+    /// A program runs in a terminal's window. The answer comes when the window is closed.
+    Terminal(Terminal),
 }
 impl Req {
     /// The paths that it names.

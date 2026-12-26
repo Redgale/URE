@@ -544,6 +544,14 @@ impl Kernel {
                 let paths = self.interruptible(p, self.host.choose(p.pid, ask, owner)).await?;
                 Ok(Val::Text(paths.unwrap_or_default().iter().map(|p| format!("{p}\0")).collect()))
             }
+            Req::Terminal(mut ask) => {
+                if ask.args.argv.is_empty() { return Err(Code::EINVAL.into()); }
+                let a = &mut ask.args;
+                (a.stdio, a.preopens, a.grants) = (None, None, Some(p.grants.borrow().clone()));
+                a.cwd.get_or_insert_with(|| p.cwd.borrow().clone()); a.env.get_or_insert_with(|| p.env.borrow().clone());
+                self.interruptible(p, self.host.terminal(p.pid, ask)).await?;
+                Ok(Val::Unit)
+            }
             Req::WindowPresent { fd, width, height } => { let w = window(p, fd)?; let pixels = attached.ok_or(Code::EINVAL)?; self.interruptible(p, w.present((width, height), pixels)).await?.map(|_| Val::Unit) }
             Req::WindowEvent { fd } => Ok(Val::WindowEvent(window(p, fd)?.next())),
             Req::SoundOpen { rate, channels, format } => {

@@ -37,6 +37,10 @@ impl Host for FakeHost {
         if self.waits.get() { futures::future::pending::<()>().await; }
         self.chosen.borrow().clone()
     }
+    async fn terminal(&self, pid: Pid, a: usi::Terminal) {
+        self.asked.borrow_mut().push((pid, format!("{:?} in {} with {:?}, {:?}, {:?}, hold {}", a.args.argv, a.args.cwd.unwrap(), a.args.env.unwrap(), a.args.grants.unwrap(), a.title, a.hold)));
+        if self.waits.get() { futures::future::pending::<()>().await; }
+    }
     fn sound(&self, id: u32, c: SoundChange) { if let SoundChange::Play { pcm, .. } = &c { *self.pcm.borrow_mut() = pcm.clone(); } self.sounds.borrow_mut().push((id, match c {
         SoundChange::Open { pid, rate, channels, format } => format!("open {pid} {rate}x{channels} {format:?}"), SoundChange::Play { generation, pcm } => format!("play {generation}, {} bytes", pcm.len()),
         SoundChange::Pause(p) => format!("pause {p}"), SoundChange::Drop { generation } => format!("drop {generation}"), SoundChange::Close => "close".into() })); }

@@ -2574,6 +2574,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "xterm"
+version = "0.3.0"
+dependencies = [
+ "ure-sys",
+]
+
+[[package]]
 name = "yoke"
 version = "0.8.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"

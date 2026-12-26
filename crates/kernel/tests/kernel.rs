@@ -127,6 +127,14 @@ t!(owned_windows_popups_and_settings_reach_the_desktop, |t| {
     for x in [1, 2] { t.k.window_event(pid, WindowEvent::Move { x, y: 0, desktop_width: 900, desktop_height: 700, left: 1, top: 35 }); } t.k.window_event(pid, WindowEvent::Outside);
     assert_eq!(t.event(a, fd).await, Some(WindowEvent::Move { x: 2, y: 0, desktop_width: 900, desktop_height: 700, left: 1, top: 35 })); assert_eq!(t.event(a, fd).await, Some(WindowEvent::Outside));
 });
+// `xterm -e`: what runs in it may do what the program that asks may do, and no more.
+t!(programs_open_terminals, |t| {
+    let p = t.spawn(&["/bin/cat"], |s| { s.grants = Some(vec![Grant::rw("/home/a"), Grant::ro("/bin")]); s.cwd = Some("/home/a".into()); s.env = Some(vec![("A".into(), "1".into())]); }).await.unwrap();
+    let ask = |argv: &[&str]| Req::Terminal(usi::Terminal { args: SpawnArgs { argv: strs(argv), grants: Some(vec![Grant::rw("/")]), stdio: Some([0, 1, 2]), ..Default::default() }, title: Some("T".into()), hold: true });
+    assert_eq!(t.k.call(p, ask(&["ls", "-l"])).await, Ok(Val::Unit)); let (by, what) = t.h.asked.borrow_mut().pop().unwrap(); assert_eq!(by, p);
+    assert!(what.starts_with(r#"["ls", "-l"] in /home/a with [("A", "1")"#) && what.contains(r#"[Grant { path: "/home/a", access: ReadWrite }, Grant { path: "/usr/bin", access: ReadOnly }], Some("T"), hold true"#), "{what}");
+    err!(t.k.call(p, ask(&[])), EINVAL);
+});
 t!(programs_ask_the_desktop_to_choose_files, |t| {
     let a = t.spawn(&["/bin/cat"], |_| {}).await.unwrap(); let main = t.window(a).await.unwrap(); let id = t.seen()[0].0;
     let ask = |kind, owner| Req::Choose(Choosing { kind, title: "Pick".into(), folder: "/home/a".into(), name: "new.txt".into(), filters: vec![("Text".into(), vec!["*.txt".into(), "*.md".into()])], owner });

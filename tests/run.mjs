@@ -39,7 +39,7 @@ const CONCERNS = [
   [/^crates\/xtask\/src\/(git|nano)\.rs/, ['git', 'builtin']],
   [/^sdk\/gnu\/|^tests\/fixtures\/tools/, ['tools', 'shell', 'unix', 'builtin', 'autotools', 'toolchain', 'cmake', 'children']],
   [/^sdk\/toybox\/|^sdk\/coreutils\/|^crates\/sh\//, ['children', 'bash', 'shell', 'unix', 'builtin', 'autotools', 'toolchain']],
-  [/^sdk\/(java|jdk)/, JAVA], [/^sdk\/(javafx|openjfx|webkit)/, ['javafx', 'bluej']], [/^sdk\/(\w+)/, m => files.includes(m[1]) ? [m[1]] : null],
+  [/^sdk\/(java|jdk)/, JAVA], [/^sdk\/(javafx|openjfx|webkit)/, ['javafx', 'bluej']], [/^sdk\/gtk\/|^crates\/xtask\/src\/(gtk|gettext|icons)\.rs/, ['gtk', 'geany']], [/^crates\/xterm\//, ['desktop', 'geany']], [/^sdk\/(\w+)/, m => files.includes(m[1]) ? [m[1]] : null],
   [/^crates\/web\/src\/desktop\//, ['desktop', 'windows', 'workspace', 'clipboard', 'fullscreen', 'modes', 'browser', 'x11', 'firefox', 'java:mt', 'jedit:mt']],
   [/^crates\/(kernel\/src\/(socket|net)|wisp)/, ['network', 'browser', 'unix', 'linux', 'go', 'node', 'python', 'java:mt']],
   [/^crates\/kernel\/src\/window|^crates\/kernel\/src\/clipboard/, ['windows', 'clipboard', 'x11', 'javafx:mt', 'java', 'desktop']],

@@ -73,4 +73,6 @@ pub enum FromKernel {
     Problem(String),
     /// A program asks the user for files (ADR 0024). `owner` is a window's id. Answered with `ToKernel::Chosen`.
     Choose { choice: u32, pid: Pid, ask: usi::Choosing, owner: Option<u32> },
+    /// A program opens a terminal. `ToKernel::Chosen` answers when it is closed.
+    Terminal { choice: u32, ask: usi::Terminal },
 }

@@ -57,6 +57,10 @@ pub fn listen(desk: &Rc<Desktop>) {
         let frame = p.and_then(|p| p.frame.clone());
         spawn_local(async move { let paths = super::files::choose(&d, ask, frame).await; d.client.tell(ToKernel::Chosen { choice, paths }); });
     }); }
+    { let d = Rc::downgrade(desk); desk.client.on_terminal(move |choice, ask| if let Some(d) = d.upgrade() {
+        let client = d.client.clone();
+        super::term::open_for(&d, ask, move || client.tell(ToKernel::Chosen { choice, paths: None }));
+    }); }
     // A press anywhere but a grabbing window's inside and its popups ends the grab.
     desk.scope.on_capture(&dom::window(), "pointerdown", move |e: PointerEvent| {
         let target = e.target().and_then(|t| t.dyn_into::<web_sys::Node>().ok());
