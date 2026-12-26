@@ -50,13 +50,26 @@ At the first start in a new folder, URE unpacks the compilers, Python and other 
 
 **Browser**, in the programs menu, opens pages of the web through the same server, with tabs, bookmarks, history and an AI chat in the sidebar (Gemini, ChatGPT, Duck.ai or Claude, on their own sites). It rewrites pages instead of being a whole browser, so some sites do not work, and sites are less separate from each other than in the browser around it: do not use it for your bank. See [ADR 0048](Docs/architecture/decisions/0048-browser.md).
 
-Programs reach the internet through a [wisp server](Docs/architecture/decisions/0033-network.md), `wss://anura.pro/` unless you choose another in Settings or turn the network off. There is **no cargo yet**; see the [roadmap](Docs/roadmap.md). Exact status and limits are in the [compatibility matrix](Docs/compatibility/matrix.md).
+## Known limits
+URE 1.0 is a finished stage, not all of Linux. The most important things that it does not do:
+
+- **It runs source, not binaries.** Programs for Linux have to be compiled for URE, which its own compilers do. ELF, `.exe` and `.deb` files are refused. Java's jars, .NET's assemblies and scripts run as they are.
+- **It is slower than the computer.** Compiled C comes closest. Java, Node.js, Python and Ruby are interpreted (Java compiles its busiest methods), so large programs in them start in seconds rather than at once. BlueJ is slow to use.
+- **Windows** are for programs with X11, GTK 3, SDL 3, FLTK, Swing and JavaFX. There is no Qt, GTK 4, Wayland, D-Bus or desktop OpenGL (only OpenGL ES 3 through URE's own calls).
+- **Git has no SSH**, and there is no `ssh`. Use HTTPS.
+- **Rust has no cargo**, and its compiler is old. R draws into files, not into windows.
+- **One user, about 55 programs at once,** and files that are being changed are held in memory.
+- **The network goes through a wisp server.** Whoever runs it sees where programs connect, but not what they send over TLS.
+- **Chrome and Edge** keep files in a folder of yours; Firefox cannot. Only Chrome and Firefox on Linux are tested.
+- **Packages are not signed.**
+
+Programs reach the internet through a [wisp server](Docs/architecture/decisions/0033-network.md), `wss://anura.pro/` unless you choose another in Settings or turn the network off. Exact status and limits are in the [compatibility matrix](Docs/compatibility/matrix.md).
 
 ## Build and test
 Needs Rust (tested with 1.100) with the targets `wasm32-unknown-unknown` and `wasm32-wasip1`, `clang`, `llvm-ar`, `gcc`, `make`, `curl` and `patch`. Tests also need Node 22.12+ and Chrome.
 
 ```sh
-cargo xtask build              # dist/ure.html and dist/ure-mt.html, 50 MB each (downloads about 310 MB once, and builds Python from source in five minutes; needs Linux on x86-64)
+cargo xtask build              # dist/ure.html and dist/ure-mt.html, 71 MB each (downloads several hundred MB once, and builds Python from source in five minutes; needs Linux on x86-64)
 cargo xtask packages rust      # dist/rust.urepkg, see ADR 0012
 cargo xtask serve              # http://127.0.0.1:8787
 cargo test                     # native tests

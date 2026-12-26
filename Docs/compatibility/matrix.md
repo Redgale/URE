@@ -78,7 +78,7 @@ Chrome tests use a real folder and the released files. The native folder *picker
 - About 60 programs at once (Chrome's address space); URE stops at 56.
 - Files being changed are held in memory, so editing files of several gigabytes will fail.
 - Programs may see what other software changes in the folder up to a second late. Files renamed right after they were written reach the folder a moment later, protected by the journal until then.
-- Modification times set by programs (`touch -d`) last for the session.
+- Modification times that programs set or see are kept in `.ure/times`. Other software sees the time at which the browser stored the file.
 - Other software does not see symbolic links made in URE, and URE does not see those that other software made.
 - While programs write many files, the files reach the folder up to 5 seconds later; the journal protects them until then.
 - Unsaved changes are restored after a crash only in the same browser profile and from the same address.
