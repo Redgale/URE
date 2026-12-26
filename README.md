@@ -52,7 +52,7 @@ ninja -C building && meson install -C building && geany   # tested with commit 3
 
 At the first start in a new folder, URE unpacks the compilers, Python and other programs there (221 MB, in `.ure/programs`). They can be used after a few seconds, while the rest is still being stored.
 
-**Browser**, in the programs menu, opens pages of the web through the same server, with tabs, bookmarks, history and an AI chat in the sidebar (Gemini, ChatGPT, Duck.ai or Claude, on their own sites). It rewrites pages instead of being a whole browser, so some sites do not work, and sites are less separate from each other than in the browser around it: do not use it for your bank. See [ADR 0048](Docs/architecture/decisions/0048-browser.md).
+**Browser**, in the programs menu, opens pages of the web through the same server, with tabs, bookmarks, history and an AI chat in the sidebar (Gemini, ChatGPT, Duck.ai or Claude, on their own sites). It rewrites pages instead of being a whole browser, so some sites do not work. Only that rewriting separates sites from each other and from URE: a hostile page that gets around it could reach your URE folder, so visit sites that you trust, and do not use it for your bank. WebRTC (calls in pages) does not go through the wisp server and shows sites your own address. See [ADR 0048](Docs/architecture/decisions/0048-browser.md).
 
 ## Known limits
 URE 1.0 is a finished stage, not all of Linux. The most important things that it does not do:

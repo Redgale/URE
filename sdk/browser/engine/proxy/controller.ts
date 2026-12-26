@@ -190,6 +190,43 @@ function memoryStorage(): object {
 	return Object.create(proto);
 }
 
+/**
+ * Takes this origin's localStorage for this Browser, until its frame is gone. There is one for all
+ * windows of URE, which may have different folders: only the first may use it.
+ */
+async function ownsStorage(): Promise<boolean> {
+	try {
+		localStorage.length;
+		return await new Promise<boolean>((ok, no) => {
+			navigator.locks
+				.request("ure-browser-storage", { ifAvailable: true }, (lock) => {
+					ok(!!lock);
+					return lock ? new Promise(() => {}) : undefined;
+				})
+				.catch(no);
+		});
+	} catch {
+		return false;
+	}
+}
+
+/** Databases, caches and files of sites. Scramjet and realm/sink.js put the site's origin before each name. */
+async function forgetSites() {
+	// each on its own: where URE is opened from a file, some of these are missing
+	await Promise.allSettled([
+		(async () => {
+			for (const d of await indexedDB.databases()) if (d.name?.includes("@")) indexedDB.deleteDatabase(d.name);
+		})(),
+		(async () => {
+			for (const n of await self.caches.keys()) if (n.includes("@")) await self.caches.delete(n);
+		})(),
+		(async () => {
+			const ure = await (await navigator.storage.getDirectory()).getDirectoryHandle(".ure");
+			await ure.removeEntry("sites", { recursive: true });
+		})(),
+	]);
+}
+
 export class Controller {
 	prefix: URL;
 	transport: SwitchableTransport;
@@ -202,6 +239,8 @@ export class Controller {
 	/** localStorage for realms that can't have the real one (opaque origins); per tab for sessionStorage */
 	private memoryLocal: object | null = null;
 	private memorySession = new WeakMap<TabHost, object>();
+	/** the browser's own localStorage has what the user's folder kept, for as long as this Browser is open */
+	private nativeLocal = false;
 	private cookieTimer: any = null;
 	private liveRealms = 0;
 	/** for debugging leaks: every realm we've adopted, weakly */
@@ -238,7 +277,18 @@ export class Controller {
 		} catch {
 			/* what was kept is damaged: start without */
 		}
-		if (host.kept.storage) this.memoryLocal = Object.assign(memoryStorage(), host.kept.storage);
+		this.nativeLocal = await ownsStorage();
+		if (this.nativeLocal) {
+			// what is there is from the last time, maybe with another folder
+			localStorage.clear();
+			for (const [k, v] of Object.entries(host.kept.storage ?? {})) {
+				try {
+					localStorage.setItem(k, v);
+				} catch {
+					/* more than fits: the rest goes in as far as it can */
+				}
+			}
+		} else this.memoryLocal = Object.assign(memoryStorage(), host.kept.storage);
 
 		this.handler = new (sj as any).ScramjetFetchHandler({
 			crossOriginIsolated: self.crossOriginIsolated,
@@ -315,14 +365,17 @@ export class Controller {
 	clearCookies() {
 		this.cookieJar.clear();
 		this.persistCookies();
-		if (this.memoryLocal) for (const k of Object.keys(this.memoryLocal)) delete (this.memoryLocal as any)[k];
+		if (this.nativeLocal) localStorage.clear();
+		else if (this.memoryLocal) for (const k of Object.keys(this.memoryLocal)) delete (this.memoryLocal as any)[k];
+		void forgetSites();
 	}
 
 	private keptStorage = "";
 	/** What sites have put into localStorage, if it has changed. */
 	persistStorage() {
-		if (!this.memoryLocal) return;
-		const data = JSON.stringify(this.memoryLocal);
+		const from = this.nativeLocal ? localStorage : this.memoryLocal;
+		if (!from) return;
+		const data = JSON.stringify(from);
 		if (data === this.keptStorage || data.length > 8_000_000) return;
 		this.keptStorage = data;
 		host.send({ t: "keep", what: "storage", data });
@@ -568,6 +621,8 @@ export class Controller {
 			prepareSrcdoc: (html: string, clientUrl?: string) =>
 				prepareHtml(ctrl, state.tab.resources, html, rc(clientUrl)),
 			navigate: (url: string, init: NavInit) => live() && ctrl.navigateFrom(win, state, url, init),
+			// another window has the real one, with what its folder kept
+			borrowedStorage: () => !ctrl.nativeLocal,
 			memoryStorage: (name: string) => {
 				if (name === "localStorage") return (ctrl.memoryLocal ??= memoryStorage());
 				let s = ctrl.memorySession.get(state.tab);
@@ -703,6 +758,13 @@ export class Controller {
 					case "resolveWorker":
 						value = await state.tab.resources.resolveWorker(args.url, args.isModule, rc);
 						break;
+					case "blob": {
+						// one of ours, for a worker that can't read it (see worker.js)
+						if (!String(args).startsWith(`blob:${BLOB_ORIGIN}/`)) throw new Error("not a blob of this page");
+						const blob = await (await fetch(args)).blob();
+						value = { text: await blob.text(), type: blob.type };
+						break;
+					}
 					case "subtle":
 						value = await host.subtle(args.op, args.args);
 						break;

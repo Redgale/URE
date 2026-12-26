@@ -13,7 +13,7 @@ for (const build of ['st', 'mt']) describe(`built in, ${build}`, { timeout: 3000
     const folder = tempFolder(), user = (...p) => path.join(folder, 'home/user', ...p), t = Date.now(); let b = await boot({ build, folder, packages: true, fresh: true });
     try {
       const { page } = b; console.log(`${build}: first start: ${Date.now() - t} ms`); await terminal(page);
-      assert.match(await sh(page, 'pkg list', 120000), /^bash +5\.3\.20 .*\nbrowser +0\.2\.0 .*\nclang +22\S* .*\ngnu +2026\.12 .*\njs +\S+ .*\nlua +5\.5\.1 .*\nmake +4\.4\.1 .*\nnano +9\.4 .*\npkgconf +3\.0\.11 .*\npython +3\.15\.3 .*\nterminfo +6\.5 .*\ntoybox +0\.8\.15 .*\ntzdata +2026f .*\nunzip +3\.8\.12 .*\nzlib +1\.4 .*$/);
+      assert.match(await sh(page, 'pkg list', 120000), /^bash +5\.3\.20 .*\nbrowser +0\.3\.0 .*\nclang +22\S* .*\ngnu +2026\.12 .*\njs +\S+ .*\nlua +5\.5\.1 .*\nmake +4\.4\.1 .*\nnano +9\.4 .*\npkgconf +3\.0\.11 .*\npython +3\.15\.3 .*\nterminfo +6\.5 .*\ntoybox +0\.8\.15 .*\ntzdata +2026f .*\nunzip +3\.8\.12 .*\nzlib +1\.4 .*$/);
       for (const [n, s] of Object.entries(PROJECT)) fs.writeFileSync(user(n), s);
       assert.match(await sh(page, 'make && ./hello', 60000), /\nbuilt here$/); assert.equal(await sh(page, `js -e 'console.log([1, 2].map(x => x * 2))'`), '[ 2, 4 ]');
       assert.equal(await sh(page, 'pkg check', 60000), 'bash: ok\nbrowser: ok\nclang: ok\ngnu: ok\njs: ok\nlua: ok\nmake: ok\nnano: ok\npkgconf: ok\npython: ok\nterminfo: ok\ntoybox: ok\ntzdata: ok\nunzip: ok\nzlib: ok');

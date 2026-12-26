@@ -110,6 +110,23 @@
 			},
 		};
 
+		// Opened from a file:, this worker has another origin than the page, and import() can't read
+		// the page's blobs: it makes the same ones itself, with those that they import
+		const probe = URL.createObjectURL(new Blob([]));
+		URL.revokeObjectURL(probe);
+		const { createObjectURL } = URL, _Blob = Blob;
+		const copies = new Map();
+		const copy = (url) => {
+			if (!copies.has(url)) copies.set(url, (async () => {
+				let { text, type } = await rpc.call("blob", url);
+				const parts = new Set(text.match(/blob:null\/[0-9a-f-]{36}/g));
+				for (const p of parts) text = text.replaceAll(p, await copy(p).catch(() => p));
+				return createObjectURL.call(URL, new _Blob([text], { type }));
+			})());
+			return copies.get(url);
+		};
+		const readable = (url) => (probe.startsWith("blob:null/") && typeof url === "string" && url.startsWith("blob:null/") ? copy(url) : url);
+
 		const bridge = {
 			prefix: prefix.href,
 			prefixPath: prefix.pathname,
@@ -117,7 +134,10 @@
 			importScriptsMap: {},
 			clientUrl: () => boot.url,
 			serve: (req) => rpc.call("serve", req, req.body instanceof ArrayBuffer ? [req.body] : []),
-			resolve: (url, kind) => rpc.call("resolve", { url, kind }),
+			resolve: async (url, kind) => {
+				const got = await rpc.call("resolve", { url, kind });
+				return kind === "module" ? readable(got) : got;
+			},
 			subtle: (op, args) => rpc.call("subtle", { op, args }),
 			unrewrite: (url) => sj.unrewriteUrl(url, context),
 		};
@@ -165,7 +185,7 @@
 
 		// every worker boots as a classic one (a module worker can't start from a blob: url at
 		// an opaque origin); a module worker's code runs as a module through import()
-		if (boot.isModule) await import(res.code);
+		if (boot.isModule) await import(await readable(res.code));
 		else {
 			try {
 				// the native one: scramjet's hook would push our blob url into the virtual space
