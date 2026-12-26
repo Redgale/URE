@@ -1,6 +1,6 @@
-//! The Browser (ADR 0048): tabs, the address, bookmarks, history and the sidebar. The pages themselves are in a frame with another origin,
-//! where the package `browser` loads them over the wisp server. The two only send each other messages, and what comes from the frame is
-//! never trusted, as any page of the web may have sent it: it can fill a tab's label, open tabs, and put files in Downloads.
+//! The Browser (ADR 0048): tabs, the address, bookmarks, history and the sidebar. The pages themselves are in a frame, where the
+//! package `browser` loads them over the wisp server, as WispX Browser does. The frame has URE's origin, since browsers keep much from
+//! frames without one. Only Scramjet's rewriting is between a page and URE. The two send each other messages, and those are not trusted.
 use super::{Desktop, menu::{self, item, line}, ops, settings, wm::Win};
 use crate::{dom::{self, Build, Scope, button, el, icon, set_class, style}, js};
 use serde::{Deserialize, Serialize};
@@ -13,11 +13,6 @@ use web_sys::{Event, HtmlElement, HtmlInputElement, KeyboardEvent, MessageEvent,
 const PROGRAM: &str = "/usr/share/browser/engine.html";
 const PLACE: &str = "/home/user/.config/ure/browser";
 const DOWNLOADS: &str = "/home/user/Downloads";
-/// The page in the frame before it has the program: too long an address would be refused.
-const FIRST: &str = "data:text/html,<!doctype html><script>onmessage=m=>{onmessage=null;document.open();document.write(m.data);document.close()};parent.postMessage({t:'empty'},'*')</script>";
-/// Everything that a page may want, but not leaving URE for another address.
-const SANDBOX: &str = "allow-scripts allow-same-origin allow-forms allow-modals allow-pointer-lock allow-presentation";
-const ALLOW: &str = "fullscreen; autoplay; clipboard-read; clipboard-write; encrypted-media; gamepad; picture-in-picture; screen-wake-lock";
 /// Assistants for the sidebar: these are their own sites, and some want an account.
 const ASSISTANTS: [(&str, &str, &str); 4] = [("ChatGPT", "https://chatgpt.com/", "by OpenAI"), ("Gemini", "https://gemini.google.com/app", "by Google"), ("Duck.ai", "https://duck.ai/", "by DuckDuckGo, without an account"), ("Claude", "https://claude.ai/new", "by Anthropic")];
 const PAGES_KEPT: usize = 2000;
@@ -98,7 +93,7 @@ impl Browser {
         let marks = el("div", "marks").attr("role", "toolbar").attr("aria-label", "Bookmarks");
         let rail = [(Side::Marks, "star", "Bookmarks"), (Side::Ai, "spark", "AI chat"), (Side::History, "clock", "History")].map(|(s, i, l)| (s, tool(i, l).attr("aria-pressed", "false")));
         let gear = tool("settings", "Network settings");
-        let frame = el("iframe", "").attr("title", "Page").attr("sandbox", SANDBOX).attr("allow", ALLOW).attr("src", FIRST);
+        let frame = el("iframe", "").attr("title", "Page");
         let (side, cover) = (el("aside", "side").attr("hidden", ""), el("div", "cover"));
         let rail_root = el("nav", "rail").attr("aria-label", "Sidebar").with(&[&rail[0].1, &rail[1].1, &rail[2].1, &el("span", "gap"), &gear]);
         win.body.clone().with(&[
@@ -128,6 +123,7 @@ impl Browser {
         // The choice of the server may change while the Browser is open.
         { let w = Rc::downgrade(&b); win.keep(b.desk.every(3000.0, move || if let Some(b) = w.upgrade() { spawn_local(async move { b.look_at_server().await }) })); }
         b.draw_engine(); b.draw_marks();
+        spawn_local(b.clone().load_engine());
         { let b = b.clone(); win.on_close(move || { OPEN.set(Weak::new()); b.tabs.borrow_mut().clear(); }); }
         b
     }
@@ -136,13 +132,21 @@ impl Browser {
     fn is_engine(&self, e: &MessageEvent) -> bool { let w = js::get(&self.frame, "contentWindow"); e.source().is_some_and(|s| JsValue::from(s) == w) }
     fn post(&self, m: &JsValue) {
         let w = js::get(&self.frame, "contentWindow");
-        // Its origin has no name that could be given here; nothing else is ever in this frame.
+        // Opened from a file, URE's origin has no name that could be given here; nothing else is ever in this frame.
         if let Ok(f) = js::get(&w, "postMessage").dyn_into::<js_sys::Function>() { f.call2(&w, m, &"*".into()).ok(); }
     }
     /// Sends it once the engine runs.
     fn tell(&self, m: JsValue) { if let Some(q) = &mut *self.waiting.borrow_mut() { q.push(m); return; } self.post(&m); }
     fn tell_tab(&self, kind: &str, id: &str) { self.tell(message(kind, &[("id", id.into())])); }
     fn tell_now(&self, kind: &str) { let id = self.now.borrow().clone(); self.tell_tab(kind, &id); }
+    /// Written from here, the frame gets URE's address too, and hands it on to pages: a frame with one of its own (`srcdoc`, `blob:`)
+    /// cannot give them addresses below URE's, which they need to resolve theirs.
+    fn write_engine(&self, program: &str) {
+        let d = js::get(&self.frame, "contentDocument");
+        for (name, args) in [("open", js_sys::Array::new()), ("write", js_sys::Array::of1(&program.into())), ("close", js_sys::Array::new())] {
+            if let Ok(f) = js::get(&d, name).dyn_into::<js_sys::Function>() { f.apply(&d, &args).ok(); }
+        }
+    }
     async fn load_engine(self: Rc<Self>) {
         // At the very first start, the packages are still being unpacked.
         let mut tries = 0;
@@ -154,7 +158,7 @@ impl Browser {
             if !self.win.is_open() { return; }
         };
         match program {
-            Some(b) => self.post(&String::from_utf8_lossy(&b).as_ref().into()),
+            Some(b) => self.write_engine(&String::from_utf8_lossy(&b)),
             None => { *self.broken.borrow_mut() = Some("The package “browser” is not installed. Settings puts back URE’s own programs at the next start.".into()); self.draw_cover(); }
         }
     }
@@ -177,7 +181,6 @@ impl Browser {
     fn receive(self: &Rc<Self>, m: &JsValue) {
         let (text, yes) = (|k: &str| js::get(m, k).as_string(), |k: &str| js::get(m, k).is_truthy());
         match text("t").as_deref() {
-            Some("empty") => spawn_local(self.clone().load_engine()),
             Some("ready") => spawn_local(self.clone().start_engine()),
             Some("started") => { let q = self.waiting.take(); for m in q.into_iter().flatten() { self.post(&m); } self.show(); }
             Some("failed") => { *self.broken.borrow_mut() = Some(format!("The Browser cannot start here: {}", text("why").unwrap_or_default())); self.draw_cover(); }

@@ -3,8 +3,8 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width">
-<!-- Nothing may be loaded from any server: only the kernel and the Browser connect, to the wisp server that the user chose. The Browser's frame, which is
-     apart from this page and cannot reach it, inherits this policy: what pages of the web need of scripts, styles and data that are in memory is for it. -->
+<!-- Nothing may be loaded from any server: only the kernel and the Browser connect, to the wisp server that the user chose. The Browser's frame
+     inherits this policy: what pages of the web need of scripts, styles and data that are in memory is for it. -->
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval' 'wasm-unsafe-eval' blob: data:; worker-src blob: data:; style-src 'unsafe-inline' blob: data:; img-src blob: data:; font-src blob: data:; media-src blob: data:; frame-src blob: data:; connect-src blob: data: wss: ws://localhost:* ws://127.0.0.1:*; base-uri 'none'; form-action 'none'">
 <title>URE</title>
 <style>{{style}}</style>

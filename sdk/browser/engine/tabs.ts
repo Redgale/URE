@@ -110,7 +110,8 @@ export class Tab implements TabHost {
 	private makeFrame() {
 		const f = document.createElement("iframe");
 		f.name = this.frameName;
-		f.setAttribute("allow", FRAME_ALLOW);
+		// tabs have all of these from this page anyway; where it was opened from a file, naming them takes them away
+		if (self.origin !== "null") f.setAttribute("allow", FRAME_ALLOW);
 		f.className = "frame";
 		f.addEventListener("load", () => this.onFrameLoad(f));
 		this.pane.append(f);
@@ -201,6 +202,7 @@ export class Tab implements TabHost {
 		this.navigating = true;
 		const settled = () => token === this.navToken && (this.navigating = false);
 		this.error = null;
+		const before = this.url;
 		this.setDisplay(real, this.title);
 		this.setLoading(true);
 
@@ -218,7 +220,8 @@ export class Tab implements TabHost {
 				settled();
 				abandon();
 				this.setLoading(false);
-				this.setDisplay(this.url, this.title);
+				// the page is still the one from before
+				this.setDisplay(before, this.title);
 				return;
 			}
 			const finalReal = this.ctrl.unrewrite(fetched.url);

@@ -64,8 +64,8 @@ pub fn browser() -> Res<(Manifest, Files)> {
     ];
     f.extend(source.into_iter().map(|(n, b)| (format!("/usr/src/browser/{n}"), b)));
     Ok((Manifest {
-        name: "browser".into(), version: "0.2.0".into(), title: "Browser".into(),
-        description: "Visits pages of the web through your wisp server: WispX Browser's way to load pages, with Scramjet 2.1.0 and the epoxy client. Pages run apart from URE and cannot reach your files. Includes its source code in /usr/src/browser, as its licence asks.".into(),
+        name: "browser".into(), version: "0.3.0".into(), title: "Browser".into(),
+        description: "Visits pages of the web through your wisp server: WispX Browser's way to load pages, with Scramjet 2.1.0 and the epoxy client. Pages run in URE's own origin, as in WispX Browser, with only Scramjet's rewriting between them and your files. Includes its source code in /usr/src/browser, as its licence asks.".into(),
         license: "AGPL-3.0-only".into(), homepage: "https://github.com/MercuryWorkshop/scramjet".into(), ..Manifest::default()
     }, f))
 }

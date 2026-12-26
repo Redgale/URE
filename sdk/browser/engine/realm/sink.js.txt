@@ -187,6 +187,79 @@ const failedFetch = (e) => {
 })();
 
 // ----------------------------------------------------------------------------
+// what the origin has once for everybody: databases, locks and private files. Scramjet puts the
+// site's origin before the names of databases, but not where they are deleted or listed, and not
+// before those of locks. URE has some of each itself, which no site may see or take.
+// ----------------------------------------------------------------------------
+
+(() => {
+	const site = () => {
+		try {
+			return new _URL(B.unrewrite(clientUrl())).origin + "@";
+		} catch {
+			return "null@";
+		}
+	};
+	const strip = (own, name) => apply(_String.prototype.slice, name, [own.length]);
+	const isOwn = (own, name) => typeof name === "string" && apply(_String.prototype.startsWith, name, [own]);
+	const replace = (proto, name, make) => {
+		const native = proto && proto[name];
+		if (typeof native !== "function") return;
+		defineProperty(proto, name, { value: make(native), writable: true, configurable: true, enumerable: true });
+	};
+
+	if (typeof IDBFactory === "function") {
+		replace(IDBFactory.prototype, "deleteDatabase", (native) => ({
+			deleteDatabase(name) {
+				if (!arguments.length) return apply(native, this, []);
+				return apply(native, this, [site() + name]);
+			},
+		}).deleteDatabase);
+		replace(IDBFactory.prototype, "databases", (native) => ({
+			async databases() {
+				const own = site(), out = [];
+				for (const d of await apply(native, this, [])) if (isOwn(own, d.name)) out.push({ name: strip(own, d.name), version: d.version });
+				return out;
+			},
+		}).databases);
+	}
+
+	if (typeof LockManager === "function") {
+		const lockName = getDesc(Lock.prototype, "name").get;
+		defineProperty(Lock.prototype, "name", {
+			get() {
+				const n = apply(lockName, this, []), own = site();
+				return isOwn(own, n) ? strip(own, n) : n;
+			},
+			configurable: true,
+			enumerable: true,
+		});
+		replace(LockManager.prototype, "request", (native) => ({
+			request(name, ...rest) {
+				if (!rest.length) return apply(native, this, arguments);
+				return apply(native, this, [site() + name, ...rest]);
+			},
+		}).request);
+		replace(LockManager.prototype, "query", (native) => ({
+			async query() {
+				const own = site(), all = await apply(native, this, []);
+				const mine = (l) => l.filter((x) => isOwn(own, x.name)).map((x) => ({ ...x, name: strip(own, x.name) }));
+				return { held: mine(all.held), pending: mine(all.pending) };
+			},
+		}).query);
+	}
+
+	// Scramjet gives each site a folder of its own in here
+	if (typeof StorageManager === "function")
+		replace(StorageManager.prototype, "getDirectory", (native) => ({
+			async getDirectory() {
+				const ure = await (await apply(native, this, [])).getDirectoryHandle(".ure", { create: true });
+				return ure.getDirectoryHandle("sites", { create: true });
+			},
+		}).getDirectory);
+})();
+
+// ----------------------------------------------------------------------------
 // storage: at an opaque origin (data:, blob:null) reading localStorage/sessionStorage
 // throws, and scramjet wraps both while it hooks the realm. Give it an in-memory store kept
 // by the controller instead, so a site's storage lasts for the session.
@@ -196,7 +269,7 @@ if (IS_WINDOW && B.memoryStorage) {
 	for (const name of ["localStorage", "sessionStorage"]) {
 		try {
 			win[name];
-			continue;
+			if (name !== "localStorage" || !B.borrowedStorage()) continue;
 		} catch {}
 		try {
 			defineProperty(win, name, { value: B.memoryStorage(name), writable: true, configurable: true, enumerable: true });

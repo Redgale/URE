@@ -1,4 +1,4 @@
-// The Browser: pages through the wisp server, apart from URE (ADR 0048). The test runs the server and the sites, so nothing here leaves this computer. Needs `cargo xtask build`.
+// The Browser: pages through the wisp server, as in WispX Browser (ADR 0048). The test runs the server and the sites, so nothing here leaves this computer. Needs `cargo xtask build`.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import http from 'node:http';
@@ -12,7 +12,7 @@ const PAGES = {
   '/second': '<!doctype html><title>Second page</title><h1>Second</h1><form action=/said><input name=q id=q><button>Go</button></form>',
 };
 const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64');
-// What only secure contexts have, which the frame of the Browser is not: URE does the calculations for it.
+// What only secure contexts have.
 const SECRETS = `const hex = b => Array.from(new Uint8Array(b), x => x.toString(16).padStart(2, '0')).join(''), text = new TextEncoder().encode('abc'), s = crypto.subtle, out = { secure: isSecureContext };
   out.digest = hex(await s.digest('SHA-256', text)); out.uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(crypto.randomUUID());
   const hmac = await s.importKey('raw', new Uint8Array(32), { name: 'HMAC', hash: 'SHA-256' }, true, ['sign', 'verify']); out.hmac = hex(await s.sign('HMAC', hmac, text)); out.jwk = (await s.exportKey('jwk', hmac)).kty; out.key = [hmac instanceof CryptoKey, hmac.type, hmac.usages.join(), hmac.algorithm.name];
@@ -44,6 +44,17 @@ const LOCAL = `<!doctype html><title>Local</title><a id=a href=/second?y=1>x</a>
   out.worker = await soon(new Promise(ok => { new Worker(blob('postMessage("blob worker")', 'text/javascript')).onmessage = e => ok(e.data); })); out.modules = [await soon(import(blob('export default 8', 'text/javascript')).then(m => m.default)), await soon(import('data:text/javascript,export default 7').then(m => m.default))];
   out.link = String(document.getElementById('a')); out.eval = window.eval === window.eval; document.getElementById('said').textContent = 'local ' + JSON.stringify(out);</script>`;
 
+// What sites have in WispX Browser: each line is something that a page may use. A worker does the first part too.
+const KEEPS = `const out = {}, on = (r, up) => new Promise((ok, no) => { if (up) r.onupgradeneeded = up; r.onsuccess = () => ok(r.result); r.onerror = () => no(r.error); r.onblocked = () => no(new Error('blocked')); });
+  const t = async (n, f) => { try { out[n] = await Promise.race([f(), new Promise((_, no) => setTimeout(() => no(new Error('never')), 5000))]); } catch (e) { out[n] = e.name + ': ' + e.message; } }, mine = 'notes-' + (self.document ? 'page' : 'worker');
+  await t('database', async () => { const d = await on(indexedDB.open(mine, 1), e => e.target.result.createObjectStore('s')); const s = d.transaction('s', 'readwrite').objectStore('s'); await on(s.put('text', 1)); const v = await on(s.get(1)); d.close(); return v; });
+  await t('databases', async () => (await indexedDB.databases()).map(d => d.name).filter(n => n === mine || !n.startsWith('notes-')).join()); await t('others', async () => { await on(indexedDB.deleteDatabase('ure')); return 'nothing'; });
+  await t('forgotten', async () => { await on(indexedDB.open('gone-' + mine, 1)).then(d => d.close()); await on(indexedDB.deleteDatabase('gone-' + mine)); return (await indexedDB.databases()).filter(d => d.name === 'gone-' + mine).length; });
+  await t('cache', async () => { const c = await caches.open('c'); const at = self.document ? '/kept' : new URL('/kept', location).href; await c.put(at, new Response('cached')); return (await c.match(at)).text(); }); await t('files', async () => { const d = await navigator.storage.getDirectory(); await d.getFileHandle(mine, { create: true }); const l = []; for await (const n of d.keys()) if (n === mine || !n.startsWith('notes-')) l.push(n); return l.join(); });
+  await t('lock', () => navigator.locks.request(mine, async l => l.name + ' ' + (await navigator.locks.query()).held.map(h => h.name).filter(n => n === mine || !n.startsWith('notes-')).join())); await t('steal', () => navigator.locks.request('free', { ifAvailable: true }, l => !!l));`;
+const KEPT = (who, f) => ({ database: 'text', databases: `notes-${who}`, others: 'nothing', forgotten: 0, cache: 'cached', files: `notes-${who}`, lock: `notes-${who} notes-${who}`, steal: true, ...f });
+const HAS = ['navigator.mediaDevices', 'navigator.keyboard', 'navigator.gpu', 'navigator.storage', 'window.VideoDecoder', 'window.AudioWorklet', 'navigator.requestMediaKeySystemAccess', 'window.showOpenFilePicker', 'crypto.subtle', 'navigator.clipboard'];
+
 for (const build of ['st', 'mt']) describe(`Browser, ${build}`, { timeout: 300000 }, () => {
   let b, folder, web, server, asked = [];
   const user = (...p) => path.join(folder, 'home/user', ...p), w = () => win(b.page, 'browser'), bar = () => w().getByLabel('Address or search'), tabs = () => w().locator('.tab');
@@ -60,6 +71,12 @@ for (const build of ['st', 'mt']) describe(`Browser, ${build}`, { timeout: 30000
       if (q.url === '/deep') return r.writeHead(200, { 'content-type': 'text/html' }).end('<!doctype html><title>Deep</title><base href="/some/where/"><p id=at></p><script>at.textContent = "base " + document.baseURI; new Image().src = "by-base.png"; fetch("by-fetch")</script>');
       if (q.url === '/secrets') return r.writeHead(200, { 'content-type': 'text/html' }).end(`<!doctype html><title>Secrets</title><p id=page></p><p id=worker></p><button id=copy>copy</button><script type=module>${SECRETS} page.textContent = JSON.stringify(out); new Worker('/secrets.js').onmessage = m => worker.textContent = m.data; copy.onclick = () => navigator.clipboard.writeText('from a page').then(() => copy.textContent = 'copied', e => copy.textContent = String(e));</script>`);
       if (q.url === '/secrets.js') return r.writeHead(200, { 'content-type': 'text/javascript' }).end(`(async () => { ${SECRETS} postMessage(JSON.stringify(out)); })().catch(e => postMessage(String(e)));`);
+      if (q.url === '/keeps') return r.writeHead(200, { 'content-type': 'text/html' }).end(`<!doctype html><title>Keeps</title><p id=page></p><p id=worker></p><button id=up onclick="top.location = '/second'">up</button><script type=module>${KEEPS} out.missing = ${JSON.stringify(HAS)}.filter(n => { try { return !Function('return ' + n)(); } catch { return true; } }); page.textContent = JSON.stringify(out); new Worker('/keeps.js').onmessage = m => worker.textContent = m.data;</script>`);
+      if (q.url === '/parts') return r.writeHead(200, { 'content-type': 'text/html' }).end(`<!doctype html><title>Parts</title><p id=parts></p><script>const w = new Worker('/parts.js', { type: 'module' }); w.onmessage = m => parts.textContent = m.data; w.onerror = e => parts.textContent = JSON.stringify(e.message);</script>`);
+      if (q.url === '/parts.js') return r.writeHead(200, { 'content-type': 'text/javascript' }).end(`import { both } from './deep.js'; import { word } from './word.js'; const later = await import('./later.js'); postMessage(JSON.stringify({ both, word, later: later.default, same: later.word === word }));`);
+      if (q.url === '/deep.js') return r.writeHead(200, { 'content-type': 'text/javascript' }).end(`import { word } from './word.js'; export const both = word + ' twice';`);
+      if (q.url === '/later.js') return r.writeHead(200, { 'content-type': 'text/javascript' }).end(`export { word } from './word.js'; export default 'later';`);
+      if (q.url === '/keeps.js') return r.writeHead(200, { 'content-type': 'text/javascript' }).end(`(async () => { ${KEEPS} postMessage(JSON.stringify(out)); })().catch(e => postMessage(JSON.stringify(String(e))));`);
       if (q.url === '/local') return r.writeHead(200, { 'content-type': 'text/html' }).end(LOCAL);
       if (q.url === '/gallery') return r.writeHead(200, { 'content-type': 'text/html' }).end(GALLERY);
       if (q.url.startsWith('/sheet-')) return r.writeHead(200, { 'content-type': 'text/css' }).end(`#${q.url.slice(7, -4)} { background-image: url(p/${q.url.slice(7, -4)}.png) }`);
@@ -88,15 +105,25 @@ for (const build of ['st', 'mt']) describe(`Browser, ${build}`, { timeout: 30000
     await w().getByLabel('Go back').click(); await shows('Second'); await w().getByLabel('Go back').click(); await shows('Hello from the web'); await w().getByLabel('Go forward').click(); await shows('Second');
     assert.ok(server.seen.every(s => s === 'tcp site.test:80'), server.seen.join());
   });
-  test('pages cannot reach URE, and nothing goes around the wisp server', async () => {
-    const f = await shows('Second'), r = f => f.evaluate(async port => {
-      const refuses = g => { try { return String(g()); } catch (e) { return e.name; } }, top = Function('return this')();
-      return [self.origin, refuses(() => top.parent.parent.parent.document), await new Promise(ok => { const i = new Image(); i.onload = () => ok('loaded'); i.onerror = () => ok('refused'); i.src = `http://127.0.0.1:${port}/icon.png`; })];
-    }, web.address().port);
-    const engine = b.page.frames()[1]; asked = []; const [origin, , picture] = await r(engine); assert.deepEqual([origin, picture], ['null', 'refused']); assert.equal(asked.length, 0);
-    assert.equal(await engine.evaluate(() => { try { return parent.document.title; } catch (e) { return e.name; } }), 'SecurityError'); assert.ok(f);
+  test('nothing goes around the wisp server', async () => {
+    await shows('Second'); const engine = b.page.frames()[1]; asked = [];
+    assert.equal(await engine.evaluate(port => new Promise(ok => { const i = new Image(); i.onload = () => ok('loaded'); i.onerror = () => ok('refused'); i.src = `http://127.0.0.1:${port}/icon.png`; }), web.address().port), 'refused'); assert.equal(asked.length, 0);
+  });
+  const stores = () => b.page.evaluate(async () => { const d = await new Promise((ok, no) => { const r = indexedDB.open('ure'); r.onsuccess = () => ok(r.result); r.onerror = no; }), l = [...d.objectStoreNames]; d.close(); return l; });
+  const said = id => until(async () => { for (const f of b.page.frames()) { const t = await f.locator(`#${id}`).innerText({ timeout: 100 }).catch(() => ''); if (t.startsWith('{') || t.startsWith('"')) return [JSON.parse(t), f]; } }, `the answers of the ${id}`, 40000);
+  test('sites have what they have in WispX Browser, and do not see or lose what URE and others keep', async () => {
+    await go('http://localhost/keeps'); const [page, f] = await said('page'), [worker] = await said('worker');
+    
+    // Chrome has no private files for what is opened from disk, and no caches for addresses below its own.
+    if (build === 'st') { assert.match(page.cache, /^TypeError/); page.cache = 'cached'; for (const o of [page, worker]) { assert.match(o.files, /^SecurityError/); o.files = o.databases; } }
+    assert.deepEqual(page, KEPT('page', { missing: [] })); assert.deepEqual(worker, KEPT('worker')); assert.deepEqual(await stores(), ['journal', 'settings']);
     // The page that shows URE stays where it is.
-    const at = b.page.url(); await engine.evaluate(() => { try { top.location = 'about:blank'; } catch {} }); await b.page.waitForTimeout(300); assert.equal(b.page.url(), at);
+    const at = b.page.url(); await f.click('#up'); await shows('Second'); assert.equal(b.page.url(), at);
+  });
+  test('site data can be forgotten, and what URE keeps stays', async () => {
+    const names = () => b.page.evaluate(async () => (await indexedDB.databases()).map(d => d.name).filter(n => n !== 'ure').length + (await caches.keys()).length); assert.ok(await names() > 0);
+    await w().getByLabel('Browser menu').click(); await b.page.locator('.context').getByRole('menuitem', { name: /Forget history/ }).click(); await b.page.getByRole('button', { name: 'Forget', exact: true }).click();
+    await until(async () => await names() === 0, 'nothing is left'); assert.deepEqual(await stores(), ['journal', 'settings']);
   });
   test('tabs: links open them, keys and buttons make and close them', async () => {
     await go('http://site.test/'); let f = await shows('module 42'); await f.click('#tab'); await until(async () => await tabs().count() === 2, 'a second tab'); await until(async () => await bar().inputValue() === 'http://site.test/second', 'its address');
@@ -122,6 +149,7 @@ for (const build of ['st', 'mt']) describe(`Browser, ${build}`, { timeout: 30000
   });
   test('downloads go to the folder; bookmarks and history are kept', async () => {
     const f = await shows('module 42'); await f.click('#get'); await until(() => fs.existsSync(user('Downloads/file.bin')) && fs.statSync(user('Downloads/file.bin')).size === 70000, 'the file');
+    await go('http://site.test/file.bin'); await until(() => fs.existsSync(user('Downloads/file 2.bin')), 'the file, from its address'); await b.page.locator('.taskbar').click({ position: { x: 700, y: 10 } }); await until(async () => await bar().inputValue() === 'http://site.test/', 'the address of the page');
     await w().getByLabel('Bookmark this page').click(); await w().locator('.marks button', { hasText: 'First page' }).waitFor();
     await w().getByRole('button', { name: 'History' }).click(); const l = w().locator('.side'); await until(async () => /First page[\s\S]*Second page|Second page[\s\S]*First page/.test(await l.innerText()), 'the history'); await w().getByRole('button', { name: 'History' }).click(); await until(async () => !await l.isVisible(), 'the panel closes');
   });
@@ -133,15 +161,17 @@ for (const build of ['st', 'mt']) describe(`Browser, ${build}`, { timeout: 30000
     await go('http://site.test/local'); const f = await shows('local {', 40000);
     assert.deepEqual(JSON.parse((await f.locator('#said').innerText()).slice(6)), { fetch: ['a blob', 'some data'], frames: ['blob page', 'data page'], worker: 'blob worker', modules: [8, 7], link: 'http://site.test/second?y=1', eval: true });
   });
+  test('workers that are modules get their parts, also later ones', async () => {
+    await go('http://site.test/parts'); assert.deepEqual((await said('parts'))[0], { both: 'module twice', word: 'module', later: 'later', same: true });
+  });
   test('a page can move the base of its addresses', async () => {
     await go('http://site.test/deep'); await shows('base http://site.test/some/where/'); await until(() => ['png', 'fetch'].every(k => asked.some(a => a[0] === `/some/where/by-${k === 'png' ? 'base.png' : k}`)), 'requests below the base');
   });
-  test('pages from secure addresses, and their workers, can encrypt, sign and copy; others cannot', async () => {
+  test('pages from secure addresses, and their workers, can encrypt, sign and copy', async () => {
     const right = { secure: true, digest: 'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad', uuid: true, hmac: 'fd7adb152c05ef80dccf50a1fa4c05d5a3ec6da95575fc312ae7c5d091836351', jwk: 'oct', key: [true, 'secret', 'sign,verify', 'HMAC'], ecdsa: true, refused: 'InvalidAccessError', ecdh: 'abc' };
     await go('http://localhost/secrets'); const f = await until(async () => { for (const f of b.page.frames()) if (await f.locator('#worker').innerText({ timeout: 100 }).catch(() => '')) return f; }, 'the answers');
     for (const id of ['page', 'worker']) assert.deepEqual(JSON.parse(await f.locator(`#${id}`).innerText()), right, id);
     await f.click('#copy'); await until(async () => await f.locator('#copy').innerText() === 'copied', () => f.locator('#copy').innerText());
-    await go('http://site.test/'); assert.deepEqual(await (await shows('module 42')).evaluate(() => [isSecureContext, typeof crypto.subtle]), [false, 'undefined']);
   });
   test('words are searched for with the engine that was chosen', async () => {
     await go('two words'); await until(() => server.seen.includes('tcp duckduckgo.com:443'), 'the search engine'); await w().getByText('This page could not be loaded').waitFor();
