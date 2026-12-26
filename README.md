@@ -3,9 +3,9 @@
 A desktop environment in one HTML file. It runs WebAssembly programs as real processes, with a shell, a window manager and a file system, and keeps everything in a folder you choose. Everything runs in the browser. Only the network connections that programs make leave the computer, through a server that you can change or turn off.
 
 ## Use it
-[`deploy/ure-mt.html`](deploy/ure-mt.html) is the built multithreaded version, for a web server. [Building](#build-and-test) makes both versions, in `dist`.
+Try it at **[ure-gamma.vercel.app](https://ure-gamma.vercel.app)** (about 55 MB), or download the HTML files and packages from the [releases](https://github.com/Redgale/URE/releases).
 
-Open **`dist/ure.html`** in Chrome or Edge (double-click works) and choose an empty folder. URE installs itself there, and opening the file again continues where you were.
+Open **`ure.html`** in Chrome or Edge (double-click works) and choose an empty folder. URE installs itself there, and opening the file again continues where you were.
 
 | | `ure.html` | `ure-mt.html` |
 |---|---|---|
@@ -19,7 +19,7 @@ The button next to **URE** on the taskbar turns on full screen. In Chrome and Ed
 Try in the terminal: `help`, `ls /usr/bin /system/bin`, `seq 1 1000 | sort -rn | head`, or copy a `wasm32-wasip1` program into the folder and run it.
 
 ## What to expect
-The packages named below that are not inside the HTML file (`….urepkg`) are not in this repository either: `cargo xtask packages <name>` builds them.
+The packages named below that are not inside the HTML file (`….urepkg`) are in the [releases](https://github.com/Redgale/URE/releases), except Rust's; `cargo xtask packages <name>` builds them.
 
 URE has a desktop with files and shortcuts, a file manager, a text editor, an image viewer, a System Monitor and Settings. Its terminal runs GNU Bash with job control, GNU's own tools (coreutils, `grep`, `sed`, `awk`, `find`, `diff`, `tar`, `gzip`, `patch`), `xz` and `bzip2`, the editor `nano` and the pager `less`, about 45 more such as `ps`, `top` and `vi` (Toybox), and these languages:
 
@@ -70,11 +70,11 @@ URE 1.0 is a finished stage, not all of Linux. The most important things that it
 Programs reach the internet through a [wisp server](Docs/architecture/decisions/0033-network.md), `wss://anura.pro/` unless you choose another in Settings or turn the network off. Exact status and limits are in the [compatibility matrix](Docs/compatibility/matrix.md).
 
 ## Build and test
-Needs Rust (tested with 1.100) with the targets `wasm32-unknown-unknown` and `wasm32-wasip1`, `clang`, `llvm-ar`, `gcc`, `make`, `curl` and `patch`. Tests also need Node 22.12+ and Chrome.
+Needs Rust (tested with 1.100) with the targets `wasm32-unknown-unknown` and `wasm32-wasip1`, `clang`, LLVM's tools (`llvm-ar`, `llvm-nm`), `gcc`, `make`, `curl` and `patch`. The packages also need `cmake`, `ninja`, `python3`, `unzip` and, for `x11`, `xkbcomp`. Tests, and the packages `java` and `kotlin`, need Node 22.12+ and Chrome.
 
 ```sh
 cargo xtask build              # dist/ure.html and dist/ure-mt.html, 71 MB each (downloads several hundred MB once, and builds Python from source in five minutes; needs Linux on x86-64)
-cargo xtask packages rust      # dist/rust.urepkg, see ADR 0012
+cargo xtask packages git       # dist/git.urepkg; without a name, it lists what there is
 cargo xtask serve              # http://127.0.0.1:8787
 cargo test                     # native tests
 npm ci

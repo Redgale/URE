@@ -25,7 +25,14 @@ pub fn download(url: &str, sha256: &str) -> Res<PathBuf> {
     let dir = root().join("target/downloads");
     let file = dir.join(sha256);
     fs::create_dir_all(&dir)?;
-    if !file.exists() { println!("downloading {url}"); let part = file.with_extension("part"); run(Command::new("curl").args(["--fail", "--location", "--silent", "--show-error", "--output"]).arg(&part).arg(url))?; fs::rename(part, &file)?; }
+    if !file.exists() {
+        let part = file.with_extension("part");
+        let get = |url: &str| { println!("downloading {url}"); run(Command::new("curl").args(["--fail", "--location", "--silent", "--show-error", "--connect-timeout", "20", "--retry", "3", "--output"]).arg(&part).arg(url)) };
+        // musl's own server is sometimes away. The hash decides, so it does not matter who sends the file.
+        let mirror = url.strip_prefix("https://musl.libc.org/releases/").map(|name| format!("https://sources.buildroot.net/musl/{name}"));
+        get(url).or_else(|e| mirror.map_or(Err(e), |m| get(&m)))?;
+        fs::rename(part, &file)?;
+    }
     if pkg::hash(&fs::read(&file)?) != sha256 { fs::remove_file(&file)?; return Err(format!("{url} does not have the expected hash").into()); }
     Ok(file)
 }
